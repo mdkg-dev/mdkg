@@ -1,5 +1,5 @@
-//! The program serve runs for each request: its own build, checked
-//! before every spawn (orchestrator #12136, decision 2 of #12135).
+//! The program serve runs for each request: its own build, checked before
+//! every spawn.
 //!
 //! serve is long-running and runs the CLI as a child for each request (an
 //! event stream's `msg watch`, each operation). A reinstall while it runs
@@ -74,9 +74,8 @@ impl Binary {
     }
 
     /// Whether serve's program was replaced: the file checked now, and
-    /// latched once a change is seen. Each spawn asks it, and so does
-    /// serve's run loop on every tick, so an idle serve drains too
-    /// (#12297, orchestrator #12299).
+    /// latched once a change is seen. Each spawn asks it, and so does serve's
+    /// run loop on every tick, so an idle serve drains too.
     pub fn replaced(&self) -> bool {
         if self.changed.load(Ordering::SeqCst) {
             return true;
@@ -89,7 +88,7 @@ impl Binary {
     }
 
     /// serve's check before each operation's call (`Ops`): the same check as
-    /// [`Binary::program`], one function for both (orchestrator #12136).
+    /// [`Binary::program`], one function for both.
     pub fn check(&self) -> Result<(), crate::ops_exec::served::Refused> {
         if self.replaced() {
             return Err(crate::ops_exec::served::Refused {

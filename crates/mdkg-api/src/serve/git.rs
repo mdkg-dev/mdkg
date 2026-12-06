@@ -1,6 +1,5 @@
-//! What `git-serve` and its receiving hooks read of the graph (the serve
-//! edd's S38, S39 and R125), and the approval they decide from it: the
-//! store's machine and placement rows ([`Rows`], opened read-only by
+//! What `git-serve` and its receiving hooks read of the graph, and the
+//! approval they decide from it: the store's machine and placement rows ([`Rows`], opened read-only by
 //! [`MachineBook`]), whether a machine may act ([`check_approved`]), and
 //! the graph's agents at the graph ref's tip ([`agents`]). The connection
 //! itself (the forced command, the host config, the fence, the hook folder
@@ -16,7 +15,7 @@ use mdkg_graph::{GraphError, graphref};
 use mdkg_session::orchestration::Names;
 use serde_json::Value;
 
-/// A machine's row in the graph's store (S6).
+/// A machine's row in the graph's store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineRow {
     Approved,
@@ -26,7 +25,7 @@ pub enum MachineRow {
     Unknown,
 }
 
-/// An agent's placement row (S12).
+/// An agent's placement row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementState {
     Placed,
@@ -52,10 +51,10 @@ pub trait Rows {
     fn placement(&self, agent: &str) -> Result<Option<Placement>, GraphError>;
 }
 
-/// Refuses unless the machine is approved for this graph (S38 step 5),
-/// from a fresh read of its row: revoking or revoked is
-/// `api.machine_revoked`, an enrolment still waiting `api.machine_pending`,
-/// and a machine the graph doesn't know `api.unauthenticated`.
+/// Refuses unless the machine is approved for this graph, from a fresh read
+/// of its row: revoking or revoked is `api.machine_revoked`, an enrolment
+/// still waiting `api.machine_pending`, and a machine the graph doesn't know
+/// `api.unauthenticated`.
 pub fn check_approved(rows: &dyn Rows, machine: &str) -> Result<(), GraphError> {
     match rows.machine(machine)? {
         MachineRow::Approved => Ok(()),
@@ -76,8 +75,8 @@ pub fn check_approved(rows: &dyn Rows, machine: &str) -> Result<(), GraphError> 
 
 /// serve-store's machine and placement rows, through one read-only
 /// connection to the graph's store. Each call is its own query, so the
-/// reads before and after the fence see what's committed then (S38 steps
-/// 5 and 6): nothing is cached between calls.
+/// reads before and after the fence see what's committed then: nothing
+/// is cached between calls.
 pub struct MachineBook {
     conn: rusqlite::Connection,
 }
@@ -94,8 +93,8 @@ fn store_failed(e: impl std::fmt::Display) -> GraphError {
 
 impl MachineBook {
     /// Opens the store in the git folder `common` read-only, refusing one
-    /// whose versions aren't this build's (R125): git-serve never upgrades
-    /// a store, and can't read a newer one.
+    /// whose versions aren't this build's: git-serve never upgrades a store,
+    /// and can't read a newer one.
     pub fn open(common: &Path) -> Result<Self, GraphError> {
         use rusqlite::OptionalExtension;
         let path = common.join("mdkg").join("coord.sqlite");
@@ -164,11 +163,11 @@ impl Rows for MachineBook {
 /// The main ref when `mdkg.mainRef` is unset.
 pub const DEFAULT_MAIN_REF: &str = "refs/heads/main";
 
-/// Every ref the main ref stands for, all protected (Terra #11168): the
-/// resolved ref, and when it resolves to a remote-tracking
-/// `refs/remotes/<remote>/<name>`, the local branches it could mean,
-/// `refs/heads/<name>` and `refs/heads/<remote>/<name>`. Its protection
-/// doesn't depend on how it resolves.
+/// Every ref the main ref stands for, all protected: the resolved ref, and
+/// when it resolves to a remote-tracking `refs/remotes/<remote>/<name>`, the
+/// local branches it could mean, `refs/heads/<name>` and
+/// `refs/heads/<remote>/<name>`. Its protection doesn't depend on how it
+/// resolves.
 pub fn protected_main(main_ref: &str) -> Vec<String> {
     let mut refs = vec![main_ref.to_owned()];
     if let Some(remote) = main_ref.strip_prefix("refs/remotes/") {
@@ -193,9 +192,9 @@ pub struct Agents {
     /// The main ref, full: a pushed branch's net change is taken against
     /// it.
     pub main_ref: String,
-    /// The graph-owned folders, repository-relative (`graphref::
-    /// graph_paths_dir`): no pushed commit may change a path in one. A
-    /// part named `.mdkg` anywhere is refused besides (S42).
+    /// The graph-owned folders, repository-relative
+    /// (`graphref:: graph_paths_dir`): no pushed commit may change a path in
+    /// one. A part named `.mdkg` anywhere is refused besides.
     pub graph_folders: Vec<String>,
 }
 
@@ -227,7 +226,7 @@ impl Agents {
     }
 }
 
-/// g-core's `graphref::authority()` at the graph ref's tip (S39: never a
+/// g-core's `graphref::authority()` at the graph ref's tip (never a
 /// working tree's or main's), read in the main checkout of the repository
 /// whose git folder is `git_dir`, with the pins naming that checkout and
 /// its git folder outright. A bare repository has no checkout for it, and
@@ -254,9 +253,9 @@ pub fn agents(git_dir: &Path) -> Result<Agents, GraphError> {
             })?;
         let authority = graphref::authority(&top).map_err(graph_refusal)?;
         let graph_folders = graph_folders(&top, &graph, &authority)?;
-        // `mdkg.mainRef` unset is `main`, as mdkg-git's main_ref has it,
-        // so an agent named `main` under an `{agent}` pattern still
-        // can't move it (#11064).
+        // `mdkg.mainRef` unset is `main`, as mdkg-git's main_ref has it, so
+        // an agent named `main` under an `{agent}` pattern still can't move
+        // it.
         let main_ref = graph
             .main_ref
             .clone()
@@ -273,12 +272,12 @@ pub fn agents(git_dir: &Path) -> Result<Agents, GraphError> {
 }
 
 /// Every folder a graph recorded on this graph ref owns, repository-
-/// relative (Terra #10862): for each graph root, its folder (the `.dir`
-/// record, else `.mdkg`) and its committed workspaces' folders, as
-/// `graphref::graph_paths_dir` gives them. A nested graph's config is read
-/// at the same tip; one that can't be read refuses the push, since its
-/// folders would be unknown. Graphs recorded on another graph ref have no
-/// tip here: only a `.mdkg` part covers theirs.
+/// relative: for each graph root, its folder (the `.dir` record, else
+/// `.mdkg`) and its committed workspaces' folders, as
+/// `graphref::graph_paths_dir` gives them. A nested graph's config is read at
+/// the same tip; one that can't be read refuses the push, since its folders
+/// would be unknown. Graphs recorded on another graph ref have no tip here:
+/// only a `.mdkg` part covers theirs.
 fn graph_folders(
     top: &Path,
     graph: &graphref::GraphRef,
@@ -346,7 +345,7 @@ mod tests {
         GraphError, MachineBook, MachineRow, Placement, PlacementState, Rows, check_approved,
     };
 
-    const M: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d7";
+    const M: &str = "0192f3a4-0000-7000-8000-000000000c02";
 
     /// A folder standing for a repository's git folder, removed after.
     struct Tmp(PathBuf);
@@ -409,7 +408,7 @@ mod tests {
 
     /// The book reads serve-store's rows read-only: each machine state, a
     /// pending enrolment, an unknown id, and each placement state; a row
-    /// that changes between reads is seen (S38 steps 5 and 6).
+    /// that changes between reads is seen.
     #[test]
     fn the_book_reads_serve_stores_rows() {
         let dir = tempdir();

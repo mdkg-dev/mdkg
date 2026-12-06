@@ -8,8 +8,8 @@
 //! OpenCode 2.1's own `apply_patch` reads the same format as Codex's, so a
 //! patch's paths come from the one reader: strictly, but allowing an update
 //! hunk with no change ([`patch_paths_allowing_empty_updates`]), or, for
-//! today's router, by its file headers alone, as mdkg read OpenCode's
-//! patches before KHOOKMAP ([`patch_paths_as_before`]).
+//! today's router, by its file headers alone, as mdkg read OpenCode's patches
+//! before the native hook formats moved here ([`patch_paths_as_before`]).
 
 use mdkg_session::Harness;
 use serde_json::{Value, json};
@@ -25,8 +25,9 @@ pub(super) fn parse(event: Event, v: &Value) -> Result<Input, String> {
     read(event, v, false)
 }
 
-/// [`parse`] as mdkg read OpenCode's input before KHOOKMAP: a patch's paths
-/// are its file headers alone ([`patch_paths_as_before`]).
+/// [`parse`] as mdkg read OpenCode's input before the native hook formats
+/// moved here: a patch's paths are its file headers alone
+/// ([`patch_paths_as_before`]).
 pub(super) fn parse_as_before(event: Event, v: &Value) -> Result<Input, String> {
     read(event, v, true)
 }
@@ -183,10 +184,10 @@ mod tests {
         assert!(read.paths.is_empty());
     }
 
-    /// KHOOKMAP F6: read as before, an OpenCode patch names what base's
-    /// reader named (its file headers, each path trimmed), and the strict
-    /// reading keeps the format. Each case's `base` is base's output at
-    /// 5002c2bf5, `Err` where base's caller refused a patch naming no file.
+    /// Read as before, an OpenCode patch names what the earlier reader named
+    /// (its file headers, each path trimmed), and the strict reading keeps
+    /// the format. Each case's `base` is the earlier reader's output, `Err`
+    /// where its caller refused a patch naming no file.
     macro_rules! read_as_base {
         ($($name:ident: $patch:expr => base $base:expr, strict $strict:expr;)*) => {$(
             #[test]

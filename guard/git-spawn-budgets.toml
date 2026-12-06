@@ -120,30 +120,30 @@ permanent = "This zero ceiling protects the in-process path."
 [[budget]]
 command = "goal pause <goal>"
 ceiling = 16
-reason = "runs in the kernel (goal.pause); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file. Measured 16 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land (dec-01a2382d-b8d0)"
-owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
+reason = "runs in the kernel (goal.pause); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp, the ls-files read, add, commit, diff and the ref reads around them), pending in-process Git writes. One goal file. Measured 16 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land"
+owner = "task-0192f3a4-0000-7000-8000-00000000a006"
 expires = 2026-12-31
 
 [[budget]]
 command = "goal activate <goal>"
 ceiling = 40
-reason = "runs in the kernel (goal.activate); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. Seven goal files: the scale graph's six other active goals are paused in the same commit. Measured 40 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land (dec-01a2382d-b8d0)"
-owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
+reason = "runs in the kernel (goal.activate); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp, the ls-files read, add, commit, diff and the ref reads around them), pending in-process Git writes. Seven goal files: the scale graph's six other active goals are paused in the same commit. Measured 40 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land"
+owner = "task-0192f3a4-0000-7000-8000-00000000a006"
 expires = 2026-12-31
 
 [[budget]]
 command = "goal done <goal>"
 ceiling = 16
-reason = "runs in the kernel (goal.done); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file; the anchor it writes after is uncommitted in a checkout and starts none. Measured 16 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land (dec-01a2382d-b8d0)"
-owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
+reason = "runs in the kernel (goal.done); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp, the ls-files read, add, commit, diff and the ref reads around them), pending in-process Git writes. One goal file; the anchor it writes after is uncommitted in a checkout and starts none. Measured 16 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land"
+owner = "task-0192f3a4-0000-7000-8000-00000000a006"
 expires = 2026-12-31
 
 [[budget]]
 command = "node edit <task>"
 ceiling = 2
-reason = "runs in the kernel (node.edit); its git processes are the copy folder's exclusion check (`setup::exclude`: the hook-config read and `check-ignore --no-index .mdkg-edit/probe`), pending KGITLIB. The blob id is in-process. The same 2 processes as the CLI path it replaced, measured at ee09e42a (2026-11-17)"
-# GSWRITESB-REST covers the edit-copy exclusion check in setup.
-owner = "task-01a20b91-7cff-760d-b9ef-fc585af73d8a"
+reason = "runs in the kernel (node.edit); its git processes are the copy folder's exclusion check (`setup::exclude`: the hook-config read and `check-ignore --no-index .mdkg-edit/probe`), pending in-process Git writes. The blob id is in-process. The same 2 processes as the CLI path it replaced, measured at ee09e42a (2026-11-17)"
+# This row covers the edit-copy exclusion check in setup.
+owner = "task-0192f3a4-0000-7000-8000-00000000a00b"
 expires = 2026-12-31
 
 [[budget]]

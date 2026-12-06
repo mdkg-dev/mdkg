@@ -38,6 +38,7 @@ pub const COMMANDS: &[&str] = &[
     "graph.resolve",
     "graph.commit",
     "graph.sync-checkout",
+    "graph.migrate-ref",
     "scratch.path",
     "main.observe",
     "main.contains",
@@ -46,12 +47,14 @@ pub const COMMANDS: &[&str] = &[
     "session.list",
     "session.show",
     "session.boot",
+    "session.clear-boot-disposition",
     "session.open",
     "session.transition",
     "session.touch",
     "queue.list",
     "queue.show",
     "queue.summary",
+    "queue.due",
     "queue.enqueue",
     "queue.claim",
     "queue.complete",
@@ -66,6 +69,7 @@ pub const COMMANDS: &[&str] = &[
     "context.show",
     "context.pin",
     "context.unpin",
+    "context.prune",
     "context.render",
     "pack",
     "orient",
@@ -198,7 +202,7 @@ pub const COMMANDS: &[&str] = &[
     "entry.req",
 ];
 
-/// A fault's data part (a-flow A26): the `data` of the `kind: "data"` part
+/// A fault's data part: the `data` of the `kind: "data"` part
 /// of a `fault` message from `mdkg:supervisor`. It names no changed path
 /// and quotes no mail body or harness output.
 #[derive(JsonSchema)]
@@ -334,6 +338,7 @@ fn output_schema(command: &str) -> Option<Schema> {
         "graph.resolve" => envelope::<mdkg_api::graph_sync::ResolveData>(command),
         "graph.commit" => envelope::<mdkg_api::graph_write::CommitData>(command),
         "graph.sync-checkout" => envelope::<mdkg_api::graph_write::CheckoutSyncData>(command),
+        "graph.migrate-ref" => envelope::<mdkg_api::graph_migrate::MigrateRefData>(command),
         "scratch.path" => envelope::<crate::scratch::PathData>(command),
         "main.observe" => envelope::<crate::code_main::ObserveData>(command),
         "main.contains" => envelope::<crate::code_main::ContainsData>(command),
@@ -342,11 +347,15 @@ fn output_schema(command: &str) -> Option<Schema> {
         "session.list" => envelope::<crate::session::ListData>(command),
         "session.show" => envelope::<crate::session::ShowData>(command),
         "session.boot" => envelope::<crate::session::BootData>(command),
+        "session.clear-boot-disposition" => {
+            envelope::<crate::session::ClearBootDispositionData>(command)
+        }
         "session.open" | "session.transition" => envelope::<crate::session::MovedData>(command),
         "session.touch" => envelope::<crate::session::TouchData>(command),
         "queue.list" => envelope::<crate::queue::ListData>(command),
         "queue.show" => envelope::<crate::queue::ShowData>(command),
         "queue.summary" => envelope::<crate::queue::SummaryData>(command),
+        "queue.due" => envelope::<crate::queue::DueData>(command),
         "queue.enqueue" | "queue.complete" | "queue.cancel" => {
             envelope::<crate::queue::MovedData>(command)
         }
@@ -358,7 +367,9 @@ fn output_schema(command: &str) -> Option<Schema> {
         "config.metadata" => envelope::<mdkg_api::config::MetadataData>(command),
         "config.set" | "config.unset" => envelope::<mdkg_api::config::set::SetData>(command),
         "context.show" => envelope::<mdkg_api::context::ShowData>(command),
-        "context.pin" | "context.unpin" => envelope::<mdkg_api::context::ChangeData>(command),
+        "context.pin" | "context.unpin" | "context.prune" => {
+            envelope::<mdkg_api::context::ChangeData>(command)
+        }
         "context.render" => envelope::<mdkg_api::context::RenderData>(command),
         "orient" => envelope::<mdkg_api::handover::OrientData>(command),
         "handover" => envelope::<mdkg_api::handover::HandoverData>(command),

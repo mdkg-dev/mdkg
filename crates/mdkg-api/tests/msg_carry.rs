@@ -1,7 +1,6 @@
-//! `msg.forward`, `msg.import` and `msg.relay_in` in process (KERNELFIRST
-//! P2MSG): a linked host carries mail on, in or across
-//! graphs through the registry's handlers, the same functions the CLI and
-//! serve run, with no mdkg process.
+//! `msg.forward`, `msg.import` and `msg.relay_in` in process: a linked host
+//! carries mail on, in or across graphs through the registry's handlers, the
+//! same functions the CLI and serve run, with no mdkg process.
 
 use std::path::{Path, PathBuf};
 
@@ -314,9 +313,8 @@ fn a_relay_in_stores_once_through_the_registry() {
 }
 
 /// Review 1 F2: a read-only call reaches no store through the registry's
-/// handlers, the only way a linked host runs them (TYPEDPRIVATE): each is
-/// refused before it writes, and nothing is forwarded, imported or
-/// relayed.
+/// handlers, the only way a linked host runs them: each is refused before it
+/// writes, and nothing is forwarded, imported or relayed.
 #[test]
 fn a_read_only_call_writes_nothing_through_the_handlers() {
     let f = Fixture::new();

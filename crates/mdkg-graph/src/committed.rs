@@ -18,8 +18,7 @@ use crate::{Config, GraphError, Index, config, discovery::Documents, index, temp
 
 /// Include this, the normalized graph root and the normalized graph folder
 /// name (`.mdkg` unless recorded otherwise) in a derived index's reader key.
-// v3: a custom graph folder's root workspace is read from that folder
-// (Terra #10216, Opus #10511).
+// v3: a custom graph folder's root workspace is read from that folder.
 pub const READER_FINGERPRINT: &str = "mdkg-committed-reader-v3";
 
 const MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024;
@@ -53,7 +52,7 @@ pub fn build_at(repo: &Path, commit: &str, graph_root: &str) -> Result<Index, Gr
 }
 
 /// [`build_at`] for a graph whose folder under its root is `dir`
-/// (`mdkg.graph.<id>.dir`, orchestrator #8321).
+/// (`mdkg.graph.<id>.dir`).
 pub fn build_at_dir(
     repo: &Path,
     commit: &str,
@@ -119,7 +118,7 @@ pub type DefinitionCheck<'a> = dyn Fn(&str, &serde_json::Value) -> Result<(), St
 
 /// [`load_strict`] that also runs `check` on every agent definition, so a
 /// caller holding the consumers' definition parser admits only candidates
-/// that parser accepts (Terra #7807). Its refusal names the definition.
+/// that parser accepts. Its refusal names the definition.
 pub fn load_strict_with(
     repo: &Path,
     commit: &str,
@@ -194,8 +193,8 @@ fn load(
     })?;
     let mut config = config::from_snapshot(value)?;
     // The root workspace's folder is the graph folder its config was read
-    // from (Terra #10216): a custom folder's nodes are discovered there,
-    // never in an unrelated `.mdkg`.
+    // from: a custom folder's nodes are discovered there, never in an
+    // unrelated `.mdkg`.
     let folder_name = normalize(dir)?;
     for ws in &mut config.workspaces {
         if normalize(&ws.path)?.is_empty() {
@@ -292,7 +291,7 @@ pub fn config_file(
 }
 
 /// The folder name a graph keeps under its root unless its record says
-/// otherwise (`mdkg.graph.<id>.dir`, orchestrator #8321).
+/// otherwise (`mdkg.graph.<id>.dir`).
 pub const DEFAULT_DIR: &str = ".mdkg";
 
 /// A graph folder name under the committed reader's rules, normalized

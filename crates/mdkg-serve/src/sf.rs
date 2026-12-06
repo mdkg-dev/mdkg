@@ -33,9 +33,9 @@ pub enum Member {
 
 pub type Dictionary = Vec<(String, Member)>;
 
-/// Bounds that hold the parse to linear work on any header (Terra 6
-/// #6667): the profile needs at most five parameters, nine components and
-/// two members, so anything past these is refused as it is read.
+/// Bounds that hold the parse to linear work on any header: the profile
+/// needs at most five parameters, nine components and two members, so
+/// anything past these is refused as it is read.
 pub const MAX_PARAMS: usize = 8;
 pub const MAX_LIST: usize = 16;
 pub const MAX_MEMBERS: usize = 4;

@@ -211,10 +211,10 @@ fn ttl_bodies_go_on_time_and_durable_ones_stay() {
     assert!(s.message("d", 10 * day).unwrap().parts.is_some(), "durable");
 }
 
-/// The ack grace (friction item 72) keeps an acked `purge_on_ack` body
-/// for its days after the ack that would end it, and changes nothing
-/// else: a TTL body still goes on time, a human's body is kept to the
-/// later of the hold and the grace, and an unacked body is never purged.
+/// The ack grace keeps an acked `purge_on_ack` body for its days after the
+/// ack that would end it, and changes nothing else: a TTL body still goes
+/// on time, a human's body is kept to the later of the hold and the grace,
+/// and an unacked body is never purged.
 #[test]
 fn an_acked_body_is_kept_for_the_grace_and_ttls_and_holds_keep_their_times() {
     let dir = Scratch::new("grace");
@@ -267,7 +267,7 @@ fn an_acked_body_is_kept_for_the_grace_and_ttls_and_holds_keep_their_times() {
 
 /// Only the ack that ends a body's last delivery starts its grace: acking
 /// it again, as a turn-end ack or a forward does, doesn't push the purge
-/// back (review of d4444ef5, minor 1).
+/// back.
 #[test]
 fn a_repeat_ack_does_not_move_the_purge_time() {
     let dir = Scratch::new("reack");
@@ -396,9 +396,9 @@ fn a_role_holder_posts_to_a_room_its_role_is_in() {
     );
 }
 
-/// D2 (orchestrator, 2026-10-21): a `purge_on_ack` body waits for a human
-/// recipient up to the hold, then goes once everyone else has acked; the
-/// human's own ack purges it at once.
+/// A `purge_on_ack` body waits for a human recipient up to the hold, then
+/// goes once everyone else has acked; the human's own ack purges it at
+/// once.
 #[test]
 fn a_body_waits_for_a_human_until_the_hold_ends() {
     let dir = Scratch::new("human-hold");
@@ -442,9 +442,9 @@ fn a_body_waits_for_a_human_until_the_hold_ends() {
     assert!(s.message("h3", 30 * day).unwrap().parts.is_some());
 }
 
-/// D4, refined (orchestrator, 2026-10-21): a reply keeps the replied-to
-/// conversation only when it goes to the same place; a direct reply to a
-/// room post starts its own conversation, pointing at the post.
+/// A reply keeps the replied-to conversation only when it goes to the same
+/// place; a direct reply to a room post starts its own conversation,
+/// pointing at the post.
 #[test]
 fn a_reply_keeps_the_context_only_in_the_same_place() {
     let dir = Scratch::new("reply-place");
@@ -474,8 +474,8 @@ fn a_reply_keeps_the_context_only_in_the_same_place() {
     assert_eq!(s.send(&back).unwrap().0.context_id, "room:r");
 }
 
-/// D5 (orchestrator, 2026-10-21): rooms are open to join, only members add
-/// or remove others, and only the human removes a `human:*` member.
+/// Rooms are open to join, only members add or remove others, and only the
+/// human removes a `human:*` member.
 #[test]
 fn only_members_add_or_remove_others_and_humans_leave_themselves() {
     let dir = Scratch::new("room-authority");
@@ -582,8 +582,8 @@ fn mail_tables_from_schema_1_gain_the_request_digest() {
     }
 }
 
-/// Round 1 answers on 585b125 (orchestrator, 2026-10-21): a "2" store
-/// gains `acked_via`, and a human's ack records the worktree's actor.
+/// A "2" store gains `acked_via`, and a human's ack records the worktree's
+/// actor.
 #[test]
 fn mail_tables_from_schema_2_gain_acked_via() {
     let dir = Scratch::new("msgupgrade-via");
@@ -623,9 +623,9 @@ fn mail_tables_from_schema_2_gain_acked_via() {
     assert_eq!(m.deliveries[0].acked_via.as_deref(), Some("wt-a"));
 }
 
-/// Round 2 of 585b125: a reply keeps an explicit context in the same room,
-/// and a direct reply never joins a conversation that holds a room post,
-/// whatever its context is called.
+/// A reply keeps an explicit context in the same room, and a direct reply
+/// never joins a conversation that holds a room post, whatever its context
+/// is called.
 #[test]
 fn explicit_contexts_follow_the_same_place_rule() {
     let dir = Scratch::new("explicit-context");
@@ -638,7 +638,7 @@ fn explicit_contexts_follow_the_same_place_rule() {
     same.reference_ids = vec!["p".into()];
     assert_eq!(s.send(&same).unwrap().0.context_id, "task-18");
 
-    // A direct message can't join it (task-36, B1)...
+    // A direct message can't join it...
     let mut old = post("d1", "b", To::Mailboxes(vec!["a".into()]), "re", 3);
     old.context_id = Some("task-18".into());
     assert!(matches!(s.send(&old), Err(MailError::NotInConversation)));
@@ -651,9 +651,9 @@ fn explicit_contexts_follow_the_same_place_rule() {
     assert_eq!(s.send(&direct).unwrap().0.context_id, "d2");
 }
 
-/// Review round 8 of a76dd2c: a self-leave is decided inside the leave's
-/// transaction, so a second (or overlapping) one reports the mailbox as
-/// absent instead of failing; an explicit leave of a non-member fails.
+/// A self-leave is decided inside the leave's transaction, so a second (or
+/// overlapping) one reports the mailbox as absent instead of failing; an
+/// explicit leave of a non-member fails.
 #[test]
 fn leaving_again_is_absent_not_an_error() {
     let dir = Scratch::new("leave-again");
@@ -674,8 +674,8 @@ fn leaving_again_is_absent_not_an_error() {
     ));
 }
 
-/// Review of 585b125: a member through a role it holds counts as a member
-/// for room authority, and leaves or joins as that role.
+/// A member through a role it holds counts as a member for room authority,
+/// and leaves or joins as that role.
 #[test]
 fn a_role_holder_is_a_member_through_its_role() {
     let dir = Scratch::new("role-member");
@@ -697,9 +697,8 @@ fn a_role_holder_is_a_member_through_its_role() {
     ));
 }
 
-/// Review of 585b125: the ack that ends a human's hold reports the purge,
-/// and a direct reply never inherits a `room:` context, even from a row an
-/// older build wrote.
+/// The ack that ends a human's hold reports the purge, and a direct reply
+/// never inherits a `room:` context, even from a row an older build wrote.
 #[test]
 fn a_late_ack_reports_the_purge_and_direct_replies_leave_rooms() {
     let dir = Scratch::new("late-ack");
@@ -721,10 +720,10 @@ fn a_late_ack_reports_the_purge_and_direct_replies_leave_rooms() {
     assert_eq!(s.send(&reply).unwrap().0.context_id, "r");
 }
 
-/// KERNELFIRST M1 F1: a legacy lowercase `human:` mailbox the person grammar
-/// refuses (`human:Ana`) keeps a person's protection: only it removes itself
-/// from a channel, and its hold keeps an agent-acked body, both through the
-/// ack purge and in what a read that doesn't purge shows.
+/// A legacy lowercase `human:` mailbox the person grammar refuses
+/// (`human:Ana`) keeps a person's protection: only it removes itself from a
+/// channel, and its hold keeps an agent-acked body, both through the ack
+/// purge and in what a read that doesn't purge shows.
 #[test]
 fn a_legacy_human_mailbox_keeps_its_protection() {
     let dir = Scratch::new("human-legacy");
@@ -744,9 +743,9 @@ fn a_legacy_human_mailbox_keeps_its_protection() {
     assert!(s.message("m", 7 * day - 1).unwrap().parts.is_some(), "held");
 }
 
-/// Round 3 of 585b125: the purge treats only lowercase `human:` as a human,
-/// as `mdkg_format::actor::is_person` does, so an older build's `Human:y` delivery is an agent's
-/// and the hold never purges past it.
+/// The purge treats only lowercase `human:` as a human, as
+/// `mdkg_format::actor::is_person` does, so an older build's `Human:y` delivery
+/// is an agent's and the hold never purges past it.
 #[test]
 fn only_lowercase_human_mailboxes_are_held() {
     let dir = Scratch::new("human-case");
@@ -827,9 +826,8 @@ fn rooms_and_threads_page() {
     assert!(m.is_empty(), "an empty page, not an unknown context");
 }
 
-/// Review of 8d0596c: a handle opened before another build moved the mail
-/// tables on writes nothing, and a damaged version reads as damage, not as
-/// a newer build.
+/// A handle opened before another build moved the mail tables on writes
+/// nothing, and a damaged version reads as damage, not as a newer build.
 #[test]
 fn mail_refuses_a_mail_schema_changed_since_it_opened() {
     use mdkg_coord_sqlite::StoreError;
@@ -864,9 +862,9 @@ fn mail_refuses_a_mail_schema_changed_since_it_opened() {
     );
 }
 
-/// Audit task-36, B1: a reply or a named context joins only a conversation
-/// the sender is part of, so nobody posts into another's thread with a
-/// human; room posts and direct messages stay apart.
+/// A reply or a named context joins only a conversation the sender is part
+/// of, so nobody posts into another's thread with a human; room posts and
+/// direct messages stay apart.
 #[test]
 fn only_a_conversation_youre_part_of() {
     let dir = Scratch::new("hijack");
@@ -932,9 +930,9 @@ fn only_a_conversation_youre_part_of() {
     assert_eq!(s.send(&fresh).unwrap().0.context_id, "task-9");
 }
 
-/// Review round 1 of audit-core (H1): a new message's id names its own
-/// conversation, so an id someone already used as a context is taken, and
-/// never joins theirs or mixes a direct message into a room's.
+/// A new message's id names its own conversation, so an id someone already
+/// used as a context is taken, and never joins theirs or mixes a direct
+/// message into a room's.
 #[test]
 fn an_id_naming_a_used_context_is_taken() {
     let dir = Scratch::new("id-context");
@@ -959,9 +957,9 @@ fn an_id_naming_a_used_context_is_taken() {
     assert_eq!(s.thread("task-18", Page::default(), 6).unwrap().1.len(), 1);
 }
 
-/// Review round 2 of audit-core: ids and contexts are one namespace, so a
-/// reply's or a room post's id can't take a conversation's name, and a
-/// named context can't be another conversation's message.
+/// Ids and contexts are one namespace, so a reply's or a room post's id
+/// can't take a conversation's name, and a named context can't be another
+/// conversation's message.
 #[test]
 fn ids_and_contexts_are_one_namespace() {
     let dir = Scratch::new("namespace");
@@ -990,7 +988,7 @@ fn ids_and_contexts_are_one_namespace() {
 #[test]
 fn a_duplicate_send_keeps_the_purge_it_ran() {
     // A ttl body past its time is purged by the next send, and a send that
-    // is a duplicate commits that purge too (RC1 O6): it used to roll back.
+    // is a duplicate commits that purge too: it used to roll back.
     let dir = Scratch::new("dup-purge");
     let mut s = dir.store();
     let day = 24 * 60 * 60 * 1000;
@@ -1212,7 +1210,7 @@ fn ack_through_acks_each_mailboxs_shown_deliveries_in_range() {
 }
 
 /// A forward that fails at any step sends and acks nothing, and one that
-/// succeeds can't be repeated (review of 7aaedb9).
+/// succeeds can't be repeated.
 #[test]
 fn a_forward_is_all_or_nothing_and_happens_once() {
     let dir = Scratch::new("forward");
@@ -1308,7 +1306,7 @@ fn a_forward_is_all_or_nothing_and_happens_once() {
 }
 
 /// Two forwards of the same mail at once, on two connections: exactly one
-/// is stored, and the other sends nothing (review of 7aaedb9).
+/// is stored, and the other sends nothing.
 #[test]
 fn racing_forwards_store_exactly_one() {
     let dir = Scratch::new("forward-race");
@@ -1345,7 +1343,7 @@ fn racing_forwards_store_exactly_one() {
 }
 
 /// The send is rolled back when an ack after it fails: the first source's
-/// ack and purge go too (review of 278826c).
+/// ack and purge go too.
 #[test]
 fn a_forward_whose_later_ack_fails_rolls_back_its_send() {
     let dir = Scratch::new("forward-rollback");
@@ -1380,9 +1378,9 @@ fn a_forward_whose_later_ack_fails_rolls_back_its_send() {
 }
 
 /// Two of the three source guards, each alone (the digest guard is
-/// isolated in `a_forward_is_all_or_nothing_and_happens_once`): a source the forwarder acked whose
-/// body another recipient keeps, and an unacked source whose body a TTL
-/// purged after it was read (review of 278826c).
+/// isolated in `a_forward_is_all_or_nothing_and_happens_once`): a source
+/// the forwarder acked whose body another recipient keeps, and an unacked
+/// source whose body a TTL purged after it was read.
 #[test]
 fn a_forward_refuses_an_acked_source_and_a_purged_one_separately() {
     let dir = Scratch::new("forward-guards");
@@ -1562,7 +1560,7 @@ fn actor_mail_snapshots_match_role_history_at_their_opaque_cursor() {
     let mut history = BTreeMap::new();
     let mut held = false;
     let mut reader =
-        Reader::open(&path, "01a185ac-560e-76e0-91af-2c49dfc29b81", Some("start")).unwrap();
+        Reader::open(&path, "0192f3a4-0000-7000-8000-000000000c01", Some("start")).unwrap();
     loop {
         let page = reader.poll(256).unwrap();
         for event in page.events {
@@ -1644,7 +1642,7 @@ fn numeric_thread_interpretation_matches_its_snapshot_cursor() {
         .unwrap();
     assert_eq!(context, "new-context", "literal ids keep precedence");
     let mut reader =
-        Reader::open(&path, "01a185ac-560e-76e0-91af-2c49dfc29b81", Some("start")).unwrap();
+        Reader::open(&path, "0192f3a4-0000-7000-8000-000000000c01", Some("start")).unwrap();
     let mut numeric_exists = false;
     let mut history = BTreeMap::new();
     loop {
@@ -1764,7 +1762,7 @@ fn with_body(messages: &[mdkg_coord_sqlite::mail::Message]) -> Vec<(String, bool
 /// Pure reads (a read-only open, or `set_pure_reads`) purge nothing and
 /// append no log record, yet show a body due for purging as purged, by
 /// the same rule the purge deletes by: past its TTL, past its ack grace,
-/// or once a human's hold is over (the read audit).
+/// or once a human's hold is over.
 #[test]
 fn pure_reads_purge_nothing_and_show_due_bodies_as_purged() {
     let dir = Scratch::new("pure");
@@ -2092,7 +2090,7 @@ mod look {
 
     /// No look holds a transaction or snapshot across a wait: with 25
     /// waiters looking between rings, a writer's TRUNCATE checkpoint
-    /// completes and empties the log (R4).
+    /// completes and empties the log.
     #[test]
     fn a_checkpoint_truncates_with_25_waiters() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -2479,10 +2477,10 @@ fn hold(s: &mut Store, owner: &str, role: &str, now: u64) {
     .expect("claim");
 }
 
-/// The role reads design (2026-11-12) R1, R2 and R10, in the store: the
-/// holder of `role:orchestrator` reads and acks mailbox `orchestrator` by
-/// naming it, checked in the read's and the ack's own snapshot, so a read
-/// or ack after the lease's deadline is refused, as is anyone without it.
+/// Role reads, in the store: the holder of `role:orchestrator` reads and
+/// acks mailbox `orchestrator` by naming it, checked in the read's and the
+/// ack's own snapshot, so a read or ack after the lease's deadline is
+/// refused, as is anyone without it.
 #[test]
 fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_role() {
     let dir = Scratch::new("role-mailbox");
@@ -2585,11 +2583,11 @@ fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_ro
     ));
 }
 
-/// The role reads design (2026-11-12), review 1: a forward from mailbox
-/// `orchestrator` reads and acks it, so it takes the live role as an ack
-/// does; and a role ack or forward is checked by the clock read once the
-/// write lock is held, so one that waited past the lease's deadline is
-/// refused even though the caller's own time was inside it.
+/// Role reads: a forward from mailbox `orchestrator` reads and acks it, so
+/// it takes the live role as an ack does; and a role ack or forward is
+/// checked by the clock read once the write lock is held, so one that
+/// waited past the lease's deadline is refused even though the caller's own
+/// time was inside it.
 #[test]
 fn a_role_ack_or_forward_is_checked_once_the_write_lock_is_held() {
     let dir = Scratch::new("role-mailbox-late");
@@ -2654,13 +2652,13 @@ fn scale_store(dir: &std::path::Path, n: usize) -> (Store, Vec<String>) {
     (s, ids)
 }
 
-/// R1 of ACKEXACT (task-01a1f1ad-be67): ack and read timings on a
-/// mailbox of 5k messages, the drain's store also holding 5k headers of
-/// expired history (bodies gone, purge time left). Ignored by default; run it with
-/// `cargo test --release -p mdkg-coord-sqlite --test mail -- --ignored
-/// --nocapture ack_and_read_at_5k`. `MDKG_ACK_BENCH_DIR` names the
-/// scratch folder (else the temp folder), `MDKG_ACK_BENCH_RUNS` the run
-/// count (5) and `MDKG_ACK_BENCH_N` the mailbox size (5000).
+/// Ack and read timings on a mailbox of 5k messages, the drain's store also
+/// holding 5k headers of expired history (bodies gone, purge time left).
+/// Ignored by default; run it with `cargo test --release -p
+/// mdkg-coord-sqlite --test mail -- --ignored --nocapture
+/// ack_and_read_at_5k`. `MDKG_ACK_BENCH_DIR` names the scratch folder (else
+/// the temp folder), `MDKG_ACK_BENCH_RUNS` the run count (5) and
+/// `MDKG_ACK_BENCH_N` the mailbox size (5000).
 #[test]
 #[ignore = "a timing, not a check: run by hand for ACKEXACT's measurement"]
 fn ack_and_read_at_5k() {
@@ -2750,9 +2748,9 @@ fn ack_and_read_at_5k() {
     }
 }
 
-/// ACKEXACT F1: a purged body leaves no purge time behind, and a time an
-/// older build left on a purged body is cleared by the next mail write,
-/// so retained history never costs a later purge.
+/// A purged body leaves no purge time behind, and a time an older build
+/// left on a purged body is cleared by the next mail write, so retained
+/// history never costs a later purge.
 #[test]
 fn purged_bodies_leave_no_purge_time() {
     let dir = Scratch::new("purge-time");
@@ -2793,4 +2791,192 @@ fn purged_bodies_leave_no_purge_time() {
         .unwrap();
     assert_eq!(timed(&raw), 0, "the next write's purge cleared them");
     assert!(s.message("t2", day).unwrap().parts.is_none());
+}
+
+/// A delivery its sender superseded, by `--supersedes` or by `--slot`,
+/// after its recipient was shown it, keeps mdkg's own ack, and the
+/// recipient's ack of it (alone, or overlapping with mail it may ack)
+/// reports it skipped as `superseded`, never in `acked`, on every retry. A
+/// delivery the recipient acked before the supersession stays acked by it,
+/// and acking it again still answers `acked`.
+#[test]
+fn an_ack_of_superseded_mail_is_skipped_never_acked() {
+    use mdkg_coord_sqlite::ledger::{ExpiryPolicy, SendFlow};
+    let dir = Scratch::new("superseded-ack");
+    let mut s = dir.store();
+    let send = |s: &mut Store, id: &str, supersedes: &[&str], slot: Option<&str>, now| {
+        let flow = SendFlow {
+            supersedes: supersedes.iter().map(|x| (*x).to_owned()).collect(),
+            slot: slot.map(str::to_owned),
+            ..SendFlow::default()
+        };
+        let out = post(id, "a", To::Mailboxes(vec!["b".into()]), id, now);
+        let policy = ExpiryPolicy::default();
+        s.send_flow(&out, &flow, &policy, &mut |_, _| Ok(()))
+            .expect(id)
+            .2
+            .superseded
+    };
+    let b = || vec!["b".to_string()];
+    let names = |ids: &[&str]| ids.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    send(&mut s, "old", &[], None, 1_000);
+    send(&mut s, "kept", &[], None, 1_000);
+    send(&mut s, "brief-1", &[], Some("brief"), 1_000);
+    show(&mut s, "b", 1_100);
+    // b acks `kept` before its sender supersedes it.
+    let first = s
+        .ack(&names(&["kept"]), &b(), "b", None, None, 1_150)
+        .expect("ack kept");
+    assert_eq!(first.acked, [("kept".to_string(), "b".to_string())]);
+    assert!(first.skipped.is_empty(), "{first:?}");
+    // The sender's supersession retires only what b hadn't acked.
+    let retired = send(&mut s, "new", &["old", "kept"], None, 1_200);
+    assert_eq!(retired, ["old"]);
+    assert_eq!(
+        send(&mut s, "brief-2", &[], Some("brief"), 1_200),
+        ["brief-1"]
+    );
+    let marker = |s: &mut Store, id: &str| {
+        let d = s.message(id, 1_300).expect(id).deliveries.remove(0);
+        (d.state, d.acked_by, d.acked_via, d.outcome)
+    };
+    let mdkg = |by: &str| {
+        let outcome = Some(format!("superseded by {by}"));
+        (
+            "acked".to_string(),
+            Some("mdkg".to_string()),
+            Some("supersede".to_string()),
+            outcome,
+        )
+    };
+    // b's overlapping ack of all three, then its retries.
+    let asked = names(&["old", "kept", "brief-1"]);
+    for now in [1_300, 1_400] {
+        let r = s.ack(&asked, &b(), "b", None, None, now).expect("ack");
+        assert_eq!(r.acked, [("kept".to_string(), "b".to_string())], "{r:?}");
+        let why: Vec<(&str, &str, &str, &str)> = r
+            .skipped
+            .iter()
+            .map(|k| {
+                (
+                    k.message_id.as_str(),
+                    k.mailbox.as_str(),
+                    k.kind.as_str(),
+                    k.reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            why,
+            [
+                ("old", "b", "note", "superseded"),
+                ("brief-1", "b", "note", "superseded"),
+            ]
+        );
+        assert!(r.purged.is_empty(), "{r:?}");
+        // The supersession stands: the recipient's ack wrote nothing over it.
+        assert_eq!(marker(&mut s, "old"), mdkg("new"));
+        assert_eq!(marker(&mut s, "brief-1"), mdkg("brief-2"));
+    }
+    let kept = marker(&mut s, "kept");
+    assert_eq!((kept.1.as_deref(), kept.2), (Some("b"), None));
+    // A superseded delivery alone is skipped too, not refused.
+    let alone = s
+        .ack(&names(&["old"]), &b(), "b", None, None, 1_500)
+        .expect("ack old");
+    assert!(alone.acked.is_empty(), "{alone:?}");
+    assert_eq!(alone.skipped.len(), 1);
+}
+
+/// An ack whose every named delivery its sender superseded changes nothing,
+/// so it never purges the body: not while the grace the supersession set
+/// still runs, even from a store with no grace. The body goes when that
+/// grace is over, as any acked body's does.
+#[test]
+fn an_ack_of_only_superseded_mail_never_purges_its_body() {
+    use mdkg_coord_sqlite::ledger::{ExpiryPolicy, SendFlow};
+    let dir = Scratch::new("superseded-purge");
+    let mut s = dir.store();
+    let day = 24 * 60 * 60 * 1000;
+    let b = || vec!["b".to_string()];
+    s.set_ack_grace_days(7);
+    s.send(&post("old", "a", To::Mailboxes(b()), "old body", 1))
+        .expect("old");
+    show(&mut s, "b", 2);
+    let flow = SendFlow {
+        supersedes: vec!["old".into()],
+        ..SendFlow::default()
+    };
+    let new = post("new", "a", To::Mailboxes(b()), "new", 3);
+    s.send_flow(&new, &flow, &ExpiryPolicy::default(), &mut |_, _| Ok(()))
+        .expect("supersede");
+    // The recipient's store keeps no grace; its ack changes nothing.
+    s.set_ack_grace_days(0);
+    let r = s
+        .ack(&["old".into()], &b(), "b", None, None, day)
+        .expect("ack");
+    assert!(r.acked.is_empty() && r.purged.is_empty(), "{r:?}");
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    let body = s.message("old", day).expect("old").parts;
+    assert!(body.is_some(), "the supersession's grace still runs");
+    // Past the grace the next write purges it, as for any acked body.
+    s.ack(&["old".into()], &b(), "b", None, None, 8 * day)
+        .expect("ack");
+    assert!(s.message("old", 8 * day).expect("old").parts.is_none());
+}
+
+/// An actor's ack never forges mdkg's supersession marker (`via`
+/// `supersede` as `mdkg`), so a recipient's own ack is never later taken
+/// for a supersession; nothing is acked.
+#[test]
+fn an_ack_never_forges_the_supersession_marker() {
+    let dir = Scratch::new("superseded-forge");
+    let mut s = dir.store();
+    let b = || vec!["b".to_string()];
+    s.send(&post("m", "a", To::Mailboxes(b()), "m", 1))
+        .expect("send");
+    show(&mut s, "b", 2);
+    let forged = s.ack(&["m".into()], &b(), "mdkg", Some("supersede"), None, 3);
+    assert!(matches!(forged, Err(MailError::Store(_))), "{forged:?}");
+    let through = s.ack_through(9, &[], &b(), "mdkg", Some("supersede"), None, 3);
+    assert!(matches!(through, Err(MailError::Store(_))), "{through:?}");
+    let ok = s
+        .ack(&["m".into()], &b(), "b", Some("supersede"), None, 4)
+        .expect("a recipient's own ack");
+    assert_eq!(ok.acked, [("m".to_string(), "b".to_string())]);
+    let again = s
+        .ack(&["m".into()], &b(), "b", None, None, 5)
+        .expect("again");
+    assert_eq!(again.acked, ok.acked, "N2: still acked, never skipped");
+}
+
+/// Malformed `human:` spellings never receive person standing at the public
+/// `Store` boundary (either as a selected mailbox or as an actor reading a
+/// foreign `graph:` mailbox); canonical `mdkg_format::actor::is_person` names
+/// still work.
+#[test]
+fn malformed_human_names_do_not_get_person_standing_in_inbox_selector() {
+    let dir = Scratch::new("malformed-human-selector");
+    let mut s = dir.store();
+    let q = InboxQuery::default();
+    for bad in ["human:", "human:Ana", "human:bad space", "human:a/b"] {
+        let as_mailbox = s.inbox_from_for_actor(&q, &[], "lane-a", Some(bad), || 1);
+        assert!(
+            matches!(as_mailbox, Err(MailError::MailboxNotHeld { role: false })),
+            "malformed selected mailbox {bad:?} must be refused: {as_mailbox:?}"
+        );
+        let as_actor = s.inbox_from_for_actor(&q, &[], bad, Some("graph:other"), || 1);
+        assert!(
+            matches!(as_actor, Err(MailError::MailboxNotHeld { role: false })),
+            "malformed actor {bad:?} must not read foreign graph mailbox: {as_actor:?}"
+        );
+    }
+    let (_, boxes) = s
+        .inbox_from_for_actor(&q, &[], "lane-a", Some("human:alice"), || 1)
+        .expect("canonical person mailbox");
+    assert_eq!(boxes, ["human:alice"]);
+    let (_, boxes) = s
+        .inbox_from_for_actor(&q, &[], "human:alice", Some("graph:other"), || 1)
+        .expect("canonical person reading graph mailbox");
+    assert_eq!(boxes, ["graph:other"]);
 }

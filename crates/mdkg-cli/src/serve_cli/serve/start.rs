@@ -1,7 +1,7 @@
-//! S3's start, for serve-local (dec-01a18dd9): the settings; the `serve`
-//! lock; the local socket; `serve.json`. A failure before the socket is
-//! bound releases the lock, by dropping it, and binds nothing (R4); one
-//! after removes what it bound before the lock goes.
+//! The start, for serve-local: the settings; the `serve` lock; the local
+//! socket; `serve.json`. A failure before the socket is bound releases the
+//! lock, by dropping it, and binds nothing; one after removes what it bound
+//! before the lock goes.
 //!
 //! serve-local opens no store and needs no lease mode: each operation is
 //! the CLI's, which opens the store, upgrades it and keeps its own leases
@@ -128,9 +128,9 @@ fn bad_arg(message: &str, hint: &str) -> GraphError {
 }
 
 /// `--listen`'s address: `127.0.0.1:<port>` or `[::1]:<port>`, with an
-/// explicit port. Nothing else is ever bound (dec-01a18dd9): no other
-/// address, no unspecified one, no port the system picks. Messages name
-/// the flag, never what was typed.
+/// explicit port. Nothing else is ever bound: no other address, no
+/// unspecified one, no port the system picks. Messages name the flag, never
+/// what was typed.
 pub fn listen_addr(listen: Option<&str>) -> Result<Option<SocketAddr>, GraphError> {
     let Some(text) = listen else {
         return Ok(None);
@@ -158,9 +158,9 @@ pub fn listen_addr(listen: Option<&str>) -> Result<Option<SocketAddr>, GraphErro
     Ok(Some(addr))
 }
 
-/// Loopback with no `run.wrapper`: the token stands for "outside a turn"
-/// only while a sandbox keeps turns from reading it, and without the
-/// wrapper none does (a stated residual, #12103).
+/// Loopback with no `run.wrapper`: the token stands for "outside a turn" only
+/// while a sandbox keeps turns from reading it, and without the wrapper none
+/// does (a stated residual).
 fn unsandboxed() -> Diagnostic {
     Diagnostic::warning(
         Code::RunSandboxMismatch,
@@ -217,9 +217,9 @@ pub fn start(
         }
         .map_err(|e| io_failed("can't fingerprint serve's own program", e))?,
     );
-    // A committed config from the gate means ref mode: the checkout's
-    // config file isn't the graph's, so its project layer isn't read
-    // (#16620); the graph ref's is checked for `serve` instead (#16656).
+    // A committed config from the gate means ref mode: the checkout's config
+    // file isn't the graph's, so its project layer isn't read; the graph
+    // ref's is checked for `serve` instead.
     let (settings, mut warnings) = config::read(opts.root, &env.config, opts.graph_config)?;
     let listen = listen_addr(opts.listen.or(settings.listen.as_deref()))?;
     if listen.is_some() && !settings.wrapper {

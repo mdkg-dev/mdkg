@@ -1,8 +1,7 @@
-//! `msg.send` in process (MSGSENDINPROC): a linked host sends
-//! through the registry's handler, the same function the CLI, MCP and
-//! serve run, with no mdkg process. A ranged review request opens its
-//! round in the send's transaction, the round cap refuses a third whole,
-//! and the refusals keep their codes.
+//! `msg.send` in process: a linked host sends through the registry's handler,
+//! the same function the CLI, MCP and serve run, with no mdkg process. A
+//! ranged review request opens its round in the send's transaction, the round
+//! cap refuses a third whole, and the refusals keep their codes.
 
 use std::path::{Path, PathBuf};
 
@@ -13,8 +12,8 @@ use mdkg_api::{
 };
 use serde_json::{Value, json};
 
-const NODE: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
-const OTHER: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+const NODE: &str = "task-0192f3a4-0000-7000-8000-00000000c104";
+const OTHER: &str = "task-0192f3a4-0000-7000-8000-00000000c105";
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
 /// A git repository holding a format 0.7 graph with one task node and a
@@ -75,8 +74,7 @@ impl Fixture {
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "fixture"]);
         let base = git(&root, &["rev-parse", "HEAD"]);
-        // The task's own commit, off main: a review range holds one
-        // (EMPTYRANGE).
+        // The task's own commit, off main: a review range holds one.
         git(&root, &["checkout", "-qb", "work"]);
         std::fs::create_dir_all(root.join("src")).expect("src");
         write("src/lib.rs", "fixed\n");
@@ -322,10 +320,10 @@ fn denied_doorbell_warns_only_on_the_send_that_committed_with_it() {
     assert_eq!(f.parts_of("next")[0]["text"], "next");
 }
 
-/// R1: a ranged review request sent in process, through the registry's
-/// handler with the JSON request serve and MCP give, opens its round in
-/// the send, and the round is open on the node; the same request again
-/// is a duplicate with no second round.
+/// A ranged review request sent in process, through the registry's handler
+/// with the JSON request serve and MCP give, opens its round in the send, and
+/// the round is open on the node; the same request again is a duplicate with
+/// no second round.
 #[test]
 fn a_ranged_review_request_sent_in_process_opens_its_round() {
     let f = Fixture::new();
@@ -416,9 +414,9 @@ fn opener_refuses_foreign_and_unnamed_commits_under_a_valid_tip() {
     }
 }
 
-/// EMPTYRANGE R1: a range holding none of the task's commits (main..main,
-/// or only a sibling's landed ones) opens no round and sends nothing. N1
-/// (the task's commits with landed siblings) is the next test's second send.
+/// A range holding none of the task's commits (main..main, or only a
+/// sibling's landed ones) opens no round and sends nothing. N1 (the task's
+/// commits with landed siblings) is the next test's second send.
 #[test]
 fn opener_refuses_a_range_with_none_of_the_tasks_commits() {
     let f = Fixture::new();
@@ -446,11 +444,11 @@ fn opener_refuses_a_range_with_none_of_the_tasks_commits() {
     assert_eq!(f.delivered(), 1);
 }
 
-/// EMPTYRANGE review 1's F1: after a clock correction, a time-ordered
-/// walk can list a task-marked commit the base already holds. Here the
-/// task's T is newer than the base B (older-dated commits after it), and
-/// a sibling S forked from T lands through a merge M on main: B..M holds
-/// only S and M, none of the task's, and is refused by exact ancestry.
+/// After a clock correction, a time-ordered walk can list a task-marked
+/// commit the base already holds. Here the task's T is newer than the base B
+/// (older-dated commits after it), and a sibling S forked from T lands
+/// through a merge M on main: B..M holds only S and M, none of the task's,
+/// and is refused by exact ancestry.
 #[test]
 fn opener_refuses_a_range_whose_only_task_commit_the_base_holds_after_a_clock_correction() {
     let f = Fixture::new();
@@ -488,11 +486,10 @@ fn opener_refuses_a_range_whose_only_task_commit_the_base_holds_after_a_clock_co
     opener_refuses(&f, &report, Code::EntryRangeEmpty, &head);
 }
 
-/// EMPTYRANGE review 2's F2: the empty-range rule counts what
-/// range_wrong_task counts, non-merge commits naming the task alone. A
-/// range holding only a worker's merge of main, with a `Task:` line, and
-/// main's commits is refused; so is one of only unlanded commits naming
-/// no task, as empty rather than wrong-task.
+/// The empty-range rule counts what range_wrong_task counts, non-merge
+/// commits naming the task alone. A range holding only a worker's merge of
+/// main, with a `Task:` line, and main's commits is refused; so is one of
+/// only unlanded commits naming no task, as empty rather than wrong-task.
 #[test]
 fn opener_refuses_a_range_of_only_a_task_marked_merge_of_main_or_untrailered_commits() {
     let f = Fixture::new();
@@ -760,7 +757,7 @@ fn an_in_process_send_s_refusals_keep_their_codes() {
         ..SendRequest::default()
     };
     let unknown = SendRequest {
-        node: vec!["task-01a1878e-0000-7000-8000-000000000000".into()],
+        node: vec!["task-0191878e-0000-7000-8000-000000000000".into()],
         ..note("about a node".into())
     };
     let too_large = note("x".repeat(70 * 1024));
@@ -824,9 +821,9 @@ fn an_idempotency_key_is_the_message_s_id() {
     assert_eq!(f.delivered(), 1);
 }
 
-/// F1 (review 1): an explicit JSON `data: null` is a data part, as MCP and
-/// serve carried it, whether beside text or alone; the typed request's
-/// `null` value is the same part.
+/// An explicit JSON `data: null` is a data part, as MCP and serve carried it,
+/// whether beside text or alone; the typed request's `null` value is the same
+/// part.
 #[test]
 fn an_explicit_null_data_value_is_a_data_part() {
     let f = Fixture::new();
@@ -864,9 +861,8 @@ fn an_explicit_null_data_value_is_a_data_part() {
     assert_eq!(f.parts_of("n-typed"), json!([null_part]));
 }
 
-/// F2 (review 1): decision mail is refused by the handler itself over MCP,
-/// HTTP and a reach transport (REACH1 R3), in any spelling, before the
-/// decision grant is looked at.
+/// Decision mail is refused by the handler itself over MCP, HTTP and a reach
+/// transport, in any spelling, before the decision grant is looked at.
 #[test]
 fn decision_mail_is_refused_over_mcp_and_http_by_the_handler() {
     let f = Fixture::new();
@@ -898,9 +894,9 @@ fn decision_mail_is_refused_over_mcp_and_http_by_the_handler() {
     assert_eq!(f.delivered(), 0);
 }
 
-/// F3 (review 1): over MCP a post to a channel the actor isn't in gets the
-/// not-member refusal first, before any check of the body (`msg.no_parts`
-/// here), `room.not_member` under the older `room` name.
+/// Over MCP a post to a channel the actor isn't in gets the not-member
+/// refusal first, before any check of the body (`msg.no_parts` here),
+/// `room.not_member` under the older `room` name.
 #[test]
 fn over_mcp_a_non_member_s_post_is_refused_before_its_body_is_checked() {
     let f = Fixture::new();
@@ -920,8 +916,8 @@ fn over_mcp_a_non_member_s_post_is_refused_before_its_body_is_checked() {
     }
 }
 
-/// F4 (review 1): `to` given empty beside a channel is refused, as the
-/// CLI's binding of it was; `to: null` is `to` left out.
+/// `to` given empty beside a channel is refused, as the CLI's binding of it
+/// was; `to: null` is `to` left out.
 #[test]
 fn an_empty_to_beside_a_channel_is_refused() {
     let f = Fixture::new();
@@ -939,10 +935,9 @@ fn an_empty_to_beside_a_channel_is_refused() {
     );
 }
 
-/// F5 (review 1): the CLI's `--text-file` and `--data-file` are read where
-/// the send's checks reach them, after the destination's: a bad channel
-/// with a missing file is `msg.bad_id`, not a read error. A file that's
-/// there becomes its part.
+/// The CLI's `--text-file` and `--data-file` are read where the send's checks
+/// reach them, after the destination's: a bad channel with a missing file is
+/// `msg.bad_id`, not a read error. A file that's there becomes its part.
 #[test]
 fn files_are_read_after_the_destination_is_checked() {
     let f = Fixture::new();
@@ -990,7 +985,7 @@ fn files_are_read_after_the_destination_is_checked() {
     );
 }
 
-// ---- REVIEWWITHDRAW: a routing request's round withdrawn as its named
+// ---- Withdrawal: a routing request's round withdrawn as its named
 // reviewer's round opens, in the send.
 
 impl Fixture {
@@ -1129,13 +1124,13 @@ impl Fixture {
     }
 }
 
-/// R1 and R3: the routing mailbox's replacement, sent in process through
-/// the typed handler (as a linked host calls it), withdraws the worker's round and
-/// opens the named reviewer's in the send: the receipt names both rounds
-/// and both requests, the source is closed `withdrawn` for the successor,
-/// which names it, and only the reviewer gets the new request. The exact
-/// repeat is a duplicate returning the same linked receipt with nothing
-/// new; another source under that id is `msg.id_reused`.
+/// The routing mailbox's replacement, sent in process through the typed
+/// handler (as a linked host calls it), withdraws the worker's round and
+/// opens the named reviewer's in the send: the receipt names both rounds and
+/// both requests, the source is closed `withdrawn` for the successor, which
+/// names it, and only the reviewer gets the new request. The exact repeat is
+/// a duplicate returning the same linked receipt with nothing new; another
+/// source under that id is `msg.id_reused`.
 #[test]
 fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
     let f = Fixture::on_graph_ref();
@@ -1176,7 +1171,7 @@ fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
     assert_eq!(f.delivered_to("rev2"), 1);
     let other = f.send("host", None, &f.replacement("V1", "rr-x", "rev2", "rr-2"));
     assert_eq!(refusal(&other), "msg.id_reused");
-    // F4 (review 1): another reason under the same id is another request.
+    // Another reason under the same id is another request.
     let reason = SendRequest {
         withdraw_reason: Some("another reason".into()),
         ..replacement.clone()
@@ -1187,8 +1182,8 @@ fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
     assert_eq!(f.rounds().len(), 2);
 }
 
-/// R1: the same operation through the registry's JSON handler over MCP,
-/// with the request a tool call gives.
+/// The same operation through the registry's JSON handler over MCP, with the
+/// request a tool call gives.
 #[test]
 fn a_routing_round_is_replaced_through_the_json_handler_over_mcp() {
     let f = Fixture::on_graph_ref();
@@ -1212,9 +1207,9 @@ fn a_routing_round_is_replaced_through_the_json_handler_over_mcp() {
     assert_eq!(data["round"]["entry"], format!("{NODE}#V2"), "{data:#}");
     assert_eq!(data["round"]["withdrew"]["entry"], format!("{NODE}#V1"));
     assert_eq!(f.round("V1")["withdrawn"]["successor"], "rr-2");
-    // F2 (review 1): over MCP a post names a node and range only to
-    // withdraw and replace; an ordinary ranged request, or mail bound to a
-    // node, is refused there whole, as before.
+    // Over MCP a post names a node and range only to withdraw and replace; an
+    // ordinary ranged request, or mail bound to a node, is refused there
+    // whole, as before.
     for body in [
         json!({"to": "rev", "kind": "review_request", "id": "rr-3", "text": "Review",
                "node": NODE, "range": f.range()}),
@@ -1233,10 +1228,10 @@ fn a_routing_round_is_replaced_through_the_json_handler_over_mcp() {
     assert_eq!(f.delivered_to("rev"), 0, "nothing sent");
 }
 
-/// R2: the worker withdrawing its own request, another agent, and a
-/// request no routing mailbox received alone are refused whole: nothing
-/// sent and no round opened. The node's coordinator, though, withdraws
-/// its worker's routing round. Malformed requests are usage refusals.
+/// The worker withdrawing its own request, another agent, and a request no
+/// routing mailbox received alone are refused whole: nothing sent and no
+/// round opened. The node's coordinator, though, withdraws its worker's
+/// routing round. Malformed requests are usage refusals.
 #[test]
 fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_nothing() {
     let f = Fixture::on_graph_ref();
@@ -1249,9 +1244,9 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
         assert_eq!(f.rounds().len(), 1, "{actor}");
         assert_eq!(f.delivered_to("rev2"), 0, "{actor}: nothing sent");
     }
-    // F1 (review 1): the successor must be a named local reviewer: a
-    // committed worker, a role mailbox or an undefined name can't complete
-    // it (another graph's address: the kernel's test).
+    // The successor must be a named local reviewer: a committed worker, a
+    // role mailbox or an undefined name can't complete it (another graph's
+    // address: the kernel's test).
     for to in ["wkr2", "role:reviewer", "ghost"] {
         let refused = f.send("host", None, &f.replacement("V1", "rr-1", to, "rr-2"));
         assert_eq!(refusal(&refused), "entry.not_withdrawable", "{to}");
@@ -1304,9 +1299,9 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
     assert_eq!(refusal(&named), "entry.not_withdrawable");
 }
 
-/// R5: review evidence that wins the race refuses the withdrawal, and the
-/// replacement send is rolled back; a withdrawal that wins refuses the
-/// late reply before the importer stores its provenance.
+/// Review evidence that wins the race refuses the withdrawal, and the
+/// replacement send is rolled back; a withdrawal that wins refuses the late
+/// reply before the importer stores its provenance.
 #[test]
 fn an_imported_reply_and_a_withdrawal_race_and_one_wins_whole() {
     // The reply wins.
@@ -1336,10 +1331,10 @@ fn an_imported_reply_and_a_withdrawal_race_and_one_wins_whole() {
     assert_eq!(f.round("V2")["state"], "requested");
 }
 
-/// FINDINGSIMPORT R2: a findings reply to a withdrawn round is refused
-/// before the importer stores anything, so it opens no finding; the same
-/// reply to the successor, from its named reviewer, records its findings
-/// as that reviewer and completes the successor `findings`.
+/// A findings reply to a withdrawn round is refused before the importer
+/// stores anything, so it opens no finding; the same reply to the successor,
+/// from its named reviewer, records its findings as that reviewer and
+/// completes the successor `findings`.
 #[test]
 fn a_late_findings_reply_to_a_withdrawn_round_records_no_finding() {
     let f = Fixture::on_graph_ref();
@@ -1527,11 +1522,11 @@ fn verify_why<T>(report: &Report<T>) -> &'static str {
     .map_or_else(|| panic!("{message}"), |(_, why)| why)
 }
 
-/// P2CAP A and B (VELOCITY1119) in process, against real git: after two
-/// closed code rounds, a verify request over the fixes after the last one
-/// opens a third and a fourth round with no override, each marked with the
-/// head it judges after; a third code request is still refused, and
-/// `review.rounds` gives the same count the cap refused by.
+/// The round cap's verify rule in process, against real git: after two closed
+/// code rounds, a verify request over the fixes after the last one opens a
+/// third and a fourth round with no override, each marked with the head it
+/// judges after; a third code request is still refused, and `review.rounds`
+/// gives the same count the cap refused by.
 #[test]
 fn verify_requests_open_past_the_cap_in_process_and_code_requests_dont() {
     let f = Fixture::new();
@@ -1583,12 +1578,11 @@ fn verify_requests_open_past_the_cap_in_process_and_code_requests_dont() {
     assert_eq!(f.delivered(), 4, "the refused request isn't sent");
 }
 
-/// P2CAP A in process: each condition a verify request misses refuses it
-/// whole with `entry.verify_refused` naming it, nothing sent and no round
-/// opened: no closed round, a latest round still open, a base no closed
-/// round started at, a head that doesn't descend past the newest closed
-/// round's, and a graph range. `--verify` goes only on a ranged review
-/// request.
+/// The verify rule in process: each condition a verify request misses refuses
+/// it whole with `entry.verify_refused` naming it, nothing sent and no round
+/// opened: no closed round, a latest round still open, a base no closed round
+/// started at, a head that doesn't descend past the newest closed round's,
+/// and a graph range. `--verify` goes only on a ranged review request.
 #[test]
 fn a_verify_request_in_process_is_refused_for_each_condition_it_misses() {
     let f = Fixture::on_graph_ref();
@@ -1662,9 +1656,8 @@ fn a_verify_request_in_process_is_refused_for_each_condition_it_misses() {
     assert_eq!(f.round("V3")["verify"]["after"], json!(f.head));
 }
 
-/// P2CAP: `coordination.reviews.round_cap` in the committed config sets
-/// the code rounds a node takes, read as the round opens and by
-/// `review.rounds`.
+/// `coordination.reviews.round_cap` in the committed config sets the code
+/// rounds a node takes, read as the round opens and by `review.rounds`.
 #[test]
 fn the_committed_round_cap_sets_the_code_rounds_a_node_takes() {
     let f = Fixture::new();
@@ -1689,9 +1682,9 @@ fn the_committed_round_cap_sets_the_code_rounds_a_node_takes() {
     );
 }
 
-/// NOSPAWNEXPORT: the layouts the gate or a review round's opening hands
-/// to git today, each set up on a fixture's repository, with the layout
-/// the no-spawn scope names for it.
+/// The layouts the gate or a review round's opening hands to git today, each
+/// set up on a fixture's repository, with the layout the no-spawn scope names
+/// for it.
 const FALLBACKS: &[(&str, GitLayout)] = &[
     ("shallow", GitLayout::Shallow),
     ("grafts", GitLayout::Grafts),
@@ -1779,9 +1772,8 @@ impl Fixture {
     }
 }
 
-/// NOSPAWNEXPORT R1 and N1, a normal repository: in the no-spawn scope
-/// the gate answers and a review request opens its round, as outside it,
-/// with no child started.
+/// A normal repository: in the no-spawn scope the gate answers and a review
+/// request opens its round, as outside it, with no child started.
 #[test]
 fn a_normal_repository_answers_the_gate_and_opens_a_round_in_the_no_spawn_scope() {
     let f = Fixture::new();
@@ -1798,10 +1790,10 @@ fn a_normal_repository_answers_the_gate_and_opens_a_round_in_the_no_spawn_scope(
     assert_eq!((f.rounds().len(), f.delivered()), (1, 1));
 }
 
-/// NOSPAWNEXPORT R1, N1 and R3: for each layout that falls back today, a
-/// review request outside the scope starts git, as before; inside it,
-/// the same request is refused as `Unanswered` naming the layout, with
-/// no child started, no round opened and nothing sent.
+/// For each layout that falls back today, a review request outside the scope
+/// starts git, as before; inside it, the same request is refused as
+/// `Unanswered` naming the layout, with no child started, no round opened and
+/// nothing sent.
 #[test]
 fn each_fallback_layout_is_unanswered_when_a_round_opens_in_the_no_spawn_scope() {
     for &(name, layout) in FALLBACKS {
@@ -1810,7 +1802,8 @@ fn each_fallback_layout_is_unanswered_when_a_round_opens_in_the_no_spawn_scope()
             continue;
         }
         if matches!(name, "shallow" | "grafts") {
-            // OPENERCHECK refuses shallow and grafted ranges before any fallback.
+            // The opener refuses shallow and grafted ranges before any
+            // fallback.
             let (sent, spawned) = measured(|| {
                 in_process_only(|| today.send("orchestrator", None, &today.review_request("rr")))
             });
@@ -1842,9 +1835,9 @@ fn each_fallback_layout_is_unanswered_when_a_round_opens_in_the_no_spawn_scope()
     }
 }
 
-/// NOSPAWNEXPORT R1, N1 and R3 for the gate, with a round open: in the
-/// scope it answers where it reads in process and is refused naming the
-/// layout where outside it starts git; no child starts in the scope.
+/// The gate, with a round open: in the scope it answers where it reads in
+/// process and is refused naming the layout where outside it starts git; no
+/// child starts in the scope.
 #[test]
 fn the_gate_is_unanswered_in_the_no_spawn_scope_wherever_it_falls_back() {
     let (mut fell_back, mut skipped) = (Vec::new(), Vec::new());
@@ -1885,13 +1878,12 @@ fn the_gate_is_unanswered_in_the_no_spawn_scope_wherever_it_falls_back() {
     }
 }
 
-/// NOSPAWNEXPORT V1 F1 (R1, nothing written): a review request whose
-/// range carries a `Fixes:` trailer for a finding raised against a round
-/// that stored an abbreviated head reaches the trailer fixes after its
-/// round is inserted, where the git fallback for that head is refused
-/// and taken as a missing value. In the no-spawn scope the send is still
-/// refused whole: no round opened, nothing delivered and no fix recorded.
-/// Outside the scope, git answers and the send lands (R3).
+/// A review request whose range carries a `Fixes:` trailer for a finding
+/// raised against a round that stored an abbreviated head reaches the trailer
+/// fixes after its round is inserted, where the git fallback for that head is
+/// refused and taken as a missing value. In the no-spawn scope the send is
+/// still refused whole: no round opened, nothing delivered and no fix
+/// recorded. Outside the scope, git answers and the send lands.
 #[test]
 fn a_swallowed_refusal_in_a_scoped_review_request_leaves_nothing_written() {
     let f = Fixture::new();
@@ -1948,9 +1940,9 @@ fn a_swallowed_refusal_in_a_scoped_review_request_leaves_nothing_written() {
     assert_eq!(f.rounds().len(), 2);
 }
 
-/// NOSPAWNEXPORT V1 F2 (R1): a reftable checkout an unscoped call checked
-/// and kept, opened again in the no-spawn scope from that kept check,
-/// still names the reftable, not `Other`.
+/// A reftable checkout an unscoped call checked and kept, opened again in the
+/// no-spawn scope from that kept check, still names the reftable, not
+/// `Other`.
 #[test]
 fn a_scoped_send_on_a_kept_reftable_checkout_names_the_reftable() {
     let f = Fixture::new();

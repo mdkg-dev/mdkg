@@ -144,7 +144,7 @@ mod tests {
         }
     }
 
-    /// #11244: an authority that can't be read protects every branch,
+    /// An authority that can't be read protects every branch,
     /// one segment or several, end to end through `protected`.
     #[test]
     fn an_unreadable_authority_refuses_every_push() {
@@ -242,7 +242,7 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// #6945: a hook keeps the identity it captured first. Advancing the
+    /// A hook keeps the identity it captured first. Advancing the
     /// graph ref between two reads, so the worktree maps to someone else
     /// and the agent's protect list changes, changes neither the pinned
     /// actor nor the list `git.protect` reads; a fresh capture sees both.

@@ -2,12 +2,12 @@
 //! in, asked with each harness's own check, as `agents status` asks it. It
 //! needs no graph, no agent and no store, and changes nothing.
 //!
-//! `machine join` (REACH1 R7): routes this checkout to its graph's store on
-//! the machine that owns it, through the registry's `machine.join`
+//! `machine join`: routes this checkout to its graph's store on the machine
+//! that owns it, through the registry's `machine.join`
 //! ([`mdkg_api::reach::join_op`]): the far side answers `status` for the
 //! graph first, then `machine.id` and the graph's `reach` entry are written
-//! to the machine-local config only. The other `machine` commands
-//! (enrolment) aren't built yet.
+//! to the machine-local config only. The other `machine` commands (enrolment)
+//! aren't built yet.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -53,7 +53,7 @@ pub(super) enum MachineAction {
     /// machine-local config (<git common dir>/mdkg/config.local.json) only.
     /// A failed check writes nothing.
     #[command(after_help = examples!(
-        "machine join 01a14e1c-d1d0-7736-ad27-52784b651f79 --machine mac --host desktop --host-root /srv/repo/.worktrees/graph --transport ssh desktop /usr/local/bin/mdkg"
+        "machine join 0192f3a4-0000-7000-8000-000000000001 --machine mac --host build-box --host-root /srv/repo/.worktrees/graph --transport ssh build-box /usr/local/bin/mdkg"
     ))]
     Join(JoinArgs),
     /// The enrolment commands, not built yet: they refuse.

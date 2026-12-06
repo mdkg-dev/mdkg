@@ -1,15 +1,14 @@
-//! `mdkg serve`: the door to one graph's coordinator store over a network
-//! (the serve edd, lane L2).
+//! `mdkg serve`: the door to one graph's coordinator store over a network.
 //!
-//! `serve` owns transport facts only (S19, R27): who signed a request, for
-//! which graph and boot, how fresh it is, how large, and how often. Every
-//! state decision is the kernel's (`mdkg-api`).
+//! `serve` owns transport facts only: who signed a request, for which graph
+//! and boot, how fresh it is, how large, and how often. Every state
+//! decision is the kernel's (`mdkg-api`).
 //!
-//! The boundaries other lanes fill in are traits here: HTTP framing and TLS
-//! (`mdkg-wire`), Ed25519 and person-signature verification, and the
+//! The boundaries other crates fill in are traits here: HTTP framing and
+//! TLS (`mdkg-wire`), Ed25519 and person-signature verification, and the
 //! store's tables (`serve.rs`) and event rendering. Nothing here opens the
 //! store: this crate reaches the store, the graph and git only through
-//! `mdkg-api` (KERNELFIRST P2SERVE).
+//! `mdkg-api`.
 
 pub mod auth;
 pub mod b64;
@@ -49,12 +48,12 @@ mod guards {
 
     #[test]
     fn only_the_gate_makes_a_verified() {
-        // Terra 3 #10813, orchestrator #10750: `mdkg_ops::wire::Verified`
-        // is what a remote Ctx is built from, and is non-exhaustive, so
-        // outside mdkg-ops only its `new` makes one. Every call of it in
-        // the workspace's crates must be `Authenticated::verified()`'s in
-        // auth.rs, after the Gate's whole S5 pass. The name is assembled
-        // so this file doesn't hold it.
+        // `mdkg_ops::wire::Verified` is what a remote Ctx is built from,
+        // and is non-exhaustive, so outside mdkg-ops only its `new` makes
+        // one. Every call of it in the workspace's crates must be
+        // `Authenticated::verified()`'s in auth.rs, after the Gate's whole
+        // authentication pass. The name is assembled so this file doesn't
+        // hold it.
         let call = concat!("Verified", "::new(");
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -79,13 +78,13 @@ mod guards {
 
     #[test]
     fn serve_never_makes_a_direct_host_context() {
-        // #10686 items 1 and 3: serve-store's DirectHost, the only context
-        // in which a keyless host approval is allowed, is made by the
-        // host's in-process command alone (the direct CLI and its stdio
-        // MCP). Its constructor is `pub` so mdkg-cli can call it, so the
-        // compiler can't keep this crate from calling it: this test does.
-        // serve's request path passes no DirectHost. The name is assembled
-        // so this file doesn't hold it.
+        // The store's DirectHost, the only context in which a keyless host
+        // approval is allowed, is made by the host's in-process command
+        // alone (the direct CLI and its stdio MCP). Its constructor is
+        // `pub` so mdkg-cli can call it, so the compiler can't keep this
+        // crate from calling it: this test does. serve's request path
+        // passes no DirectHost. The name is assembled so this file doesn't
+        // hold it.
         let name = concat!("in_process", "_host_command");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut all = Vec::new();

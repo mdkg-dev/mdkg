@@ -87,7 +87,7 @@
           ]
         },
         "settled": {
-          "description": "`false` for a node that reads `done (unsettled)` (A29, \"A done\nfile that didn't settle reads as unsettled\"); absent otherwise.",
+          "description": "`false` for a node that reads `done (unsettled)`: a done file whose\nrevision didn't settle. Absent otherwise.",
           "type": [
             "boolean",
             "null"
@@ -455,6 +455,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -817,6 +818,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

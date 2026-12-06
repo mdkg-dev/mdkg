@@ -1,14 +1,13 @@
 //! Leases held by sessions: the ones a session waiting for review gives
 //! up, and claiming them back when it resumes.
 //!
-//! A session waiting for review keeps no lease on a path it has
-//! committed and left clean in the lease's own worktree (DECISION 1,
-//! 2026-11-16; LEASEPARKSCAN reads only that worktree): someone else may
-//! take it meanwhile. Its node leases, and any path with
-//! uncommitted work, stay held. On resume each one is claimed again for
-//! the session; one someone else took meanwhile gets a lease request
-//! (which releases it at once when its holder has committed and left it
-//! clean), and the resume waits for it.
+//! A session waiting for review keeps no lease on a path it has committed and
+//! left clean in the lease's own worktree (only that worktree is read):
+//! someone else may take it meanwhile. Its node leases, and any path with
+//! uncommitted work, stay held. On resume each one is claimed again for the
+//! session; one someone else took meanwhile gets a lease request (which
+//! releases it at once when its holder has committed and left it clean), and
+//! the resume waits for it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,18 +29,16 @@ use mdkg_graph::GraphError;
 ///
 /// The session's worktree is the top of the one `cwd` is in, resolved
 /// in-process, and only when its git common folder is the repository's
-/// (review 2 F4: another repository's commit, or a subfolder's relative
-/// index paths, must never free a lease). A lease's own worktrees are the
-/// session's, or for a lease held on a branch, every worktree that has
-/// that branch checked out (review 1 F1, review 2 F5): it's given up only
-/// when it's clean in each of them and committed in one. Only those
-/// worktrees are read (LEASEPARKSCAN): judging every worktree of the
-/// repository started a `git status` in each on every handoff (about 155
-/// in mdkg-next). Finding a branch's worktrees reads only HEADs,
-/// in-process. A path a lease's worktree lacks counts as clean there when
-/// a commit since the grant deleted it, with no look at another worktree
-/// (F2); one no commit touched (a `--new` path not written yet) stays
-/// held.
+/// (another repository's commit, or a subfolder's relative index paths, must
+/// never free a lease). A lease's own worktrees are the session's, or for a
+/// lease held on a branch, every worktree that has that branch checked out:
+/// it's given up only when it's clean in each of them and committed in one.
+/// Only those worktrees are read: judging every worktree of the repository
+/// started a `git status` in each on every handoff (about 155 in mdkg-beta).
+/// Finding a branch's worktrees reads only HEADs, in-process. A path a
+/// lease's worktree lacks counts as clean there when a commit since the grant
+/// deleted it, with no look at another worktree; one no commit touched (a
+/// `--new` path not written yet) stays held.
 pub(crate) fn parkable(
     call: &Call,
     session: &str,

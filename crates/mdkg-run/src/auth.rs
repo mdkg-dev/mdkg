@@ -612,7 +612,7 @@ fn mark_error(path: &Path, what: &str, e: std::io::Error) -> RunError {
 }
 
 /// Whether `folder`, a billing folder, is there and fit to use (orchestrator,
-/// 2026-10-30, option B on #6097): never a link, a folder, owned by this
+/// 2026-10-30, option B): never a link, a folder, owned by this
 /// user and writable by no one else. `Ok(false)` is absence; anything unfit
 /// is an error, never followed. Races with a same-user writer of the run
 /// folder are the stated residual (D1).
@@ -981,7 +981,7 @@ pub fn note_limited(dir: &Path, agent: &str) -> std::io::Result<()> {
 
 /// Takes the note away once a turn is admitted; absent is fine.
 pub fn clear_limited(dir: &Path, agent: &str) -> std::io::Result<()> {
-    // Never through a billing folder that's a link or unfit (option B, #6097
+    // Never through a billing folder that's a link or unfit (option B,
     // item 2): that could remove a file elsewhere.
     if !checked_folder(&dir.join("billing"))? {
         return Ok(());
@@ -1047,7 +1047,7 @@ pub fn billing_note(
 /// The note `agents use-key` sends the agent to wake its supervisor. From
 /// the launcher's own actor it's set aside unseen when its message id is
 /// one use-key recorded ([`record_wake`]), or its text is exactly this,
-/// never merely starting so (orchestrator, 2026-10-29/30, #6209 D-5). Any
+/// never merely starting so (orchestrator, 2026-10-29/30). Any
 /// other note is mail.
 pub const USE_KEY_NOTE: &str = "use-key: your next turn bills the user's API key. The mail the \
                                 usage limit left unread is still waiting; carry on with it.";

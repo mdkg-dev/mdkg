@@ -5,7 +5,7 @@ use super::apply::anchored_in;
 use super::fixes::{fix_record, record_trailer_fixes, verify_at};
 use super::op::{Action, Op};
 use super::opening::open_review_from_mail_in;
-use super::rows::{Step, load_all, plain, transition, update};
+use super::rows::{Step, bad_transition, load_all, plain, transition, update};
 use super::rules::full_oid;
 use super::withdraw::RoundOpened;
 use super::{
@@ -15,16 +15,18 @@ use crate::ledger::NodeLink;
 use mdkg_format::actor::is_person;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Records `reviewer`'s completion `record` on round `e` at its head `at`
 /// (`review.complete`): `closed` once every named reviewer has completed,
-/// else `answered`. The one place a round completes, whether a reviewer
-/// ran `review.complete` or its imported reply stated a clean verdict
-/// ([`Store::entry_attest_review_import`](crate::store::Store::entry_attest_review_import)). A round that closes with every
-/// verdict clean verifies the fixes its range holds
-/// ([`verify_round_fixes`]), listed in this completion's record with the
-/// fixed findings it didn't verify, which it also returns.
+/// else `answered`. The one place a round completes, whether a reviewer ran
+/// `review.complete` or its imported reply stated a clean verdict
+/// ([`Store::entry_attest_review_import`](crate::store::Store::entry_attest_review_import)).
+/// A round that closes with every verdict clean verifies the fixes its range
+/// holds ([`verify_round_fixes`]), listed in this completion's record with
+/// the fixed findings it didn't verify, which it also returns. `confirm` is
+/// this completion's own watch scopes by finding (`confirm_fix_paths`), empty
+/// but for a reviewer's `review.complete` that closes it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn complete_round(
     tx: &Connection,
@@ -32,6 +34,7 @@ pub(super) fn complete_round(
     reviewer: &str,
     record: Value,
     at: &str,
+    confirm: &BTreeMap<String, BTreeSet<String>>,
     c: &Change<'_>,
     env: &dyn Env,
 ) -> Result<Completed, EntryError> {
@@ -61,7 +64,7 @@ pub(super) fn complete_round(
         unverified: Vec::new(),
     };
     if all && clean {
-        let (verified, unverified) = verify_round_fixes(tx, e, reviewer, c, env)?;
+        let (verified, unverified) = verify_round_fixes(tx, e, reviewer, confirm, c, env)?;
         if !verified.is_empty() || !unverified.is_empty() {
             let ids: Vec<&str> = verified.iter().map(|v| v.id.as_str()).collect();
             if let Some(last) = e
@@ -90,23 +93,25 @@ pub(super) struct Completed {
     pub(super) unverified: Vec<Unverified>,
 }
 
-/// A clean round's verifies: each finding on `round`'s node that's
-/// `fixed`, with a fix commit it declared in the round's range
-/// (`base..head`), is verified at the round's head for `reviewer`
-/// through that commit (its last fix when that's in range, else the
-/// latest declared one that is), with `verify`'s checks and record
-/// ([`verify_at`]). The commit in range may be an empty backfill commit
-/// whose `Fixes:` trailer re-recorded the fix as the round opened
-/// ([`record_trailer_fixes`]), the fix itself having landed earlier, and
-/// a later round's backfill may have been recorded since. One `verify` refuses stays `fixed` and is returned
-/// with the refusal's code and reason, so a clean verdict never fails
-/// over a fix it can't verify; a store failure still fails. A fixed
-/// finding with no fix commit in the range is returned too, as
-/// `entry.not_covered`: nothing about it is silent.
+/// A clean round's verifies: each finding on `round`'s node that's `fixed`,
+/// with a fix commit it declared in the round's range (`base..head`), is
+/// verified at the round's head for `reviewer` through that commit (its last
+/// fix when that's in range, else the latest declared one that is), with
+/// `verify`'s checks and record ([`verify_at`]). The commit in range may be
+/// an empty backfill commit whose `Fixes:` trailer re-recorded the fix as the
+/// round opened ([`record_trailer_fixes`]), the fix itself having landed
+/// earlier, and a later round's backfill may have been recorded since. One
+/// `verify` refuses stays `fixed` and is returned with the refusal's code and
+/// reason, so a clean verdict never fails over a fix it can't verify; a store
+/// failure still fails. A fixed finding with no fix commit in the range is
+/// returned too, as `entry.not_covered`: nothing about it is silent. A
+/// finding `confirm` scopes is the exception: its refusal fails the
+/// completion, as does a scoped finding that isn't fixed.
 pub(super) fn verify_round_fixes(
     tx: &Connection,
     round: &Entry,
     reviewer: &str,
+    confirm: &BTreeMap<String, BTreeSet<String>>,
     c: &Change<'_>,
     env: &dyn Env,
 ) -> Result<(Vec<Changed>, Vec<Unverified>), EntryError> {
@@ -114,10 +119,18 @@ pub(super) fn verify_round_fixes(
     let Some((base, head)) = round.reviewed_range() else {
         return Ok((verified, refused));
     };
-    let fixed = load_all(tx, &round.node.uuid)?
+    let all = load_all(tx, &round.node.uuid)?;
+    if let Some(f) = all
+        .iter()
+        .find(|f| confirm.contains_key(&f.id) && (f.kind != Kind::Finding || f.state != "fixed"))
+    {
+        return Err(bad_transition(f, "confirm_fix_paths"));
+    }
+    let fixed = all
         .into_iter()
         .filter(|f| f.kind == Kind::Finding && f.state == "fixed");
     for mut f in fixed {
+        let scope = confirm.get(&f.id).cloned().unwrap_or_default();
         let Some(last) = f.fix_sha().map(str::to_string) else {
             continue;
         };
@@ -141,7 +154,7 @@ pub(super) fn verify_round_fixes(
                     at: format!("{base}..{head}"),
                 });
             };
-            verify_at(tx, &mut f, &fix, &head, "verify", reviewer, c, env)
+            verify_at(tx, &mut f, &fix, &head, "verify", reviewer, &scope, c, env)
         })();
         match outcome {
             Ok(one) => {
@@ -153,6 +166,9 @@ pub(super) fn verify_round_fixes(
                 let Some(code) = e.code() else {
                     return Err(e);
                 };
+                if !scope.is_empty() {
+                    return Err(e);
+                }
                 refused.push(Unverified {
                     entry: f.id.clone(),
                     code: code.to_string(),
@@ -205,7 +221,7 @@ pub(super) fn message_text(tx: &Connection, message: &str) -> Result<Option<Stri
     Ok(Some(texts.join("\n")))
 }
 
-/// A review round as walks read it (A29).
+/// A review round as walks read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Round {
     pub id: String,
@@ -213,7 +229,7 @@ pub(crate) struct Round {
     pub base: String,
     pub head: String,
     pub closed: bool,
-    /// `main` or `first`, recorded at opening (A27 rule 8); none for an
+    /// `main` or `first`, recorded at opening; none for an
     /// unanchored round.
     pub anchored: Option<String>,
 }
@@ -236,13 +252,13 @@ pub(crate) fn rounds_in(entries: &[Entry], closed_only: bool) -> Vec<Round> {
         .filter(|e| e.kind == Kind::Review)
         // A round `abandon --branch` closed reviewed dropped work, and a
         // withdrawn one no one reviewed: neither covers anything, verifies
-        // a fix, or ends a walk (REVIEWWITHDRAW).
+        // a fix, or ends a walk.
         .filter(|e| !e.data.contains_key("abandoned") && !e.is_withdrawn())
         .filter(|e| !closed_only || e.state == "closed")
         .filter_map(|e| {
             // A verify round covers only what its reviewer judged, from
             // the head it judges after: it extends a walk there and never
-            // starts one (P2CAP C), so a gap before it is never credited.
+            // starts one, so a gap before it is never credited.
             let (base, head) = e.reviewed_range()?;
             Some(Round {
                 number: e.id[1..].parse().unwrap_or(u64::MAX),
@@ -263,13 +279,12 @@ pub(crate) fn rounds_in(entries: &[Entry], closed_only: bool) -> Vec<Round> {
     out
 }
 
-/// `rounds` less each whose head or base is no longer in the object
-/// store, as a rewritten branch's pruned head leaves it: such a round
-/// covers nothing here, so it never refuses a verify or a gate another
-/// round settles (ENTRYREBIND, reviews' F3 and F5). The one rule both
-/// read. Only a full commit id ([`full_oid`]) that names nothing is
-/// dropped: a range stored otherwise stays, so the checks that refuse it
-/// still fail closed.
+/// `rounds` less each whose head or base is no longer in the object store, as
+/// a rewritten branch's pruned head leaves it: such a round covers nothing
+/// here, so it never refuses a verify or a gate another round settles. The
+/// one rule both read. Only a full commit id ([`full_oid`]) that names
+/// nothing is dropped: a range stored otherwise stays, so the checks that
+/// refuse it still fail closed.
 pub(crate) fn present_rounds(rounds: Vec<Round>, env: &dyn Env) -> Result<Vec<Round>, EntryError> {
     let present = |sha: &str| match env.commit(sha) {
         Ok(_) => Ok(true),
@@ -286,21 +301,20 @@ pub(crate) fn present_rounds(rounds: Vec<Round>, env: &dyn Env) -> Result<Vec<Ro
     Ok(out)
 }
 
-/// Which starts the gate's walks take (GATEWALK): [`Starts::AtGate`],
-/// the stored ones plus [`anchor_now`]'s; or [`Starts::Stored`], the
-/// stored ones alone, which is the gate as it was before GATEWALK. Where
-/// `done` and `entry gate --at` judge is chosen by the stored verdict, so
-/// a promotion changes a verdict at a target, never the target (review
-/// 1's F1).
+/// Which starts the gate's walks take: [`Starts::AtGate`], the stored ones
+/// plus [`anchor_now`]'s; or [`Starts::Stored`], the stored ones alone, which
+/// is the gate as it was before gate-time starts. Where `done` and
+/// `entry gate --at` judge is chosen by the stored verdict, so a promotion
+/// changes a verdict at a target, never the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Starts {
     Stored,
     AtGate,
 }
 
-/// The start a gate-time promotion gives a round ([`anchor_now`],
-/// GATEWALK): held in [`Round::anchored`] only, never written to the
-/// ledger, so the stored anchor stays what [`anchored_in`] recorded.
+/// The start a gate-time promotion gives a round ([`anchor_now`]): held in
+/// [`Round::anchored`] only, never written to the ledger, so the stored
+/// anchor stays what [`anchored_in`] recorded.
 pub(crate) const PROMOTED: &str = "promoted";
 
 /// The round that vouched for a promoted round's base ([`anchor_now`]):
@@ -342,14 +356,13 @@ pub(crate) fn rounds_now(
     Ok((rounds, witnesses))
 }
 
-/// Whether round `e`, based on `base`, starts a walk on main though it
-/// was stored unanchored (GATEWALK R1, the design note's §2.1): it is a
-/// closed code round (`graph` recorded `false`, not a verify round, not
-/// abandoned or withdrawn) stored with a null anchor; a main tip holds
-/// `base` now; and another node's clean closed code round is headed at
-/// `base` with `base` inside its reviewed range. Its witness then, else
-/// `None`. Every fact is read from the rows, never inferred: a legacy row
-/// without `graph` is never promoted and never a witness. `tips` caches
+/// Whether round `e`, based on `base`, starts a walk on main though it was
+/// stored unanchored: it is a closed code round (`graph` recorded `false`,
+/// not a verify round, not abandoned or withdrawn) stored with a null anchor;
+/// a main tip holds `base` now; and another node's clean closed code round is
+/// headed at `base` with `base` inside its reviewed range. Its witness then,
+/// else `None`. Every fact is read from the rows, never inferred: a legacy
+/// row without `graph` is never promoted and never a witness. `tips` caches
 /// the main tips; an unread main promotes nothing.
 fn anchor_now(
     ledger: &Connection,
@@ -369,7 +382,7 @@ fn anchor_now(
 }
 
 /// Whether `ancestor` is in `head`'s history, for the optional search
-/// [`anchor_now`] makes (GATEWALK review 1's F4): read in-process only
+/// [`anchor_now`] makes: read in-process only
 /// ([`Env::contains_in_process`]), and anything it can't answer (a missing
 /// commit, a layout git reads otherwise, a read error) is no, so the
 /// search finds nothing rather than failing a gate its stored starts
@@ -431,15 +444,14 @@ fn witness_at(
     Ok(None)
 }
 
-/// The final round by ancestry at `at` (A29, "The final round"): among
+/// The final round by ancestry at `at`: among
 /// the closed rounds whose head is `at` or in its history, the one whose
 /// head no other such head descends from, the lowest round number
 /// breaking a tie. `None` when no closed round's head is in `at`.
 ///
 /// A closed round whose range isn't two full lowercase commit ids (a row
 /// an earlier build stored as given) fails closed: its head could match
-/// no history and silently end no walk, skipping the content check
-/// (Terra's code review #10220, major 4, with the orchestrator's call).
+/// no history and silently end no walk, skipping the content check.
 pub(crate) fn final_round<'a>(
     rounds: &'a [Round],
     at: &str,
@@ -457,8 +469,7 @@ pub(crate) fn final_round<'a>(
             )));
         }
         // Every closed round's head counts toward the walk limit, checked
-        // as each is added, and membership is a set's (Terra's #10220,
-        // major 6).
+        // as each is added, and membership is a set's.
         if seen.insert(&r.head) {
             heads.push(r.head.clone());
             if heads.len() > WALK_WORK {
@@ -469,11 +480,11 @@ pub(crate) fn final_round<'a>(
     if heads.is_empty() {
         return Ok(None);
     }
-    // One batched read finds the latest of them (Terra's #9504, major 5).
-    // A head that isn't present locally (a branch never fetched) is in no
-    // history here, so it's no final round, never an error that fails
-    // the gate of a node condition 2 doesn't need (A29, "Failures": the
-    // hint is to fetch).
+    // One batched read finds the latest of them. A head that isn't present
+    // locally (a branch never fetched) is in no history here, so it's no
+    // final round, never an error that fails the gate of a node condition 2
+    // doesn't need. If the gate needs missing history, its diagnostic
+    // tells the user to fetch it.
     let latest: BTreeSet<String> = env.latest_heads(&heads, at)?.into_iter().collect();
     Ok(rounds
         .iter()
@@ -481,18 +492,16 @@ pub(crate) fn final_round<'a>(
         .min_by_key(|r| r.number))
 }
 
-/// Deepest first: every walk ending at `last` (A29, "Walks of rounds"):
+/// Deepest first: every walk ending at `last`:
 /// sequences of rounds, the first anchored, each starting exactly at the
-/// previous one's head, at most 64 deep. Predecessors are closed rounds,
-/// and among those, rounds with the same range count once, so an open
-/// duplicate never hides a closed one (the orchestrator on Terra's
-/// #6548): the earliest anchored one, else the lowest-numbered, so an
-/// unanchored duplicate never hides an anchored round, `last` included
-/// (the orchestrator on Terra's #7598, finding 5). Ties keep the lowest
-/// round numbers first. Every step counts toward [`WALK_WORK`], the
-/// deduplication and each predecessor looked at included, and more
-/// refuses ([`EntryError::WalkLimit`]) rather than run unbounded (Terra's
-/// #7598, finding 6).
+/// previous one's head, at most 64 deep. Predecessors are closed rounds, and
+/// among those, rounds with the same range count once, so an open duplicate
+/// never hides a closed one: the earliest anchored one, else the
+/// lowest-numbered, so an unanchored duplicate never hides an anchored round,
+/// `last` included. Ties keep the lowest round numbers first. Every step
+/// counts toward [`WALK_WORK`], the deduplication and each predecessor looked
+/// at included, and more refuses ([`EntryError::WalkLimit`]) rather than run
+/// unbounded.
 pub(crate) fn walks_to<'a>(
     rounds: &'a [Round],
     last: &'a Round,
@@ -502,7 +511,7 @@ pub(crate) fn walks_to<'a>(
 
 /// [`walks_to`] within `budget` of [`WALK_WORK`]'s steps, and the steps
 /// it took: past `budget` it refuses ([`EntryError::WalkLimit`]), so walks
-/// searched one after another share one budget (GATEWALK).
+/// searched one after another share one budget.
 pub(crate) fn walks_within<'a>(
     rounds: &'a [Round],
     last: &'a Round,
@@ -520,8 +529,8 @@ pub(crate) fn walks_within<'a>(
         }
     };
     // Which round stands for a range: stored-anchored, then promoted (a
-    // promotion never displaces a stored start, GATEWALK), then
-    // unanchored, then the lowest number.
+    // promotion never displaces a stored start), then unanchored, then the
+    // lowest number.
     let rank = |r: &Round| {
         (
             r.anchored.is_none(),
@@ -592,16 +601,16 @@ pub(super) const WALK_WORK: usize = 10_000;
 
 /// The work base the verify's walk starts at: the longest walk ending at
 /// `round` (the earliest work base); `None` without an anchored walk,
-/// never the round's own base (the orchestrator on Terra's #6548).
+/// never the round's own base.
 pub(super) fn walk_base(rounds: &[Round], round: &Round) -> Result<Option<String>, EntryError> {
     Ok(walks_to(rounds, round)?.first().map(|w| w[0].base.clone()))
 }
 
-/// What a review round opens as: a code round, which the cap counts; a
-/// round on a graph range (a design node's text), which it never counts;
-/// or a verify round (`--verify`, VELOCITY1119), which judges only the
-/// commits after the newest closed round's head ([`check_verify`]) and
-/// which the cap doesn't count either.
+/// What a review round opens as: a code round, which the cap counts; a round
+/// on a graph range (a design node's text), which it never counts; or a
+/// verify round (`--verify`), which judges only the commits after the newest
+/// closed round's head ([`check_verify`]) and which the cap doesn't count
+/// either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundKind {
     Code,
@@ -685,12 +694,13 @@ fn reviewed_rounds<'a>(entries: &'a [Entry], env: &dyn Env) -> Result<Vec<&'a En
     Ok(out)
 }
 
-/// The one rule of the review round cap (K5, P2CAP), over a node's
-/// entries: its code rounds ([`reviewed_rounds`] that aren't verify
-/// rounds; an expired or unanswered round counts), its verify rounds,
-/// which never count, its persons' overrides ([`overrides_round_cap`])
-/// and the graph's cap ([`Env::round_cap`]). [`check_round_cap`] refuses
-/// by it, and [`Store::entry_round_count`](crate::store::Store::entry_round_count) reads it.
+/// The one rule of the review round cap, over a node's entries: its code
+/// rounds ([`reviewed_rounds`] that aren't verify rounds; an expired or
+/// unanswered round counts), its verify rounds, which never count, its
+/// persons' overrides ([`overrides_round_cap`]) and the graph's cap
+/// ([`Env::round_cap`]). [`check_round_cap`] refuses by it, and
+/// [`Store::entry_round_count`](crate::store::Store::entry_round_count) reads
+/// it.
 pub fn round_count(entries: &[Entry], env: &dyn Env) -> Result<RoundCount, EntryError> {
     let reviewed = reviewed_rounds(entries, env)?;
     let verify = reviewed.iter().filter(|e| verify_round(e)).count();
@@ -732,14 +742,13 @@ pub(super) fn check_round_cap(
     Ok(())
 }
 
-/// The `verify` mark a review request asks for (VELOCITY1119 A), judged in
-/// the opening transaction over the node's code and verify rounds
-/// ([`reviewed_rounds`]): no live round after the newest closed one,
-/// graph rounds included, is still open (the node has a closed final
-/// round), the range starts at a closed round's base, and
-/// its head descends from the newest closed round's head, past it.
-/// Otherwise `entry.verify_refused`, naming the condition. The mark the
-/// round keeps: the head it judges the commits after (`after`) and that
+/// The `verify` mark a review request asks for, judged in the opening
+/// transaction over the node's code and verify rounds ([`reviewed_rounds`]):
+/// no live round after the newest closed one, graph rounds included, is still
+/// open (the node has a closed final round), the range starts at a closed
+/// round's base, and its head descends from the newest closed round's head,
+/// past it. Otherwise `entry.verify_refused`, naming the condition. The mark
+/// the round keeps: the head it judges the commits after (`after`) and that
 /// round (`round`).
 pub(super) fn check_verify(
     tx: &Connection,
@@ -762,8 +771,7 @@ pub(super) fn check_verify(
         return Err(refuse(VERIFY_NO_CLOSED));
     };
     // Every live round after it, graph rounds included, is closed: an
-    // open round of any kind, still under review, comes first (review 1
-    // F3).
+    // open round of any kind, still under review, comes first.
     let number = |e: &Entry| e.id[1..].parse::<u64>().unwrap_or(u64::MAX);
     if entries
         .iter()
@@ -791,7 +799,7 @@ pub(super) fn overrides_round_cap(e: &Entry) -> bool {
     counts_as_ruling(e)
         && acting_person(e).is_some()
         && (e.data.get("override").and_then(Value::as_str) == Some(Override::RoundCap.as_str())
-            // Title matching, accepted for one release (P2CAP, 0.7.5) so
+            // Title matching, accepted for one release (0.7.5) so
             // the overrides recorded by title keep counting; 0.7.6
             // deletes it.
             || names_round_cap(&e.title))
@@ -941,13 +949,13 @@ pub(super) fn repeated_ruling(
     }))
 }
 
-/// The review round a `review_request` sent with `--node` and `--range`
-/// opens (A27 rule 8), inside the caller's transaction: the mail send's,
-/// so the request and its round commit together (Terra's #6548), or
-/// [`Store::entry_open_round`](crate::store::Store::entry_open_round)'s. Anchored through [`anchored_in`] in that
-/// transaction. The range must already be full lowercase commit ids
-/// (resolved through [`Env::commit`]); `None` when the request opened its
-/// round before (a retried send).
+/// The review round a `review_request` sent with `--node` and `--range` opens
+/// inside the caller's transaction: the mail send's, so the
+/// request and its round commit together, or
+/// [`Store::entry_open_round`](crate::store::Store::entry_open_round)'s.
+/// Anchored through [`anchored_in`] in that transaction. The range must
+/// already be full lowercase commit ids (resolved through [`Env::commit`]);
+/// `None` when the request opened its round before (a retried send).
 #[allow(clippy::too_many_arguments)]
 pub fn open_round_in(
     tx: &Connection,

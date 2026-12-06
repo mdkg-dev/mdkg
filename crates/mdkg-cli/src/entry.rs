@@ -1,11 +1,11 @@
-//! `mdkg entry`: the ledger's commands (edd-01a1878e, A27 and A29).
+//! `mdkg entry`: the ledger's commands.
 //!
 //! - Every op subcommand builds one op object and hands it to the same
 //!   parser ledger blocks and the MCP `entry_update` tool use
 //!   (the kernel's `Op::from_object`), so the CLI can't
 //!   accept a field a block would refuse, or the reverse.
 //! - The actor's class comes from the agent definitions in this graph's
-//!   `.mdkg/agents` (A27, rule 4): believed names, guard rails only.
+//!   `.mdkg/agents`: believed names, guard rails only.
 //! - SHAs are checked against the repository's common directory, never
 //!   an agent's checkout (rule 5).
 //! - Titles and texts are untrusted data and pass the mail secret filter
@@ -240,6 +240,10 @@ pub struct OpArgs {
     /// recorded as `repoint`, with no reopen and no new round.
     #[arg(long, value_name = "SHA")]
     pub repoint: Option<String>,
+    /// The fix scope's paths, boxed so
+    /// the command enum stays small.
+    #[command(flatten)]
+    pub scope: Box<ScopeArgs>,
     #[arg(long)]
     pub at: Option<String>,
     #[arg(long)]
@@ -271,6 +275,29 @@ pub struct OpArgs {
     pub override_of: Option<String>,
     #[arg(long)]
     pub json: bool,
+}
+
+/// [`OpArgs`]' fix scope: `fix`'s declared paths and a verify's watch
+/// scope.
+#[derive(Debug, Default, Args)]
+pub struct ScopeArgs {
+    /// For `fix`: a path `--sha` changed that fixes the finding (without
+    /// one, every path the fix commits changed counts). Once the finding
+    /// is verified, a later commit of the task that edits one of these
+    /// paths, or a path the verifier's `--confirm-fix-path` adds, re-flags
+    /// it. For `residual` with `--range`: a path whose content failure the
+    /// walk didn't cause. Repeat it for more.
+    #[arg(long = "path", id = "paths", value_name = "PATH")]
+    pub paths: Vec<String>,
+    /// For `verify`: a path whose later edit re-flags the finding; give
+    /// every path its fix declared, and any more. For `complete` with a
+    /// clean verdict: `F<n>:<path>`, for a finding it verifies. Repeat it.
+    #[arg(
+        long = "confirm-fix-path",
+        id = "confirm_fix_paths",
+        value_name = "PATH"
+    )]
+    pub confirm_fix_paths: Vec<String>,
 }
 
 impl EntryCommand {
@@ -519,6 +546,8 @@ fn request_of(a: &OpArgs) -> Value {
     list("supersedes", &a.supersedes);
     list("evidence", &a.evidence);
     list("commit", &a.commits);
+    list("path", &a.scope.paths);
+    list("confirm_fix_paths", &a.scope.confirm_fix_paths);
     if a.blocking {
         m.insert("blocking".into(), true.into());
     }
@@ -634,7 +663,7 @@ pub(crate) fn run_moved(
                 }
             }
             // Settled for `fixes_unverified` or `requirements_open` by
-            // attestation, not verified or met (K6, K6c).
+            // attestation, not verified or met.
             for a in &d.attested {
                 let entry = value_text(&a["entry"]);
                 println!(
@@ -648,7 +677,7 @@ pub(crate) fn run_moved(
                     }
                 );
             }
-            // What the landing check left uncovered (GATELAND).
+            // What the landing check left uncovered.
             for f in d.failures.iter().chain(&d.warnings) {
                 for u in f["data"]["uncovered"].as_array().into_iter().flatten() {
                     let paths: Vec<String> = u["paths"]
@@ -759,11 +788,10 @@ fn print_list(prefix: &str, list: &mdkg_api::entries::records::ListData) {
 
 /// A JSON value as text: strings as they are (escaped), lists joined with
 /// commas, objects as `{key: value, ...}`, braced so a nested object's
-/// fields read as its own (Opus final on a6ba7012) yet stay text, not
-/// JSON (review of 4d8a588f).
-/// Keys are escaped as values are, since a definition can name them
-/// (review of 662cc79c), and a null prints as `null`: it can mean
-/// something, such as a reset default.
+/// fields read as its own yet stay text, not JSON.
+/// Keys are escaped as values are, since a definition can name them, and
+/// a null prints as `null`: it can mean something, such as a reset
+/// default.
 pub(crate) fn value_text(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
@@ -782,7 +810,7 @@ pub(crate) fn value_text(v: &Value) -> String {
 
 /// An object's fields as text lines, one `key: value` each; a nested
 /// object's fields follow its `key:` one indent deeper, so each value
-/// reads under the field it belongs to (Opus final on a6ba7012).
+/// reads under the field it belongs to.
 pub(crate) fn field_lines(indent: &str, v: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     if let Value::Object(o) = v {
@@ -931,7 +959,7 @@ mod tests {
             .subcommand(OpArgs::augment_args(clap::Command::new("close")))
             .subcommand(OpArgs::augment_args(clap::Command::new("annotate")));
         let found = listed_but_refused(&fixture);
-        // Terra's review #23879, F2: an op subcommand missing from the
+        // An op subcommand missing from the
         // map is reported, not skipped.
         assert!(found.contains(&"annotate: no op".to_string()), "{found:?}");
         assert!(found.contains(&"fix --text".to_string()), "{found:?}");
@@ -1032,6 +1060,10 @@ mod tests {
             commits: vec![],
             supersede: false,
             repoint: None,
+            scope: Box::new(ScopeArgs {
+                paths: vec![],
+                confirm_fix_paths: vec!["F1:src/a.rs".into()],
+            }),
             at: None,
             of: None,
             to: None,
@@ -1048,7 +1080,8 @@ mod tests {
         let obj = mdkg_api::entries::ops::object_of("review.complete", &req);
         assert_eq!(
             Value::Object(obj.clone()),
-            json!({"op": "review.complete", "round": "V1", "range": "a1..b2", "verdict": "clean"})
+            json!({"op": "review.complete", "round": "V1", "range": "a1..b2", "verdict": "clean",
+                   "confirm_fix_paths": ["F1:src/a.rs"]})
         );
         assert!(entries::op::Op::from_object(&obj).is_ok());
     }

@@ -353,7 +353,7 @@ pub fn replay(call: &crate::Call, repo: &Repo, f: &Follow) -> Result<Vec<Record>
         unmade.iter().filter(|d| !held.contains(*d)).count()
     };
     // Main's nodes would cite records this store never gets: refused, not
-    // applied with a gap (orchestrator, 2026-10-29).
+    // applied with a gap.
     if missing > 0 {
         return Err(GraphError::conflict(
             Code::MigrateUnsupported,
@@ -560,9 +560,9 @@ pub fn follow(
         }
         tip_text.insert(path.clone(), text);
     }
-    // A legacy id is one node on both sides only if it was one at the
-    // fork: 0.6 numbered ids in sequence, so main and the branch each
-    // made their own task-20 after it as often as not.
+    // A legacy id is one node on both sides only if it was one at the fork:
+    // 0.6 numbered ids in sequence, so main and the branch each gave the same
+    // number to a different node after it as often as not.
     let fork_nodes: Vec<String> = at_fork
         .iter()
         .filter(|(p, _)| p.ends_with(".md"))

@@ -1,19 +1,17 @@
 //! `mdkg git-hook pre-receive` and `mdkg git-hook update`: the receiving
-//! hooks `git-serve` installs (the serve edd's S38 and R86).
+//! hooks `git-serve` installs.
 //!
-//! For a push through `git-serve` they refuse it unless the fence is
-//! held and the machine is still approved, and every ref is the branch,
-//! or a `.g<k>` generation, of exactly one defined agent placed on the
-//! pushing machine and not retired. They refuse a delete or a
-//! non-fast-forward, and an added commit that changes a path under any
-//! `.mdkg` folder, since workers never commit graph files (S42; Opus r5
-//! m9). `pre-receive` runs the secret scan over the commits the push
-//! adds. git moves refs only after both hooks pass, and the fence stays
-//! held by git until then (`git_serve`'s module note).
+//! For a push through `git-serve` they refuse it unless the fence is held and
+//! the machine is still approved, and every ref is the branch, or a `.g<k>`
+//! generation, of exactly one defined agent placed on the pushing machine and
+//! not retired. They refuse a delete or a non-fast-forward, and an added
+//! commit that changes a path under any `.mdkg` folder, since workers never
+//! commit graph files. `pre-receive` runs the secret scan over the commits
+//! the push adds. git moves refs only after both hooks pass, and the fence
+//! stays held by git until then (`git_serve`'s module note).
 //!
-//! The repository's own hooks don't run for these pushes (the edd's
-//! stated cost, kept by orchestrator on 2026-10-29: running hooks a
-//! repository's config names is code execution as the owner).
+//! The repository's own hooks don't run for these pushes, a stated cost:
+//! running hooks a repository's config names is code execution as the owner.
 //! `pre-receive` says which it skipped, in the push's output.
 
 use std::ffi::OsString;
@@ -103,9 +101,9 @@ pub fn parse_update(args: &[String]) -> Result<Vec<Update>, Refusal> {
     }
 }
 
-/// The agent whose branch, or `.g<k>` generation, `refname` is (S38).
-/// Refuses anything but a branch, a protected ref, a ref no agent owns,
-/// and a ref two agents could own, naming both.
+/// The agent whose branch, or `.g<k>` generation, `refname` is. Refuses
+/// anything but a branch, a protected ref, a ref no agent owns, and a ref two
+/// agents could own, naming both.
 pub fn owner(agents: &Agents, refname: &str) -> Result<String, Refusal> {
     let not_pushable = |why: String| Refusal::new(Code::CoordBranchNotPushable, why);
     if agents.protected.iter().any(|p| p == refname) {
@@ -309,12 +307,12 @@ impl Repo {
 }
 
 /// What a graph-file refusal adds for the case it can't tell apart: work
-/// merged on GitHub that the host's main doesn't have yet. Its commits
-/// arrive with the push, so both graph checks see them as the worker's
-/// (Terra #11089). Worded for the host's operator, as a condition, so a
-/// worker that did commit graph files isn't told to blame the host; and
-/// the remedy is only updating main, never moving `mdkg.mainRef`, which
-/// other parts of mdkg read as a local branch (Terra #11168).
+/// merged on GitHub that the host's main doesn't have yet. Its commits arrive
+/// with the push, so both graph checks see them as the worker's. Worded for
+/// the host's operator, as a condition, so a worker that did commit graph
+/// files isn't told to blame the host; and the remedy is only updating main,
+/// never moving `mdkg.mainRef`, which other parts of mdkg read as a local
+/// branch.
 fn behind_hint(main: &str) -> String {
     format!(
         ". If this branch only carries graph changes merged on GitHub, the host's {main} is behind: update it"
@@ -323,11 +321,11 @@ fn behind_hint(main: &str) -> String {
 
 impl Repo {
     /// The first graph path the branch at `new` changes as a whole, against
-    /// its merge base with `main` (#11064). The per-commit check sees only
-    /// commits no ref reaches, so this one catches a branch pointed at a
-    /// commit some ref already holds (the graph ref's tip) and a merge that
-    /// takes graph files from one, which `diff-tree -c` doesn't list. With
-    /// no main ref, or no merge base, the whole tree counts.
+    /// its merge base with `main`. The per-commit check sees only commits no
+    /// ref reaches, so this one catches a branch pointed at a commit some ref
+    /// already holds (the graph ref's tip) and a merge that takes graph files
+    /// from one, which `diff-tree -c` doesn't list. With no main ref, or no
+    /// merge base, the whole tree counts.
     fn net_graph_path(
         &self,
         main: &str,
@@ -402,9 +400,8 @@ fn fold(part: &str) -> String {
         .collect()
 }
 
-/// Whether a pushed path is the graph's (S42): a part named `.mdkg`
-/// anywhere, or a path in one of the graph's folders, each compared as
-/// [`fold`] reads it (Terra #10408).
+/// Whether a pushed path is the graph's: a part named `.mdkg` anywhere, or a
+/// path in one of the graph's folders, each compared as [`fold`] reads it.
 pub fn is_graph_path(path: &str, folders: &[String]) -> bool {
     let parts: Vec<String> = path.split('/').map(fold).collect();
     parts.iter().any(|p| p == ".mdkg")
@@ -605,8 +602,8 @@ mod tests {
     use crate::serve_cli::git_serve::take_fence;
     use mdkg_api::serve::git::{MachineRow, Placement};
 
-    const M: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d7";
-    const OTHER: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d8";
+    const M: &str = "0192f3a4-0000-7000-8000-000000000c02";
+    const OTHER: &str = "0192f3a4-0000-7000-8000-000000000c03";
 
     fn agents(names: &[&str], retired: &[&str]) -> Agents {
         let defs: BTreeMap<String, serde_json::Value> = names
@@ -917,8 +914,8 @@ mod tests {
         );
         assert!(!r.message.contains(&marker), "never the matched text");
         // The production scanner reads paths unquoted: a pushed name's
-        // control characters (ESC, CR, BEL) are dropped from the refusal,
-        // the rest of it kept (#11552).
+        // control characters (ESC, CR, BEL) are dropped from the refusal, the
+        // rest of it kept.
         let token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
         let hostile = h.push_objects(
             "agent/a",
@@ -1012,10 +1009,10 @@ mod tests {
         .expect("a merge of main");
     }
 
-    /// #11064: a branch's net change against main is checked too. A ref
-    /// pointed at the graph ref's tip adds no commit, and a merge that
-    /// takes graph files from it shows none in `diff-tree -c`; both are
-    /// refused, and a merge of main still passes.
+    /// A branch's net change against main is checked too. A ref pointed at
+    /// the graph ref's tip adds no commit, and a merge that takes graph files
+    /// from it shows none in `diff-tree -c`; both are refused, and a merge of
+    /// main still passes.
     #[test]
     fn a_branchs_net_change_never_brings_graph_files_in() {
         let h = host();
@@ -1080,10 +1077,10 @@ mod tests {
         }
     }
 
-    /// Terra #11089: main moved on GitHub (here, a migration that drops
-    /// main's `.mdkg`) and the host hasn't pulled. A branch made from the
-    /// new main is refused, naming the remedy; once the host's main has
-    /// those commits, the same push passes.
+    /// Main moved on GitHub (here, a migration that drops main's `.mdkg`) and
+    /// the host hasn't pulled. A branch made from the new main is refused,
+    /// naming the remedy; once the host's main has those commits, the same
+    /// push passes.
     #[test]
     fn a_host_main_behind_github_is_named_and_then_passes() {
         let h = host();
@@ -1157,9 +1154,9 @@ mod tests {
         }
     }
 
-    /// Terra #10408: a case or HFS spelling of `.mdkg` is refused too.
-    /// The commits are built from the index, so the case-insensitive
-    /// disk a test may run on never folds the names first.
+    /// A case or HFS spelling of `.mdkg` is refused too. The commits are
+    /// built from the index, so the case-insensitive disk a test may run on
+    /// never folds the names first.
     #[test]
     fn graph_files_in_any_spelling_are_refused() {
         let h = host();
@@ -1240,8 +1237,8 @@ mod sc56 {
     use crate::serve_cli::git_serve::fakes::{Fixture, Tmp, commit, git, run_git, tempdir};
     use mdkg_api::serve::git::{MachineRow, Placement};
 
-    const M: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d7";
-    const OTHER: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d8";
+    const M: &str = "0192f3a4-0000-7000-8000-000000000c02";
+    const OTHER: &str = "0192f3a4-0000-7000-8000-000000000c03";
     const FIXTURE: &str = "MDKG_GIT_SERVE_TEST_FIXTURE";
 
     /// The hooks, as the test binary: runs only when the stand-in `mdkg`
@@ -1508,7 +1505,7 @@ mod sc56 {
         refused(&out, &format!("commit {dirty} at src/key.txt"));
         assert!(!String::from_utf8_lossy(&out.stderr).contains(marker));
         // Through git-serve, a hostile filename reaches the pushing client
-        // with no control character in it (#11552).
+        // with no control character in it.
         run_git(&w.work, &["reset", "-q", "--hard", &first]);
         let hostile = commit(
             &w.work,

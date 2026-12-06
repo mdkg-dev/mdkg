@@ -738,7 +738,7 @@ fn watch_store_hot_journal_errors_advise_writer_recovery() {
     let message = diagnostic["message"].as_str().expect("error message");
     assert!(message.contains("journal recovery"), "{message}");
     // The store's message names no command; the hint says what to run,
-    // with the --root it reads (#17360).
+    // with the --root it reads.
     assert!(!message.contains("msg inbox"), "{message}");
     let hint = diagnostic["hint"].as_str().expect("a hint");
     assert!(hint.contains("msg inbox"), "{hint}");
@@ -948,8 +948,7 @@ fn head_event(stream: &Stream, graph: &str) -> Value {
 }
 
 /// The stream names the head it starts from, so a client that waits for
-/// it misses no move after; then each move is announced once (Terra
-/// #19918).
+/// it misses no move after; then each move is announced once.
 #[test]
 fn a_watch_names_the_checkouts_head_at_its_start_and_each_move_once() {
     let case = case("03-list-then-watch");
@@ -978,7 +977,7 @@ fn a_watch_names_the_checkouts_head_at_its_start_and_each_move_once() {
 
 /// A checkout whose `HEAD` names no commit starts with `head` null, its
 /// first commit is announced, and so is a switch back to a branch with no
-/// commit (Terra #19918, #20083).
+/// commit.
 #[test]
 fn a_watch_in_an_unborn_checkout_starts_null_and_announces_each_change() {
     let case = case("03-list-then-watch");
@@ -1005,14 +1004,13 @@ fn a_watch_in_an_unborn_checkout_starts_null_and_announces_each_change() {
     );
 }
 
-/// MSGWATCHIDLE R1-R4 (CUT075's idle hour): an idle `msg watch` with its
-/// defaults, selecting the head's events, writes nothing for a minute,
-/// starts no process (none the OS sees, however started, nor one mdkg's
-/// spawn tally counts, nor a `git` shim first on its PATH logs) and takes
-/// no timed wake: no heartbeat, no safety poll, no stop
-/// look. A head moved by plain git (no mdkg write, so no store ring) is
-/// still announced, by the head's folder watch, and so is one moved
-/// through mdkg (`done` commits the node).
+/// An idle `msg watch` with its defaults, selecting the head's events, writes
+/// nothing for a minute, starts no process (none the OS sees, however
+/// started, nor one mdkg's spawn tally counts, nor a `git` shim first on its
+/// PATH logs) and takes no timed wake: no heartbeat, no safety poll, no stop
+/// look. A head moved by plain git (no mdkg write, so no store ring) is still
+/// announced, by the head's folder watch, and so is one moved through mdkg
+/// (`done` commits the node).
 #[test]
 fn an_idle_watch_takes_no_timed_wake_and_starts_no_process() {
     use std::os::unix::fs::PermissionsExt;
@@ -1234,7 +1232,7 @@ fn default_watch_includes_other_actors_mail_and_filters_are_explicit() {
 fn shows_acks_and_answers_stream_with_their_latency() {
     let fixture = Fixture::new(&json!({
         "format_version": "0.7",
-        "graph_id": "01a185ac-560e-76e0-91af-2c49dfc29b81",
+        "graph_id": "0192f3a4-0000-7000-8000-000000000c01",
         "files": {}
     }));
     let at = |now: &str, actor: &str, args: &[&str]| {

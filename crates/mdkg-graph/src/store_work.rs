@@ -23,8 +23,7 @@ pub const STORE_WORK_TYPES: &[&str] = &["task", "bug", "spike", "test", "checkpo
 /// `<common>/mdkg/graph/cache[/<prefix>]`, which mirrors the repository's
 /// layout and is inside the git folder, where no checkout is found. Its
 /// work stays where checkout mode keeps it, `under(common, prefix)`, so
-/// local work survives a move to the graph ref (edd-01a18867, Config,
-/// "Local work stays local"; R1, C25).
+/// local work survives a move to the graph ref.
 pub fn work_dir(root: &Path) -> Result<Option<PathBuf>, String> {
     if let Some(work) = materialized(root) {
         return Ok(Some(work));
@@ -38,9 +37,9 @@ pub fn work_dir(root: &Path) -> Result<Option<PathBuf>, String> {
 
 /// The graph folders [`crate::cache::Cache::materialize`] wrote outside
 /// their clones in this process, each with the clone's git common folder:
-/// a graph read there keeps its clone's local work (LINKEDTIPREAD review
-/// 1 F4). Only folders this process made are listed, so no folder's
-/// contents can name another clone's work.
+/// a graph read there keeps its clone's local work. Only folders this
+/// process made are listed, so no folder's contents can name another
+/// clone's work.
 static MATERIALIZED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
 
 /// Lists `folder`, a graph materialized from the clone whose git common
@@ -189,8 +188,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Review of 541f23b: git's exact form, whitespace in a path kept, and
-    /// a FIFO or a malformed file is an error, never a hang or "no repo".
+    /// Git's exact form, whitespace in a path kept, and a FIFO or a
+    /// malformed file is an error, never a hang or "no repo".
     #[test]
     fn gitdir_files_are_read_exactly_and_safely() {
         let dir = std::env::temp_dir().join(format!("mdkg-store-work-x-{}", std::process::id()));

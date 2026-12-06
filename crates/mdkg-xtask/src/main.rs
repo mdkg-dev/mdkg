@@ -4,10 +4,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use mdkg_xtask::check::{self, CheckOptions, Failure};
 use mdkg_xtask::ci_env;
+use mdkg_xtask::leaks::{self, Extra};
 use mdkg_xtask::machine::Flags;
+use mdkg_xtask::release_gate::{self, ProbeTimeoutSecs};
 
 #[derive(Debug, Parser)]
 #[command(name = "xtask", about = "This repository's check runner")]
@@ -44,6 +46,9 @@ enum Command {
         /// profile).
         #[arg(long, value_name = "N")]
         test_threads: Option<String>,
+        /// Maximum wait for each probe process, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = release_gate::DEFAULT_PROBE_TIMEOUT_SECS, conflicts_with = "ci_env")]
+        probe_timeout_secs: ProbeTimeoutSecs,
     },
     /// Check changed files and affected workspace packages, including local edits.
     FastCheck {
@@ -116,6 +121,227 @@ enum Command {
         #[arg(value_name = "OUT")]
         out: PathBuf,
     },
+    /// The private leak check: the rules file's rules over a tree
+    /// (committed files of a checkout, or a projected export folder), and
+    /// over a binary's MCP initialize and tools/list answers or a corpus.
+    Leaks(LeaksArgs),
+    /// The single-host pre-release gate and its receipt
+    /// (mdkg.release-gate.host.v1).
+    ReleaseGate {
+        #[command(subcommand)]
+        command: GateCommand,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("extra")
+        .required(true)
+        .multiple(false)
+        .args(["bin", "corpus", "tree_only"])
+))]
+struct LeaksArgs {
+    /// The private rules file (scripts/export-private-rules.toml).
+    #[arg(long, value_name = "FILE")]
+    rules: PathBuf,
+    /// The tree to scan: a Git checkout (its HEAD's committed files) or a
+    /// plain folder.
+    #[arg(long, value_name = "DIR")]
+    tree: PathBuf,
+    /// Also scan this binary's `mcp` initialize and tools/list answers,
+    /// started in a sandbox.
+    #[arg(long, value_name = "PATH")]
+    bin: Option<PathBuf>,
+    /// Also scan this corpus file (a captured tools/list answer).
+    #[arg(long, value_name = "FILE")]
+    corpus: Option<PathBuf>,
+    /// Scan the tree alone (`xtask check`'s public export step only).
+    #[arg(long)]
+    tree_only: bool,
+    #[command(flatten)]
+    probe: ProbeOptions,
+}
+
+#[derive(Debug, Subcommand)]
+enum GateCommand {
+    /// Run the gate on a clean checkout E with its candidate binary, and
+    /// write the host receipt.
+    Check {
+        /// The private rules file.
+        #[arg(long, value_name = "FILE")]
+        rules: PathBuf,
+        /// The clean committed checkout E.
+        #[arg(long, value_name = "DIR")]
+        tree: PathBuf,
+        /// A binary by role, `candidate=<path>` required (repeatable).
+        #[arg(long = "bin", value_name = "ROLE=PATH", required = true)]
+        bins: Vec<String>,
+        /// Where the receipt goes.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        #[command(flatten)]
+        probe: ProbeOptions,
+    },
+    /// Verify a host receipt for E: strict parse, every case passed,
+    /// every required case there, each binary unchanged. Executes the recorded
+    /// binary paths with --version under the trusted-alpha model.
+    Verify {
+        /// The receipt.
+        #[arg(long, value_name = "FILE")]
+        receipt: PathBuf,
+        /// The commit E the receipt must be for.
+        #[arg(long, value_name = "E")]
+        expected_head: String,
+        /// The case ids it must hold, comma-separated (repeatable).
+        #[arg(long, value_name = "IDS", required = true)]
+        required_cases: Vec<String>,
+        /// Also require the receipt to record this rules file (by SHA-256).
+        /// Optional for the basic verify contract's three flags, but a release
+        /// should always pass it: without it, a receipt made with any
+        /// rules file verifies.
+        #[arg(long, value_name = "FILE")]
+        rules: Option<PathBuf>,
+        #[command(flatten)]
+        probe: ProbeOptions,
+    },
+}
+
+#[derive(Debug, Args)]
+struct ProbeOptions {
+    /// Maximum wait for each probe process, in seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = release_gate::DEFAULT_PROBE_TIMEOUT_SECS)]
+    probe_timeout_secs: ProbeTimeoutSecs,
+}
+
+#[cfg(test)]
+#[test]
+fn probe_timeout_is_validated_at_every_cli_entry_point() {
+    let commands: &[&[&str]] = &[
+        &["xtask", "check"],
+        &[
+            "xtask", "leaks", "--rules", "rules", "--tree", "tree", "--bin", "mdkg",
+        ],
+        &[
+            "xtask",
+            "release-gate",
+            "check",
+            "--rules",
+            "rules",
+            "--tree",
+            "tree",
+            "--bin",
+            "candidate=mdkg",
+            "--out",
+            "receipt",
+        ],
+        &[
+            "xtask",
+            "release-gate",
+            "verify",
+            "--receipt",
+            "receipt",
+            "--expected-head",
+            "head",
+            "--required-cases",
+            "leaks.mcp",
+        ],
+    ];
+    for command in commands {
+        let parse = |seconds| {
+            Cli::try_parse_from(
+                command
+                    .iter()
+                    .copied()
+                    .chain(["--probe-timeout-secs", seconds]),
+            )
+        };
+        for seconds in ["1", "3600"] {
+            assert!(parse(seconds).is_ok(), "{command:?}, timeout {seconds}");
+        }
+        for seconds in ["0", "3601", "18446744073709551615"] {
+            let error = parse(seconds).expect_err("timeout out of range");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+            let shown = error.to_string();
+            assert!(
+                shown.contains("--probe-timeout-secs") && shown.contains("1..=3600"),
+                "{shown}"
+            );
+        }
+    }
+}
+
+fn leaks_command(root: &std::path::Path, args: LeaksArgs) -> Result<(), Failure> {
+    let extra = match (args.bin, args.corpus) {
+        (Some(bin), _) => Extra::Bin(bin),
+        (None, Some(corpus)) => Extra::Corpus(corpus),
+        (None, None) => Extra::TreeOnly,
+    };
+    leaks::run(
+        &args.rules,
+        &args.tree,
+        &extra,
+        &leaks::child_path(root),
+        args.probe.probe_timeout_secs.duration(),
+    )
+    .map_err(|e| Failure::Gate(e.to_string()))?;
+    println!("leaks: none found ({})", args.tree.display());
+    Ok(())
+}
+
+fn gate_command(root: &std::path::Path, command: GateCommand) -> Result<(), Failure> {
+    let path = leaks::child_path(root);
+    let fail = |e: release_gate::GateError| Failure::Gate(e.to_string());
+    match command {
+        GateCommand::Check {
+            rules,
+            tree,
+            bins,
+            out,
+            probe,
+        } => {
+            let args = release_gate::CheckArgs {
+                rules: &rules,
+                tree: &tree,
+                bins: &bins,
+                out: &out,
+                probe_timeout_secs: probe.probe_timeout_secs,
+            };
+            let receipt = release_gate::check(&args, &path).map_err(fail)?;
+            println!(
+                "release-gate check: {} passed at {}; receipt {}",
+                receipt
+                    .cases
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                receipt.head,
+                out.display()
+            );
+        }
+        GateCommand::Verify {
+            receipt,
+            expected_head,
+            required_cases,
+            rules,
+            probe,
+        } => {
+            release_gate::verify(
+                &receipt,
+                &expected_head,
+                &required_cases,
+                rules.as_deref(),
+                &path,
+                probe.probe_timeout_secs.duration(),
+            )
+            .map_err(fail)?;
+            println!(
+                "release-gate verify: {} holds for {expected_head}",
+                receipt.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -144,6 +370,7 @@ fn main() -> ExitCode {
                 main,
                 jobs,
                 test_threads,
+                probe_timeout_secs,
                 ..
             } => check::check(
                 &root,
@@ -151,6 +378,7 @@ fn main() -> ExitCode {
                     affected,
                     main,
                     flags: Flags { jobs, test_threads },
+                    probe_timeout_secs,
                 },
             ),
             Command::FastCheck { base, mutate } => {
@@ -182,6 +410,8 @@ fn main() -> ExitCode {
                 &rev,
                 &out,
             )),
+            Command::Leaks(args) => leaks_command(&root, args),
+            Command::ReleaseGate { command } => gate_command(&root, command),
         });
     match result {
         Ok(()) => ExitCode::SUCCESS,

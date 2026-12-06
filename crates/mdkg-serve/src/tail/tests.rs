@@ -258,7 +258,7 @@ fn the_tailer_starts_at_the_head_and_fans_out_in_order() {
 
 #[test]
 fn a_silent_record_is_passed_and_a_record_with_two_events_is_corrupt() {
-    // Orchestrator #9998: A9's one event per record, enforced.
+    // One event per record, enforced.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     let s = t.fanout().subscribe("m", HB, open());
@@ -322,8 +322,8 @@ fn a_resume_has_no_gap_and_no_repeat() {
 
 #[test]
 fn a_cursor_ahead_of_the_tailer_admits_nothing_it_covers() {
-    // Terra 1 #9989: a list read just before the watch returned cursor
-    // s1:7 while the tailer was at 5; 6 and 7 must not come again.
+    // A list read just before the watch returned cursor s1:7 while the
+    // tailer was at 5; 6 and 7 must not come again.
     let log = Arc::new(FakeLog::default());
     log.append(5);
     let mut t = start(&log, 1 << 20);
@@ -336,9 +336,8 @@ fn a_cursor_ahead_of_the_tailer_admits_nothing_it_covers() {
 
 #[test]
 fn a_backfill_page_is_bounded_by_what_is_left_of_the_buffer() {
-    // Terra 1 #9989: the page is read within the stream's room, so a
-    // backfill never holds more than the buffer; and it still streams
-    // through a far resume.
+    // The page is read within the stream's room, so a backfill never holds
+    // more than the buffer; and it still streams through a far resume.
     let log = Arc::new(FakeLog::default());
     log.append(PAGE * 3);
     let t = start(&log, 200);
@@ -385,7 +384,7 @@ fn revocation_comes_first_cuts_the_writer_and_draining_closes_all() {
         .expect("lock")
         .insert("m1".into(), MachineState::Revoked);
     // The revoke's tick closes m1's stream even though its read fails:
-    // revocation doesn't wait on the log (Terra 1 #9989).
+    // revocation doesn't wait on the log.
     log.append_rendering(2);
     assert!(t.tick(&k).is_err());
     assert_eq!(a.next(), Next::Closed(Closed::MachineRevoked));
@@ -402,8 +401,7 @@ fn revocation_comes_first_cuts_the_writer_and_draining_closes_all() {
 
 #[test]
 fn a_revocation_during_a_long_backfill_stops_the_stream_at_once() {
-    // Orchestrator #9962, Opus #9957: nothing past the revocation, and no
-    // further read of the store for it.
+    // Nothing past the revocation, and no further read of the store for it.
     let log = Arc::new(FakeLog::default());
     log.append(PAGE * 3);
     let t = start(&log, 1 << 20);
@@ -428,8 +426,8 @@ fn a_revocation_during_a_long_backfill_stops_the_stream_at_once() {
 
 #[test]
 fn a_waiting_stream_sees_its_grant_lapse_within_a_second() {
-    // Terra 1 #9989: a stream subscribed after the revoke's tick, or one
-    // that simply waits, still closes, by its own recheck.
+    // A stream subscribed after the revoke's tick, or one that simply
+    // waits, still closes, by its own recheck.
     let log = Arc::new(FakeLog::default());
     let t = start(&log, 1 << 20);
     let (grant, approved) = switch();
@@ -447,16 +445,15 @@ fn a_waiting_stream_sees_its_grant_lapse_within_a_second() {
 
 #[test]
 fn a_slow_grant_never_holds_up_another_stream_s_delivery() {
-    // Claude #10058: a grant that reads a busy store is asked with the
-    // queue unlocked, so publishing to every stream goes on meanwhile.
+    // A grant that reads a busy store is asked with the queue unlocked, so
+    // publishing to every stream goes on meanwhile.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     // The waiter's grant signals once it is being asked from its wait
     // loop (its second call), then holds there until the tick is done, or
     // 3 s at most, so a grant asked under the queue's lock would hold the
-    // tick up (Terra 1 #10372: no dependence on sleeps).
-    // Only the waiter's own calls count: the grant monitor asks too, with
-    // no lock held, and must not be the one that holds (Terra 4 #10480).
+    // tick up. Only the waiter's own calls count: the grant monitor asks
+    // too, with no lock held, and must not be the one that holds.
     let (entered, inside) = std::sync::mpsc::channel();
     let release = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -513,8 +510,8 @@ fn a_lapsed_grant_withholds_a_queued_event() {
 
 #[test]
 fn a_restored_store_resets_its_streams_and_skips_nothing() {
-    // Terra 1 #9989: restored from head 100 to 50, records 51 to 100 are
-    // new, never hidden behind the old position.
+    // Restored from head 100 to 50, records 51 to 100 are new, never hidden
+    // behind the old position.
     let log = Arc::new(FakeLog::default());
     log.append(100);
     let mut t = start(&log, 1 << 20);
@@ -558,8 +555,8 @@ fn a_store_failure_during_a_backfill_closes_the_stream() {
 
 #[test]
 fn enrolment_events_reach_the_host_s_live_streams_only_without_a_cursor() {
-    // Orchestrator #9998: no other machine's stream sees one; Terra 1
-    // #9989: it carries no cursor, so the client's last one stands.
+    // No other machine's stream sees one; it carries no cursor, so the
+    // client's last one stands.
     let log = Arc::new(FakeLog::default());
     log.append(3);
     let mut t = start(&log, 1 << 20);
@@ -594,8 +591,7 @@ fn a_waiting_stream_wakes_on_publish() {
 
 #[test]
 fn a_store_replaced_without_a_commit_is_still_caught() {
-    // Terra 6 #10224: data_version need not move; the anchor check runs
-    // every tick.
+    // `data_version` need not move; the anchor check runs every tick.
     let log = Arc::new(FakeLog::default());
     log.append(10);
     let mut t = start(&log, 1 << 20);
@@ -609,8 +605,8 @@ fn a_store_replaced_without_a_commit_is_still_caught() {
 
 #[test]
 fn a_fork_of_the_same_generation_past_the_position_is_caught() {
-    // Terra 6 #10224: an older copy put back and advanced past the old
-    // position: same generation, same seq, another record there.
+    // An older copy put back and advanced past the old position: same
+    // generation, same seq, another record there.
     let log = Arc::new(FakeLog::default());
     log.append(10);
     let mut t = start(&log, 1 << 20);
@@ -623,8 +619,8 @@ fn a_fork_of_the_same_generation_past_the_position_is_caught() {
 
 #[test]
 fn a_store_replaced_between_the_check_and_the_read_is_caught() {
-    // Terra 6 #10224: the page doesn't follow on from the position, so
-    // nothing of it is published.
+    // The page doesn't follow on from the position, so nothing of it is
+    // published.
     let log = Arc::new(FakeLog::default());
     log.append(100);
     let mut t = start(&log, 1 << 20);
@@ -638,8 +634,8 @@ fn a_store_replaced_between_the_check_and_the_read_is_caught() {
 
 #[test]
 fn the_tick_cuts_a_blocked_writer_whose_person_grant_lapsed() {
-    // Terra 6 #10224: the writer never calls next(); the tailer asks
-    // every grant, even when its log read fails.
+    // The writer never calls next(); the tailer asks every grant, even when
+    // its log read fails.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     let (grant, valid) = switch();
@@ -648,8 +644,8 @@ fn the_tick_cuts_a_blocked_writer_whose_person_grant_lapsed() {
     log.fail_version.store(true, Ordering::SeqCst);
     valid.store(false, Ordering::SeqCst);
     assert!(t.tick(&keys()).is_err(), "the log read failed");
-    // The grant monitor, apart from the tick.
-    // The grant monitor, which may have run already (Terra 3 #10383).
+    // The grant monitor, apart from the tick, which may have run it
+    // already.
     t.fanout().check_grants();
     assert!(cut.load(Ordering::SeqCst), "cut all the same");
     assert_eq!(s.next(), Next::Closed(Closed::MachineRevoked));
@@ -657,8 +653,8 @@ fn the_tick_cuts_a_blocked_writer_whose_person_grant_lapsed() {
 
 #[test]
 fn a_revocation_after_another_close_still_cuts() {
-    // Terra 6 #10224: drained first, revoked after: the first reason is
-    // kept, and the connection is cut.
+    // Drained first, revoked after: the first reason is kept, and the
+    // connection is cut.
     let log = Arc::new(FakeLog::default());
     let t = start(&log, 1 << 20);
     let (grant, valid) = switch();
@@ -689,7 +685,7 @@ fn the_grant_monitor_runs_by_itself_every_second() {
 
 #[test]
 fn a_grant_that_can_t_be_read_closes_the_stream_failed() {
-    // Terra 2 #10122: never taken as valid, and not called a revocation.
+    // Never taken as valid, and not called a revocation.
     let log = Arc::new(FakeLog::default());
     let t = start(&log, 1 << 20);
     let s = t.fanout().subscribe("m", HB, Arc::new(|| Err(StoreFailed)));
@@ -698,8 +694,8 @@ fn a_grant_that_can_t_be_read_closes_the_stream_failed() {
 
 #[test]
 fn a_backfill_page_and_the_live_queue_share_one_budget() {
-    // Terra 2 #10122, Terra 6 #10224: live events arriving while a page
-    // is held count against the same buffer.
+    // Live events arriving while a page is held count against the same
+    // buffer.
     let log = Arc::new(FakeLog::default());
     log.append(20);
     let mut t = start(&log, 400);
@@ -713,9 +709,9 @@ fn a_backfill_page_and_the_live_queue_share_one_budget() {
 
 #[test]
 fn an_event_past_the_whole_budget_is_skipped_with_its_cursor() {
-    // Orchestrator #10487, Terra 2 #10469: legitimate data no stream can
-    // carry: an `mdkg.stream.error` in its place, its cursor kept so a
-    // resume passes it, and the stream carries on; live and in backfill.
+    // Legitimate data no stream can carry: an `mdkg.stream.error` in its
+    // place, its cursor kept so a resume passes it, and the stream carries
+    // on; live and in backfill.
     let log = Arc::new(FakeLog::default());
     log.append(1);
     let mut t = start(&log, 400);
@@ -746,8 +742,8 @@ fn an_event_past_the_whole_budget_is_skipped_with_its_cursor() {
 
 #[test]
 fn a_read_failing_at_one_position_for_30_ticks_is_a_corrupt_record() {
-    // Orchestrator #10487: while data_version still reads; the count
-    // restarts after a read that works.
+    // While data_version still reads; the count restarts after a read that
+    // works.
     let log = Arc::new(FakeLog::default());
     log.append(2);
     let mut t = start(&log, 1 << 20);
@@ -768,8 +764,8 @@ fn a_read_failing_at_one_position_for_30_ticks_is_a_corrupt_record() {
 
 #[test]
 fn an_unreadable_record_is_named_exactly_and_those_before_it_published() {
-    // Terra 4 #10518: record 7 of 10 can't be read; 1 to 6 are published,
-    // and after 30 ticks the report names 7, not the page's first record.
+    // Record 7 of 10 can't be read; 1 to 6 are published, and after 30
+    // ticks the report names 7, not the page's first record.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     let s = t.fanout().subscribe("m", HB, open());
@@ -792,9 +788,9 @@ fn an_unreadable_record_is_named_exactly_and_those_before_it_published() {
 
 #[test]
 fn a_read_that_works_restarts_the_count() {
-    // Terra 4 #10518, #10525: 20 failures, one read that works without
-    // moving the position (nothing new to read), then 29 failures at that
-    // same position: no report, which only the reset can give.
+    // 20 failures, one read that works without moving the position (nothing
+    // new to read), then 29 failures at that same position: no report,
+    // which only the reset can give.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     let bump = || {
@@ -833,7 +829,6 @@ fn a_busy_store_that_fails_data_version_keeps_waiting() {
 
 #[test]
 fn a_grant_that_panics_is_failed_and_the_monitor_goes_on() {
-    // Terra 3 #10383.
     let log = Arc::new(FakeLog::default());
     let t = start(&log, 1 << 20);
     let bad = t
@@ -853,8 +848,8 @@ fn a_grant_that_panics_is_failed_and_the_monitor_goes_on() {
 
 #[test]
 fn a_grant_lapsing_across_silent_pages_stops_the_reads() {
-    // Terra 2 #10122: records that render nothing read page after page in
-    // one next(); the grant is asked between reads.
+    // Records that render nothing read page after page in one next(); the
+    // grant is asked between reads.
     let log = Arc::new(FakeLog::default());
     for _ in 0..PAGE * 3 {
         log.append_rendering(0);
@@ -881,8 +876,8 @@ fn a_grant_lapsing_across_silent_pages_stops_the_reads() {
 
 #[test]
 fn at_most_one_event_in_flight_follows_a_revocation() {
-    // Orchestrator #10141: an event that passed its check before the
-    // revoke commits may still be written; then the stream closes.
+    // An event that passed its check before the revoke commits may still be
+    // written; then the stream closes.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     let (grant, valid) = switch();
@@ -906,7 +901,7 @@ fn at_most_one_event_in_flight_follows_a_revocation() {
 
 #[test]
 fn a_corrupt_record_is_reported_once_and_kept_for_status() {
-    // Claude #10145: for the caller to log once; status reads it.
+    // For the caller to log once; status reads it.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     log.append_rendering(2);
@@ -921,8 +916,8 @@ fn a_corrupt_record_is_reported_once_and_kept_for_status() {
 
 #[test]
 fn a_new_stream_is_refused_while_a_corrupt_record_stands() {
-    // Terra 2 #10378, orchestrator #10487: `coord.store_failed`, naming
-    // the seq; open again once the log reads past it.
+    // `coord.store_failed`, naming the seq; open again once the log reads
+    // past it.
     let log = Arc::new(FakeLog::default());
     let mut t = start(&log, 1 << 20);
     log.append_rendering(2);
@@ -946,7 +941,7 @@ fn a_new_stream_is_refused_while_a_corrupt_record_stands() {
 
 #[test]
 fn a_person_grant_lapse_is_not_called_a_machine_revocation() {
-    // Orchestrator #10592: the close says which check failed.
+    // The close says which check failed.
     let log = Arc::new(FakeLog::default());
     let t = start(&log, 1 << 20);
     let lapsed = t

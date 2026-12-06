@@ -31,10 +31,9 @@ fn row(level: Level, message: impl Into<String>, hint: Option<String>) -> Row {
 
 /// Doctor's `graph.remote` row past the checks doctor makes itself (the
 /// remote exists, remoteRef isn't protected): the destination guard, the
-/// approval (G23), and the last sync's state (edd-01a18867, Config,
-/// "Doctor checks"). Never approved is a warning, not an error: personal
-/// install sets `graph.remote` and nothing is pushed until a person
-/// approves, which `doctor --strict` names.
+/// approval, and the last sync's state. Never approved is a warning, not an
+/// error: personal install sets `graph.remote` and nothing is pushed until a
+/// person approves, which `doctor --strict` names.
 pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
     let remote = graph.remote.as_ref()?;
     let bin = mdkg_format::program::BIN;
@@ -98,7 +97,7 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
     let state = sync::State::load(&graph.common).unwrap_or_default();
     if let Some(r) = &state.refused {
         // The latch of a push whose outcome is unknown says so; only a
-        // recorded refusal names a hook (Terra #17986).
+        // recorded refusal names a hook.
         let (message, hint) = if r.code == sync::UNRECORDED {
             (
                 format!(
@@ -118,7 +117,7 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
                 format!("fix what the hook refuses, then `{bin} graph sync`"),
             )
         };
-        // A deleted remote graph ref is named here too (Terra #19803).
+        // A deleted remote graph ref is named here too.
         let message = match (state.missing, state.recreate) {
             (true, true) => format!(
                 "{message}; {} on {} is deleted, and the next push recreates it",
@@ -132,10 +131,9 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
         };
         return Some(row(Level::Warning, message, Some(hint)));
     }
-    // A deleted remote graph ref (DECISION 17), whatever the last sync
-    // did: a pull-only sync succeeds against it (Terra #19640). A later
-    // failure of another kind (a push the scan refused) comes first, with
-    // the deletion named (Terra #19723).
+    // A deleted remote graph ref, whatever the last sync did: a pull-only
+    // sync succeeds against it. A later failure of another kind (a push the
+    // scan refused) comes first, with the deletion named.
     if state.missing
         && let Some(f) = &state.last_error
         && f.code != "graph.remote_rewritten"
@@ -193,7 +191,7 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
         ));
     }
     // A listing that fails (a conflict's merge lost behind a shallow
-    // boundary, say) is shown, never read as none (Terra #19873).
+    // boundary, say) is shown, never read as none.
     let open = match sync::conflicts(&graph.common, tip(graph).as_deref()) {
         Ok(open) => open,
         Err(e) => {
@@ -217,7 +215,7 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
         ));
     }
     if state.accepted.is_none() && tip(graph).is_some() {
-        // Approved, and nothing pushed or pulled yet (Terra #18237 minor).
+        // Approved, and nothing pushed or pulled yet.
         return Some(row(
             Level::Warning,
             format!(
@@ -356,10 +354,10 @@ fn ref_commit(common: &Path, name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The graph tip is read in the common folder's ref context, as `git
-    /// --git-dir <common> rev-parse` reads it: a worktree-private ref
-    /// gives the main worktree's commit whichever worktree asks, and the
-    /// read starts no git (GITSPAWNS-DOCTOR F6).
+    /// The graph tip is read in the common folder's ref context, as
+    /// `git --git-dir <common> rev-parse` reads it: a worktree-private ref
+    /// gives the main worktree's commit whichever worktree asks, and the read
+    /// starts no git.
     #[test]
     fn the_tip_is_read_in_the_common_folders_ref_context() {
         let dir = std::fs::canonicalize(std::env::temp_dir())

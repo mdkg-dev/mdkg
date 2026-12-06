@@ -1,7 +1,7 @@
-//! The output contract (edd-4) on paths the 0.6.0 conformance suite never
-//! reaches: real output against the published schemas, the default field
-//! set, `--fields` edge cases, usage-error and config envelopes, and the
-//! hint printed for 0.6.0 spellings.
+//! The output contract on paths the 0.6.0 conformance suite never reaches:
+//! real output against the published schemas, the default field set,
+//! `--fields` edge cases, usage-error and config envelopes, and the hint
+//! printed for 0.6.0 spellings.
 
 use std::fs;
 use std::path::Path;

@@ -1334,7 +1334,7 @@ fn machine_report_has_one_inode_line_per_slot_in_slot_order() {
     assert_eq!(missing.status.code(), Some(1));
     assert!(missing.stdout.is_empty());
     assert!(!slot(2).exists());
-    // F2: a foreign header in any slot refuses as a take would.
+    // A foreign header in any slot refuses as a take would.
     std::fs::write(slot(2), "not a lock").unwrap();
     let foreign = machine();
     assert_eq!(foreign.status.code(), Some(1));
@@ -1438,6 +1438,6 @@ fn guard_rejects_stale_edges_promotions_cross_package_paths_and_expiry() {
     write(src, &format!("{path} mod lower;"));
     guard(Some("loads the module \"../../lower/src/lib.rs\""));
     write(src, "");
-    layers("owner = \"task-01a1f4db-d024-70a2-9757-6e718600c917\"\nexpires = 2000-01-01\n");
+    layers("owner = \"task-0192f3a4-0000-7000-8000-00000000c119\"\nexpires = 2000-01-01\n");
     guard(Some("expired on 2000-01-01"));
 }

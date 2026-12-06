@@ -1,5 +1,5 @@
-//! The setup commands: `init`, `doctor` and `skills` (edd-6, lane 6), each
-//! in a temporary repository.
+//! The setup commands: `init`, `doctor` and `skills`, each in a temporary
+//! repository.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -549,7 +549,7 @@ fn init_outside_git_warns_that_coordination_needs_it() {
 
 /// A graph outside git answers its reads, and refuses coordination with
 /// `io.git_failed`: the contract an operation keeps when it moves into the
-/// kernel's library (DECISION 2, 2026-11-13).
+/// kernel's library.
 #[test]
 fn graph_reads_answer_outside_git_and_coordination_refuses() {
     let dir = temp("reads-nogit", false);
@@ -606,8 +606,7 @@ fn graph_reads_answer_outside_git_and_coordination_refuses() {
 /// worktree's folder name). A graph-files operation, which answers outside
 /// git once an actor is named, keeps the call's refusal for a missing
 /// actor, its hint saying why there's no default; a launcher operation
-/// refuses with the repository's error, as its command did (P2CLI-AGENTS
-/// review 2 F5, root's option A).
+/// refuses with the repository's error, as its command did.
 #[test]
 fn outside_git_with_no_actor_graph_files_ops_ask_for_one_and_launcher_ops_name_git() {
     let dir = temp("no-actor-nogit", false);
@@ -939,7 +938,7 @@ fn init_new_validate_local_work_keeps_the_task_out_of_the_checkout() {
     let real = std::fs::canonicalize(&file).expect("the task's file");
     assert!(real.starts_with(&common), "{}", real.display());
     assert!(!dir.join(".mdkg/work").exists(), "{v}");
-    // As text, the path outside the checkout says it's local work (e2e UX).
+    // As text, the path outside the checkout says it's local work.
     let out = run(&dir, &["new", "task", "Another one"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains(" (local work at "), "{text}");
@@ -961,7 +960,7 @@ fn init_new_validate_local_work_keeps_the_task_out_of_the_checkout() {
 }
 
 /// A git folder inside the checkout (`git init --separate-git-dir`) gives
-/// local work a relative path; `new` still labels it (Terra #17973).
+/// local work a relative path; `new` still labels it.
 #[test]
 fn new_labels_local_work_under_a_separate_git_dir_in_the_checkout() {
     let dir = temp("separate-git-dir", false);
@@ -1281,7 +1280,7 @@ fn check_of<'a>(v: &'a Value, name: &str) -> &'a Value {
 }
 
 /// A graph with a nested workspace, optionally carrying private code
-/// beside that workspace's dedicated graph folder (#14632).
+/// beside that workspace's dedicated graph folder.
 fn nested_graph_shape(private_source: bool) -> PathBuf {
     let dir = temp("nested-graph-shape", false);
     test_git::init(&dir, "trunk");
@@ -1435,12 +1434,11 @@ fn personal_doctor_checks_invalid_paths_after_an_outside_entry() {
     );
 }
 
-/// A personal full shape whose remaining tree passes the walk's entry
-/// limit warns (and fails `--strict`), with the code's remote; another
-/// remote is still an error (Terra #14932, #18260). It lowers the limit
-/// with MDKG_SHAPE_ENTRY_LIMIT, which only a debug build reads, so a
-/// release-profile run skips it (Terra #20014); the shipped limit is
-/// pinned by the bin's the_shipped_shape_entry_limit_is_100_000.
+/// A personal full shape whose remaining tree passes the walk's entry limit
+/// warns (and fails `--strict`), with the code's remote; another remote is
+/// still an error. It lowers the limit with MDKG_SHAPE_ENTRY_LIMIT, which
+/// only a debug build reads, so a release-profile run skips it; the shipped
+/// limit is pinned by the bin's the_shipped_shape_entry_limit_is_100_000.
 #[test]
 #[cfg_attr(
     not(debug_assertions),
@@ -1457,7 +1455,7 @@ fn personal_doctor_warns_when_a_full_shape_passes_the_walk_budget() {
     git(&dir, &["config", "mdkg.graph.remote", "origin"]);
     // Doctor runs with this build first on PATH, so its `path` check is
     // ok, and with the remote approved and synced --strict passes before
-    // the big tree (Terra #18403). After it, the shape warns, and so does
+    // the big tree. After it, the shape warns, and so does
     // graph.remote for the commit not pushed yet.
     let bin_dir = Path::new(BIN).parent().expect("the binary's folder");
     let path = std::env::join_paths(std::iter::once(bin_dir.to_path_buf()).chain(
@@ -1471,7 +1469,7 @@ fn personal_doctor_warns_when_a_full_shape_passes_the_walk_budget() {
             .env("MDKG_ACTOR", "tester")
             .env("PATH", &path)
             // A debug build's lowered walk limit, so the big tree trips it
-            // in seconds (F140); the shipped 100,000 is a unit test.
+            // in seconds; the shipped 100,000 is a unit test.
             .env("MDKG_SHAPE_ENTRY_LIMIT", "1000")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
@@ -1517,10 +1515,10 @@ fn personal_doctor_warns_when_a_full_shape_passes_the_walk_budget() {
         b"",
     );
     git(&dir, &["update-ref", graph, &commit]);
-    // --strict fails on the shape's warning alone (Terra #19756), with the
-    // personal remote still configured (Terra #19803): sync.json records
-    // the big commit as synced, so graph.remote has nothing unpushed to
-    // warn about. One doctor run on the big tree: each takes a minute.
+    // --strict fails on the shape's warning alone, with the personal remote
+    // still configured: sync.json records the big commit as synced, so
+    // graph.remote has nothing unpushed to warn about. One doctor run on the
+    // big tree: each takes a minute.
     let state = dir.join(".git/mdkg/graph/sync.json");
     let mut synced: Value =
         serde_json::from_slice(&std::fs::read(&state).expect("sync.json")).expect("json");
@@ -1869,7 +1867,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     assert!(v.to_string().contains("own changes"), "{v}");
     // Whitespace the frontmatter parser takes is the same version.
-    let spaced = shipped.replace("version: 0.7.6", "version :  0.7.6");
+    let spaced = shipped.replace("version: 0.7.7", "version :  0.7.7");
     assert_ne!(
         spaced, shipped,
         "the whitespace fixture must change the skill"
@@ -1878,7 +1876,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     let (_, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     // Another build's skill: bring in this build's.
-    let older = shipped.replace("version: 0.7.6", "version: 0.6.9");
+    let older = shipped.replace("version: 0.7.7", "version: 0.6.9");
     assert_ne!(older, shipped, "the version fixture must change the skill");
     std::fs::write(&skill, older).expect("write");
     let (_, v) = json(&dir, &["doctor", "--json"]);
@@ -1952,7 +1950,7 @@ fn doctor_checks_the_0_7_config_keys() {
     assert!(warned_only == (code == 0), "{v}");
     let (code, v) = json(&dir, &["doctor", "--strict", "--json"]);
     assert_eq!(code, 2);
-    // ok is false exactly when an error diagnostic is there (edd-4).
+    // ok is false exactly when an error diagnostic is there.
     assert_eq!(v["ok"], false);
     assert!(
         v["diagnostics"]
@@ -2031,8 +2029,8 @@ fn doctor_reads_the_store_without_upgrading_it() {
         .count();
     assert_eq!(copies, 0, "doctor took no upgrade copy");
 
-    // A newer one is a warning with its version (orchestrator #20626):
-    // this build's other commands refuse it, and --strict fails on it.
+    // A newer one is a warning with its version: this build's other commands
+    // refuse it, and --strict fails on it.
     set_schema(&store, "99");
     let (code, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "store"), "warning", "{v}");
@@ -2046,8 +2044,7 @@ fn doctor_reads_the_store_without_upgrading_it() {
     assert_eq!(check["store_schema"], 99, "{v}");
     assert_eq!(check["upgrade_needed"], false, "{v}");
     // --strict fails on exactly that warning: with the store check alone,
-    // a current store passes it and the newer one doesn't (review of
-    // b2ef39a7).
+    // a current store passes it and the newer one doesn't.
     let (code, v) = json(&dir, &["doctor", "--only", "store", "--strict", "--json"]);
     assert_ne!(code, 0, "--strict fails on the warning: {v}");
     set_schema(&store, &current);
@@ -2075,10 +2072,9 @@ fn doctor_warns_when_an_mcp_config_runs_a_missing_program() {
 
 #[test]
 fn claudes_hooks_never_write_or_ignore_the_shared_settings() {
-    // dec-01a18ee0 item 11: Claude's hooks go in its per-user
-    // `.claude/settings.local.json`, ignored in the clone's own
-    // info/exclude when install creates it (orchestrator #13444), never in
-    // the shared .gitignore; the team's shared `.claude/settings.json`
+    // Claude's hooks go in its per-user `.claude/settings.local.json`,
+    // ignored in the clone's own info/exclude when install creates it, never
+    // in the shared .gitignore; the team's shared `.claude/settings.json`
     // stays as it was, and stays committable. Codex's and OpenCode's files
     // keep their .gitignore rule (G24).
     let dir = temp("claude-hooks-local", true);
@@ -2180,7 +2176,7 @@ fn claudes_hooks_never_write_or_ignore_the_shared_settings() {
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
-/// #13893: the per-user hook file's exclusion follows install's record,
+/// The per-user hook file's exclusion follows install's record,
 /// so a retry repairs one a failed install never wrote; and install says
 /// when git still doesn't ignore the file (a .gitignore negation, or a
 /// linked folder) instead of calling it ignored.
@@ -2217,7 +2213,7 @@ fn claudes_per_user_exclusion_is_repaired_and_checked_against_git() {
         &["install", "--hooks", "--enable", "hooks:claude", "--json"],
     );
     // A new hook file git wouldn't ignore is refused before it's made,
-    // naming the rule (#14381 E).
+    // naming the rule.
     assert_ne!(code, 0, "{v}");
     assert!(v.to_string().contains("git wouldn't ignore it"), "{v}");
     assert!(v.to_string().contains(".gitignore:1:"), "{v}");
@@ -2235,8 +2231,7 @@ fn claudes_per_user_exclusion_is_repaired_and_checked_against_git() {
             &["install", "--hooks", "--enable", "hooks:claude", "--json"],
         );
         // Git never ignores a path under a link: a new hook file there is
-        // refused too (#14381 E), and with no rule to name, says so
-        // (#14492).
+        // refused too, and with no rule to name, says so.
         assert_ne!(code, 0, "{v}");
         assert!(
             v.to_string().contains("git can't say it would ignore it"),
@@ -2583,8 +2578,7 @@ fn skills_sync_refreshes_a_task_worktree_s_mirrors_when_the_git_folder_is_read_o
 /// committed with them on the settle branch, not from its own nodes, and
 /// validate finds no drift; a copy edited under the git folder is written
 /// again from the tree before it's read; and the settle branch comes from
-/// the repository's config, never `MDKG_MAIN_REF` (review 1 of
-/// SKILLSFROMGRAPH, F1 to F3).
+/// the repository's config, never `MDKG_MAIN_REF`.
 #[test]
 fn a_task_worktree_fills_includes_from_the_settle_commit_and_rechecks_its_copy() {
     let dir = temp("skill-settle-include", true);
@@ -2671,7 +2665,7 @@ fn a_task_worktree_fills_includes_from_the_settle_commit_and_rechecks_its_copy()
 /// The repository's primary checkout projects its own skills on any
 /// branch, not only on the settle branch; a linked worktree on a task
 /// branch reads the settle branch's commit, and sync and show name that
-/// source (review 2 of SKILLSFROMGRAPH, DECISION D2, 2026-11-13).
+/// source.
 #[test]
 fn the_primary_checkout_keeps_its_own_skills_and_sources_are_named() {
     let dir = temp("skill-primary", true);
@@ -2729,8 +2723,8 @@ fn the_primary_checkout_keeps_its_own_skills_and_sources_are_named() {
 
 /// A settle-branch tree holding a link `X` and a folder `x/` is refused
 /// where it's copied, so on a filesystem that ignores case the folder's
-/// executable never lands where the link points (review 2 of
-/// SKILLSFROMGRAPH, F1; the paths and symlinks boundary rule).
+/// executable never lands where the link points (the paths and symlinks
+/// boundary rule).
 #[test]
 fn a_skills_tree_whose_names_collide_ignoring_case_is_refused() {
     let dir = temp("skill-collide", true);
@@ -3421,8 +3415,8 @@ fn skills_add_stopped_after_publishing_mirrors_on_the_next_run() {
     std::fs::write(dir.join(".mdkg/skills/mdkg-workflow/SKILL.md"), &shipped).expect("write");
     let (code, v) = json(&dir, &["skills", "add", "mdkg-workflow", "--json"]);
     assert_eq!(code, 0, "{v}");
-    // The copy a stopped run left was never committed: this run commits it
-    // (Terra #19620), so it's this run's addition.
+    // The copy a stopped run left was never committed: this run commits it,
+    // so it's this run's addition.
     assert_eq!(v["data"]["action"], "created", "{v}");
     assert!(v["data"]["commit"].is_string(), "{v}");
     assert_eq!(
@@ -3436,7 +3430,7 @@ fn skills_add_stopped_after_publishing_mirrors_on_the_next_run() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["action"], "kept", "{v}");
     assert!(v["data"]["commit"].is_null(), "{v}");
-    // A staged change of the skill is never replaced (Terra #19620).
+    // A staged change of the skill is never replaced.
     let skill = dir.join(".mdkg/skills/mdkg-workflow/SKILL.md");
     std::fs::write(
         &skill,

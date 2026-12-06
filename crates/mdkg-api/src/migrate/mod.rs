@@ -15,6 +15,7 @@
 #[allow(dead_code)]
 mod against;
 mod apply;
+mod archives;
 mod checkout;
 mod classify;
 mod gather;
@@ -523,21 +524,7 @@ fn graph_folders(repo: &Repo, root: &Path) -> Result<Vec<(String, PathBuf)>, Gra
                 format!("{rel} is a link or a file, not a folder"),
             ));
         }
-        let links = apply::links_in(&dir)
-            .map_err(|e| GraphError::failure(Code::IoReadFailed, format!("reading {rel}: {e}")))?;
-        if !links.is_empty() {
-            let shown: Vec<&str> = links.iter().take(5).map(String::as_str).collect();
-            return Err(GraphError::failure(
-                Code::MigrateUnsupported,
-                format!(
-                    "the graph folder {rel} holds symbolic links: {}",
-                    shown.join(", ")
-                ),
-            )
-            .with_hint(
-                "replace each link with the file or folder it names, commit, and plan again",
-            ));
-        }
+        apply::refuse_links(&dir, rel)?;
         out.push((rel_prefix, dir));
     }
     Ok(out)

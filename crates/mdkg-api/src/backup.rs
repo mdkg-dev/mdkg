@@ -268,7 +268,7 @@ fn restore(store: &Path, copy: &str, given: Option<&Path>) -> Done<RestoreData> 
             Code::CoordStoreRestored,
             format!(
                 "the restored store ({}) is older than this build ({}): the next command \
-                 this build runs upgrades it again, copying it first",
+                 that opens the store for writing with upgrades allowed copies and upgrades it",
                 restored.restored,
                 mdkg_coord_sqlite::build_label()
             ),

@@ -87,7 +87,7 @@ pub fn environment_value(pid: u32, key: &str) -> Result<Option<String>, String> 
 
 /// Whether `pid` is this user's own systemd user manager (`systemd
 /// --user`), the one place a person-only ancestry walk may stop above an
-/// environment it can't read (SVCANCESTRY, task-01a22acd-48c6).
+/// environment it can't read.
 ///
 /// Why the walk needs it: the walk reads each ancestor's turn mark and
 /// stops only at the first process, and an environment of this user's
@@ -104,12 +104,11 @@ pub fn environment_value(pid: u32, key: &str) -> Result<Option<String>, String> 
 /// Anything else it reads isn't the manager. For a child of pid 1, a
 /// read that fails (its status, its cgroup, or this process's own user)
 /// is an error, never a "no", so a person-only walk refuses rather than
-/// go on to read that process's environment (review F1). A user
-/// process can't pass as it: one started under the manager has the
-/// manager, a subreaper, as its parent (or ancestor) and never pid 1, and
-/// one outside it (a login session's scope) can't move into `init.scope`,
-/// because a move needs write access to the common ancestor's
-/// `cgroup.procs`, and `user-<uid>.slice` is root's.
+/// go on to read that process's environment. A user process can't pass as it:
+/// one started under the manager has the manager, a subreaper, as its parent
+/// (or ancestor) and never pid 1, and one outside it (a login session's scope)
+/// can't move into `init.scope`, because a move needs write access to the
+/// common ancestor's `cgroup.procs`, and `user-<uid>.slice` is root's.
 ///
 /// Why it can't be an agent turn: pid 1 starts the manager, with an
 /// environment from pid 1 and PAM; mdkg's launcher never starts it and
@@ -197,8 +196,8 @@ fn find_value<'a>(entries: impl Iterator<Item = &'a [u8]>, key: &str) -> Option<
 
 /// This boot's id, read in place: `sysctlbyname` on macOS, the same
 /// string `sysctl -n kern.bootsessionuuid` prints, with no process
-/// started (BOOTUUID). Trimmed; `None` when it can't be read, isn't a
-/// string or UTF-8, or is empty.
+/// started. Trimmed; `None` when it can't be read, isn't a string or UTF-8,
+/// or is empty.
 pub(crate) fn read_boot() -> Option<String> {
     #[cfg(target_os = "linux")]
     let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
@@ -1062,7 +1061,7 @@ mod tests {
         let own = || Some(1000);
         let all = files(Some(&status), Some(&cgroup));
         assert_eq!(read_user_manager(30, Some(1), own, &all), Ok(true));
-        // F1: each failed read of a pid-1 child refuses.
+        // Each failed read of a pid-1 child refuses.
         let no_cgroup = files(Some(&status), None);
         assert_eq!(
             read_user_manager(30, Some(1), own, no_cgroup),

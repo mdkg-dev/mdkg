@@ -313,7 +313,7 @@
           "const": "replied"
         },
         {
-          "description": "The agent answered its mail with exactly [`mdkg_session::digest::NO_REPLY`],\nor had already answered the newest message during the turn (a\nhandoff or findings to its sender in reply or in its context; its\nfinal message isn't imported as a second reply, #20931):\nthe launcher sent no final reply and acked as answered the shown mail\nstill held and still unacked (the agent's own earlier acks keep their\noutcome; a role lost during the turn leaves its mail unacked), and\nthere's no `reply` and no `reply_id`. A launcher receipt may\nstill go to `reports_to`.",
+          "description": "The agent answered its mail with exactly [`mdkg_session::digest::NO_REPLY`],\nor had already answered the newest message during the turn (a\nhandoff or findings to its sender in reply or in its context; its\nfinal message isn't imported as a second reply): the launcher sent no\nfinal reply and acked as answered the shown mail still held and still\nunacked (the agent's own earlier acks keep their outcome; a role lost\nduring the turn leaves its mail unacked), and there's no `reply` and no\n`reply_id`. A launcher receipt may still go to `reports_to`.",
           "type": "string",
           "const": "no_reply"
         },
@@ -662,6 +662,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -1024,6 +1025,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

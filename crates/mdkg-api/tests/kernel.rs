@@ -1,5 +1,5 @@
-//! The kernel handle: a graph by its exact root, the store's version
-//! checks (DECISION 6, 2026-11-12), and the calls on it (DECISIONs 2 and 3).
+//! The kernel handle: a graph by its exact root, the store's version checks,
+//! and the calls on it (DECISIONs 2 and 3).
 
 #![cfg(test)]
 
@@ -124,9 +124,9 @@ fn a_graph_opens_only_by_its_exact_root() {
     assert_eq!(graph.top(), fx.root());
 }
 
-/// A graph in a folder inside a checkout (`repo/sub/.mdkg`) opens with
-/// that folder as its root and its files, and with the checkout's store
-/// and top for the turn checks (R4). Opening creates nothing.
+/// A graph in a folder inside a checkout (`repo/sub/.mdkg`) opens with that
+/// folder as its root and its files, and with the checkout's store and top
+/// for the turn checks. Opening creates nothing.
 #[test]
 fn a_graph_in_a_folder_inside_a_checkout_opens_as_its_own_root() {
     use mdkg_api::GraphRef as _;
@@ -205,10 +205,10 @@ fn a_stale_checkout_copy_in_graph_ref_mode_opens_as_the_graph_ref() {
     assert_eq!(graph.mode(), mdkg_api::Mode::Ref);
 }
 
-/// A graph folder no git repository holds opens as a graph with no store
-/// (DECISION 2, 2026-11-13), as `init` makes one there: a call runs its
-/// operation, and the store is `io.git_failed`, the CLI's coordination
-/// refusal there. Read-only or not, nothing is created.
+/// A graph folder no git repository holds opens as a graph with no store, as
+/// `init` makes one there: a call runs its operation, and the store is
+/// `io.git_failed`, the CLI's coordination refusal there. Read-only or not,
+/// nothing is created.
 #[test]
 fn a_graph_no_repository_holds_opens_with_no_store() {
     use mdkg_api::GraphRef as _;
@@ -296,7 +296,7 @@ fn an_older_store_is_upgraded_only_when_allowed() {
     let kernel = kernel();
     let e = kernel.open(fx.root(), OpenOptions::default()).unwrap_err();
     assert_eq!(code(&e), Code::CoordStoreUpgradeNeeded);
-    // A read-only open refuses as the read's own (DECISION 3, 2026-11-14).
+    // A read-only open refuses as the read's own.
     for options in [
         OpenOptions::default().read_only(true),
         OpenOptions::default()
@@ -454,9 +454,9 @@ fn recovery_copies(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The tests' own operations, registered as a host registers its
-/// launcher's ([`Options::launcher_ops`]): `Call::run` runs only a
-/// registry row, by its name (TYPEDPRIVATE F1).
+/// The tests' own operations, registered as a host registers its launcher's
+/// ([`Options::launcher_ops`]): `Call::run` runs only a registry row, by its
+/// name.
 static TEST_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
     std::sync::LazyLock::new(|| {
         let base = mdkg_api::OPS[0];
@@ -505,10 +505,10 @@ static TEST_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
                 name: "test.seen_unnamed",
                 ..seen.no_actor()
             },
-            // TYPEDPRIVATE review 2 F1: a launcher row that borrows a
-            // kernel handler under admission of its own (no actor, and a
-            // mail command's words), and a host's handler that calls a
-            // kernel handler directly inside its own invocation.
+            // A launcher row that borrows a kernel handler under admission of
+            // its own (no actor, and a mail command's words), and a host's
+            // handler that calls a kernel handler directly inside its own
+            // invocation.
             mdkg_api::OpSpec {
                 name: "test.borrowed_claim",
                 cli: &["msg", "borrowed"],
@@ -725,10 +725,10 @@ fn a_kept_graph_finds_its_store_again_on_each_later_call() {
     assert_eq!(std::fs::read(fx.store()).unwrap(), before);
 }
 
-/// The first call on a graph checks the store again too, however soon
-/// after the open: what changed between the open and the call is found
-/// (Terra review 1, F1). Only an interface's call built right after the
-/// open (`CallInputs::after_open`) takes what the open found, once.
+/// The first call on a graph checks the store again too, however soon after
+/// the open: what changed between the open and the call is found. Only an
+/// interface's call built right after the open (`CallInputs::after_open`)
+/// takes what the open found, once.
 #[cfg(unix)]
 #[test]
 fn a_first_call_finds_what_changed_since_the_open() {
@@ -887,10 +887,9 @@ fn a_call_runs_an_operation_through_its_one_handler() {
     assert_eq!(report.diagnostics[0].code, Code::ApiUnsupported);
 }
 
-/// B4 (2026-11-20) and TYPEDPRIVATE (a): a typed run names no
-/// function, so it reaches only the one its operation's registry handler
-/// wraps, in every build. A request or reply of another type than the
-/// handler's is refused (`api.unsupported`), and the call runs on as
+/// A typed run names no function, so it reaches only the one its operation's
+/// registry handler wraps, in every build. A request or reply of another type
+/// than the handler's is refused (`api.unsupported`), and the call runs on as
 /// before.
 #[test]
 fn a_typed_run_reaches_only_its_registry_handler() {
@@ -924,10 +923,10 @@ fn a_typed_run_reaches_only_its_registry_handler() {
     assert_eq!(json.data.expect("data")["said"], "hi");
 }
 
-/// SESSIONTIPCLEAR in process, as a linked host calls it: a typed
-/// `session.transition` with `clear_harness_session` reaches the one
-/// handler, which refuses it with no reason and, with one, leaves the
-/// session no harness session; an end that omits both keeps it.
+/// Clearing a harness session in process, as a linked host calls it: a typed
+/// `session.transition` with `clear_harness_session` reaches the one handler,
+/// which refuses it with no reason and, with one, leaves the session no
+/// harness session; an end that omits both keeps it.
 #[test]
 fn a_typed_session_end_clears_its_harness_session_in_process() {
     use mdkg_api::session::{MovedData, OpenRequest, TransitionRequest};
@@ -998,9 +997,9 @@ fn read_files(call: &mdkg_api::Call, _: &Nothing) -> mdkg_api::Report<serde_json
     }
 }
 
-/// A read the registry marks as needing no actor runs with none named, in
-/// a checkout, in a graph folder no repository holds, and in graph-ref
-/// mode; one that needs an actor still refuses (R2).
+/// A read the registry marks as needing no actor runs with none named, in a
+/// checkout, in a graph folder no repository holds, and in graph-ref mode;
+/// one that needs an actor still refuses.
 #[test]
 fn a_read_that_needs_no_actor_runs_with_none() {
     let kernel = kernel();
@@ -1144,9 +1143,9 @@ fn a_read_only_graph_writes_nothing_and_creates_nothing() {
     let e = kernel.open(fx.root(), read_only).unwrap_err();
     assert_eq!(code(&e), Code::StoreReadIdleWal, "{e:?}");
     assert_eq!(fx.snapshot(), quiet, "nothing created or changed");
-    // Opened for a report (RULINGS1118), the store is skipped instead: the
-    // report runs and warns, and an operation that isn't one is refused
-    // with the same failure; `goal next`'s open refuses as before.
+    // Opened for a report, the store is skipped instead: the report runs and
+    // warns, and an operation that isn't one is refused with the same
+    // failure; `goal next`'s open refuses as before.
     let inputs = mdkg_api::CallInputs::default();
     let list = mdkg_api::find("node.list").unwrap();
     let graph = kernel
@@ -1507,11 +1506,10 @@ fn caller_pid_resolves_a_live_turn_and_refuses_an_exited_process() {
 /// The variable that runs [`r3_in_a_child`] for real, and names its case.
 const R3_CASE: &str = "MDKG_API_TEST_R3_CASE";
 
-/// R3 (DECISION 3, and the `--as-caller-pid` rule): a call for another
-/// process. Each case runs in a child of its own, whose user config is a
-/// temp folder's: the trusted-callers list is read from the process's
-/// environment only, so a test can't hand the kernel one. The child runs
-/// from a copy of this test binary, so the host (the copy) and the
+/// A call for another process. Each case runs in a child of its own, whose
+/// user config is a temp folder's: the trusted-callers list is read from the
+/// process's environment only, so a test can't hand the kernel one. The child
+/// runs from a copy of this test binary, so the host (the copy) and the
 /// program that ran it (this binary) are listed apart.
 #[test]
 fn a_call_for_another_process_needs_a_trusted_host_or_parent() {
@@ -1860,11 +1858,11 @@ fn assert_one_read_only_open_per_call(name: &str, body: serde_json::Value) {
     }
 }
 
-/// The snapshot preflight's store is read through only by the operation
-/// it was opened for, and only while it is still the store there. A store
+/// The snapshot preflight's store is read through only by the operation it
+/// was opened for, and only while it is still the store there. A store
 /// created after the check found none, or one put in place of the one it
 /// opened, is opened afresh and read, and an operation run on the graph
-/// before status leaves status to open its own (Terra review 1, F1).
+/// before status leaves status to open its own.
 #[test]
 fn status_reads_the_store_now_there_not_a_stale_snapshot() {
     let kernel = kernel();
@@ -2082,10 +2080,9 @@ fn lease_and_queue_claims_refuse_bundled_task_placeholders() {
     );
 }
 
-/// LEASEREQ-TEMPLATE: a lease request about `task-1`, a legacy task whose
-/// body is the bundled template, by `asker`; `holder` claimed it first
-/// when `held`, while its body was still filled in. Then the asker's
-/// claim of it.
+/// A lease request about `task-1`, a legacy task whose body is the bundled
+/// template, by `asker`; `holder` claimed it first when `held`, while its
+/// body was still filled in. Then the asker's claim of it.
 fn request_template_task(
     name: &str,
     status: &str,
@@ -2268,13 +2265,13 @@ fn req_list_runs_through_its_handler_in_process() {
     assert_eq!(report.failure, Some(mdkg_api::ErrorKind::NotFound));
 }
 
-/// TYPEDPRIVATE review 1 F1: the registry is the only route to a handler.
-/// A name no row has is refused. A spec a host builds itself, reusing a
-/// registered row's name with a handler of its own, never runs its
-/// handler: `Call::run` takes the name, and runs the registry's row. And a
-/// registry row's handler, borrowed and called with a context and a call
-/// of the host's own, is refused at run time before it runs (it was handed
-/// no invocation), so it skips no admission and writes nothing.
+/// The registry is the only route to a handler. A name no row has is refused.
+/// A spec a host builds itself, reusing a registered row's name with a
+/// handler of its own, never runs its handler: `Call::run` takes the name,
+/// and runs the registry's row. And a registry row's handler, borrowed and
+/// called with a context and a call of the host's own, is refused at run time
+/// before it runs (it was handed no invocation), so it skips no admission and
+/// writes nothing.
 #[test]
 fn a_handler_runs_only_through_the_registry() {
     fn impostor(_: &mdkg_api::Call, req: &EchoReq) -> mdkg_api::Report<EchoData> {
@@ -2366,12 +2363,12 @@ fn relay(
     )
 }
 
-/// TYPEDPRIVATE review 2 F1: a kernel handler runs only under its own
-/// registry row. A host's launcher row that carries `lease.claim`'s
-/// handler under admission of its own (no actor needed, a mail command's
-/// words) is refused, and so is a host's handler that calls that handler
-/// directly inside its own invocation on the same call; neither writes
-/// the store. `lease.claim` itself, by its name, still runs.
+/// A kernel handler runs only under its own registry row. A host's launcher
+/// row that carries `lease.claim`'s handler under admission of its own (no
+/// actor needed, a mail command's words) is refused, and so is a host's
+/// handler that calls that handler directly inside its own invocation on the
+/// same call; neither writes the store. `lease.claim` itself, by its name,
+/// still runs.
 #[test]
 fn a_kernel_handler_runs_only_under_its_own_row() {
     let fx = Fixture::new("kernel-own-row");
@@ -2413,10 +2410,10 @@ fn a_kernel_handler_runs_only_under_its_own_row() {
     assert!(fx.store().exists(), "the registry's lease.claim ran");
 }
 
-/// TYPEDPRIVATE review 1 F2: a typed run's request and reply belong to
-/// its own invocation. Typed runs on one call from several threads, each
-/// with requests of its own, each get their own replies, and JSON runs on
-/// the same call among them take none of their requests.
+/// A typed run's request and reply belong to its own invocation. Typed runs
+/// on one call from several threads, each with requests of its own, each get
+/// their own replies, and JSON runs on the same call among them take none of
+/// their requests.
 #[test]
 fn typed_runs_on_one_call_from_many_threads_keep_their_own_requests() {
     let fx = Fixture::new("typed-threads");
@@ -2452,9 +2449,9 @@ fn typed_runs_on_one_call_from_many_threads_keep_their_own_requests() {
     });
 }
 
-/// TYPEDPRIVATE review 1 F3: a typed run whose reply type isn't the
-/// handler's is refused before the handler runs, so nothing is written;
-/// the same run with the handler's own reply type writes, as before.
+/// A typed run whose reply type isn't the handler's is refused before the
+/// handler runs, so nothing is written; the same run with the handler's own
+/// reply type writes, as before.
 #[test]
 fn a_mistyped_reply_is_refused_before_anything_is_written() {
     let fx = Fixture::new("typed-before");
@@ -2479,13 +2476,13 @@ fn a_mistyped_reply_is_refused_before_anything_is_written() {
     );
 }
 
-/// MCPAUTH R1: the kernel, not serve, refuses a person's ledger writes
-/// and mail from a caller whose process the interface couldn't identify
-/// (`CallInputs::caller_unidentified`, serve's loopback transport fact):
-/// an `entry` write, `done` with a residual and `msg send`, by any
-/// spelling of `human:`, each `api.actor_not_allowed` before its handler
-/// runs. A person's other operations, an agent's, and a person's from an
-/// identified caller aren't refused by it.
+/// The kernel, not serve, refuses a person's ledger writes and mail from a
+/// caller whose process the interface couldn't identify
+/// (`CallInputs::caller_unidentified`, serve's loopback transport fact): an
+/// `entry` write, `done` with a residual and `msg send`, by any spelling of
+/// `human:`, each `api.actor_not_allowed` before its handler runs. A person's
+/// other operations, an agent's, and a person's from an identified caller
+/// aren't refused by it.
 #[test]
 fn a_person_s_ledger_writes_and_mail_from_an_unidentified_caller_are_refused() {
     let fx = Fixture::new("unidentified-person");
@@ -2563,4 +2560,104 @@ fn a_person_s_ledger_writes_and_mail_from_an_unidentified_caller_are_refused() {
     not_by_it(&call("lane-a", true), "entry.update", node.clone());
     // A person's from a caller the interface identified.
     not_by_it(&call("human:alice", false), "entry.update", node);
+}
+
+/// Newly converted `StoreOpening::Snapshot` reads preserve the established
+/// future-schema diagnostics: `coord.store_too_new` on an ordinary graph, and
+/// `store.read_only` (`Usage`, exit 1) with a root-specific hint on an
+/// explicitly read-only graph.
+#[test]
+fn a_newer_store_keeps_established_diagnostics_on_snapshot_reads() {
+    let fx = Fixture::new("newer-snapshot");
+    fx.store_with("schema", "99");
+    let _live = fx.hold();
+    let kernel = kernel();
+    let list_op = mdkg_api::find("node.list").expect("node.list");
+    let inputs = mdkg_api::CallInputs::default();
+
+    let read = kernel
+        .open_for(
+            fx.root(),
+            OpenOptions::default().read_only(true),
+            list_op,
+            &inputs,
+        )
+        .unwrap_err();
+    assert_eq!(code(&read), Code::StoreReadOnly, "{read:?}");
+    assert_eq!(read.kind, mdkg_api::ErrorKind::Usage);
+    let root = std::fs::canonicalize(fx.root()).unwrap();
+    let hint = read.diagnostic.hint.as_deref().unwrap_or_default();
+    assert!(
+        hint.contains(&format!("--root {}", root.display())),
+        "{hint}"
+    );
+
+    let ordinary = kernel
+        .open_for(fx.root(), OpenOptions::default(), list_op, &inputs)
+        .unwrap_err();
+    assert_eq!(code(&ordinary), Code::CoordStoreTooNew, "{ordinary:?}");
+    assert_eq!(ordinary.kind, mdkg_api::ErrorKind::Failure);
+}
+
+/// Upgrade notices from a handler-opened store (marking `msg.inbox`) stay
+/// attached to the invocation that opened the store, even when a later check
+/// fails (`msg.not_holder`) and another call runs on the same shared `Graph`.
+#[test]
+fn marking_inbox_upgrade_notice_stays_attached_to_its_own_call() {
+    let fx = Fixture::new("inbox-notice-isolation");
+    fx.store_with("schema", "8");
+    let kernel = kernel();
+    let inbox_op = mdkg_api::find("msg.inbox").expect("msg.inbox");
+    let graph = kernel
+        .open_for(
+            fx.root(),
+            OpenOptions::default().allow_store_upgrade(true),
+            inbox_op,
+            &mdkg_api::CallInputs::default(),
+        )
+        .expect("handler-opened graph");
+
+    let call_a = graph
+        .call_as(mdkg_api::Caller::this_process(), Some("lane-a".into()))
+        .expect("call_a");
+    let call_b = graph
+        .call_as(mdkg_api::Caller::this_process(), Some("lane-b".into()))
+        .expect("call_b");
+
+    // `call_a` upgrades schema 8 -> 9 inside `msg.inbox` and then fails on
+    // `msg.not_holder`. `call_b` runs on the same `Graph`; it must never steal
+    // `call_a`'s upgrade notice, and `call_a`'s error report must carry it.
+    let report_a = call_a.run(
+        "msg.inbox",
+        &mdkg_ops::Request {
+            op: "msg.inbox",
+            body: serde_json::json!({"mailbox": "role:review"}),
+        },
+    );
+    let report_b = call_b.run(
+        "node.list",
+        &mdkg_ops::Request {
+            op: "node.list",
+            body: serde_json::json!({}),
+        },
+    );
+
+    assert!(report_a.failure.is_some(), "{:?}", report_a.diagnostics);
+    assert_eq!(report_a.diagnostics[0].code, Code::MsgNotHolder);
+    assert!(
+        report_a
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Code::CoordStoreUpgraded && d.message.contains(".pre-")),
+        "upgrading call must keep its own coord.store_upgraded notice + backup path: {:?}",
+        report_a.diagnostics
+    );
+    assert!(
+        report_b
+            .diagnostics
+            .iter()
+            .all(|d| d.code != Code::CoordStoreUpgraded),
+        "sibling call on shared Graph must not receive another call's upgrade notice: {:?}",
+        report_b.diagnostics
+    );
 }

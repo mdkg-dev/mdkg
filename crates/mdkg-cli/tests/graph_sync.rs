@@ -1,6 +1,6 @@
-//! `mdkg graph remote approve` and `mdkg graph sync` (edd-01a18867,
-//! section 4, lane L2) against local bare repositories: no network, and
-//! nothing reaches the user's own configuration.
+//! `mdkg graph remote approve` and `mdkg graph sync` against local bare
+//! repositories: no network, and nothing reaches the user's own
+//! configuration.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ impl Scratch {
     }
 
     /// `mdkg` that must end within a minute: a wait on the graph lock this
-    /// process itself holds would otherwise hang the test (Terra #17687).
+    /// process itself holds would otherwise hang the test.
     fn mdkg_timed(&self, args: &[&str]) -> (i32, Value) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
         self.isolated(&mut cmd)
@@ -281,8 +281,8 @@ fn approval_and_sync_are_refused_inside_an_agent_turn() {
 #[test]
 fn a_person_approves_then_syncs() {
     let s = Scratch::setup();
-    // Unapproved: a person's sync neither pulls nor pushes (DECISION 11)
-    // and says how to approve.
+    // Unapproved: a person's sync neither pulls nor pushes, and says how to
+    // approve.
     let (code, v) = s.mdkg(&["graph", "sync", "--json"]);
     assert_ne!(code, 0, "{v}");
     assert_eq!(codes(&v), ["graph.remote_unapproved"], "{v}");
@@ -299,7 +299,7 @@ fn a_person_approves_then_syncs() {
         "{status}"
     );
 
-    // Doctor: never approved is a warning (DECISION 2), with the scanner row.
+    // Doctor: never approved is a warning, with the scanner row.
     let remote = doctor_row(&s, "graph.remote");
     assert_eq!(remote["status"], "warning", "{remote}");
     assert!(
@@ -347,8 +347,8 @@ fn a_person_approves_then_syncs() {
 
 #[test]
 fn a_conflict_listing_that_fails_is_shown_not_hidden() {
-    // Terra #19873: in a shallow clone a conflict whose merge is missing
-    // can't be judged; graph conflicts fails and doctor says so.
+    // In a shallow clone a conflict whose merge is missing can't be judged;
+    // graph conflicts fails and doctor says so.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -398,9 +398,9 @@ fn a_conflict_listing_that_fails_is_shown_not_hidden() {
 
 #[test]
 fn a_saved_sync_error_names_the_binary_running_now() {
-    // Terra #20017, #20048: an error saved by a build under another name
-    // (one since removed) suggests its commands under the name running
-    // now, even after a remote ref with a backtick of its own.
+    // An error saved by a build under another name (one since removed)
+    // suggests its commands under the name running now, even after a remote
+    // ref with a backtick of its own.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -440,8 +440,8 @@ fn a_saved_sync_error_names_the_binary_running_now() {
 #[test]
 #[cfg(unix)]
 fn a_failure_synced_under_one_name_is_shown_under_the_next() {
-    // Terra #20112: a real failed sync records its writer, so a later
-    // build under another name suggests its own command.
+    // A real failed sync records its writer, so a later build under another
+    // name suggests its own command.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -475,8 +475,8 @@ fn a_failure_synced_under_one_name_is_shown_under_the_next() {
 
 #[test]
 fn doctor_reports_a_deleted_remote_ref_until_it_is_recreated() {
-    // Terra #19640 minor: doctor reads the deleted state itself, not only
-    // the last error, and tells approval from the pending recreation.
+    // Doctor reads the deleted state itself, not only the last error, and
+    // tells approval from the pending recreation.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -501,7 +501,7 @@ fn doctor_reports_a_deleted_remote_ref_until_it_is_recreated() {
             .contains("graph remote approve"),
         "{row}"
     );
-    // A push latch names the deletion and the next step too (#19852):
+    // A push latch names the deletion and the next step too:
     // planted beside `missing`, then removed again.
     let state = s.0.join("repo/.git/mdkg/graph/sync.json");
     let latch = |on: bool| {
@@ -548,7 +548,7 @@ fn doctor_reports_a_deleted_remote_ref_until_it_is_recreated() {
 
 #[test]
 fn doctor_shows_a_later_failure_while_a_deleted_ref_waits() {
-    // Terra #19723: after approving a deleted ref again, a push the scan
+    // After approving a deleted ref again, a push the scan
     // refuses is what doctor reports, with the deletion named.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
@@ -622,10 +622,9 @@ fn a_changed_destination_is_refused_by_sync_and_doctor() {
 
 #[test]
 fn a_global_include_into_the_checkout_is_pinned() {
-    // DECISION 16 (A'), Terra #19100: an included file takes its
-    // includer's scope, so a global includeIf pointing into the checkout
-    // lets an agent change the ssh command; every scope but `command` is
-    // pinned.
+    // An included file takes its includer's scope, so a global includeIf
+    // pointing into the checkout lets an agent change the ssh command; every
+    // scope but `command` is pinned.
     let s = Scratch::setup();
     let included = s.repo().join("included.gitconfig");
     fs::write(&included, "[core]\n\tsshCommand = ssh\n").expect("include");
@@ -707,10 +706,9 @@ fn a_conflict_is_pulled_then_resolved_without_waiting_on_its_own_lock() {
 
 #[test]
 fn a_conflicted_path_with_a_hidden_character_is_resolved_as_listed() {
-    // Terra #19906, #19960: `graph conflicts` and the sync's note show
-    // U+200D escaped; the suggested command, run as written, settles only
-    // the conflict it names, and the raw and escaped spellings of one path
-    // settle it once.
+    // `graph conflicts` and the sync's note show U+200D escaped; the
+    // suggested command, run as written, settles only the conflict it names,
+    // and the raw and escaped spellings of one path settle it once.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -799,7 +797,7 @@ fn a_conflicted_path_with_a_hidden_character_is_resolved_as_listed() {
 
 #[test]
 fn a_path_with_two_open_conflicts_is_resolved_only_by_naming_its_merge() {
-    // DECISION 20: with several open conflicts on a path, resolve needs
+    // With several open conflicts on a path, resolve needs
     // --merge, so repeating a resolution whose outcome was uncertain can't
     // settle the older conflict instead.
     let s = Scratch::setup();
@@ -860,9 +858,9 @@ fn a_path_with_two_open_conflicts_is_resolved_only_by_naming_its_merge() {
 
 #[test]
 fn a_path_with_a_comma_is_resolved_as_one_path() {
-    // P2CLI-GRAPH review 1 F1: each path `graph resolve` is given stays
-    // whole, so a filename holding a comma settles its own conflict and
-    // never one that a piece of its name has.
+    // Each path `graph resolve` is given stays whole, so a filename holding a
+    // comma settles its own conflict and never one that a piece of its name
+    // has.
     const COMMA: &str = ".mdkg/a,b.txt";
     const PIECE: &str = ".mdkg/a";
     let s = Scratch::setup();
@@ -908,10 +906,9 @@ fn node(id: &str, body: &str) -> String {
 
 #[test]
 fn a_resolution_that_breaks_the_graph_is_refused_and_paths_settle_together() {
-    // DECISION 18 (V), Terra #19140: a resolution passes the same strict
-    // validation a sync merge does. Taking the local version here gives
-    // two nodes one id, so it's refused, nothing is published and the
-    // conflict stays open.
+    // A resolution passes the same strict validation a sync merge does.
+    // Taking the local version here gives two nodes one id, so it's refused,
+    // nothing is published and the conflict stays open.
     const X: &str = ".mdkg/work/task-x.md";
     const Z: &str = ".mdkg/work/task-z.md";
     const W: &str = ".mdkg/notes.txt";
@@ -989,7 +986,7 @@ fn a_resolution_is_refused_while_someone_else_leases_the_node() {
     assert_eq!(code, 5, "{v}");
     assert_eq!(codes(&v), ["coord.lease_held"], "{v}");
     // `--as` names the resolver: the worker's own folder or MDKG_ACTOR
-    // doesn't make the worker's lease the resolver's (Terra #17986).
+    // doesn't make the worker's lease the resolver's.
     let mut as_reviewer = vec!["--as", "reviewer"];
     as_reviewer.extend(resolve);
     let (code, v) = s.mdkg_env(&as_reviewer, &worker);
@@ -1123,7 +1120,7 @@ fn the_launcher_never_syncs_an_unapproved_remote() {
     let before = s.git(&["rev-parse", GRAPH]);
     let (code, err) = s.up();
     assert_eq!(code, 0, "{err}");
-    // Neither pulled (DECISION 4) nor pushed.
+    // Neither pulled nor pushed.
     assert_eq!(s.remote_tip(), Some(theirs), "{err}");
     assert_eq!(
         s.git(&["merge-base", "--is-ancestor", &before, GRAPH]),
@@ -1140,8 +1137,7 @@ fn the_launcher_never_syncs_an_unapproved_remote() {
 
 #[test]
 fn the_launcher_never_syncs_inside_an_agent_turn() {
-    // DECISION 19 (T1): `agents up` started inside a turn runs without
-    // sync, and says so once.
+    // `agents up` started inside a turn runs without sync, and says so once.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -1157,7 +1153,7 @@ fn the_launcher_never_syncs_inside_an_agent_turn() {
         &["w"],
         &[("MDKG_RUN_TURN", "1")],
     );
-    // It runs, without sync (Terra #19617).
+    // It runs, without sync.
     assert_eq!(code, 0, "{err}");
     assert!(ran.exists(), "the worker's turn ran: {err}");
     assert_eq!(
@@ -1182,8 +1178,8 @@ fn the_launcher_never_syncs_inside_an_agent_turn() {
 
 #[test]
 fn bad_arguments_fail_before_the_first_pull() {
-    // DECISION 19 (T1): `ready`'s checks of the arguments alone run before
-    // the start pull, so a typo never touches the network.
+    // `ready`'s checks of the arguments alone run before the start pull, so a
+    // typo never touches the network.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -1204,7 +1200,7 @@ fn bad_arguments_fail_before_the_first_pull() {
 
 #[test]
 fn the_launcher_pulls_before_turns_and_pushes_while_they_run() {
-    // Terra #18237: the start pull finishes before a turn is admitted; the
+    // The start pull finishes before a turn is admitted; the
     // timers run while turns do and read the settings on each tick.
     let s = Scratch::setup();
     s.git(&["config", "mdkg.graph.sync.pushDelay", "600"]);
@@ -1236,9 +1232,9 @@ fn the_launcher_pulls_before_turns_and_pushes_while_they_run() {
 
 #[test]
 fn turns_are_prepared_from_the_pulled_definitions() {
-    // Terra #18984: the start pull runs before `up` reads the definitions
-    // turns are prepared from, so a remote change to a worker applies to
-    // its first turn.
+    // The start pull runs before `up` reads the definitions turns are
+    // prepared from, so a remote change to a worker applies to its first
+    // turn.
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -1262,8 +1258,8 @@ fn turns_are_prepared_from_the_pulled_definitions() {
 
 #[test]
 fn a_remote_configured_while_the_launcher_runs_is_synced() {
-    // Terra #18984: `up` started local only keeps its timers, and syncs
-    // once a (pinned) remote is configured.
+    // `up` started local only keeps its timers, and syncs once a (pinned)
+    // remote is configured.
     let s = Scratch::setup();
     s.git(&["config", "mdkg.graph.sync.pushDelay", "1"]);
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
@@ -1330,10 +1326,10 @@ fn the_launcher_never_pushes_to_a_changed_destination() {
 
 #[test]
 fn approval_reads_the_config_the_push_uses() {
-    // Terra #18368: network git clears GIT_CONFIG_GLOBAL, so the default
-    // global config (here, an insteadOf to `elsewhere.git`) decides where
-    // it goes. Approval must read that same configuration, not the
-    // alternate global file this process names (`/dev/null` here).
+    // Network git clears GIT_CONFIG_GLOBAL, so the default global config
+    // (here, an insteadOf to `elsewhere.git`) decides where it goes. Approval
+    // must read that same configuration, not the alternate global file this
+    // process names (`/dev/null` here).
     let s = Scratch::setup();
     common::test_git::init_with(&s.0.join("elsewhere.git"), "main", &["--bare"]);
     let mine = s.0.join("mine.git").display().to_string();

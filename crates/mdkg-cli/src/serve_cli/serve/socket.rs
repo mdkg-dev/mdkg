@@ -1,11 +1,11 @@
-//! The graph's local socket (API v1 A15; dec-01a18dd9):
-//! `<common>/mdkg/local.sock`, its own name, so a later signed socket
-//! (`api.sock`, the networked design) can't be mistaken for it. Mode 0600,
-//! in its folder of mode 0700, which the `serve` lock has already made
-//! private. When that path is longer than the platform allows (104 bytes
-//! on macOS, 108 on Linux, the terminating NUL included), the socket goes
-//! in `${XDG_RUNTIME_DIR:-$TMPDIR}/mdkg-<uid>/<16 hex of sha256(path)>.sock`,
-//! in a 0700 folder of this user's. `serve.json` names whichever is used;
+//! The graph's local socket: `<common>/mdkg/local.sock`, its own name, so a
+//! later signed socket (`api.sock`, the networked design) can't be mistaken
+//! for it. Mode 0600, in its folder of mode 0700, which the `serve` lock has
+//! already made private. When that path is longer than the platform allows
+//! (104 bytes on macOS, 108 on Linux, the terminating NUL included), the
+//! socket goes in
+//! `${XDG_RUNTIME_DIR:-$TMPDIR}/mdkg-<uid>/<16 hex of sha256(path)>.sock`, in
+//! a 0700 folder of this user's. `serve.json` names whichever is used;
 //! clients never build the path themselves.
 
 use std::fs;

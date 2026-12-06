@@ -102,8 +102,11 @@ struct Cli {
     /// The store is copied first. Any build upgrades an unmanaged store
     /// unasked; one whose machine-local config (<git common dir>/mdkg/
     /// config.local.json) sets coordination.store.managed is upgraded only
-    /// by its host's activation or with this. Under a host's
-    /// MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+    /// by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE
+    /// set to anything but empty or `0`, this process (a command, `mdkg mcp`
+    /// or `mdkg serve`) upgrades no store, with this or without it. The
+    /// variable doesn't bind a host that links mdkg in process: its graph
+    /// opens upgrade only under the host's own activation.
     #[arg(
         long = "allow-store-upgrade",
         global = true,
@@ -155,10 +158,11 @@ struct Cli {
     /// process's ancestry instead of this one's, by the same rules. A
     /// process in no turn is a session with none, in its own working
     /// folder (read from the process). Nothing is read from the
-    /// environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg
-    /// thread`, `msg ack` and `msg forward` take it, and only when this
-    /// command's parent is a program `coordination.trusted_callers` in the
-    /// user config names, or one directly in a folder it names
+    /// environment. Only `status`, `agents status`, `holds`, `msg send`,
+    /// `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and
+    /// only when this command's parent is a program
+    /// `coordination.trusted_callers` in the user config names, or one
+    /// directly in a folder it names
     /// (`run.caller_untrusted`); a process that has
     /// exited, or whose turn (or, in no turn, folder) can't be read, is
     /// refused (`run.caller_unreadable`).
@@ -1140,8 +1144,8 @@ fn adopt_caller(
     if !caller_command(command) {
         return Err(mdkg_api::GraphError::usage(
             Code::UsageInvalidArguments,
-            "only status, holds, msg send, msg inbox, msg thread, msg ack and msg forward \
-             take --as-caller-pid; nothing ran",
+            "only status, agents status, holds, msg send, msg inbox, msg thread, msg ack and \
+             msg forward take --as-caller-pid; nothing ran",
         )
         .with_hint("run it without --as-caller-pid"));
     }
@@ -1488,7 +1492,7 @@ fn main() -> ExitCode {
             return early_failure(command, json, d, 1);
         }
     };
-    // `--read-only` is an allowlist (#17282): only these reads run under it,
+    // `--read-only` is an allowlist: only these reads run under it,
     // so no other command, server or subprocess can write the store, the
     // graph or git with the flag set.
     cli.read_only |= dispatch::strict_preview_or_read(&cli.command);
@@ -1585,7 +1589,7 @@ fn main() -> ExitCode {
     // Resolve `..` and symlinks, so node paths come out relative to the
     // root however it was spelled.
     let root = std::fs::canonicalize(&root).unwrap_or(root);
-    // A routed checkout (REACH1) sends its graph operations to its graph's
+    // A routed checkout sends its graph operations to its graph's
     // store on another machine, before anything here reads its graph or
     // store; a reach config that can't be read refuses ([`remote::route`]).
     match remote::route(&cli, &matches, &root) {
@@ -1612,16 +1616,14 @@ fn main() -> ExitCode {
     // through, and waits for it a bounded time once its config is read (a
     // reload re-exec meets one; coordination.agents.sync_lock_wait_s).
     // Every other freeze refuses here, before any config parse.
-    let up = matches!(&cli.command, Command::Agents(agents::AgentsCommand::Up(_)));
+    use mdkg_api::graph_repair::{WriteGate as G, lock_writer_gate, require_writable_gate};
+    let gate = match &cli.command {
+        Command::Agents(agents::AgentsCommand::Up(_)) => G::MidCommit,
+        Command::Context(context::ContextCommand::Render { check: false, .. }) => G::ContextRender,
+        _ => G::Standard,
+    };
     if dispatch::writes_graph(&cli.command)
-        && let Err(e) = if up {
-            mdkg_api::graph_repair::require_writable_or_mid_commit(
-                &root,
-                coord::git_config_files().as_deref(),
-            )
-        } else {
-            mdkg_api::graph_repair::require_writable(&root, coord::git_config_files().as_deref())
-        }
+        && let Err(e) = require_writable_gate(&root, coord::git_config_files().as_deref(), gate)
     {
         // A hand-made graph checkout: init also names `init --setup`.
         let e = match &cli.command {
@@ -1639,7 +1641,7 @@ fn main() -> ExitCode {
             &cli.command,
             Command::Install { .. } | Command::Agents(agents::AgentsCommand::Up(_))
         ) {
-        match mdkg_api::graph_repair::lock_writer(&root, coord::git_config_files().as_deref()) {
+        match lock_writer_gate(&root, coord::git_config_files().as_deref(), gate) {
             Ok(guard) => guard,
             Err(e) => {
                 let exit = e.exit_code();
@@ -1656,26 +1658,7 @@ fn main() -> ExitCode {
     // So is `install` in ref mode, or moving to or from it: the graph is
     // the graph ref, or about to be, so the checkout's config gate doesn't
     // apply.
-    if (matches!(
-        &cli.command,
-        Command::Config(_)
-            | Command::Context(
-                context::ContextCommand::Pin { .. }
-                    | context::ContextCommand::Unpin { .. }
-                    | context::ContextCommand::Render { .. }
-            )
-            | Command::Agents(agents::AgentsCommand::List { .. })
-            | Command::Doctor(_)
-            | Command::Guard(_)
-            | Command::Init(_)
-            | Command::Store(
-                backup::StoreCommand::Snapshot { .. } | backup::StoreCommand::Verify { .. }
-            )
-            | Command::Verify {
-                bundle: Some(_),
-                ..
-            }
-    ) || matches!(&cli.command, Command::Install(a) if a.installs_ref_mode(&root)))
+    if dispatch::is_early_folder_op(&cli.command, &root)
         && let Some(op) = dispatch::moved(cli.command.name(), &matches)
     {
         let doctor_root;
@@ -1702,6 +1685,7 @@ fn main() -> ExitCode {
             Command::Config(_) => config_cmd::run_moved(op, &matches, global),
             Command::Context(c) => context::run_moved(op, &matches, global, c),
             Command::Agents(_) => agents::run_moved(op, &matches, global),
+            Command::Graph(_) => graph::run_moved(op, &matches, global),
             Command::Verify { .. } => verify::run_moved(op, &matches, global),
             Command::Guard(_) => guard::run_moved(op, &matches, global),
             Command::Store(_) => backup::run_moved(op, &matches, global),
@@ -1711,13 +1695,13 @@ fn main() -> ExitCode {
         });
     }
     // In ref mode the graph ref is the graph, whatever this checkout's
-    // `.mdkg` holds (#7923, #7946, #10886): with no --root it's the
+    // `.mdkg` holds: with no --root it's the
     // repository top, even from a subfolder, and an explicit --root must name
-    // a registered graph (#7928). Install and migrate read the checkout's
+    // a registered graph. Install and migrate read the checkout's
     // prospective config, as before.
     let stdio =
         matches!(&cli.command, Command::Serve(serve_cli::ServeCommand::Serve(a)) if a.stdio);
-    let ref_top = if matches!(&cli.command, Command::Install { .. } | Command::Migrate(_)) {
+    let ref_top = if dispatch::skips_ref_probe(&cli.command) {
         None
     } else {
         match ref_mode_probe(&root, coord::git_config_files().as_deref()) {
@@ -1768,12 +1752,11 @@ fn main() -> ExitCode {
         }
     }
     // Ref mode: one committed authority read stands in for the checkout's
-    // config, whether that's absent, stale or malformed (#7946). It runs the
-    // committed reader's format checks, and MCP keeps it for its identity
-    // (#7987).
+    // config, whether that's absent, stale or malformed. It runs the
+    // committed reader's format checks, and MCP keeps it for its identity.
     // Coordination commands (leases and mail) read only the committed
-    // config, so a broken agent definition never refuses them (#15433,
-    // #15706); every other command reads the whole authority.
+    // config, so a broken agent definition never refuses them;
+    // every other command reads the whole authority.
     let coordination = stdio
         || matches!(
             &cli.command,
@@ -1784,9 +1767,9 @@ fn main() -> ExitCode {
                 | Command::Msg(_)
         );
     // A root graph registered in a folder ref mode doesn't read is named
-    // before the gate reads that folder (#16095, Terra #16224). An MCP
+    // before the gate reads that folder. An MCP
     // server still starts, with no gate read (that folder may hold no
-    // config), and each tool's call refuses with it (Terra #16243, #16260).
+    // config), and each tool's call refuses with it.
     let mut mcp_unbound = false;
     if let Some(top) = &ref_top
         && let Err(e) = mdkg_api::config::check_ref_root_folder(top)
@@ -1816,12 +1799,12 @@ fn main() -> ExitCode {
     };
     // Ref mode (`mdkg.graph.ref` set): the graph is the graph ref, read
     // from the cache, and every graph command runs against it, never this
-    // checkout's `.mdkg` (edd-01a18867). Setup, launcher and store commands
+    // checkout's `.mdkg`. Setup, launcher and store commands
     // keep the checkout, as do the servers: their served calls run the CLI,
     // which binds the graph itself, and git, the store and the machine-local
     // config are found from the checkout, never the cache. `msg list`
     // reads only the store, read-only, and never the graph: a bind could
-    // replay a pending graph intent, which writes (edd-01a1a1f1 L3).
+    // replay a pending graph intent, which writes.
     // `refs` reads the graph ref's tip itself, read-only, and writes
     // nothing: no cache refresh and no replay.
     // The kernel opens a graph by its checkout's top in either mode
@@ -1833,7 +1816,7 @@ fn main() -> ExitCode {
         root
     } else {
         // A `--read-only` read writes nothing in the clone: no refresh, no
-        // replay (RULINGS1118). Status never replays an intent.
+        // replay. Status never replays an intent.
         let bound = if cli.read_only {
             coord::graph_git::bind_read_only(
                 &root,
@@ -1915,15 +1898,12 @@ fn main() -> ExitCode {
     let mcp = matches!(cli.command, Command::Mcp);
     let (actor, no_default) = dispatch::actor(&named, mcp, &root, cli.actor.clone());
     // A human acks their own mail, reads their own mailbox, reads threads
-    // and leaves rooms (orchestrator, 2026-10-21); those commands check it
-    // themselves. A person also makes ledger ops and runs `done
-    // --residual` (edd-01a1878e, A27 rule 4 and A29; the orchestrator on
-    // #11043), which are refused inside a turn where they're judged, and
-    // sends mail unsigned, outside a turn, while no person is enforced
-    // (DECISION 39, 2026-11-04; `msg send` checks both). A person cancels
-    // a queue item, someone else's claim included (K2), and records a
-    // wave's receipt outside a turn (WAVERCPTREQ). Nothing else runs as a
-    // human.
+    // and leaves rooms; those commands check it themselves. A person also
+    // makes ledger ops and runs `done --residual`, which are refused inside
+    // a turn where they're judged, and sends mail unsigned, outside a turn,
+    // while no person is enforced (`msg send` checks both). A person
+    // cancels a queue item, someone else's claim included, and records a
+    // wave's receipt outside a turn. Nothing else runs as a human.
     let human = named
         .as_deref()
         .is_some_and(mdkg_api::actor::has_person_prefix);
@@ -1931,7 +1911,7 @@ fn main() -> ExitCode {
     // spelling the ledger classes as a person and checks turns for, and a
     // well-formed mailbox name after it, since the name is written into
     // the ledger and the node's `# Ledger` section; any other is refused
-    // below as `msg.human_actor` (Terra's #11173 and #11205).
+    // below as `msg.human_actor`.
     let person = named.as_deref().is_some_and(mdkg_api::actor::is_person);
     let human_ack = (matches!(
         &cli.command,

@@ -1,4 +1,4 @@
-//! A person key's enrolment, as the coordinator checks it (S41).
+//! A person key's enrolment, as the coordinator checks it.
 //!
 //! `person enroll` on the person's device creates the key and sends it with
 //! its kind, its policy and, for a FIDO2 key, the credential's attestation.
@@ -14,21 +14,20 @@
 //!   attestation can't be lifted from another enrolment. A `none` or
 //!   unverified-format statement, or a packed one in an unverified
 //!   signature algorithm (whose signature isn't checked), carries nothing
-//!   that binds it; the four-field proof of possession does (#8051), and
-//!   such keys are only machine-grade;
+//!   that binds it; the four-field proof of possession does, and such keys
+//!   are only machine-grade;
 //! - the attestation, recorded as `verified` or `none`, and the grade.
 //!
-//! The order of the checks (#9346): everything that doesn't depend on
-//! the format runs first, and any failure there is Failed whatever the
-//! format: the kind and policy, the authenticator data parsing, the RP id,
-//! UP (and UV under `uv`), a named format, and, at approval, the attested
-//! key being the pending key. Only then does the format decide: packed
-//! signatures (which carry the challenge), then the Absent reasons in a
-//! fixed order, the first that applies winning (#9346, #9478): `none`,
-//! self attestation, an unverified format, an unverified signature
-//! algorithm, no roots (unanchored), and last the
-//! backup flags, which keep a verified chain from being Verified. Failed
-//! dominates every Absent reason.
+//! The order of the checks: everything that doesn't depend on the format
+//! runs first, and any failure there is Failed whatever the format: the
+//! kind and policy, the authenticator data parsing, the RP id, UP (and UV
+//! under `uv`), a named format, and, at approval, the attested key being
+//! the pending key. Only then does the format decide: packed signatures
+//! (which carry the challenge), then the Absent reasons in a fixed order,
+//! the first that applies winning: `none`, self attestation, an unverified
+//! format, an unverified signature algorithm, no roots (unanchored), and
+//! last the backup flags, which keep a verified chain from being Verified.
+//! Failed dominates every Absent reason.
 
 use mdkg_format::Diagnostic;
 use mdkg_ops::wire::{PersonKeyKind, Signature, Signer};
@@ -80,15 +79,15 @@ pub fn challenge(b: &Binding<'_>) -> Vec<u8> {
     out
 }
 
-/// What a candidate key signs to prove possession before approval
-/// (orchestrator, #8051): wire's challenge over the pending request's id,
-/// the host's `Ns`, the commitment to the device's `Nc`, and the graph id
-/// (`pair::vectors::POSSESSION_CHALLENGE_HEX` is its vector). Together
-/// they bind a proof to one pending request, the `Nc` the person compared
-/// and this graph. They don't make it single-use: the same proof verifies
-/// for that request as often as it is checked, so the host must record
-/// the request as proved in the transaction that checks it, and approve
-/// only a proved request (serve-store's and serve-core's part).
+/// What a candidate key signs to prove possession before approval: wire's
+/// challenge over the pending request's id, the host's `Ns`, the commitment
+/// to the device's `Nc`, and the graph id
+/// (`pair::vectors::POSSESSION_CHALLENGE_HEX` is its vector). Together they
+/// bind a proof to one pending request, the `Nc` the person compared and
+/// this graph. They don't make it single-use: the same proof verifies for
+/// that request as often as it is checked, so the host must record the
+/// request as proved in the transaction that checks it, and approve only a
+/// proved request (the store's and the server's part).
 pub use mdkg_wire::person::{POSSESSION_LABEL, Possession, possession_challenge};
 
 /// The candidate key's proof of possession for one pending request, as
@@ -178,8 +177,8 @@ impl std::fmt::Display for EnrolError {
 
 impl std::error::Error for EnrolError {}
 
-/// Why evidence is Failed, as a closed set of stable words (#9632, #9828):
-/// the event and the refusal use [`FailedReason::as_str`], never free text.
+/// Why evidence is Failed, as a closed set of stable words: the event and
+/// the refusal use [`FailedReason::as_str`], never free text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailedReason {
     /// The evidence or its CBOR is unreadable, the format is missing or
@@ -216,11 +215,11 @@ impl FailedReason {
 }
 
 impl EnrolError {
-    /// The closed Failed word for this error (#9632, #9828). `None` for
-    /// the errors that are about the request, not its evidence: another
-    /// kind than the binding names, a policy the kind can't have, a file
-    /// key without the opt-in, and a machine-grade key approved without
-    /// `--machine-grade` (which [`approval`] returns, never an outcome).
+    /// The closed Failed word for this error. `None` for the errors that
+    /// are about the request, not its evidence: another kind than the
+    /// binding names, a policy the kind can't have, a file key without the
+    /// opt-in, and a machine-grade key approved without `--machine-grade`
+    /// (which [`approval`] returns, never an outcome).
     pub fn failed_reason(&self) -> Option<FailedReason> {
         Some(match self {
             EnrolError::KindMismatch
@@ -245,7 +244,7 @@ impl EnrolError {
 }
 
 /// The approver's acknowledgement that a key is machine-grade
-/// (`person approve --machine-grade`; orchestrator, #8059).
+/// (`person approve --machine-grade`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineGradeAck {
     Acknowledged,
@@ -272,8 +271,8 @@ pub enum FileKeyOptIn {
     NotAllowed,
 }
 
-/// Why an enrolment's attestation proves no hardware (#9152). Each is
-/// a fact about the evidence, never a swallowed error.
+/// Why an enrolment's attestation proves no hardware. Each is a fact about
+/// the evidence, never a swallowed error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsentReason {
     /// An enclave or file key: no attestation object.
@@ -286,19 +285,18 @@ pub enum AbsentReason {
     NoRoots,
     /// The BE or BS flag: the credential may live on hardware the
     /// attestation never covered, so it is machine-grade whatever the
-    /// chain says (#8059, #9152).
+    /// chain says.
     BackupEligible,
     /// A FIDO2 attestation in a format this build doesn't verify
-    /// (fido-u2f, tpm, android-key, apple, ...): no proof either way
-    /// (#9152, on #9281).
+    /// (fido-u2f, tpm, android-key, apple, ...): no proof either way.
     UnsupportedFormat,
     /// A packed statement, or its x5c certificate chain, signed with an
-    /// algorithm this build doesn't verify (#9478, #9567). Every other
-    /// check of the statement passed (Claude #9612).
+    /// algorithm this build doesn't verify. Every other check of the
+    /// statement passed.
     UnsupportedAlg,
 }
 
-/// An enrolment's attestation, as serve-store's approval maps it (#9152):
+/// An enrolment's attestation, as the store's approval maps it:
 /// exactly one of three outcomes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -317,7 +315,7 @@ pub enum Outcome {
 
 impl Outcome {
     /// The record's attestation, or the failure: a Failed outcome never
-    /// flattens into `none` (Terra #9354).
+    /// flattens into `none`.
     pub fn attestation(&self) -> Result<Attestation, &EnrolError> {
         match self {
             Outcome::Verified => Ok(Attestation::Verified),
@@ -328,7 +326,7 @@ impl Outcome {
 }
 
 /// The attestation outcome of an enrolment whose pending request named
-/// `pending_key`: what serve-store's approval maps (#9152).
+/// `pending_key`: what the store's approval maps.
 pub fn attestation(
     binding: &Binding<'_>,
     evidence: &Evidence,
@@ -337,7 +335,7 @@ pub fn attestation(
     roots: &Roots<'_>,
 ) -> Outcome {
     // Every format-independent check, the pending key included, runs
-    // before any format-specific one (#9346, Terra #9562).
+    // before any format-specific one.
     match format_independent(binding, evidence, file_key) {
         Err(e) => return Outcome::Failed(e),
         Ok(key) if &key != pending_key => return Outcome::Failed(EnrolError::KeyMismatch),
@@ -431,9 +429,9 @@ fn evaluate(
             )
             .map_err(EnrolError::Attest)?;
             // The Absent reasons in their fixed order, the first that
-            // applies winning (#9346, #9478): none, self, unsupported
-            // format, unsupported algorithm, unanchored, backup. So the backup flags decide only for a
-            // chain that verified, which they keep from being Verified.
+            // applies winning: none, self, unsupported format, unsupported
+            // algorithm, unanchored, backup. So the backup flags decide only
+            // for a chain that verified, which they keep from being Verified.
             let outcome = match proof {
                 Proof::NoneFormat => Outcome::Absent(AbsentReason::NoneFormat),
                 Proof::SelfAttested => Outcome::Absent(AbsentReason::SelfAttested),
@@ -837,7 +835,7 @@ mod tests {
     }
 
     /// A TPM-attested key (or any format this build doesn't verify)
-    /// enrols, at machine grade (#9152, on #9281).
+    /// enrols, at machine grade.
     #[test]
     fn an_unverified_format_enrols_machine_grade() {
         let root = testutil::root();
@@ -867,7 +865,7 @@ mod tests {
     }
 
     /// An unverified format still meets every format-independent check:
-    /// each failure there is Failed, not Absent (#9346).
+    /// each failure there is Failed, not Absent.
     #[test]
     fn an_unverified_format_still_fails_the_format_independent_checks() {
         use crate::authdata::FLAG_UV;
@@ -932,7 +930,7 @@ mod tests {
     }
 
     /// The Absent reasons' fixed order: the first that applies wins, and
-    /// the backup flags come last (#9346).
+    /// the backup flags come last.
     #[test]
     fn the_absent_reasons_have_a_fixed_order() {
         use crate::authdata::FLAG_BE;
@@ -992,7 +990,7 @@ mod tests {
 
     /// A key mismatch is reported before a format-specific failure: a
     /// self-packed statement for another key with a bad signature is
-    /// KeyMismatch (Terra #9562).
+    /// KeyMismatch.
     #[test]
     fn a_key_mismatch_is_reported_before_a_bad_signature() {
         let roots = Roots::none(testutil::now());
@@ -1012,9 +1010,9 @@ mod tests {
             Outcome::Failed(EnrolError::KeyMismatch)
         );
         // Another credential's P-256 key, same type as this one's, so a
-        // check of only the key's type would miss it (Terra #9757); with a
-        // bad signature, and with an unverified statement algorithm, whose
-        // Absent comes only after every format-independent check (#9752).
+        // check of only the key's type would miss it; with a bad signature,
+        // and with an unverified statement algorithm, whose Absent comes
+        // only after every format-independent check.
         let other = fido2(&b, UP, Fmt::Packed);
         let other_key = check(&b, &other, FileKeyOptIn::NotAllowed, &roots)
             .expect("checks")
@@ -1032,8 +1030,8 @@ mod tests {
         }
     }
 
-    /// Every Failed error maps to one closed word (#9632, #9828); the
-    /// request errors map to none.
+    /// Every Failed error maps to one closed word; the request errors map
+    /// to none.
     #[test]
     fn each_failure_has_one_closed_word() {
         use crate::authdata::AuthDataError;
@@ -1078,7 +1076,7 @@ mod tests {
     }
 
     /// BS alone (backed up, BE clear) is still backup, never Verified; and
-    /// a failure with backup flags set is Failed, not Absent (Terra #9562).
+    /// a failure with backup flags set is Failed, not Absent.
     #[test]
     fn backup_state_alone_and_failures_with_backup_flags() {
         use crate::authdata::{FLAG_BE, FLAG_BS};

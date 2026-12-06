@@ -292,10 +292,10 @@ impl Definitions {
     /// pinned authority holds: an edit not committed, or committed on a
     /// branch but not published to the graph ref. A config that doesn't
     /// parse, and a file git can't hash, count as different. In ref mode a
-    /// code branch needn't carry the graph, which lives on the ref (review
-    /// #12068): when neither the worktree nor HEAD has the config, a file
+    /// code branch needn't carry the graph, which lives on the ref:
+    /// when neither the worktree nor HEAD has the config, a file
     /// the worktree doesn't have isn't an edit. A checkout that carries the
-    /// graph still warns on a deletion, committed or not (review #12257).
+    /// graph still warns on a deletion, committed or not.
     pub fn differs(&self) -> Option<String> {
         let missing = |path: &str| !self.top.join(path).exists();
         let config = &self.paths[0];
@@ -350,7 +350,7 @@ impl Definitions {
         }
         *read_at = Some(Instant::now());
         drop(read_at);
-        // Each full read reads the repository fresh (#13066 D2).
+        // Each full read reads the repository fresh.
         mdkg_git::fresh_reads();
         // A failed read leaves the inputs as they were, so the next one
         // reads again.
@@ -1483,8 +1483,8 @@ mod tests {
     }
 
     /// Ref mode: the graph ref is the authority, so a definition committed
-    /// on the worktree's branch but never published still differs (review
-    /// #11614); and a poll reads no further while the ref's tip is the
+    /// on the worktree's branch but never published still differs;
+    /// and a poll reads no further while the ref's tip is the
     /// pinned commit.
     #[test]
     fn in_ref_mode_a_branch_commit_differs_and_only_the_ref_reloads() {
@@ -1522,7 +1522,7 @@ mod tests {
         );
         assert_eq!(definitions.changed(), None);
         // A checkout that carries the graph warns on a deletion, whether
-        // it's committed or not (review #12257)...
+        // it's committed or not...
         let file = repo.0.join(".mdkg/agents/alice.json");
         let kept = std::fs::read(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -1532,8 +1532,8 @@ mod tests {
         assert_eq!(definitions.differs().as_deref(), alice);
         repo.git(&["revert", "--no-edit", "HEAD"]);
         assert_eq!(std::fs::read(&file).unwrap(), kept);
-        // ...but a code branch that doesn't carry it isn't an edit (review
-        // #12068): a worktree of a commit with no graph at all.
+        // ...but a code branch that doesn't carry it isn't an edit:
+        // a worktree of a commit with no graph at all.
         let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let out = std::process::Command::new("git")
             .current_dir(&repo.0)

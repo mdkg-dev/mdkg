@@ -312,7 +312,7 @@ fn listener_ended(ended: std::thread::Result<std::io::Result<()>>, event: &str) 
 /// Sleeps `total` in short steps while `flag` holds; false once it
 /// doesn't. The clock, not a count of steps, says when `total` is up: a
 /// process at a lowered priority oversleeps each step, and counting steps
-/// stretched the 10 s lock check to 20 s and more (#15897).
+/// stretched the 10 s lock check to 20 s and more.
 fn sleep_while(flag: &AtomicBool, total: Duration) -> bool {
     sleep_while_with(flag, total, Instant::now, std::thread::sleep)
 }
@@ -345,7 +345,7 @@ mod sleep_tests {
 
     /// Each step oversleeps by 150 ms on a fake clock, as at a lowered
     /// priority: the 1 s wait ends at 1 s on that clock, after 4 steps,
-    /// where counting steps took 10 steps and 2.5 s (#15897). No real
+    /// where counting steps took 10 steps and 2.5 s. No real
     /// sleep, so scheduling can't move it.
     #[test]
     fn sleep_while_ends_on_the_clock_when_each_step_oversleeps() {

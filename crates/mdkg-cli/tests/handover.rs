@@ -594,7 +594,7 @@ fn pin(repo: &Path) -> PathBuf {
 fn retry_keeps_the_original_program_in_both_start_note_commands() {
     let mut f = Fixture::new();
     let repo = f.repo("kernel", true);
-    for (writer, reader, legacy) in [("mdkg-next", "mdkg", false), ("mdkg", "mdkg-next", true)] {
+    for (writer, reader, legacy) in [("mdkg-beta", "mdkg", false), ("mdkg", "mdkg-beta", true)] {
         f.cli_name = writer;
         f.claim(&repo, OUTGOING, ROLE);
         let (success, handover) = f.handover(&repo, &[], &[]);

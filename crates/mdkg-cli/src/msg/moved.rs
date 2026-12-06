@@ -533,6 +533,7 @@ fn print_acked(d: &AckData) {
         let why = match x.reason.as_str() {
             "findings" => "findings (name --kind findings to ack them)",
             "fault" => "a fault (name --kind fault to ack it)",
+            "superseded" => "superseded by its sender (nothing to ack)",
             _ => "never listed to you (read your inbox first)",
         };
         println!(

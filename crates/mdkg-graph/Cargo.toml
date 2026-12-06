@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-graph"
-version = "0.7.6"
+version = "0.7.7"
 description = "Shared memory and traffic control for coding agents. Load, index, query and validate mdkg graphs. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,10 @@ readme = "README.md"
 
 [dependencies]
 # Read immutable graph objects through the shared hardened Git boundary.
-mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.6", features = ["settings-fs"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.7" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.7", features = ["settings-fs"] }
 serde_json.workspace = true
-# Graph sync pins git setup as digests, never values (Terra #18946).
+# Graph sync pins git setup as digests, never values.
 sha2.workspace = true
 # Review of 13b3e6e: templates are read through folder handles opened from
 # the repository root, never through a second path lookup.

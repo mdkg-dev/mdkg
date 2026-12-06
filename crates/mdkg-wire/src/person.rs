@@ -1,5 +1,5 @@
-//! Person signatures (S41): verifying the `mdkg-person` signature over
-//! a person signature's base, by the enrolled key's kind.
+//! Person signatures: verifying the `mdkg-person` signature over a person
+//! signature's base, by the enrolled key's kind.
 //!
 //! | Kind | `alg` | Public key | Signature |
 //! |---|---|---|---|
@@ -16,13 +16,12 @@
 //! bytes for Ed25519. The authenticator data must name the relying party
 //! [`RP_ID`] (its SHA-256 in the first 32 bytes), and carry the "user
 //! present" flag, and "user verified" too under the policy "uv". An
-//! assertion missing a flag its policy needs is refused (R129, SC68).
+//! assertion missing a flag its policy needs is refused.
 //!
-//! **What a signature proves** is its [`Grade`], decided per signature
-//! (orchestrator's calls on Terra #6769, #7636, #7836 and #9478): an
+//! **What a signature proves** is its [`Grade`], decided per signature: an
 //! operation takes the grade of the request's own verified signature,
 //! never one cached from the key, since one key's assertions can grade
-//! differently (#9534). [`Grade::Present`] needs both a FIDO2 key whose
+//! differently. [`Grade::Present`] needs both a FIDO2 key whose
 //! enrolled record says its hardware attestation was verified against the
 //! supplied roots ([`PersonAttestations`]), never the kind a key claims,
 //! since any software key can build a FIDO2-shaped assertion; and this
@@ -31,8 +30,7 @@
 //! [`Grade::MachineGrade`]: file keys, Secure Enclave keys (enrolled
 //! without attestation; a signature carries no presence flag), unattested
 //! FIDO2 keys, and any assertion with the backup-eligible or backup-state
-//! flag set, whose credential can be or was copied off its authenticator
-//! (Terra 2 #9478).
+//! flag set, whose credential can be or was copied off its authenticator.
 
 use mdkg_ops::wire::{KeyDirectory, PersonKey, PersonKeyKind, Signature, profile};
 use rustls::pki_types::{SignatureVerificationAlgorithm, alg_id};
@@ -59,7 +57,7 @@ const AUTH_DATA_MIN: usize = 37;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
     /// A FIDO2 key with a verified hardware attestation, and an assertion
-    /// with neither BE nor BS set (#9524). An accepted assertion carried
+    /// with neither BE nor BS set. An accepted assertion carried
     /// "user present", and "user verified" under the policy "uv"; one
     /// without them is refused, so the person was there.
     Present,
@@ -80,7 +78,7 @@ impl Grade {
 }
 
 /// What enrolment recorded about a person key's hardware attestation:
-/// evidence about the key, not a grade (#7906). serve-store's names.
+/// evidence about the key, not a grade. The store's names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attestation {
     /// Checked against the supplied roots at enrolment.
@@ -102,8 +100,7 @@ impl Attestation {
 /// The attestation each enrolled person key's record holds; an unknown key
 /// is [`Attestation::None`]. Backed by the store. Only
 /// [`PersonVerifier::verify`] turns it into a [`Grade`]: Present for a
-/// FIDO2 key alone, whose assertion carried the flags its policy needs
-/// (#7636, #7836).
+/// FIDO2 key alone, whose assertion carried the flags its policy needs.
 pub trait PersonAttestations {
     fn attestation(&self, key_id: &str) -> Attestation;
 }
@@ -116,7 +113,7 @@ pub struct VerifiedPerson {
     pub human: String,
     /// This signature's grade: Present only for an attested FIDO2 key's
     /// assertion with neither BE nor BS set. Not a property of the key:
-    /// don't cache it (#9534).
+    /// don't cache it.
     pub grade: Grade,
 }
 
@@ -127,7 +124,7 @@ pub enum PersonCheck {
     /// Unknown or revoked: `api.person_unknown`.
     Unknown,
     /// A bad signature, an `alg` that isn't the key's, another relying
-    /// party, or a FIDO2 assertion missing a flag its policy needs (SC68).
+    /// party, or a FIDO2 assertion missing a flag its policy needs.
     Invalid,
 }
 
@@ -161,7 +158,7 @@ impl<D: KeyDirectory + PersonAttestations> PersonVerifier<D> {
         }
         // An assertion whose credential can be or was copied off its
         // authenticator (BE or BS) proves no single device, so it is
-        // machine-grade whatever enrolment recorded (Terra 2 #9478).
+        // machine-grade whatever enrolment recorded.
         let present = key.kind == PersonKeyKind::Fido2
             && self.keys.attestation(&key.key_id) == Attestation::Verified
             && !backed_up(signature);
@@ -181,14 +178,13 @@ impl<D: KeyDirectory + PersonAttestations> PersonVerifier<D> {
 pub const POSSESSION_LABEL: &str = "mdkg-person-possession-v1";
 
 /// What a candidate person key signs to prove possession at enrolment,
-/// after the host answered its first request (orchestrator's enrolment
-/// contract, #8036): [`POSSESSION_LABEL`], the pending request's id, its
-/// fresh `Ns`, the candidate's commitment to `Nc`, and the graph id, each
-/// (the label too) framed as the pairing codes are
-/// ([`crate::pair::encode`]). The server values bind each proof to one
+/// after the host answered its first request: [`POSSESSION_LABEL`], the
+/// pending request's id, its fresh `Ns`, the candidate's commitment to
+/// `Nc`, and the graph id, each (the label too) framed as the pairing codes
+/// are ([`crate::pair::encode`]). The server values bind each proof to one
 /// enrolment, so a proof seen once can't enrol the same key under another
-/// request (#7985). [`crate::pair::vectors::POSSESSION_CHALLENGE_HEX`] is
-/// the published vector.
+/// request. [`crate::pair::vectors::POSSESSION_CHALLENGE_HEX`] is the
+/// published vector.
 pub fn possession_challenge(
     pending_id: &str,
     ns: &Nonce,
@@ -219,9 +215,9 @@ impl Possession<'_> {
 
 /// Whether `signature` by a candidate key, not yet enrolled, verifies
 /// over the [`possession_challenge`] of this pending request, FIDO2 flags
-/// included: enrolment's proof of possession (#7906, #7985, #8036). A yes
-/// or no, never a grade; it looks nothing up, so revoked or unknown keys
-/// are the caller's to refuse.
+/// included: enrolment's proof of possession. A yes or no, never a grade;
+/// it looks nothing up, so revoked or unknown keys are the caller's to
+/// refuse.
 pub fn proves_possession(
     candidate: &PersonKey,
     alg: &str,
@@ -235,7 +231,7 @@ pub fn proves_possession(
 /// above), FIDO2 flags included. The `alg` a request names must be the
 /// key's own. This is not the grade: [`PersonVerifier`] grades each
 /// signature from the enrolled record and the assertion's own flags, and
-/// is the only public way to get one (#7818, #9534).
+/// is the only public way to get one.
 pub(crate) fn verify_key(key: &PersonKey, alg: &str, base: &[u8], signature: &[u8]) -> bool {
     match (key.kind, alg) {
         (PersonKeyKind::File, a) if a == profile::ALG => ed25519(&key.public_key, base, signature),
@@ -467,8 +463,8 @@ mod tests {
 
     #[test]
     fn a_candidate_proves_possession_without_being_enrolled() {
-        // #7906: enrolment checks a key before any directory holds it.
-        // #7985, #8036: the proof is bound to one pending request.
+        // Enrolment checks a key before any directory holds it, and the
+        // proof is bound to one pending request.
         let ns = [9u8; 32];
         let c = crate::pair::commitment(&[2u8; 32]);
         let issued = Possession {
@@ -608,7 +604,7 @@ mod tests {
         };
         // A software key builds a FIDO2-shaped assertion with "user
         // present" set. Enrolled without a verified attestation, it is
-        // machine-grade, whatever kind it claimed (Terra #6769).
+        // machine-grade, whatever kind it claimed.
         let v = verifier(vec![key.clone()]);
         let ok = assertion(&signer, b"base", RP_ID, FLAG_UP);
         assert_eq!(
@@ -635,8 +631,8 @@ mod tests {
             v.verify("fk-1", ALG_FIDO2_ES256, b"base", &ok),
             PersonCheck::Invalid
         );
-        // SC68: without "user present", even an attested key's assertion
-        // is refused.
+        // Without "user present", even an attested key's assertion is
+        // refused.
         let absent = assertion(&signer, b"base", RP_ID, 0);
         assert_eq!(
             attested(vec![key.clone()], &["fk-1"]).verify(
@@ -679,7 +675,7 @@ mod tests {
 
     #[test]
     fn present_needs_an_attested_fido2_key_and_its_flags() {
-        // Orchestrator's calls on Terra #7636 and #7836, case by case.
+        // Each case of the grade rule in turn.
         let signer = MachineKey::from_parts("x", [5u8; 32]);
         let fido2 = |uv: bool| PersonKey {
             key_id: "fk".into(),
@@ -708,9 +704,9 @@ mod tests {
             grade(fido2(true), &[], FLAG_UP | FLAG_UV),
             Some(Grade::MachineGrade)
         );
-        // A flag its policy needs is missing: refused, attested or not
-        // (SC68): only an assertion with its policy's flags is graded.
-        // Exactly Invalid, never Unknown: the key is enrolled (#7958).
+        // A flag its policy needs is missing: refused, attested or not:
+        // only an assertion with its policy's flags is graded.
+        // Exactly Invalid, never Unknown: the key is enrolled.
         for ids in [&["fk"][..], &[]] {
             assert_eq!(check(fido2(false), ids, 0), PersonCheck::Invalid);
             assert_eq!(check(fido2(true), ids, FLAG_UP), PersonCheck::Invalid);
@@ -739,9 +735,9 @@ mod tests {
 
     #[test]
     fn a_backed_up_credential_is_never_present() {
-        // Terra 2 #9478: the key was enrolled (attested) with BE=BS=0; a
-        // later assertion with BS (or BE) set is machine-grade, whatever
-        // the enrolment record says.
+        // The key was enrolled (attested) with BE=BS=0; a later assertion
+        // with BS (or BE) set is machine-grade, whatever the enrolment
+        // record says.
         let signer = MachineKey::from_parts("x", [8u8; 32]);
         let key = PersonKey {
             key_id: "fb".into(),
@@ -769,8 +765,8 @@ mod tests {
 
     #[test]
     fn a_forged_backed_up_assertion_is_invalid_not_machine_grade() {
-        // Terra 1 #9534: the backup flags are read only after the
-        // assertion verifies, so a forged one carrying them is refused.
+        // The backup flags are read only after the assertion verifies, so a
+        // forged one carrying them is refused.
         let signer = MachineKey::from_parts("x", [9u8; 32]);
         let key = PersonKey {
             key_id: "fz".into(),
@@ -855,7 +851,7 @@ mod tests {
 
     #[test]
     fn a_fido2_es256_assertion_verifies() {
-        // Terra #7775: a real ES256 assertion, DER signature and all.
+        // A real ES256 assertion, DER signature and all.
         let key = PersonKey {
             key_id: "fe".into(),
             person: "human:peer".into(),
@@ -927,7 +923,7 @@ mod tests {
             })
         ));
         // An enclave key is machine-grade even if a record claimed it
-        // attested: its signature carries no presence flag (#7636).
+        // attested: its signature carries no presence flag.
         let v = attested(vec![key], &["se-1"]);
         assert!(matches!(
             v.verify("se-1", "ecdsa-p256-sha256", b"sample", &sig),

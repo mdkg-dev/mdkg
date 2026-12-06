@@ -76,7 +76,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _};
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use gix::index::entry::Flags;
@@ -325,6 +325,80 @@ pub fn walk_tree_from(
     sink: &mut Sink<'_>,
 ) -> Result<Walked, Refusal> {
     spawnless(|| walk_tree(top, folder, how, &mut Spent::new(*budget), sink))
+}
+
+/// Step component-by-component from a held folder descriptor into a relative
+/// subfolder (`rel`), never following a symlink or accepting `.`, `..`, or
+/// root/prefix components.
+pub fn open_dir_at(parent: BorrowedFd<'_>, rel: &Path) -> Result<OwnedFd, Refusal> {
+    let mut current: Option<OwnedFd> = None;
+    let mut so_far = PathBuf::new();
+    for part in rel.components() {
+        let Component::Normal(name) = part else {
+            return Err(Refusal::Unreadable {
+                at: rel.to_path_buf(),
+                kind: io::ErrorKind::InvalidInput,
+                why: "relative subfolder must have plain components".into(),
+            });
+        };
+        so_far.push(name);
+        one_name(name, &so_far)?;
+        let dir = current.as_ref().map_or(parent, OwnedFd::as_fd);
+        let fd = match rustix::fs::openat(dir, name, FOLDER, rustix::fs::Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOTDIR | Errno::LOOP) => {
+                return Err(Refusal::Unreadable {
+                    at: so_far,
+                    kind: io::ErrorKind::NotADirectory,
+                    why: "it isn't a folder (a link to one is never followed)".into(),
+                });
+            }
+            Err(e) => return Err(Refusal::errno(&so_far, e)),
+        };
+        let named = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|e| Refusal::errno(&so_far, e))?;
+        let held = Disk::of(&rustix::fs::fstat(&fd).map_err(|e| Refusal::errno(&so_far, e))?);
+        let named = Disk::of(&named);
+        if named.kind() != FileType::Directory || named.id() != held.id() {
+            return Err(Refusal::Unreadable {
+                at: so_far,
+                kind: io::ErrorKind::NotADirectory,
+                why: "it isn't a folder (a link to one is never followed)".into(),
+            });
+        }
+        current = Some(fd);
+    }
+    current.ok_or_else(|| Refusal::Unreadable {
+        at: PathBuf::new(),
+        kind: io::ErrorKind::InvalidInput,
+        why: "relative subfolder path is empty".into(),
+    })
+}
+
+/// Visit the immediate names in an opened folder, without inspecting or entering its children.
+pub fn visit_names(folder: OwnedFd, mut visit: impl FnMut(&OsStr)) -> Result<(), Refusal> {
+    read_entries(folder, Path::new(""), |name, _| {
+        visit(name);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Return the open listing so the walker can resolve children from the same descriptor.
+fn read_entries(
+    fd: OwnedFd,
+    rel: &Path,
+    mut visit: impl FnMut(&OsStr, &rustix::fs::DirEntry) -> Result<(), Refusal>,
+) -> Result<Dir, Refusal> {
+    let mut dir = Dir::new(fd).map_err(|e| Refusal::errno(rel, e))?;
+    for found in dir.by_ref() {
+        let found = found.map_err(|e| Refusal::errno(rel, e))?;
+        let raw = found.file_name().to_bytes();
+        if raw != b"." && raw != b".." {
+            visit(OsStr::from_bytes(raw), &found)?;
+        }
+    }
+    Ok(dir)
 }
 
 /// The regular file `name` in `folder` (`at` names it in a refusal),
@@ -943,16 +1017,10 @@ impl Walker<'_> {
         AFTER_OPEN.with(|swap| swap.borrow_mut().as_mut().map(|swap| swap(&rel)));
         // The listing owns the descriptor opened (never a second one), and
         // the folder's entries are opened from it.
-        let mut dir = Dir::new(fd).map_err(|e| Refusal::errno(&rel, e))?;
         let mut items = Vec::new();
-        for found in dir.by_ref() {
-            let found = found.map_err(|e| Refusal::errno(&rel, e))?;
-            let raw = found.file_name().to_bytes();
-            if raw == b"." || raw == b".." {
-                continue;
-            }
+        let dir = read_entries(fd, &rel, |raw, found| {
             spent.entry(&rel)?;
-            let raw = OsString::from_vec(raw.to_vec());
+            let raw = raw.to_owned();
             let name = if self.precompose {
                 gix::utils::str::precompose_os_string(Cow::Borrowed(raw.as_os_str())).into_owned()
             } else {
@@ -964,7 +1032,8 @@ impl Walker<'_> {
                 kind: found.file_type(),
                 ino: found.ino(),
             });
-        }
+            Ok(())
+        })?;
         items.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
         Ok(Frame {
             dir,

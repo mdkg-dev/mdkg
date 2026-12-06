@@ -49,9 +49,8 @@ pub struct RoundHead {
     pub tasks: Option<BTreeSet<String>>,
 }
 
-/// What a read needs to tell a settled done node from an unsettled one
-/// (A29, "A done file that didn't settle reads as unsettled"), read once
-/// for every node: which nodes have a ledger, and their `ledger.settle`
+/// Settlement evidence read once for every node: which nodes have
+/// a ledger, and their `ledger.settle`
 /// records.
 #[derive(Debug, Clone, Default)]
 pub struct LedgerReads {
@@ -84,12 +83,11 @@ impl LedgerReads {
 /// (`entries::env::requirement_reader`), so a nested repository git skipped
 /// never reads the outer store.
 ///
-/// The stated residual (the orchestrator on Terra's #8445, DECISION 2):
-/// SQLite's read-only WAL reader may create or update `coord.sqlite-shm`
-/// beside the store, which is neither creating nor upgrading a store; it
-/// opens `mode=ro`, never `immutable=1`, which could read a torn state
-/// while writers run. Where that sidecar can't be made (a folder this
-/// user can't write), the open or the read fails as unavailable.
+/// The stated residual: SQLite's read-only WAL reader may create or update
+/// `coord.sqlite-shm` beside the store, which is neither creating nor
+/// upgrading a store; it opens `mode=ro`, never `immutable=1`, which could
+/// read a torn state while writers run. Where that sidecar can't be made (a
+/// folder this user can't write), the open or the read fails as unavailable.
 #[derive(Debug)]
 pub struct RequirementStateReader {
     conn: Connection,
@@ -145,7 +143,7 @@ impl RequirementStateReader {
 
     /// `f` inside one read transaction that first checks the store's
     /// versions, so a store another process upgraded since the open is
-    /// reported, never read (Terra's code review #8445).
+    /// reported, never read.
     fn read<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
@@ -183,11 +181,11 @@ impl RequirementStateReader {
     /// Each requirement entry's state on the node `node_id` (its canonical
     /// id) in the graph whose node folder is `graph_folder` (as lease keys
     /// spell it, `<folder>#<id>`: `Env::node_folder`), by `R<n>`:
-    /// `unverified`, `met`, `unmet` or `waived`. A requirement with no
-    /// entry yet, or one recorded without its graph, isn't listed: a
-    /// requirement changed while its node wasn't on the graph ref reads as
-    /// unrecorded until it changes again once it is (Opus's #8780). An id
-    /// that isn't a canonical node id is `node.bad_id`.
+    /// `unverified`, `met`, `unmet` or `waived`. A requirement with no entry
+    /// yet, or one recorded without its graph, isn't listed: a requirement
+    /// changed while its node wasn't on the graph ref reads as unrecorded
+    /// until it changes again once it is. An id that isn't a canonical node
+    /// id is `node.bad_id`.
     pub fn states(
         &self,
         graph_folder: &str,

@@ -1,6 +1,6 @@
 use super::Exceptions;
 
-const OWNER: &str = "task-01a20a36-4cc8-77a2-8ba9-232f9e5cb169";
+const OWNER: &str = "task-0192f3a4-0000-7000-8000-00000000c125";
 
 fn parse(text: &str) -> Result<Exceptions, String> {
     Exceptions::parse(text, "2026-11-24")
@@ -50,8 +50,8 @@ fn entries_excuse_their_files_and_unused_ones_are_stale() {
     assert!(parse("").expect("an empty list").stale(|_| true).is_empty());
 }
 
-/// The gate's recorded corpus (D2): each case is a tree of files and an
-/// exception list, with the problems the gate reports or its refusal.
+/// The gate's recorded corpus: each case is a tree of files and an exception
+/// list, with the problems the gate reports or its refusal.
 const CORPUS: &str = include_str!("../../../tests/fixtures/credentials/gate-corpus.json");
 
 /// A corpus text: its fragments, joined.
@@ -77,13 +77,12 @@ fn corpus_list(rows: &serde_json::Value) -> String {
     text
 }
 
-/// F4 and D2: every case of the recorded corpus that needs no link or
-/// special file (a case with `runs` only when they name `detector`), read
-/// by the one detector through the list, gives exactly its recorded
-/// problems or its recorded refusal: an exact carried value
-/// is excused, and a larger match holding it, a finding across lines
-/// from it, a second finding beside or after it, another key of its
-/// shape and its key in another file are not.
+/// Every case of the recorded corpus that needs no link or special file (a
+/// case with `runs` only when they name `detector`), read by the one detector
+/// through the list, gives exactly its recorded problems or its recorded
+/// refusal: an exact carried value is excused, and a larger match holding it,
+/// a finding across lines from it, a second finding beside or after it,
+/// another key of its shape and its key in another file are not.
 #[test]
 fn the_recorded_corpus_holds_on_the_detector() {
     let corpus: serde_json::Value = serde_json::from_str(CORPUS).expect("corpus JSON");
@@ -145,8 +144,8 @@ fn the_recorded_corpus_holds_on_the_detector() {
     );
 }
 
-/// F3: no problem quotes the list: a bad row, an unknown key, a bad path
-/// or invalid TOML is named by row or line and a fixed reason.
+/// No problem quotes the list: a bad row, an unknown key, a bad path or
+/// invalid TOML is named by row or line and a fixed reason.
 #[test]
 fn problems_never_quote_the_list() {
     let secret = token();

@@ -1,8 +1,8 @@
-//! The affected oracle (AFFWITHDRAW, task-01a211ad-5b61): the selection
-//! `check --affected` makes on a fixture change ([`mdkg_xtask::check::plan`],
-//! the call `check` makes), recorded once as a golden from the spawned
-//! planner of the base build e61c85ce4 (its `mdkg affected --targets
-//! --base <base> --json`) before that command was withdrawn.
+//! The affected oracle: the selection `check --affected` makes on a fixture
+//! change ([`mdkg_xtask::check::plan`], the call `check` makes), recorded
+//! once as a golden from the spawned planner of an earlier build (its `mdkg
+//! affected --targets --base <base> --json`) before that command was
+//! withdrawn.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -196,7 +196,7 @@ fn sentinels(bin: &Path, names: &[&str]) -> PathBuf {
 /// variables cleared (they would pin another checkout's trust) and
 /// `MDKG_BIN` unset; or, given `planted`, with two folders of sentinels on
 /// the front of `PATH`: one outside the checkout holding `mdkg` and
-/// `mdkg-next` (also named by `MDKG_BIN`), one inside it holding `git`,
+/// `mdkg-beta` (also named by `MDKG_BIN`), one inside it holding `git`,
 /// `cargo` and `go`, as a change could plant them. Neither may start.
 fn plan_in_child(dir: &Path, base: &str, planted: Option<&Path>) {
     let mut child = Command::new(std::env::current_exe().expect("this test program"));
@@ -213,7 +213,7 @@ fn plan_in_child(dir: &Path, base: &str, planted: Option<&Path>) {
     #[cfg(unix)]
     if let Some(outside) = planted {
         let inside = dir.join("tools");
-        marks.push(sentinels(outside, &["mdkg", "mdkg-next"]));
+        marks.push(sentinels(outside, &["mdkg", "mdkg-beta"]));
         marks.push(sentinels(&inside, &["git", "cargo", "go"]));
         let path = std::env::join_paths([outside.to_path_buf(), inside].into_iter().chain(
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),

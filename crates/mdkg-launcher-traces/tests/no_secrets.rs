@@ -245,7 +245,7 @@ fn the_scan_catches_planted_secrets_and_passes_ids() {
     // What traces do hold: task ids (`task-`), UUIDs, digests, and body
     // fences' nonces in a prompt.
     let fine = serde_json::json!({
-        "kernel_calls": [{"actor": "task-01a1f4db-f5b5", "body": {"digest": format!("sha256:{}", "a".repeat(64))}}],
+        "kernel_calls": [{"actor": "task-0192f3a4-0000", "body": {"digest": format!("sha256:{}", "a".repeat(64))}}],
         "harness_calls": [{"env": {"MDKG_RUN_TURN": "01a1f6e8-b76e-7091-af09-be0f0599593a", "HOME": "${scratch}/home"},
                            "argv": ["--session-id", "01a1f6e8-b76e-7091-af09-be0f0599593a"],
                            "stdin": format!("BEGIN BODY mdkg-{h}\nhi\nEND BODY mdkg-{h}\n{d} at {c}, id: import:{h}", h = "0123456789abcdef".repeat(2), d = format!("sha256:{}", "e".repeat(64)), c = "0a".repeat(20))}],

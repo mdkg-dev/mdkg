@@ -249,11 +249,9 @@ impl Place {
     /// graph's `.mdkg` and each workspace's (`.` is the graph root's own),
     /// the lease-key input. The workspaces are the graph ref's committed
     /// config's, the list the gate reads a node's leases by, never the
-    /// checkout's own edit (Terra's code review #10490, the major; #6919
-    /// call 2); the checkout's config only where no graph-ref config
-    /// resolves (`graph_ref_workspaces`, a residual the
-    /// edd names). A config that can't be read gives this graph's `.mdkg`
-    /// alone.
+    /// checkout's own edit; the checkout's config only where no graph-ref
+    /// config resolves (`graph_ref_workspaces`, a known residual). A config
+    /// that can't be read gives this graph's `.mdkg` alone.
     pub fn node_folders(&self) -> &(Vec<String>, Vec<Scope>) {
         self.folders.get_or_init(|| {
             let mut names = vec![".mdkg".to_string()];
@@ -349,14 +347,12 @@ pub fn workspace_folder(w: &config::Workspace) -> String {
     dir.join("/")
 }
 
-/// The lease-key rule for the folder of the node file at `file`: of
-/// `folders` (a graph's node folders, [`workspace_folder`]'s), the
-/// innermost that holds it, so a file under a workspace nested in
-/// another's folder keys in the nested one. Lease creation
-/// ([`Place::node_key`]) and the ledger's graph-ref lookup
-/// (`entry::graph_ref_folder`) both call it, so a node's lease and the
-/// gate's view of who holds it never disagree (Terra's code review
-/// #10220, blocker 1, with the orchestrator's call).
+/// The lease-key rule for the folder of the node file at `file`: of `folders`
+/// (a graph's node folders, [`workspace_folder`]'s), the innermost that holds
+/// it, so a file under a workspace nested in another's folder keys in the
+/// nested one. Lease creation ([`Place::node_key`]) and the ledger's
+/// graph-ref lookup (`entry::graph_ref_folder`) both call it, so a node's
+/// lease and the gate's view of who holds it never disagree.
 pub fn innermost_node_folder<'a>(folders: &'a [Scope], file: &Scope) -> Option<&'a Scope> {
     folders
         .iter()

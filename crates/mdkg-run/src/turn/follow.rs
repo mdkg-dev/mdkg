@@ -1,8 +1,8 @@
-//! Following `mainRef` (edd-01a18867, "Following mainRef"; G15): before a
-//! worker's turn, under its turn lease, the launcher tells it how far its
-//! branch is behind the code base, and `agents status` shows the same
-//! counts. Read-only: nothing here fetches, pushes, merges or moves any
-//! ref. The opt-in merge (`follow: "merge"`) follows by notes and says so.
+//! Following `mainRef`: before a worker's turn, under its turn lease, the
+//! launcher tells it how far its branch is behind the code base, and
+//! `agents status` shows the same counts. Read-only: nothing here fetches,
+//! pushes, merges or moves any ref. The opt-in merge (`follow: "merge"`)
+//! follows by notes and says so.
 
 use super::{Pinned, git_pinned};
 use mdkg_session::launcher_git::{full_ref, short_ref};

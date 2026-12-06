@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.machine.v1",
-  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. A machine that runs supervisors or turns (A8).",
+  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. A machine that runs supervisors or turns.",
   "x-mdkg-status": "draft",
   "type": "object",
   "properties": {
@@ -165,7 +165,7 @@
           "items": {
             "type": "string"
           },
-          "description": "From the harness adapter (A17, A20)."
+          "description": "From the harness adapter."
         }
       },
       "required": [

@@ -19,7 +19,7 @@ use crate::person_proof::{PersonPendingRow, PersonPendingStore, Proved};
 
 // A test codec: just enough HTTP/1.1 to drive the listener with exact
 // control of timing and framing. The tests at the end of this file run
-// the same listener through wire's own `codec::Http1` (#10448).
+// the same listener through wire's own `codec::Http1`.
 struct TestCodec;
 
 struct TestConn {
@@ -63,7 +63,7 @@ impl HttpConnection for TestConn {
         self.io
             .set_read_timeout(Some(first_byte))
             .map_err(ReadError::Io)?;
-        // `whole` runs from the first byte (Terra 2 #9922).
+        // `whole` runs from the first byte.
         let mut until = (!self.buf.is_empty()).then(|| std::time::Instant::now() + whole);
         let end = loop {
             if let Some(i) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -150,7 +150,7 @@ impl HttpConnection for TestConn {
     }
 
     fn write_response(&mut self, r: &Response, close: bool, timeout: Duration) -> io::Result<()> {
-        // The deadline runs from the call's entry (Terra 3 #9949).
+        // The deadline runs from the call's entry.
         let until = std::time::Instant::now() + timeout;
         let mut out = format!("HTTP/1.1 {} X\r\n", r.status);
         for (n, v) in &r.headers {
@@ -267,7 +267,7 @@ impl PersonPendingStore for NoPersons {
 struct Calls {
     ops: Mutex<Vec<(String, Vec<String>, usize)>>,
     /// What each op and stream handler's `auth.verified()` gave: the
-    /// kernel's remote context is built from it (#10811).
+    /// kernel's remote context is built from it.
     verified: Mutex<Vec<Option<mdkg_ops::wire::Verified>>>,
     /// The fan-out `GET /v1/events` streams open on.
     fanout: Mutex<Option<Arc<crate::tail::Fanout>>>,
@@ -625,8 +625,7 @@ fn answer(r: &mut BufReader<UnixStream>) -> Option<Answer> {
 }
 
 /// Whether the stream is at a true end: nothing buffered, and a read
-/// returns zero bytes, never a timeout or more bytes (Terra 5 #9849,
-/// Terra 2 #9894).
+/// returns zero bytes, never a timeout or more bytes.
 fn at_eof(r: &mut BufReader<UnixStream>) -> bool {
     if !r.buffer().is_empty() {
         return false;
@@ -726,8 +725,7 @@ fn a_signed_request_promotes_the_connection_which_then_keeps_alive() {
 
 #[test]
 fn a_tampered_path_gets_the_authentication_error_not_the_route_s() {
-    // R12, SC6, S4: a signed request's route refusal waits for its
-    // signature.
+    // A signed request's route refusal waits for its signature.
     let w = world();
     let (mut c, t) = connect(&w, Listener::Unix);
     let mut r = BufReader::new(c.try_clone().expect("clone"));
@@ -752,9 +750,8 @@ fn a_tampered_path_gets_the_authentication_error_not_the_route_s() {
 
 #[test]
 fn host_class_is_refused_on_every_listener_and_the_kernel_judges_the_rest() {
-    // #8984: the host's own key included. The router names no other
-    // operation (P2SERVE F1): a machine-signed write reaches its handler,
-    // and the kernel decides.
+    // The host's own key included. The router names no other operation: a
+    // machine-signed write reaches its handler, and the kernel decides.
     let w = world();
     for on in [Listener::Unix, Listener::Tcp] {
         let (mut c, t) = connect(&w, on);
@@ -788,9 +785,9 @@ fn host_class_is_refused_on_every_listener_and_the_kernel_judges_the_rest() {
 
 #[test]
 fn each_route_s_body_cap_refuses_unread_and_closes() {
-    // S21, SC25, Terra 4 #9457: one byte over the route's own cap is
-    // refused before a body byte is read, and the connection closes, so
-    // the body's bytes are never answered as a request.
+    // One byte over the route's own cap is refused before a body byte is
+    // read, and the connection closes, so the body's bytes are never
+    // answered as a request.
     let w = world();
     let smuggled = b"GET / HTTP/1.1\r\n\r\n";
     for (method, path, cap) in [
@@ -840,9 +837,9 @@ fn each_route_s_body_cap_refuses_unread_and_closes() {
 
 #[test]
 fn an_unread_body_closes_an_authenticated_keep_alive_connection() {
-    // Terra 5 #9589: on a connection already authenticated and kept
-    // alive, where the pre-auth rule can't be what closes it, a refused
-    // body that holds a complete signed request is never answered.
+    // On a connection already authenticated and kept alive, where the
+    // pre-auth rule can't be what closes it, a refused body that holds a
+    // complete signed request is never answered.
     let w = world();
     for on in [Listener::Unix, Listener::Tcp] {
         let (mut c, t) = connect(&w, on);
@@ -897,9 +894,8 @@ impl crate::auth::Verifier for Stalled {
 
 #[test]
 fn the_timer_cuts_a_connection_whose_verification_stalls() {
-    // S21, orchestrator #7678: the slots go back at the deadline while
-    // the verification is still running, and the request is never
-    // answered once it ends.
+    // The slots go back at the deadline while the verification is still
+    // running, and the request is never answered once it ends.
     let stalled = Arc::new(Stalled {
         entered: Mutex::new(false),
         release: Mutex::new(false),
@@ -941,8 +937,8 @@ fn the_timer_cuts_a_connection_whose_verification_stalls() {
 
 #[test]
 fn head_is_a_bodiless_405_and_closes() {
-    // Orchestrator #9774: before routing or authentication, `Allow`
-    // naming the path's methods when it is served, length 0, no body.
+    // Before routing or authentication, `Allow` naming the path's methods
+    // when it is served, length 0, no body.
     let w = world();
     for (path, allow) in [
         ("/v1/nodes/n1", Some("GET")),
@@ -972,8 +968,7 @@ fn head_is_a_bodiless_405_and_closes() {
 
 #[test]
 fn a_peer_that_stops_reading_is_cut_at_the_write_deadline() {
-    // Claude #9754: a response the peer never reads can't pin the slot
-    // and the thread.
+    // A response the peer never reads can't pin the slot and the thread.
     let limits = Limits {
         write: Duration::from_millis(200),
         ..Limits::default()
@@ -982,7 +977,7 @@ fn a_peer_that_stops_reading_is_cut_at_the_write_deadline() {
     let (mut c, t) = connect(&w, Listener::Unix);
     send(&mut c, &wire(&Req::get("/v1/big", &w.boot).signed(), b""));
     // A timed wait, so a deadline that regressed fails here instead of
-    // hanging the suite (Terra 2 #9894).
+    // hanging the suite.
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(t.join().is_ok()));
     let joined = finished.recv_timeout(Duration::from_secs(5));
@@ -993,8 +988,8 @@ fn a_peer_that_stops_reading_is_cut_at_the_write_deadline() {
 
 #[test]
 fn a_peer_that_reads_a_little_at_a_time_is_cut_at_the_whole_response_s_deadline() {
-    // Claude #9843, Terra 2 #9894: the deadline is the response's, from
-    // the call, not each write's, so a slow reader can't stretch it.
+    // The deadline is the response's, from the call, not each write's, so a
+    // slow reader can't stretch it.
     let limits = Limits {
         write: Duration::from_millis(300),
         ..Limits::default()
@@ -1018,8 +1013,7 @@ fn a_peer_that_reads_a_little_at_a_time_is_cut_at_the_whole_response_s_deadline(
         // Well inside any per-write timeout.
         std::thread::sleep(Duration::from_millis(20));
     };
-    // A real close, after real progress, never a read timeout (Terra 3
-    // #9949).
+    // A real close, after real progress, never a read timeout.
     let reset = |e: &io::Error| e.kind() == io::ErrorKind::ConnectionReset;
     assert!(ended.as_ref().map_or_else(reset, |()| true), "{ended:?}");
     assert!(got > 4096, "the response was under way: {got}");
@@ -1034,7 +1028,7 @@ fn a_peer_that_reads_a_little_at_a_time_is_cut_at_the_whole_response_s_deadline(
 
 #[test]
 fn a_head_whose_head_can_t_be_read_is_refused_without_a_body() {
-    // Terra 2 #9894: 65 headers on a HEAD is a 413 with no body.
+    // 65 headers on a HEAD is a 413 with no body.
     let w = world();
     let (mut c, t) = connect(&w, Listener::Unix);
     let mut r = BufReader::new(c.try_clone().expect("clone"));
@@ -1093,7 +1087,7 @@ fn a_chunked_body_is_refused_unread_and_the_connection_closes() {
 
 #[test]
 fn the_timer_closes_a_silent_preauth_connection_and_frees_its_slots() {
-    // S21, #7678: the listener's own timer, not the read, ends it.
+    // The listener's own timer, not the read, ends it.
     let w = world();
     let (c, t) = connect(&w, Listener::Tcp);
     assert_eq!(w.caps.connections(), (0, 1, 1));
@@ -1106,8 +1100,8 @@ fn the_timer_closes_a_silent_preauth_connection_and_frees_its_slots() {
 
 #[test]
 fn a_head_trickled_past_the_5_s_budget_is_cut_at_5_s() {
-    // Orchestrator #10194: its first byte at 4 s, the rest trickled; the
-    // timer closes it at accept plus 5 s, well before the 10 s cap.
+    // Its first byte at 4 s, the rest trickled; the timer closes it at
+    // accept plus 5 s, well before the 10 s cap.
     let w = world();
     let (mut c, t) = connect(&w, Listener::Tcp);
     w.clocks.advance(4_000);
@@ -1117,7 +1111,7 @@ fn a_head_trickled_past_the_5_s_budget_is_cut_at_5_s() {
     w.clocks.advance(1_001);
     let _ = c.write_all(b"TP/1.1\r\n");
     // Only the timer can close it this soon: the codec's own deadline is
-    // seconds of real time away (Terra 4 #10375).
+    // seconds of real time away.
     c.set_read_timeout(Some(Duration::from_millis(1500)))
         .expect("timeout");
     let started = std::time::Instant::now();
@@ -1130,7 +1124,7 @@ fn a_head_trickled_past_the_5_s_budget_is_cut_at_5_s() {
 
 #[test]
 fn run_tcp_gives_a_new_connection_its_5_s_head_budget() {
-    // Terra 4 #10375: the budget run_tcp sets, not the test helper's.
+    // The budget run_tcp sets, not the test helper's.
     let w = world();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -1155,8 +1149,8 @@ fn run_tcp_gives_a_new_connection_its_5_s_head_budget() {
 
 #[test]
 fn write_by_returns_by_its_deadline_against_a_slow_reader() {
-    // Terra 1 #10372: nonblocking writes, so the kernel can't run a send
-    // on past the deadline while the peer drains a little at a time.
+    // Nonblocking writes, so the kernel can't run a send on past the
+    // deadline while the peer drains a little at a time.
     let (mut writer, mut reader) = UnixStream::pair().expect("pair");
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
@@ -1231,8 +1225,8 @@ fn the_unix_listener_serves_its_own_user_until_stopped() {
 
 #[test]
 fn a_signed_root_is_authenticated_and_sees_the_graph() {
-    // S4, Terra 5 #9795: unsigned, the public fields; signed, the graph
-    // too; signed and tampered, the authentication error.
+    // Unsigned, the public fields; signed, the graph too; signed and
+    // tampered, the authentication error.
     let w = world();
     let unsigned = RequestHead {
         method: "GET".into(),
@@ -1255,7 +1249,7 @@ fn a_signed_root_is_authenticated_and_sees_the_graph() {
 
 #[test]
 fn a_body_that_isn_t_json_is_415_unread() {
-    // S4: `Content-Type: application/json` for every body.
+    // `Content-Type: application/json` for every body.
     let w = world();
     let body = b"{}";
     for ct in [None, Some("text/plain"), Some("application/jsonx")] {
@@ -1283,7 +1277,7 @@ fn a_body_that_isn_t_json_is_415_unread() {
 
 #[test]
 fn an_enrolment_s_origin_is_refused_on_its_head() {
-    // Terra 5 #9795: before the source's rate or the body.
+    // Before the source's rate or the body.
     let w = world();
     let head = RequestHead {
         method: "POST".into(),
@@ -1349,11 +1343,11 @@ impl mdkg_ops::wire::Signer for Fido2 {
 
 #[test]
 fn a_fido2_assertion_verifies_through_wire_s_person_verifier() {
-    // Orchestrator #9808, through wire's real PersonVerifier (#10676,
-    // #10681 item 4): a FIDO2 key enrolled with a verified attestation
-    // signs for its human, with or without a backup flag. Wire's client
-    // signs, and the Gate checks with wire's strict Ed25519. What a grade
-    // allows is the kernel's to judge (P2SERVE F1); the grade itself is
+    // Through wire's real PersonVerifier, a FIDO2 key enrolled with a
+    // verified attestation signs for its human, with or without a backup
+    // flag. Wire's client signs, and the Gate checks with wire's strict
+    // Ed25519. What a grade allows is the kernel's to judge; the grade
+    // itself is
     // `verify::tests::a_person_key_s_grade_maps_to_machine_grade`.
     const UP: u8 = 0x01;
     const BE: u8 = 0x08;
@@ -1391,7 +1385,7 @@ fn a_fido2_assertion_verifies_through_wire_s_person_verifier() {
             req.header(n, v).expect("header");
         }
         // A key of its own, so no answer can be another request's replay
-        // whatever the order of the checks (Terra 1 #10784).
+        // whatever the order of the checks.
         req.header(
             "Idempotency-Key",
             format!("01a188cc-0000-7000-8000-0000000000{nonce:02x}"),
@@ -1438,8 +1432,8 @@ fn a_fido2_assertion_verifies_through_wire_s_person_verifier() {
 
 #[test]
 fn a_kept_connection_waits_the_idle_limit_for_its_next_request() {
-    // Terra 5 #9795: the socket's connections, and TCP's once
-    // authenticated, wait 60 s for a first byte; a pre-auth one, 5 s.
+    // The socket's connections, and TCP's once authenticated, wait 60 s for
+    // a first byte; a pre-auth one, 5 s.
     let w = world();
     let l = &w.service.limits;
     let now = w.service.gate.observe_mono();
@@ -1472,9 +1466,9 @@ impl TlsAcceptor for NoTls {
 
 #[test]
 fn a_stalled_connection_s_thread_holds_its_permit_after_its_slots_go_back() {
-    // Terra 5 #9795: the timer gives back a stalled connection's slots,
-    // but its thread still counts against the pool until it exits, so
-    // stalls can't pile up threads past the caps.
+    // The timer gives back a stalled connection's slots, but its thread
+    // still counts against the pool until it exits, so stalls can't pile up
+    // threads past the caps.
     let stalled = Arc::new(Stalled {
         entered: Mutex::new(false),
         release: Mutex::new(false),
@@ -1543,7 +1537,7 @@ fn a_stalled_connection_s_thread_holds_its_permit_after_its_slots_go_back() {
 }
 
 /// The peer closed the connection without answering, promptly: a zero
-/// read or a reset, never a read timeout (Terra 2 #9922).
+/// read or a reset, never a read timeout.
 fn assert_closed_unanswered(c: &mut TcpStream) {
     c.set_read_timeout(Some(Duration::from_secs(5)))
         .expect("timeout");
@@ -1581,9 +1575,8 @@ impl crate::auth::Verifier for StallsBad {
 
 #[test]
 fn stalled_preauth_work_leaves_authenticated_work_its_share_of_the_pool() {
-    // Orchestrator #9931, Terra 2 #9922: four waves of stalled
-    // verifications fill only the pre-auth workers, and an approved
-    // client's kept connection is still served.
+    // Four waves of stalled verifications fill only the pre-auth workers,
+    // and an approved client's kept connection is still served.
     let stalls = Arc::new(StallsBad {
         held: Mutex::new(0),
         release: Mutex::new(false),
@@ -1676,9 +1669,8 @@ fn stalled_preauth_work_leaves_authenticated_work_its_share_of_the_pool() {
 
 #[test]
 fn two_services_fallback_request_ids_differ() {
-    // Terra 2 #9922, Terra 3 #9949, Terra 4 #10077: the salt survives the
-    // version and variant bits whole, so two salts give two ids, whatever
-    // the millisecond and the counter.
+    // The salt survives the version and variant bits whole, so two salts
+    // give two ids, whatever the millisecond and the counter.
     let ms = 1_793_329_718_000;
     let a = uuid_v7(ms, fallback_bits([1, 2, 3, 4], 0));
     let b = uuid_v7(ms, fallback_bits([1, 2, 3, 5], 0));
@@ -1695,8 +1687,8 @@ fn two_services_fallback_request_ids_differ() {
 
 #[test]
 fn a_signed_request_s_body_of_another_media_type_is_415_unread() {
-    // Claude #10013: on a registry route, after authentication, before
-    // the body is read; the connection closes.
+    // On a registry route, after authentication, before the body is read;
+    // the connection closes.
     let w = world();
     let body = b"{}";
     let head = Req::post("/v1/agents/a1:retire", &w.boot, body)
@@ -1712,7 +1704,7 @@ fn a_signed_request_s_body_of_another_media_type_is_415_unread() {
 
 #[test]
 fn a_reveal_or_poll_refused_for_its_media_type_is_charged_to_its_source() {
-    // Terra 4 #10077: as any failed reveal or poll, sixty a minute.
+    // As any failed reveal or poll, sixty a minute.
     let w = world();
     let reveal = RequestHead {
         method: "POST".into(),
@@ -1732,9 +1724,8 @@ fn a_reveal_or_poll_refused_for_its_media_type_is_charged_to_its_source() {
 
 #[test]
 fn an_enrolment_s_origin_and_rate_come_before_its_media_type() {
-    // Terra 2 #9922, orchestrator #9931: a bad origin is the origin's
-    // refusal whatever the media type, and a media-type refusal is still
-    // charged to its source.
+    // A bad origin is the origin's refusal whatever the media type, and a
+    // media-type refusal is still charged to its source.
     let w = world();
     let mk = |origin: Option<&str>| {
         let mut headers = vec![
@@ -1882,7 +1873,6 @@ fn a_stream_writes_events_with_their_cursors_and_heartbeats_with_the_head() {
 
 #[test]
 fn an_event_too_large_is_an_error_frame_with_its_cursor_and_the_stream_goes_on() {
-    // Orchestrator #10487.
     let (w, fanout) = streaming(400, Limits::default());
     let (mut c, t) = connect(&w, Listener::Unix);
     send(
@@ -1905,7 +1895,7 @@ fn an_event_too_large_is_an_error_frame_with_its_cursor_and_the_stream_goes_on()
     );
     assert_eq!(e.data["data"]["reason"], "event_too_large");
     assert_eq!(e.data["data"]["seq"], 1);
-    // Its cursor and head are the skipped record's (Terra 4 #10578).
+    // Its cursor and head are the skipped record's.
     assert_eq!(e.data["cursor"], "s1:1");
     assert_eq!(e.data["data"]["head"], "s1:1");
     // The code's registered message, the word apart.
@@ -1953,8 +1943,7 @@ fn a_revoked_stream_is_cut_and_its_slot_given_back() {
     while let Some(f) = frame(&mut r) {
         frames.push(f);
     }
-    // An idle writer isn't cut: it writes the stream's last error frame
-    // (Terra 4 #10578).
+    // An idle writer isn't cut: it writes the stream's last error frame.
     let last = frames.last().expect("a last frame");
     assert_eq!(last.event, "mdkg.stream.error");
     assert_eq!(
@@ -1986,9 +1975,9 @@ fn a_revoked_stream_is_cut_and_its_slot_given_back() {
 
 #[test]
 fn a_revocation_cuts_a_writer_blocked_in_a_write_within_a_second_or_two() {
-    // Terra 4 #10578, S6/R17: a client that stopped reading holds the
-    // writer in a write; the revocation's cut releases it, with no move
-    // of the clock, so not the 30 s stall.
+    // A client that stopped reading holds the writer in a write; the
+    // revocation's cut releases it, with no move of the clock, so not the
+    // 30 s stall.
     let (w, fanout) = streaming(64 << 20, Limits::default());
     let (mut c, t) = connect(&w, Listener::Unix);
     send(
@@ -2022,8 +2011,7 @@ fn a_revocation_cuts_a_writer_blocked_in_a_write_within_a_second_or_two() {
 
 #[test]
 fn a_lapsed_person_grant_ends_the_stream_with_the_person_s_code() {
-    // Orchestrator #10592: never `api.machine_revoked` for a person's own
-    // lapse.
+    // Never `api.machine_revoked` for a person's own lapse.
     let (w, fanout) = streaming(1 << 20, Limits::default());
     let (mut c, t) = connect(&w, Listener::Unix);
     send(
@@ -2049,7 +2037,7 @@ fn a_lapsed_person_grant_ends_the_stream_with_the_person_s_code() {
 }
 
 /// Frames whose cut fires just after an event passed its check and
-/// before the writer writes it: the window Terra 4 #10604 found.
+/// before the writer writes it: the window this test pins.
 struct CutBeforeWrite {
     cut: Mutex<Option<crate::tail::Cut>>,
     handed: AtomicBool,
@@ -2077,8 +2065,8 @@ impl crate::tail::Frames for CutBeforeWrite {
 
 #[test]
 fn a_cut_landing_between_next_and_the_write_still_cuts_it() {
-    // Terra 4 #10604: the in-flight event (#10141) is cut as it starts,
-    // never left blocked until the 30 s stall.
+    // The in-flight event is cut as it starts, never left blocked until the
+    // 30 s stall.
     let (w, _fanout) = streaming(1 << 20, Limits::default());
     *w.calls.custom_frames.lock().expect("lock") = Some(Box::new(CutBeforeWrite {
         cut: Mutex::new(None),
@@ -2100,8 +2088,8 @@ fn a_cut_landing_between_next_and_the_write_still_cuts_it() {
 
 #[test]
 fn a_stream_the_handler_refuses_is_an_envelope_not_a_stream() {
-    // A15: a refusal before the stream starts is an ordinary envelope;
-    // the corrupt-log refusal (Terra 2 #10378) is one.
+    // A refusal before the stream starts is an ordinary envelope; the
+    // corrupt-log refusal is one.
     let (w, _fanout) = streaming(1 << 20, Limits::default());
     w.calls.refuse_streams.store(true, Ordering::SeqCst);
     let (a, _) = once(
@@ -2116,7 +2104,7 @@ fn a_stream_the_handler_refuses_is_an_envelope_not_a_stream() {
 
 #[test]
 fn a_stream_write_stuck_past_the_stall_limit_is_cut() {
-    // S4: a client whose socket stays unwritable for 30 s is disconnected.
+    // A client whose socket stays unwritable for 30 s is disconnected.
     let (w, fanout) = streaming(64 << 20, Limits::default());
     let (mut c, t) = connect(&w, Listener::Unix);
     send(
@@ -2158,10 +2146,9 @@ fn dates_are_imf_fixdates() {
 
 #[test]
 fn a_timeout_on_a_socket_whose_peer_left_is_no_error() {
-    // Orchestrator #10568 (wire 8d975231): on macOS, setting a timeout on
-    // a Unix socket whose peer has closed fails with EINVAL, though reads
-    // still return the buffered bytes and then EOF. The peer is gone, so
-    // reading carries on to EOF.
+    // On macOS, setting a timeout on a Unix socket whose peer has closed
+    // fails with EINVAL, though reads still return the buffered bytes and
+    // then EOF. The peer is gone, so reading carries on to EOF.
     let (mut client, mut server) = UnixStream::pair().expect("pair");
     client.write_all(b"buffered").expect("write");
     drop(client);
@@ -2198,9 +2185,8 @@ fn a_request_from_a_client_that_already_left_is_still_read_and_handled() {
 
 #[test]
 fn a_cut_stream_s_last_frame_gets_only_the_cut_grace() {
-    // Terra 4 #10604: once a cut is asked for, the write under way (the
-    // stream's last frame) is cut by the timer after CUT_GRACE, not after
-    // the 30 s stall.
+    // Once a cut is asked for, the write under way (the stream's last
+    // frame) is cut by the timer after CUT_GRACE, not after the 30 s stall.
     let w = world();
     let (client, server) = UnixStream::pair().expect("pair");
     let now = w.service.gate.observe_mono();
@@ -2260,7 +2246,7 @@ fn drain_in_background(
 
 #[test]
 fn draining_refuses_a_new_turn_and_serves_everything_else() {
-    // S3 step 1: `api.draining` (503) for `turn.admit` alone.
+    // The drain's first step: `api.draining` (503) for `turn.admit` alone.
     let w = world();
     w.service.begin_drain();
     let head = Req::post("/v1/turns:admit", &w.boot, b"").signed();
@@ -2286,7 +2272,7 @@ fn draining_refuses_a_new_turn_and_serves_everything_else() {
 
 #[test]
 fn the_grace_lasts_while_a_turn_runs_until_it_ends_or_a_second_signal() {
-    // S3 step 2.
+    // A second signal ends the grace at once.
     let w = world();
     let turns = Arc::new(AtomicBool::new(true));
     let (rx, stop) = drain_in_background(&w, Duration::from_secs(120), turns.clone(), None);
@@ -2324,7 +2310,8 @@ fn the_grace_lasts_while_a_turn_runs_until_it_ends_or_a_second_signal() {
 
 #[test]
 fn a_request_under_way_finishes_and_an_idle_connection_closes() {
-    // S3 step 3: the response is still written; nothing new is read.
+    // A request under way: the response is still written; nothing new is
+    // read.
     let w = world();
     let (mut idle, t_idle) = connect(&w, Listener::Unix);
     let mut ri = BufReader::new(idle.try_clone().expect("clone"));
@@ -2356,7 +2343,7 @@ fn a_request_under_way_finishes_and_an_idle_connection_closes() {
 
 #[test]
 fn a_request_past_the_10_s_limit_is_cut_off() {
-    // S3 steps 3 and 5: cut, and the drain says so.
+    // Cut, and the drain says so.
     let w = world();
     let (mut c, t) = connect(&w, Listener::Unix);
     let mut r = BufReader::new(c.try_clone().expect("clone"));
@@ -2380,7 +2367,7 @@ fn a_request_past_the_10_s_limit_is_cut_off() {
 
 #[test]
 fn the_drain_ends_streams_with_a_normal_close() {
-    // S3 step 4, A15: no error frame; the client resumes from its cursor.
+    // No error frame; the client resumes from its cursor.
     let (w, fanout) = streaming(1 << 20, Limits::default());
     let (mut c, t) = connect(&w, Listener::Unix);
     send(
@@ -2409,7 +2396,7 @@ fn the_drain_ends_streams_with_a_normal_close() {
 
 #[test]
 fn finishing_the_drain_removes_the_socket_and_releases_the_lock() {
-    // S3 step 5.
+    // The drain's last step.
     let common = std::env::temp_dir().join(format!(
         "mdkg-drain-{}-{}",
         std::process::id(),
@@ -2432,8 +2419,8 @@ fn finishing_the_drain_removes_the_socket_and_releases_the_lock() {
 
 #[test]
 fn a_request_and_the_drain_s_cut_are_decided_by_one_swap() {
-    // Terra 4 #10644: whichever swaps first wins, and the other backs off,
-    // so a request is cut before it runs or runs to its answer.
+    // Whichever swaps first wins, and the other backs off, so a request is
+    // cut before it runs or runs to its answer.
     let make = || {
         let (_c, server) = UnixStream::pair().expect("pair");
         Shared {
@@ -2467,8 +2454,8 @@ fn a_request_and_the_drain_s_cut_are_decided_by_one_swap() {
     assert!(!request_first.claim_request());
 }
 
-// The same listener behind wire's own codec, as `serve` runs it (#10448):
-// the trait swap must keep S5's order, the bodiless refusals, the close
+// The same listener behind wire's own codec, as `serve` runs it: the trait
+// swap must keep the verification order, the bodiless refusals, the close
 // after an unread body, keep-alive after authentication, and streams.
 
 fn http1() -> Arc<dyn Codec> {
@@ -2661,11 +2648,10 @@ fn through_wire_s_codec_a_stream_carries_events_and_ends_normally_on_a_drain() {
 
 #[test]
 fn every_handler_gets_a_request_whose_verified_is_ready_for_the_kernel() {
-    // Terra 1 #10811: the listener calls a handler only after the body
-    // matched its digest, so `auth.verified()`, what the kernel's remote
-    // context is built from (`Ctx::remote`), is always there, with the
-    // person signature's key and human. Building the Ctx is serve-run's
-    // dispatch.
+    // The listener calls a handler only after the body matched its digest,
+    // so `auth.verified()`, what the kernel's remote context is built from
+    // (`Ctx::remote`), is always there, with the person signature's key and
+    // human. Building the Ctx is the dispatcher's.
     let (w, fanout) = streaming(1 << 20, Limits::default());
     let body = b"{}";
     let write = Req::post("/v1/agents/a1:retire", &w.boot, body)

@@ -1,4 +1,4 @@
-# `mdkg guard`'s negative-kill check (XCHECK-C, from check.sh's inline
+# `mdkg guard`'s negative-kill check (from check.sh's inline
 # scan): a process group is signalled by a negative process id, which
 # `kill` reads as an option unless `--` comes before it. Every direct
 # negative operand, in each .rs file and script under crates/,

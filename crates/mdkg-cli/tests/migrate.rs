@@ -1,4 +1,4 @@
-//! `migrate` end to end, in scratch repositories (task-40): dry run, apply
+//! `migrate` end to end, in scratch repositories: dry run, apply
 //! in one commit, rollback to a byte-identical tree, and a crash after
 //! every step leaving the old graph or the new one, from which the same
 //! command finishes or rolls back.
@@ -1530,8 +1530,8 @@ fn a_store_this_build_cant_open_stops_the_migration_first() {
     let repo = repo(&dir, "repo");
     let (code, out) = run(&repo, &["claim", "task-2"]);
     assert_eq!(code, 0, "{out}");
-    // An older schema in a store marked managed (P2PARAMS): this build
-    // may not upgrade it unasked.
+    // An older schema in a store marked managed: this build may not upgrade
+    // it unasked.
     std::fs::write(
         repo.join(".git/mdkg/config.local.json"),
         r#"{"coordination": {"store": {"managed": true}}}"#,
@@ -1944,8 +1944,7 @@ fn a_branch_migrated_after_main_merges_cleanly() {
     assert_eq!(code, 0, "{out}");
     // Both imports ran, and the branch's skipped what main's already
     // imported: the store judges that by migrate_digest inside the
-    // import's own transaction (lane 2), so each shared record is there
-    // once.
+    // import's own transaction, so each shared record is there once.
     // Planned against the migrated main, the branch takes main's files for
     // all it shares with main, and this store already has main's records,
     // so it has none to import: each shared record is in the store once,
@@ -4365,8 +4364,7 @@ fn a_rejected_graph_of_two_workspaces_is_swapped_back_whole_and_kept() {
 }
 
 /// Text `migrate --dry-run` escapes what the repository supplies: a
-/// workspace whose folder holds ESC prints it as `\u{1b}`, never raw
-/// (Terra #15894).
+/// workspace whose folder holds ESC prints it as `\u{1b}`, never raw.
 #[test]
 fn a_dry_run_s_text_escapes_workspace_folders() {
     let dir = scratch();
@@ -4408,8 +4406,7 @@ fn a_dry_run_s_text_escapes_workspace_folders() {
 }
 
 /// Text `migrate --status` escapes what the journal holds: a worker can
-/// edit `journal.json`, and its `commit` isn't covered by the plan's hash
-/// (Terra #15997).
+/// edit `journal.json`, and its `commit` isn't covered by the plan's hash.
 #[test]
 fn a_status_s_text_escapes_the_journal() {
     let dir = scratch();

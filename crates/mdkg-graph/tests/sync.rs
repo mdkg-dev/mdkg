@@ -1,6 +1,6 @@
-//! graph.remote sync (edd-01a18867, section 4) between two clones and
-//! local bare repositories: no network, file paths only. Each clone sets
-//! its own `core.hooksPath`, so no hook of the user's runs.
+//! graph.remote sync between two clones and local bare repositories: no
+//! network, file paths only. Each clone sets its own `core.hooksPath`, so
+//! no hook of the user's runs.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -307,7 +307,7 @@ fn an_unapproved_remote_never_pushes() {
     );
     let e = a.sync(Who::Launcher, true).expect_err("launcher");
     assert_eq!(e.code, "graph.remote_unapproved");
-    // A person's sync neither pulls nor pushes either (DECISION 11).
+    // A person's sync neither pulls nor pushes either.
     let e = a.sync(Who::Person, true).expect_err("person");
     assert_eq!(e.code, "graph.remote_unapproved");
     assert_eq!(remote_tip(&world, "graphs.git"), None);
@@ -340,18 +340,17 @@ fn an_approved_remote_pushes_and_another_clone_pulls() {
     assert!(!out.pushed && !out.ahead);
 }
 
-/// GITSPAWNS: a sync's local reads (merge bases, ancestry, tips, a
-/// personal push's held heads) run in-process; git runs for the fetch and
-/// push, the backup ref, and the local plumbing mdkg-git doesn't answer
-/// (`merge-tree`, the outgoing `rev-list`s, the tree listings).
-/// Counted on this thread's git runner. Lower a ceiling when a call goes;
-/// never raise one.
+/// A sync's local reads (merge bases, ancestry, tips, a personal push's
+/// held heads) run in-process; git runs for the fetch and push, the backup
+/// ref, and the local plumbing mdkg-git doesn't answer (`merge-tree`, the
+/// outgoing `rev-list`s, the tree listings). Counted on this thread's git
+/// runner. Lower a ceiling when a call goes; never raise one.
 #[test]
 fn a_sync_starts_git_only_for_what_mdkg_git_does_not_answer() {
-    // Measured 2026-11-21, before and after GITSPAWNS slice 1: a first
+    // Measured before and after these reads moved in-process: a first
     // push 75 -> 71, an up-to-date sync 74 -> 62, an adoption 90 -> 66 (its
-    // backup ref still git's), a personal push 59 -> 53. HOOKCACHE then
-    // keeps the runner's read of the hooks config per config stamp: 36,
+    // backup ref still git's), a personal push 59 -> 53. Keeping the
+    // runner's read of the hooks config per config stamp then gave 36,
     // 31, 33 and 27. Most of what's left is the remote's config reads.
     const FIRST_PUSH: u64 = 36;
     const UP_TO_DATE: u64 = 31;
@@ -477,8 +476,8 @@ fn a_changed_destination_is_refused_until_approved_again() {
 
 #[test]
 fn a_changed_git_setup_is_refused_until_approved_again() {
-    // DECISION 10 (2026-11-04): the agent-writable git setup a push
-    // runs with is pinned, so changing it is a changed destination.
+    // The agent-writable git setup a push runs with is pinned, so changing
+    // it is a changed destination.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -522,15 +521,14 @@ fn a_changed_git_setup_is_refused_until_approved_again() {
         a.sync(Who::Launcher, true).expect_err("hook mode").code,
         "graph.remote_changed"
     );
-    // Terra #18946: an owner bit alone is a change too (0655 vs 0755).
-    // As root, access(X_OK) passes on any execute bit (Terra #19334), so
-    // git would still run it: no change there.
+    // An owner bit alone is a change too (0655 vs 0755). As root,
+    // access(X_OK) passes on any execute bit, so git would still run it: no
+    // change there.
     mode(0o755);
     a.approve();
     mode(0o655);
     if rustix::process::geteuid().is_root() {
-        // Pull-only, so the push the end of this test expects is still due
-        // (Terra #19704).
+        // Pull-only, so the push the end of this test expects is still due.
         a.sync(Who::Launcher, false)
             .expect("root runs it either way");
     } else {
@@ -554,9 +552,8 @@ fn a_changed_git_setup_is_refused_until_approved_again() {
     );
     a.git(&["config", "--unset-all", "core.sshCommand"]);
     a.approve();
-    // DECISION 16 (A), Terra #19005: the order between keys is pinned. An
-    // empty `credential.helper` after a URL's helper resets it; before it,
-    // the helper runs.
+    // The order between keys is pinned. An empty `credential.helper` after
+    // a URL's helper resets it; before it, the helper runs.
     let config = a.dir.join(".git/config");
     let original = std::fs::read_to_string(&config).expect("config");
     let with = |extra: &str| {
@@ -582,8 +579,8 @@ fn a_changed_git_setup_is_refused_until_approved_again() {
     );
     std::fs::write(&config, &original).expect("config");
     a.approve();
-    // DECISION 16 (B): the hook is pinned by git's own access(X_OK), so an
-    // ACL that denies execute without touching the mode is a change.
+    // The hook is pinned by git's own access(X_OK), so an ACL that denies
+    // execute without touching the mode is a change.
     #[cfg(target_os = "macos")]
     {
         let me = Command::new("id").arg("-un").output().expect("id");
@@ -712,7 +709,7 @@ fn a_code_remote_as_the_destination_is_refused() {
             .code,
         "graph.remote_is_code"
     );
-    // Never approved, so sync stops before any network use (DECISION 11).
+    // Never approved, so sync stops before any network use.
     assert_eq!(
         a.sync(Who::Person, true).expect_err("sync").code,
         "graph.remote_unapproved"
@@ -814,7 +811,7 @@ fn a_remote_that_only_fetches_from_the_code_repository_is_refused() {
             .code,
         "graph.remote_is_code"
     );
-    // Never approved, so sync stops before any network use (DECISION 11).
+    // Never approved, so sync stops before any network use.
     assert_eq!(
         a.sync(Who::Person, true).expect_err("sync").code,
         "graph.remote_unapproved"
@@ -879,7 +876,7 @@ fn a_personal_first_push_skips_what_the_code_remote_already_holds() {
     // Personal setup: the graph syncs with the code's own remote, and the
     // graph ref is full shape (code history in it). The code's history
     // holds a secret-shaped fixture the code remote already has: the first
-    // graph push neither re-scans nor re-sizes it (design review, Opus 1).
+    // graph push neither re-scans nor re-sizes it.
     let world = World::new();
     let a = world.first("a");
     a.write("fixture.txt", &format!("key {MARKER}\n"));
@@ -887,7 +884,7 @@ fn a_personal_first_push_skips_what_the_code_remote_already_holds() {
     a.git(&["commit", "-qm", "fixture"]);
     a.git(&["push", "-q", "origin", "trunk"]);
     // A full-shape graph: trunk's tree plus the graph folder, cut from
-    // trunk (G20).
+    // trunk.
     let tip = a.tip();
     let mdkg = a.git(&["rev-parse", &format!("{tip}:.mdkg")]);
     let listing = format!(
@@ -926,9 +923,9 @@ fn a_personal_first_push_skips_what_the_code_remote_already_holds() {
 
 #[test]
 fn a_tracking_ref_the_destination_lacks_is_still_scanned() {
-    // Terra #18297: a tracking ref may record another URL's history (a
-    // fork fetching upstream) or be stale. Only what the destination
-    // itself reports bounds the outgoing set.
+    // A tracking ref may record another URL's history (a fork fetching
+    // upstream) or be stale. Only what the destination itself reports
+    // bounds the outgoing set.
     let world = World::new();
     let a = world.first("a");
     a.write("fixture.txt", &format!("key {MARKER}\n"));
@@ -1004,8 +1001,8 @@ impl sync::net::Net for Moving<'_> {
 
 #[test]
 fn a_url_changed_only_by_trailing_space_is_refused() {
-    // Terra #18470: `<path> ` is a different folder to git; it must not
-    // read as the approved `<path>`.
+    // `<path> ` is a different folder to git; it must not read as the
+    // approved `<path>`.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1020,8 +1017,8 @@ fn a_url_changed_only_by_trailing_space_is_refused() {
 
 #[test]
 fn a_url_or_push_url_ending_in_a_newline_is_refused() {
-    // Terra #18503: git keeps the newline, so `<path>\n` is another
-    // folder; dropping the empty line made it read as the approved path.
+    // Git keeps the newline, so `<path>\n` is another folder; dropping the
+    // empty line made it read as the approved path.
     for key in ["remote.mine.url", "remote.mine.pushurl"] {
         let world = World::new();
         let a = world.first("a");
@@ -1038,8 +1035,8 @@ fn a_url_or_push_url_ending_in_a_newline_is_refused() {
 
 #[test]
 fn a_local_path_that_isnt_utf8_is_refused() {
-    // Terra #18503: `g\x80.git` and `g\x81.git` are two repositories, but
-    // a lossy conversion made them one pin.
+    // `g\x80.git` and `g\x81.git` are two repositories, but a lossy
+    // conversion made them one pin.
     use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
     let world = World::new();
     let a = world.first("a");
@@ -1063,7 +1060,7 @@ fn a_local_path_that_isnt_utf8_is_refused() {
     assert!(status.success());
     let e = sync::approve(&a.dir, &a.graph(), &[]).expect_err("not UTF-8");
     assert_eq!(e.code, "graph.remote_invalid", "{}", e.message);
-    // Never approved, so sync stops before any network use (DECISION 11).
+    // Never approved, so sync stops before any network use.
     assert_eq!(
         a.sync(Who::Person, true).expect_err("not UTF-8").code,
         "graph.remote_unapproved"
@@ -1072,9 +1069,9 @@ fn a_local_path_that_isnt_utf8_is_refused() {
 
 #[test]
 fn a_rewrite_prefix_need_not_be_a_whole_url() {
-    // Terra #18527: `[url "file://localhost"] insteadOf = cache:` is a
-    // valid prefix rewrite; only the URL git prints after it is checked
-    // as a URL. An unrelated rewrite doesn't block sync either.
+    // `[url "file://localhost"] insteadOf = cache:` is a valid prefix
+    // rewrite; only the URL git prints after it is checked as a URL. An
+    // unrelated rewrite doesn't block sync either.
     let world = World::new();
     let a = world.first("a");
     a.git(&["config", "url.file://localhost.insteadOf", "cache:"]);
@@ -1096,12 +1093,11 @@ fn a_rewrite_prefix_need_not_be_a_whole_url() {
 
 #[test]
 fn file_urls_whose_escapes_decode_alike_are_refused() {
-    // Terra #18602: `%+0` and `%00` are distinct literal paths to git but
-    // decoded alike (to NUL); both are refused, so neither can pass as
-    // the other's pin.
+    // `%+0` and `%00` are distinct literal paths to git but decoded alike
+    // (to NUL); both are refused, so neither can pass as the other's pin.
     // `%+1` and `%01` decode alike without the hex-digit rule but aren't
-    // NUL, so they test that rule alone (Terra #18617); the reversed order
-    // has a valid fetch URL and an invalid push URL.
+    // NUL, so they test that rule alone; the reversed order has a valid
+    // fetch URL and an invalid push URL.
     for (fetch, push) in [
         ("%+0", "%00"),
         ("%00", "%00"),
@@ -1122,7 +1118,7 @@ fn file_urls_whose_escapes_decode_alike_are_refused() {
             e.message
         );
         // Refused for the escape itself, not by the later one-destination
-        // check (Terra #18624), and the same through `current`.
+        // check, and the same through `current`.
         assert!(
             e.message.contains("malformed %-escape"),
             "{fetch} {push}: {}",
@@ -1140,9 +1136,9 @@ fn file_urls_whose_escapes_decode_alike_are_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn links_to_two_non_utf8_repositories_are_not_one_pin() {
-    // Terra #18527: plain paths aren't percent-decoded, and one resolver
-    // serves the check and the pin, so `read%2egit` and `write%2egit`
-    // linking to `g\x80.git` and `g\x81.git` can't fold into one pin.
+    // Plain paths aren't percent-decoded, and one resolver serves the check
+    // and the pin, so `read%2egit` and `write%2egit` linking to `g\x80.git`
+    // and `g\x81.git` can't fold into one pin.
     use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
     let world = World::new();
     let a = world.first("a");
@@ -1196,8 +1192,7 @@ impl sync::net::Net for NoNet {
 
 #[test]
 fn an_unapproved_remote_is_never_contacted() {
-    // Terra #18946: neither caller makes any network call (DECISIONS 4
-    // and 11), not only no push.
+    // Neither caller makes any network call, not only no push.
     let world = World::new();
     let a = world.first("a");
     a.put(".mdkg/notes.txt", "changed\n");
@@ -1258,8 +1253,7 @@ impl sync::net::Net for Counting {
 
 #[test]
 fn only_a_sync_that_pushes_asks_for_the_destinations_heads() {
-    // Terra #18368, #18470: pull-only and up-to-date syncs make no
-    // `ls-remote` of every branch.
+    // Pull-only and up-to-date syncs make no `ls-remote` of every branch.
     let world = World::new();
     let a = world.first("a");
     a.git(&["config", "mdkg.graph.remote", "origin"]);
@@ -1298,8 +1292,8 @@ fn only_a_sync_that_pushes_asks_for_the_destinations_heads() {
 
 #[test]
 fn a_retry_reads_the_destinations_heads_again() {
-    // Terra #18368: a head the first attempt saw is deleted before its push
-    // (whose lease then fails); the retry must not keep trusting it.
+    // A head the first attempt saw is deleted before its push (whose lease
+    // then fails); the retry must not keep trusting it.
     let world = World::new();
     let a = world.first("a");
     let c0 = a.git(&["rev-parse", "trunk"]);
@@ -1373,7 +1367,7 @@ fn a_retry_reads_the_destinations_heads_again() {
 #[test]
 fn syncs_and_resolutions_take_turns_on_the_sync_lock() {
     // A timer's sync and a person's never interleave their metadata
-    // writes (design review, Astra 2): one waits for the other's lock.
+    // writes: one waits for the other's lock.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1399,8 +1393,8 @@ fn syncs_and_resolutions_take_turns_on_the_sync_lock() {
 
 #[test]
 fn a_pulled_remote_tip_is_accepted_before_the_local_graph_moves() {
-    // Astra 3, Terra #18297: interrupted at the local CAS (a stale git ref
-    // lock makes it fail), the remote tip is already durably accepted.
+    // Interrupted at the local CAS (a stale git ref lock makes it fail),
+    // the remote tip is already durably accepted.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1426,8 +1420,8 @@ fn a_pulled_remote_tip_is_accepted_before_the_local_graph_moves() {
 
 #[test]
 fn a_worktree_only_push_url_is_seen_by_the_guard() {
-    // Terra #18297: a pushurl in a linked worktree's config.worktree is
-    // where that worktree's push goes, so the guard reads it there too.
+    // A pushurl in a linked worktree's config.worktree is where that
+    // worktree's push goes, so the guard reads it there too.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1523,9 +1517,9 @@ fn a_replace_ref_hiding_a_secret_refuses_the_push() {
 
 #[test]
 fn pending_intents_are_replayed_before_sync_moves_the_local_graph() {
-    // R13 (Terra #18237): the caller's replay runs under the exclusive
-    // lock before the local compare-and-swap; a failing replay stops the
-    // sync with the local graph unmoved.
+    // The caller's replay runs under the exclusive lock before the local
+    // compare-and-swap; a failing replay stops the sync with the local
+    // graph unmoved.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1576,8 +1570,8 @@ fn pending_intents_are_replayed_before_sync_moves_the_local_graph() {
 
 #[test]
 fn a_conflict_recorded_twice_for_one_merge_is_one_entry() {
-    // Terra #19736: a sync that crashed after recording can make the same
-    // merge again and append the same record; it lists and clears once.
+    // A sync that crashed after recording can make the same merge again and
+    // append the same record; it lists and clears once.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1616,8 +1610,8 @@ fn a_conflict_recorded_twice_for_one_merge_is_one_entry() {
 
 #[test]
 fn a_pruned_merge_s_entry_does_not_break_the_listing() {
-    // Terra #19800: an entry recorded for a merge whose CAS lost, once git
-    // prunes that commit, is skipped, not an error for every listing.
+    // An entry recorded for a merge whose CAS lost, once git prunes that
+    // commit, is skipped, not an error for every listing.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1643,7 +1637,7 @@ fn a_pruned_merge_s_entry_does_not_break_the_listing() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].merge, merge);
     // In a shallow clone a missing merge may be behind the boundary, so it
-    // is an error, never silently dropped (Terra #19820).
+    // is an error, never silently dropped.
     std::fs::write(common.join("shallow"), format!("{merge}\n")).expect("shallow");
     let e = sync::conflicts(&common, Some(&merge)).expect_err("shallow");
     assert_eq!(e.code, "graph.git");
@@ -1652,9 +1646,8 @@ fn a_pruned_merge_s_entry_does_not_break_the_listing() {
 
 #[test]
 fn one_resolution_clears_all_its_entries_in_one_write() {
-    // Terra #19565: `graph resolve a b` clears its selected entries
-    // together, so no retry finds `a`'s older conflict selectable while
-    // `b`'s is still open.
+    // `graph resolve a b` clears its selected entries together, so no retry
+    // finds `a`'s older conflict selectable while `b`'s is still open.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1758,10 +1751,10 @@ fn a_conflict_takes_the_remote_version_and_is_recorded() {
 
 #[test]
 fn a_merge_only_the_remote_tree_makes_valid_records_every_local_change() {
-    // DECISION 6 (2026-11-04): a rename on one side and an edit on
-    // the other leave a duplicate id that neither the conflicted paths nor
-    // the paths both sides changed fix; the third try takes the remote's
-    // version of everything the local side changed.
+    // A rename on one side and an edit on the other leave a duplicate id
+    // that neither the conflicted paths nor the paths both sides changed
+    // fix; the third try takes the remote's version of everything the local
+    // side changed.
     let id = "task-0192f3a4-0000-7000-8000-000000000001";
     let node = |title: &str| {
         format!(
@@ -1888,8 +1881,8 @@ fn a_remote_deletion_wins_over_a_local_edit() {
 
 #[test]
 fn an_oversized_pin_is_refused_and_the_old_pin_stays() {
-    // Terra #19005 m4: remote.json over the reader's 64 KiB cap is never
-    // written, so the approval in place stays readable.
+    // A `remote.json` over the reader's 64 KiB cap is never written, so the
+    // approval in place stays readable.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1906,9 +1899,9 @@ fn an_oversized_pin_is_refused_and_the_old_pin_stays() {
 
 #[test]
 fn a_deleted_remote_ref_is_recreated_only_after_approving_again() {
-    // DECISION 17 (orchestrator, 2026-11-04): accepting can't adopt a tip
-    // that doesn't exist, and a push would recreate the ref with all the
-    // history its deletion removed, so it waits for a person's approval.
+    // Accepting can't adopt a tip that doesn't exist, and a push would
+    // recreate the ref with all the history its deletion removed, so it
+    // waits for a person's approval.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -1945,9 +1938,9 @@ fn a_deleted_remote_ref_is_recreated_only_after_approving_again() {
 
 #[test]
 fn a_deleted_ref_restored_before_approval_keeps_the_rewrite_guard() {
-    // Terra #19459 M1: approving while the ref is deleted permits creating
-    // it, never forgets the accepted tip, so a ref restored to an older tip
-    // before the next sync is still a rewrite.
+    // Approving while the ref is deleted permits creating it, never forgets
+    // the accepted tip, so a ref restored to an older tip before the next
+    // sync is still a rewrite.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2014,9 +2007,9 @@ impl sync::net::Net for FetchFails {
 
 #[test]
 fn a_ref_seen_again_ends_the_recreate_approval_even_if_its_fetch_fails() {
-    // Terra #19640: the permission to recreate a deleted ref is consumed
-    // when the ref is seen, before the fetch, so a deletion after a failed
-    // fetch needs another approval.
+    // The permission to recreate a deleted ref is consumed when the ref is
+    // seen, before the fetch, so a deletion after a failed fetch needs
+    // another approval.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2053,8 +2046,7 @@ fn a_ref_seen_again_ends_the_recreate_approval_even_if_its_fetch_fails() {
     )
     .expect_err("the fetch fails");
     assert_eq!(e.code, "graph.remote_unreachable");
-    // Durable before the fetch began, not only by the failure's write
-    // (Terra #19713).
+    // Durable before the fetch began, not only by the failure's write.
     assert_eq!(fails.2.get(), Some(false), "cleared before the fetch");
     git(&world.path("graphs.git"), &["update-ref", "-d", GRAPH]);
     let e = a.sync(Who::Launcher, true).expect_err("deleted again");
@@ -2065,8 +2057,8 @@ fn a_ref_seen_again_ends_the_recreate_approval_even_if_its_fetch_fails() {
 
 #[test]
 fn a_ref_deleted_during_an_accepted_rewrite_is_not_recreated() {
-    // Terra #19459 M2: the deleted-ref guard holds on every attempt, an
-    // adoption's retry included.
+    // The deleted-ref guard holds on every attempt, an adoption's retry
+    // included.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2137,8 +2129,8 @@ fn a_rewritten_remote_stays_refused_until_a_person_accepts_it() {
     let out = a
         .sync_with(Who::Person, true, Some(&Marker), true)
         .expect("accepted");
-    // DECISION 9 (a): the rewritten tip is adopted, the local change is
-    // re-applied on it alone, and the old local graph is kept.
+    // The rewritten tip is adopted, the local change is re-applied on it
+    // alone, and the old local graph is kept.
     let backup = out.backup.clone().expect("a backup ref");
     assert_eq!(a.git(&["rev-parse", &backup]), before);
     assert!(out.pushed && out.conflicts.is_empty(), "{out:?}");
@@ -2197,9 +2189,9 @@ fn has(clone: &Clone, commit: &str, path: &str) -> bool {
 
 #[test]
 fn a_stale_push_after_an_adoption_syncs_from_the_adopted_tip() {
-    // DECISION 18 (R), Terra #19140 M2: once a rewrite is adopted, a
-    // retry after a lost lease is a plain sync from it, so a deletion the
-    // other device made in between stays deleted.
+    // Once a rewrite is adopted, a retry after a lost lease is a plain sync
+    // from it, so a deletion the other device made in between stays
+    // deleted.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2259,10 +2251,9 @@ fn a_stale_push_after_an_adoption_syncs_from_the_adopted_tip() {
 
 #[test]
 fn an_adoption_whose_state_write_was_lost_is_recognized() {
-    // DECISION 18 (R), Terra #19140 M3: the adoption is read from git
-    // history, so a lost sync.json write after the local move neither
-    // refuses the adopted remote again nor lets a second acceptance
-    // replace the adopted graph.
+    // The adoption is read from git history, so a lost sync.json write
+    // after the local move neither refuses the adopted remote again nor
+    // lets a second acceptance replace the adopted graph.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2322,8 +2313,8 @@ fn an_accepted_rewrite_with_no_local_change_takes_the_remote() {
 
 #[test]
 fn a_failed_adoption_keeps_the_rewrite_refused() {
-    // Terra #18960: the old accepted tip stays until the local graph
-    // moves, so a backup that can't be written leaves the rewrite refused.
+    // The old accepted tip stays until the local graph moves, so a backup
+    // that can't be written leaves the rewrite refused.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2352,8 +2343,8 @@ fn a_failed_adoption_keeps_the_rewrite_refused() {
 
 #[test]
 fn an_accepted_rewrite_waits_for_open_conflicts() {
-    // Terra #18960: adopting would leave the merge that recorded a
-    // conflict, hiding it; it's settled first.
+    // Adopting would leave the merge that recorded a conflict, hiding it;
+    // it's settled first.
     let world = World::new();
     let a = world.first("a");
     a.approve();
@@ -2386,8 +2377,8 @@ fn an_accepted_rewrite_waits_for_open_conflicts() {
 
 #[test]
 fn the_third_try_takes_the_remote_tree_exactly() {
-    // Terra #18960: a remote rename that git carries a local edit into
-    // is undone too; the third try's tree is the remote's.
+    // A remote rename that git carries a local edit into is undone too; the
+    // third try's tree is the remote's.
     let node = |id: &str, title: &str, body: &str| {
         format!(
             "---\nid: {id}\ntype: task\ntitle: {title}\nstatus: todo\ncreated: 2026-10-24\nupdated: 2026-10-24\n---\n{body}"
@@ -2460,7 +2451,7 @@ fn a_hook_refusal_stops_background_sync_until_a_person_syncs() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    // The hook is part of the pinned setup (DECISION 10).
+    // The hook is part of the pinned setup.
     a.approve();
     assert_eq!(
         a.sync(Who::Launcher, true).expect_err("hook").code,
@@ -2501,7 +2492,7 @@ fn a_relative_hooks_path_and_remote_url_resolve_from_the_checkout() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    // The hook is part of the pinned setup (DECISION 10).
+    // The hook is part of the pinned setup.
     a.approve();
     assert_eq!(
         a.sync(Who::Person, true).expect_err("the hook runs").code,
@@ -2537,7 +2528,7 @@ fn a_checkout_that_isnt_the_clones_refuses_network_commands() {
 #[test]
 fn a_separate_git_folder_runs_the_checkouts_own_hooks() {
     // `git init --separate-git-dir=<p>/.git <p>/checkout`: the git folder's
-    // parent isn't the checkout (Terra #17986).
+    // parent isn't the checkout.
     let world = World::new();
     let parent = world.path("sep");
     let checkout = parent.join("checkout");
@@ -2585,8 +2576,7 @@ fn a_separate_git_folder_runs_the_checkouts_own_hooks() {
 #[test]
 fn a_linked_worktrees_own_hooks_path_runs_on_its_pushes() {
     // `extensions.worktreeConfig` and a hooks path in the worktree's own
-    // `config.worktree` only (Terra #18102): git reads it there, so the
-    // runner must too.
+    // `config.worktree` only: git reads it there, so the runner must too.
     let world = World::new();
     let a = world.first("a");
     a.git(&["config", "extensions.worktreeConfig", "true"]);
@@ -2686,7 +2676,7 @@ fn a_refusal_whose_state_write_fails_still_stops_background_sync() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    // The hook is part of the pinned setup (DECISION 10).
+    // The hook is part of the pinned setup.
     a.approve();
     let e = a.sync(Who::Launcher, true).expect_err("hook");
     {
@@ -2736,7 +2726,7 @@ fn a_hook_refusal_git_reports_as_fatal_stays_latched() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    // The hook is part of the pinned setup (DECISION 10).
+    // The hook is part of the pinned setup.
     a.approve();
     a.sync(Who::Launcher, true).expect_err("the hook refuses");
     std::fs::remove_file(&hook).expect("unhook");

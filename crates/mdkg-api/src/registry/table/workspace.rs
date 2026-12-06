@@ -58,11 +58,11 @@ pub(super) const OPS: &[OpSpec] = &[
             &[tools::CONFIG_UNSET],
         )
     },
-    // Session context (MEMCUT, dec-01a20f4f): the pins of the project
-    // config's `context.session`. The read opens no store and is served;
-    // pin and unpin change the committed config through `config set`'s
-    // writer and rewrite this checkout's AGENTS.md block, so, as `config
-    // set`, they run in a folder and serve never routes them.
+    // Session context: the pins of the project config's `context.session`.
+    // The read opens no store and is served; pin and unpin change the
+    // committed config through `config set`'s writer and rewrite this
+    // checkout's AGENTS.md block, so, as `config set`, they run in a folder
+    // and serve never routes them.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::context::show)),
         ..read(
@@ -92,6 +92,15 @@ pub(super) const OPS: &[OpSpec] = &[
             &["context", "unpin"],
             "mdkg.context.unpin.v1",
             &[tools::CONTEXT_UNPIN],
+        )
+    },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::context::prune_op)),
+        ..config_write(
+            "context.prune",
+            &["context", "prune"],
+            "mdkg.context.prune.v1",
+            &[tools::CONTEXT_PRUNE],
         )
     },
     // The render writes only AGENTS.md's block in the caller's checkout,
@@ -135,12 +144,12 @@ pub(super) const OPS: &[OpSpec] = &[
             .when("only", "store")
             .no_actor()
     },
-    // Agents (A7): the definitions and the agents the settings define.
-    // The launcher's agents operations (status, turns, events, logs,
-    // stop, prepare, resume, use-key) are `mdkg_run::ops::OPS`' rows.
-    // The agents the settings define, with their layers. Settings only:
-    // no probe, no saved state. A folder operation, as `config show`: it
-    // runs where that does, with no project.
+    // Agents: the definitions and the agents the settings define. The
+    // launcher's agents operations (status, turns, events, logs, stop,
+    // prepare, resume, use-key) are `mdkg_run::ops::OPS`' rows. The agents
+    // the settings define, with their layers. Settings only: no probe, no
+    // saved state. A folder operation, as `config show`: it runs where that
+    // does, with no project.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::agents::list::handle)),
         ..read(
@@ -153,9 +162,9 @@ pub(super) const OPS: &[OpSpec] = &[
         .no_actor()
         .tools(&[tools::AGENTS_LIST])
     },
-    // Agent definitions (P2AGENTDEF): the kernel's record, with the
-    // launcher's section the host checks. In ref mode they read and
-    // publish the graph ref's files; a refused request opens no store.
+    // Agent definitions: the kernel's record, with the launcher's section the
+    // host checks. In ref mode they read and publish the graph ref's files; a
+    // refused request opens no store.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::agents::definition::add)),
         ..write("agents.add", &["agents", "add"], None, "mdkg.agents.add.v1")
@@ -371,9 +380,9 @@ pub(super) const OPS: &[OpSpec] = &[
             .when("status", "true")
             .no_actor()
     },
-    // Routing this checkout to its graph's store on another machine
-    // (REACH1 R7): the far side must answer `status` for the graph before
-    // the machine-local config is written. A folder operation of the host.
+    // Routing this checkout to its graph's store on another machine: the far
+    // side must answer `status` for the graph before the machine-local config
+    // is written. A folder operation of the host.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::reach::join_op)),
         ..write(

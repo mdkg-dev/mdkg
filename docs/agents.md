@@ -936,6 +936,14 @@ nothing, and AGENTS.md is left byte for byte.
   lifetime. Use `--until` for a temporary pin that stays in force through
   the specified UTC date, or `--permanent` for a standing pin. The pin is
   committed as `config set` commits the config.
+- `--scope` says who sees a pin: `global` (the default) renders into
+  AGENTS.md; `orchestrator`, `repo:<name>`, `tag:<tag>` and `task:<id>`
+  render into generated `.mdkg/context/<scope>.md` files, listed in
+  `.mdkg/context/index.md` and committed with `.mdkg/config.json` in one
+  commit under the graph writer lock. `--priority safety` puts a pin ahead
+  of the normal ones in its render; only a person's ruling may set it. A
+  node-seeded `pack` carries the pins in force for its seed node: global
+  pins, plus those scoped to its task id, repository or tags.
 - A pin `--by human:<name>` stands as that person's ruling, so it's
   recorded as `entry decide --for` records one: by their coordinator (an
   agent the committed definitions report to), outside every agent's
@@ -945,6 +953,15 @@ nothing, and AGENTS.md is left byte for byte.
   it was pinned, by their coordinator with `--ruling`, outside every
   turn. Unpinning a pin already gone changes nothing and rewrites the
   block, so a retry finishes a change.
+- `mdkg context prune` (also the `context_prune` MCP tool) removes every
+  pin that has expired (its `until` is before today, UTC), whose decision
+  was superseded by an accepted one, or whose node is gone, in one commit
+  of `.mdkg/config.json` and the `.mdkg/context/*.md` files, and refreshes
+  AGENTS.md's block. A person's pin goes only as it was pinned: by their
+  coordinator, outside every turn, with `--ruling "<their words>"`.
+  Without that, prunable `human:*` pins are kept with a `context.not_ruled`
+  warning, and when they are the only prunable pins nothing is committed.
+  A broken AGENTS.md block refuses before anything is written.
 - The pins change only through `context pin` and `unpin`: `config set`
   and `config unset` refuse `context`, `context.session` and
   `context.session.pins` (`context.pins_by_command`), and keep
@@ -981,23 +998,27 @@ lifetime, so a line past its date is visibly stale until the next pin or
 unpin rewrites the block; `doctor` warns about an expired pin and about a
 block that isn't the render.
 
-`mdkg context render` (also the `context_render` MCP tool) writes the
-block from the committed pins on demand, projection on or off, into the
-AGENTS.md in the graph's own folder (a graph nested in a project's
+`mdkg context render` (also the `context_render` MCP tool) regenerates
+the scoped `.mdkg/context/*.md` files and `index.md` from the committed
+pins, committing any that differ as a graph write (in the shared graph
+checkout too), and writes the AGENTS.md block on demand, projection on or
+off, into the AGENTS.md in the graph's own folder (a graph nested in a project's
 folder never touches the project's), and only between the
 `mdkg:context:start` and `mdkg:context:end` markers it already has: put
 them, each on its own line, where the session context goes. The markers
 are checked even with no `context.session`, which renders nothing. It
-reads in-process, starts no process, and takes its lock only to write.
+reads in-process, starts no process, and takes the block's lock only to
+write AGENTS.md.
 An expired pin is left out and reported (`context.expired_pin`). It
 refuses, writing nothing, when
 the file has no markers (`context.no_block`), when the block is broken or
 the rewrite would change any byte outside the markers (`context.bad_block`),
-when a pinned id no longer resolves to a committed node
-(`context.stale_pin`, naming it), and in the shared graph checkout.
-`context render --check` writes nothing and exits 2
-(`context.block_differs`) when the block isn't what the render would
-write.
+or when a pinned id no longer resolves to a committed node
+(`context.stale_pin`, naming it). In the shared graph checkout it leaves
+AGENTS.md alone and still refreshes the scoped files.
+`context render --check` reads in-process, writes nothing and exits 2
+(`context.block_differs`) when the AGENTS.md block or any generated
+`.mdkg/context/*.md` file isn't what the render would write.
 
 ## Inspecting configuration
 
@@ -2924,8 +2945,9 @@ client's ancestry, not the service's. A client in no turn is a session with
 none, as a desktop session is, and its own working folder (read from the
 process, as `/proc/<pid>/cwd` or its macOS equivalent) is the folder.
 Nothing is read from the service's environment or the client's, and the
-service's own folder is never used. Only `status`, `holds`, `msg send`, `msg
-inbox`, `msg thread`, `msg ack` and `msg forward` take the flag
+service's own folder is never used. Only `status`, `agents status`,
+`holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward`
+take the flag
 (`usage.invalid_arguments` otherwise), and only from a program listed in
 `coordination.trusted_callers` in your user config, or directly in a
 folder listed there (`~/.config/mdkg/config.json`; `run.caller_untrusted`

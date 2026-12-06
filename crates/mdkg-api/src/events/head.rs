@@ -1,10 +1,10 @@
-//! The graph's head, followed by event: `mdkg.graph.head_changed` (A9),
-//! the ephemeral hint an event watch gives when the graph ref's tip (in
-//! ref mode) or the checkout's `HEAD` moves. A head read runs git only
-//! when the ref's files changed ([`GatedHead`]), and a watch of the ref's
-//! folders ([`HeadWatch`]) rings the watcher's doorbell when they do, so
-//! following the head takes no timer. `msg watch` and the in-process
-//! subscription (`msg.watch`) both follow it through this module.
+//! The graph's head, followed by event: `mdkg.graph.head_changed`, the
+//! ephemeral hint an event watch gives when the graph ref's tip (in ref mode)
+//! or the checkout's `HEAD` moves. A head read runs git only when the ref's
+//! files changed ([`GatedHead`]), and a watch of the ref's folders
+//! ([`HeadWatch`]) rings the watcher's doorbell when they do, so following
+//! the head takes no timer. `msg watch` and the in-process subscription
+//! (`msg.watch`) both follow it through this module.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,11 +26,11 @@ pub fn read_head(top: &Path, refname: &str) -> HeadRead {
     crate::leases::status::commit_named(top, refname)
 }
 
-/// The graph's head as the stream last saw it, read again at each wake.
-/// This is the graph ref's tip in ref mode or the checkout's `HEAD`.
-/// The stream sends the ephemeral hint `mdkg.graph.head_changed` (A9) at
-/// startup and each time the head changes, with `head` null while it
-/// names no commit. The hint is never replayed.
+/// The graph's head as the stream last saw it, read again at each wake. This
+/// is the graph ref's tip in ref mode or the checkout's `HEAD`. The stream
+/// sends the ephemeral hint `mdkg.graph.head_changed` at startup and each
+/// time the head changes, with `head` null while it names no commit. The hint
+/// is never replayed.
 #[derive(Debug)]
 pub struct GraphHead<R> {
     graph: String,
@@ -609,8 +609,8 @@ mod tests {
         })
     }
 
-    /// WATCHHEAD R1: an idle head is read with git once, however often
-    /// it's asked. The next ask sees both commits and branch switches.
+    /// An idle head is read with git once, however often it's asked. The next
+    /// ask sees both commits and branch switches.
     #[test]
     fn a_gated_head_reads_git_only_when_its_ref_files_change() {
         let repo = GitRepo::new();
@@ -631,8 +631,8 @@ mod tests {
         assert_eq!(reads.get(), 3);
     }
 
-    /// WATCHHEAD R2: packed refs, a detached HEAD, a full ref name (the
-    /// graph ref in ref mode) and a linked worktree's HEAD.
+    /// Packed refs, a detached HEAD, a full ref name (the graph ref in ref
+    /// mode) and a linked worktree's HEAD.
     #[test]
     fn a_gated_head_follows_packed_detached_named_and_worktree_refs() {
         let repo = GitRepo::new();
@@ -715,10 +715,9 @@ mod tests {
         assert_eq!(reads.get(), 2);
     }
 
-    /// A symbolic ref that leads to another (Terra's review of the head
-    /// gate, F1): `HEAD` names `refs/heads/alias`, which names
-    /// `refs/heads/main`, so a commit moves only main's file, and the
-    /// gate sees it at the next ask. A symbolic graph ref the same; a
+    /// A symbolic ref that leads to another: `HEAD` names `refs/heads/alias`,
+    /// which names `refs/heads/main`, so a commit moves only main's file, and
+    /// the gate sees it at the next ask. A symbolic graph ref the same; a
     /// chain deeper than git follows reads with git every time.
     #[test]
     fn a_gated_head_follows_a_chain_of_symbolic_refs() {
@@ -810,13 +809,13 @@ mod tests {
         assert_eq!(named.read().unwrap(), Some(two));
     }
 
-    /// MSGWATCHIDLE R2: the head's folder watch rings the stream's own
-    /// doorbell when a ref moves, with no timer: a commit on the branch, a
-    /// switch to a branch in a folder that didn't exist, and then a move
-    /// of that branch alone: its ref written as git writes one (a lock file
-    /// renamed into place) and nothing else, so only its new folder, which
-    /// the watch took up after the switch, changes. (`git update-ref`
-    /// writes in the git folder too, which would ring anyway.)
+    /// The head's folder watch rings the stream's own doorbell when a ref
+    /// moves, with no timer: a commit on the branch, a switch to a branch in
+    /// a folder that didn't exist, and then a move of that branch alone: its
+    /// ref written as git writes one (a lock file renamed into place) and
+    /// nothing else, so only its new folder, which the watch took up after
+    /// the switch, changes. (`git update-ref` writes in the git folder too,
+    /// which would ring anyway.)
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_head_watch_rings_when_the_ref_moves_and_follows_a_switch() {
@@ -877,12 +876,11 @@ mod tests {
         }
     }
 
-    /// MSGWATCHIDLE R2 (review F1, F2): the watch covers the folders read
-    /// after it armed, not before: folders that moved while it armed (a
-    /// switch of branch) are watched again until a read matches; folders
-    /// that never settle, or that can't be watched, are an error, which
-    /// the stream reports as `msg.head_watch_off`, never a silent watch of
-    /// the old folders.
+    /// The watch covers the folders read after it armed, not before: folders
+    /// that moved while it armed (a switch of branch) are watched again until
+    /// a read matches; folders that never settle, or that can't be watched,
+    /// are an error, which the stream reports as `msg.head_watch_off`, never
+    /// a silent watch of the old folders.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_head_watch_arms_on_the_folders_read_after_arming() {
@@ -902,7 +900,7 @@ mod tests {
         .expect("arms");
         assert_eq!(watched, new);
         assert_eq!(reads.get(), 2);
-        // Folders it can't read after arming (review 2026-11-15, F1).
+        // Folders it can't read after arming.
         assert!(arm(&old, &stop, || None).is_err());
         // Folders that move on every read.
         let flip = std::cell::Cell::new(false);

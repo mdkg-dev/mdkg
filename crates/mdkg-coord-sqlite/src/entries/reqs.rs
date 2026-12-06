@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 /// Opens requirement `req`'s entry on `node` as `unverified` if it has
-/// none, then moves it to `state` (A27: `unverified` → `met` | `unmet` |
+/// none, then moves it to `state` (allowed transitions: `unverified` → `met` | `unmet` |
 /// `waived`; `unmet` → `met` | `waived`; `met` → `unmet`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn req_change(
@@ -52,7 +52,7 @@ pub(super) fn req_change_as(
     check_req_id(req)?;
     // The graph the requirement's node is in, as leases key it, so a
     // reader of one graph never takes another's state for a node UUID they
-    // share (the orchestrator on Terra's #8445, DECISION 1).
+    // share.
     let graph = env.node_folder(node)?;
     let folder = match &graph {
         NodeFolder::In(f) => Some(f.clone()),
@@ -123,8 +123,7 @@ pub(super) fn req_change_as(
         ReqState::Unmet => {
             e.data.remove("verified");
             // A review found it unmet again: whatever was attested of
-            // its fix no longer stands (K6c, as a reopen drops a
-            // finding's).
+            // its fix no longer stands (as a reopen drops a finding's).
             e.data.remove("attested");
         }
         ReqState::Waived => {}
@@ -162,11 +161,11 @@ pub(super) fn unmet_verdict_head(tx: &Connection, e: &Entry) -> Result<Option<St
     Ok(sha.flatten())
 }
 
-/// Refuses a write to requirement `e` from graph `graph` when another
-/// graph's node recorded it. Rows key on the node's UUID alone, so a
-/// requirement another graph recorded is never written from this one: a
-/// folder that differs, or a node whose graph can't be told, is refused
-/// (the orchestrator on Terra's #8791), never written across graphs.
+/// Refuses a write to requirement `e` from graph `graph` when another graph's
+/// node recorded it. Rows key on the node's UUID alone, so a requirement
+/// another graph recorded is never written from this one: a folder that
+/// differs, or a node whose graph can't be told, is refused, never written
+/// across graphs.
 pub(super) fn check_req_graph(
     e: &Entry,
     graph: &NodeFolder,
@@ -177,8 +176,7 @@ pub(super) fn check_req_graph(
     };
     let other = match graph {
         // Folders fold ASCII case, like lease keys: a case-only
-        // difference on a case-sensitive filesystem is a residual (the
-        // orchestrator on Opus #10156, 3).
+        // difference on a case-sensitive filesystem is a residual.
         NodeFolder::In(f) => !f.eq_ignore_ascii_case(recorded),
         NodeFolder::Nowhere => true,
         NodeFolder::Any => false,
@@ -192,7 +190,7 @@ pub(super) fn check_req_graph(
     Ok(())
 }
 
-/// Records a residual (A29): a finding or an issue becomes `residual`; a
+/// Records a residual: a finding or an issue becomes `residual`; a
 /// requirement `waived`, noted `residual: <reason>`; an open question
 /// stays open and gains a `residual` issue that names it. The issue a
 /// person's ruling already opened for the same entry and walk, when this
@@ -237,8 +235,7 @@ pub(super) fn residual(
         // A verified finding stays verified: the residual is an issue
         // naming it, bound to the verification it waives (V) and the
         // walk's final SHA at `at` (F), and it passes the gate only while
-        // both still hold (A29, "Re-verify"; Terra's ninth review,
-        // finding 3).
+        // both still hold.
         Kind::Question | Kind::Finding
             if e.state == "open" && e.kind == Kind::Question
                 || e.state == "verified" && e.kind == Kind::Finding =>

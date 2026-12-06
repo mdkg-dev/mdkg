@@ -1,5 +1,5 @@
-//! The harness seam's kernel (edd-01a1a454, "The seam"): one agent turn as
-//! the operations a runner calls, in their order.
+//! The harness seam's kernel: one agent turn as the operations a runner
+//! calls, in their order.
 //!
 //! ```text
 //! admit -> starting -> spawned -> output* -> import? -> end
@@ -22,9 +22,9 @@
 //! Nothing here names a harness: a harness is an opaque name, and a session
 //! an opaque token.
 
-/// Whether the harness took the whole prompt (the edd's D-H19). Step 1
-/// knows two of the three: [`PromptDelivered::True`] when the runner saw
-/// every byte written (or passed the prompt in the argument list), and
+/// Whether the harness took the whole prompt. Step 1 knows two of the
+/// three: [`PromptDelivered::True`] when the runner saw every byte written
+/// (or passed the prompt in the argument list), and
 /// [`PromptDelivered::Unconfirmed`] otherwise. Only step 2's runners report
 /// [`PromptDelivered::False`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,8 +52,8 @@ impl From<bool> for PromptDelivered {
     }
 }
 
-/// What the runner says happened to a turn (the edd's H4); the kernel
-/// derives the outcome from it and the import.
+/// What the runner says happened to a turn; the kernel derives the outcome
+/// from it and the import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnResult {
     /// The harness ran and exited on its own.
@@ -95,11 +95,11 @@ pub(crate) struct Turn<'call, 'saved> {
     pub(crate) receipt_status: Option<receipt::delivery::DeliveryStatus>,
     pub(crate) process_exits: Vec<serde_json::Value>,
     pub(crate) cleanup: Option<(PathBuf, PathBuf)>,
-    /// The attempt's turn id once its index start line is written (A7).
+    /// The attempt's turn id once its index start line is written.
     pub(crate) indexed: Option<String>,
-    /// Its output journal (A11), once created.
+    /// Its output journal, once created.
     pub(crate) journal: Option<journal::Writer>,
-    /// The mail whose shows this turn counted (friction 62).
+    /// The mail whose shows this turn counted.
     pub(crate) counted: Vec<String>,
     /// The turn failed because of what it ran, so its shows stand: the
     /// harness exited non-zero (not at capacity or the usage limit), its

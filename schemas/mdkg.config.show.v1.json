@@ -156,7 +156,7 @@
       ]
     },
     "GraphData": {
-      "description": "Where a ref-mode graph's committed config lives, from the resolver\nevery command uses, so a manual change targets exactly that\n(Terra #15782).",
+      "description": "Where a ref-mode graph's committed config lives, from the resolver every\ncommand uses, so a manual change targets exactly that.",
       "type": "object",
       "properties": {
         "common_dir": {
@@ -293,6 +293,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -655,6 +656,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

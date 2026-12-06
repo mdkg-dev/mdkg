@@ -1,6 +1,6 @@
-//! Graph-ref mode's write path (edd-01a18867, "Worktree-free writes"):
-//! the exclusive graph lock and the replay of a crashed writer's intents,
-//! a write session in the graph cache, then prepare, record and publish.
+//! Graph-ref mode's write path: the exclusive graph lock and the replay of a
+//! crashed writer's intents, a write session in the graph cache, then
+//! prepare, record and publish.
 //!
 //! What the caller supplies that the kernel doesn't read for itself (its
 //! write faults, where notices go, a lease length) arrives in [`Effects`],
@@ -46,16 +46,15 @@ pub struct Effects<'a> {
     /// check that reads the time when it runs.
     pub clock: &'a dyn Fn() -> u64,
     /// The caller's own session (`MDKG_SESSION`, from the call): a write
-    /// never uses, renews or settles a lease another session holds
-    /// (LEASESESSION).
+    /// never uses, renews or settles a lease another session holds.
     pub session: Option<String>,
 }
 
 /// A command's publish request ids: its own id (`--request-id`, else one
 /// minted at its first publish), and how many publishes it has made. A
-/// command that publishes more than once (`done --checkpoint` creates,
-/// then settles) suffixes the later ones, so a rerun with the same id
-/// finds each of them (R41).
+/// command that publishes more than once (`done --checkpoint` creates, then
+/// settles) suffixes the later ones, so a rerun with the same id finds each
+/// of them.
 #[derive(Debug, Clone, Default)]
 pub struct RequestIds {
     id: Option<String>,
@@ -197,11 +196,11 @@ fn resolved(
     top: PathBuf,
     tip: String,
 ) -> Result<Option<Resolved>, GraphError> {
-    // Ref mode keeps the root graph at `.mdkg` (#16095, orchestrator #19410).
+    // Ref mode keeps the root graph at `.mdkg`.
     crate::config::root_graph_folder(&top, &graph, Some(&tip))?;
     // Only the config and graph id are used here: an agent definition is
     // checked by the entry gate's full read where a command needs it, and
-    // never blocks coordination (orchestrator #15706).
+    // never blocks coordination.
     let authority = graphref::config_at(&top, &tip).map_err(from_ref)?;
     graph
         .check_identity(&authority.graph_id)
@@ -239,15 +238,14 @@ pub enum ReadOnlyFiles {
     },
 }
 
-/// What a read that writes nothing in the clone reads (READONLYREADS,
-/// LINKEDTIPREAD), for every interface: the CLI's `--read-only` and a
-/// linked host's read-only binding (`Graph::bind_tip_files`). `None` in
-/// checkout mode. It refreshes no cache, replays no intent, creates no
-/// lock file and makes, re-modes or syncs no folder, and never waits: a
-/// cache that isn't current at the tip (or a writer holding the graph)
-/// makes it the tip. `top` is the checkout's top folder and `common` its
-/// git common folder; nothing here starts git unless the graph ref is
-/// one only git can read (a reftable).
+/// What a read that writes nothing in the clone reads, for every interface:
+/// the CLI's `--read-only` and a linked host's read-only binding
+/// (`Graph::bind_tip_files`). `None` in checkout mode. It refreshes no cache,
+/// replays no intent, creates no lock file and makes, re-modes or syncs no
+/// folder, and never waits: a cache that isn't current at the tip (or a
+/// writer holding the graph) makes it the tip. `top` is the checkout's top
+/// folder and `common` its git common folder; nothing here starts git unless
+/// the graph ref is one only git can read (a reftable).
 pub fn read_only_files(top: &Path, common: &Path) -> Result<Option<ReadOnlyFiles>, GraphError> {
     if !names_graph_ref(common) {
         return Ok(None);
@@ -527,8 +525,7 @@ pub fn catch_up(
 /// prepared commit: the reservation a replay publishes.
 ///
 /// A write that holds no lease (an anchor) has no store reservation: its
-/// journaled intent is the commit point, so replay publishes it (Terra
-/// #10293).
+/// journaled intent is the commit point, so replay publishes it.
 fn recorded(store: &Store, intent: &Intent) -> Result<bool, GraphError> {
     if intent.leases.is_empty() {
         return Ok(true);
@@ -540,10 +537,10 @@ fn recorded(store: &Store, intent: &Intent) -> Result<bool, GraphError> {
         .any(|c| c.source.as_ref().is_some_and(|s| &s.commit == commit)))
 }
 
-/// Replays this clone's pending graph write intents under `lock` (R13),
-/// for graph sync before it moves the local graph (Terra #18237), as a
-/// command's catch-up does: the store is opened only when an intent is
-/// pending, and what each replay did is reported.
+/// Replays this clone's pending graph write intents under `lock`, for graph
+/// sync before it moves the local graph, as a command's catch-up does: the
+/// store is opened only when an intent is pending, and what each replay did
+/// is reported.
 pub fn replay_intents(
     checkout: &Path,
     writer: &RefWriter,
@@ -565,8 +562,8 @@ pub fn replay_intents(
     for r in &replayed {
         report_replay(&journal, r, fx);
     }
-    // A write that couldn't be replayed now is tried again before the
-    // graph moves, never left behind a sync's move (Terra #18984).
+    // A write that couldn't be replayed now is tried again before the graph
+    // moves, never left behind a sync's move.
     if failed > 0 {
         return Err(graph_error(
             "graph.intents",
@@ -644,11 +641,10 @@ pub struct Publish {
     pub trailers: Vec<(String, String)>,
 }
 
-/// Reports files a session set aside because no write of its own made
-/// them (someone else's edit, or a stray of the op's).
-/// Where set-aside cache files are, for a hint: the folder escaped, so a
-/// name holding a newline can't print a line of its own (orchestrator
-/// #15911).
+/// Reports files a session set aside because no write of its own made them
+/// (someone else's edit, or a stray of the op's). Where set-aside cache files
+/// are, for a hint: the folder escaped, so a name holding a newline can't
+/// print a line of its own.
 pub fn report_aside(aside: &cache::SetAside, fx: &mut Effects<'_>) {
     for folder in &aside.unclassified {
         fx.notice(
@@ -705,8 +701,8 @@ pub enum Wrote<T> {
     /// The op ran: its value, and what it published (`None` when it
     /// changed nothing).
     Done(T, Option<Written>),
-    /// An earlier run with this request id already published (R41): its
-    /// receipt, and nothing more is applied.
+    /// An earlier run with this request id already published: its receipt,
+    /// and nothing more is applied.
     Already(Written),
 }
 
@@ -770,7 +766,7 @@ fn refuse(session: cache::Session<'_>, e: GraphError, fx: &mut Effects<'_>) -> G
     }
 }
 
-/// Ref mode's write path (edd-01a18867, steps 1 to 8):
+/// Ref mode's write path:
 /// 1. the exclusive lock, and replay;
 /// 2. refresh to the tip, and observe the graph ref in the store;
 /// 3. a write session, in which `edit` makes the op's changes in the cache
@@ -805,9 +801,9 @@ pub fn prepare_record_publish<T>(
     store
         .observe_main(&mode.checkout, &mode.graph.name, ".mdkg")
         .map_err(store_error)?;
-    // A rerun with the same request id (R41): replay above finished a
-    // recorded one; one in the graph's history returns its receipt, and a
-    // stale one stays refused until recovered.
+    // A rerun with the same request id: replay above finished a recorded one;
+    // one in the graph's history returns its receipt, and a stale one stays
+    // refused until recovered.
     if let Some(commit) = published_request(mode, id)? {
         let head = graphref::tip(&mode.checkout, &mode.graph).map_err(from_ref)?;
         return Ok(Wrote::Already(Written {

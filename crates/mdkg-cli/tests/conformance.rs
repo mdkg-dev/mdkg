@@ -1,8 +1,7 @@
 //! Runs mdkg against the format conformance suite (`conformance/`).
 //!
-//! The goldens are mdkg 0.6.0's own output, kept as recorded. mdkg's
-//! output follows its own contract (edd-4), so the comparison is by facts,
-//! not bytes:
+//! The goldens are mdkg 0.6.0's own output, kept as recorded. mdkg's output
+//! follows its own contract, so the comparison is by facts, not bytes:
 //! - the exit code is identical;
 //! - `list`, `search` and `show` return the same nodes with the same field
 //!   values (order is checked separately: mdkg sorts by byte order);
@@ -129,7 +128,7 @@ fn code_for(message: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("no code mapping for 0.6.0 message: {message}"))
 }
 
-/// A reference in qid form, so `edd-1` and `root:edd-1` compare equal.
+/// A reference in qid form, so `rule-1` and `root:rule-1` compare equal.
 fn qid(value: &str) -> String {
     if value.contains(':') {
         value.to_string()
@@ -496,9 +495,9 @@ fn check(entry: &str) -> Vec<String> {
                 &mut diffs,
             ),
             "search" => {
-                // 0.7.0 searches bodies too and ranks by relevance (edd-6,
-                // lane 4): every node 0.6.0 found is still found, with the
-                // same facts, and more may be.
+                // 0.7.0 searches bodies too and ranks by relevance: every
+                // node 0.6.0 found is still found, with the same facts, and
+                // more may be.
                 if golden_json["limit"] != data["limit"] {
                     diffs.push(format!(
                         "limit: 0.6.0 {} next {}",

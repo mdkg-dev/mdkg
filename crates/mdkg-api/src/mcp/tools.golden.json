@@ -637,6 +637,14 @@
           "type": "string",
           "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
         },
+        "confirm_fix_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For `verify`: the paths whose later edit re-flags the finding,\nevery one its fix declared and any more; for `complete` with a\nclean verdict, `F<n>:<path>` each, for the findings it verifies.",
+          "default": []
+        },
         "range": {
           "type": "string"
         },
@@ -810,6 +818,14 @@
             "null"
           ],
           "default": null
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For `fix`: a path `sha` changed that fixes the finding, its\nnarrowed scope once a reviewer confirms it. For `residual` with\n`range`: a path whose content failure the walk didn't cause.",
+          "default": []
         }
       },
       "required": [
@@ -1207,6 +1223,14 @@
         "entry": {
           "type": "string",
           "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "confirm_fix_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For `verify`: the paths whose later edit re-flags the finding,\nevery one its fix declared and any more; for `complete` with a\nclean verdict, `F<n>:<path>` each, for the findings it verifies.",
+          "default": []
         },
         "at": {
           "type": "string"

@@ -28,9 +28,9 @@ pub(super) fn parse(event: Event, v: &Value) -> Result<Input, String> {
     read(event, v, false)
 }
 
-/// [`parse`] as mdkg read Claude's input before KHOOKMAP: no field is
-/// required, and a Stop whose `stop_hook_active` isn't `true` reads as a
-/// first stop.
+/// [`parse`] as mdkg read Claude's input before the native hook formats moved
+/// here: no field is required, and a Stop whose `stop_hook_active` isn't
+/// `true` reads as a first stop.
 pub(super) fn parse_as_before(event: Event, v: &Value) -> Result<Input, String> {
     read(event, v, true)
 }
@@ -242,9 +242,8 @@ mod tests {
         }
     }
 
-    /// KHOOKMAP F5: each field 2.1.331 sends is required by the strict
-    /// parse, and a Stop's `stop_hook_active` must be a boolean; read as
-    /// before, none is.
+    /// Each field 2.1.331 sends is required by the strict parse, and a Stop's
+    /// `stop_hook_active` must be a boolean; read as before, none is.
     #[test]
     fn the_strict_parse_refuses_a_missing_contract_field_and_today_reads_it() {
         let base = |event_name: &str| json!({"session_id": "s", "cwd": "/w", "hook_event_name": event_name});
@@ -319,7 +318,7 @@ mod tests {
     }
 
     /// 2.1.331 has no MultiEdit tool, so the corpus has no capture of it;
-    /// older builds' MultiEdit keeps its rule (R6 as amended by root).
+    /// older builds' MultiEdit keeps its rule.
     #[test]
     fn a_multiedit_names_its_file_and_one_naming_none_is_refused() {
         let multi = parse(

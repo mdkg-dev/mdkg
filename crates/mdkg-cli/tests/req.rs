@@ -1,5 +1,5 @@
-//! `mdkg req list` and the requirements in `pack` (a-flow edd, A28), in a
-//! temporary repository.
+//! `mdkg req list` and the requirements in `pack`, in a temporary
+//! repository.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -161,8 +161,7 @@ fn pack_without_requirements_has_an_empty_list_and_no_warning() {
 
 /// The ledger's own fixture, small: a git work graph with a reviewer `rev`
 /// and a worker `wrk`, both reporting to `orchestrator`, whose classes come
-/// from the registered graph checkout, as `entry` reads classes (A27 rule
-/// 4).
+/// from the registered graph checkout, as `entry` reads classes.
 struct Ledger {
     dir: common::temp::Root,
     repo: PathBuf,
@@ -175,7 +174,7 @@ impl Drop for Ledger {
     }
 }
 
-const LEDGER_NODE: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
+const LEDGER_NODE: &str = "task-0192f3a4-0000-7000-8000-00000000c104";
 const LEDGER_GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
 impl Ledger {
@@ -404,7 +403,7 @@ fn req_list_and_pack_show_the_ledgers_recorded_states() {
 }
 
 /// A workspace folder may hold `#`, and the lease key's folder is
-/// everything before its last `#` (a-flow's #6919): the state recorded in
+/// everything before its last `#`: the state recorded in
 /// `a#b/.mdkg` reads back as recorded.
 #[test]
 fn req_list_reads_states_in_a_workspace_folder_holding_a_hash() {
@@ -435,7 +434,7 @@ fn req_list_reads_states_in_a_workspace_folder_holding_a_hash() {
     assert_eq!(items[0]["state"], "met", "{out}");
 }
 
-/// e2e S6, by design (docs/format-0.7.md 3.6): an indented continuation
+/// By design (docs/format-0.7.md 3.6), an indented continuation
 /// line belongs to its item, and `(verify: ...)` counts only when it ends
 /// the whole item. One before a continuation line is part of the
 /// statement, and the item has no check, unless the item still ends in
@@ -470,15 +469,14 @@ up to 3 times (verify: second)\n";
         "{out}"
     );
     // Still ending in `)`, the item takes the fallback: the earliest
-    // marker starts a check that runs to the item's end (review of
-    // 787cff45).
+    // marker starts a check that runs to the item's end.
     assert_eq!(items[2]["statement"], "The client shall retry.", "{out}");
     assert_eq!(
         items[2]["verify"], "test backoff) up to 3 times (default",
         "{out}"
     );
     // A balanced check ending the continuation is the check; the earlier
-    // marker stays in the statement (review of 66f6ea73).
+    // marker stays in the statement.
     assert_eq!(items[3]["verify"], "second", "{out}");
     let statement = items[3]["statement"].as_str().expect("statement");
     assert!(statement.contains("(verify: first)"), "{out}");
@@ -490,8 +488,8 @@ up to 3 times (verify: second)\n";
 /// tagged by node; one node named prints today's shape.
 #[test]
 fn req_list_reads_several_nodes_or_all_of_them() {
-    const B: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
-    const PLAIN: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e5";
+    const B: &str = "task-0192f3a4-0000-7000-8000-00000000c105";
+    const PLAIN: &str = "task-0192f3a4-0000-7000-8000-00000000c106";
     let f = Ledger::new(
         "# Requirements\n\n- R1: The writer shall render.\n- R2: The reader shall parse.\n",
     );

@@ -539,8 +539,8 @@ fn opts(fake: &str) -> TurnOptions {
 
 #[test]
 fn supervised_codex_turns_keep_helpers_for_held_computer_use_tasks() {
-    const GUI: &str = "task-01a10000-0000-7000-8000-00000000000a";
-    const OTHER: &str = "task-01a10000-0000-7000-8000-00000000000b";
+    const GUI: &str = "task-01910000-0000-7000-8000-00000000000a";
+    const OTHER: &str = "task-01910000-0000-7000-8000-00000000000b";
     let setup = Setup::new("supervised-codex-helpers");
     let mut agent = setup.agent("lane", Harness::Codex, Role::Worker);
     let preview = TurnOptions {
@@ -580,7 +580,7 @@ fn supervised_codex_turns_keep_helpers_for_held_computer_use_tasks() {
 
 #[test]
 fn supervised_codex_turn_logs_an_unreadable_task_and_disables_helpers() {
-    const TASK: &str = "task-01a10000-0000-7000-8000-00000000000a";
+    const TASK: &str = "task-01910000-0000-7000-8000-00000000000a";
     let s = Setup::new("supervised-codex-unreadable-task");
     let mut agent = s.agent("lane", Harness::Codex, Role::Worker);
     let mut wake = message("m1", 1, "handoff", "work on the named task");
@@ -889,13 +889,13 @@ fn a_claude_worker_replies_then_resumes_its_session() {
 
 /// A worker's turn that begins on a task its session hasn't worked starts
 /// a fresh session, on every harness; a turn on the same task resumes, and
-/// the `resume` session policy keeps resuming (decided 2026-11-13). The
-/// turn's index start line names why.
+/// the `resume` session policy keeps resuming. The turn's index start line
+/// names why.
 #[test]
 fn a_turn_on_a_new_task_starts_a_fresh_session_on_every_harness() {
-    const A: &str = "task-01a10000-0000-7000-8000-00000000000a";
-    const B: &str = "task-01a10000-0000-7000-8000-00000000000b";
-    const C: &str = "task-01a10000-0000-7000-8000-00000000000c";
+    const A: &str = "task-01910000-0000-7000-8000-00000000000a";
+    const B: &str = "task-01910000-0000-7000-8000-00000000000b";
+    const C: &str = "task-01910000-0000-7000-8000-00000000000c";
     for (harness, fake, args_file) in [
         (Harness::Claude, "fake-claude.sh", "claude.args"),
         (Harness::Codex, "fake-codex.sh", "codex.args"),
@@ -1061,7 +1061,7 @@ fn a_failed_turn_imports_and_acks_nothing_and_keeps_its_files() {
     assert!(mail.acked.is_empty());
 }
 
-/// R9's runner half: a gate that refuses (exit 125) without naming the
+/// The runner's half: a gate that refuses (exit 125) without naming the
 /// harness in the live-turn record ends the turn not_started in its index
 /// and journal; the harness never ran, nothing is acked and no session is
 /// kept.
@@ -1153,7 +1153,7 @@ fn a_refused_reply_acks_its_request_as_refused_without_echoing_it() {
 
 /// Both refusal codes, on all three harnesses: each shown message is
 /// acked on its own, one no longer held is reported, and nothing the
-/// reply said reaches the outcome or the error (review of dfd9a4e).
+/// reply said reaches the outcome or the error.
 #[test]
 fn every_harness_acks_each_held_message_when_its_reply_is_refused() {
     let cases = [
@@ -1621,9 +1621,8 @@ fn a_turn_inherits_only_the_allowlist_on_every_harness() {
         }
         if h == Harness::OpenCode {
             // OpenCode reads no other harness's instruction files or
-            // skills, whatever the launcher had set (item 34).
-            // The names themselves, not the production list (review of
-            // 5025da08); the launcher's =0 must not survive.
+            // skills, whatever the launcher had set. The names themselves,
+            // not the production list; the launcher's =0 must not survive.
             for name in [
                 "OPENCODE_DISABLE_CLAUDE_CODE",
                 "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
@@ -1866,7 +1865,7 @@ fn one_conversation_per_turn_and_a_room_post_is_answered_to_its_sender_alone() {
         ..FakeMail::default()
     };
     // alice's posts in the room, answered to her alone: never into the
-    // room, where every member would wake again (friction 83).
+    // room, where every member would wake again.
     let r = turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect("turn");
     assert_eq!(r.shown, ["a3", "a1"]);
     assert_eq!(mail.acked, ["a3", "a1"]);
@@ -1944,8 +1943,8 @@ fn direct(id: &str, seq: u64, ctx: &str, sender: &str, text: &str) -> Message {
 
 #[test]
 fn a_note_joining_someone_elses_conversation_cant_take_its_reply() {
-    // (audit, 2026-10-22) mallory replies to alice's request, so its note
-    // shares the request's context; the reply still goes to alice.
+    // mallory replies to alice's request, so its note shares the request's
+    // context; the reply still goes to alice.
     let s = Setup::new("hijack");
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
     let mut mail = FakeMail {
@@ -2000,12 +1999,11 @@ fn an_earlier_note_in_a_conversation_is_answered_apart_from_the_newer_request() 
 
 #[test]
 fn reports_to_mail_goes_first_then_the_rest_newest_first_within_each_sender() {
-    // (dec-01a18ee0 item 14; friction cluster C1) three senders, each with
-    // older and newer mail. orchestrator, the agent's reports_to, goes
-    // first, and its newest instruction before the one it supersedes, in
-    // the same turn when they share a conversation; then the others, each
-    // sender's newest first. mallory joining orchestrator's context still
-    // can't take its reply.
+    // Three senders, each with older and newer mail. orchestrator, the
+    // agent's reports_to, goes first, and its newest instruction before the
+    // one it supersedes, in the same turn when they share a conversation;
+    // then the others, each sender's newest first. mallory joining
+    // orchestrator's context still can't take its reply.
     let s = Setup::new("reports-to-first");
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
     assert_eq!(agent.spec.reports_to, "orchestrator");
@@ -2065,9 +2063,9 @@ fn reports_to_mail_goes_first_then_the_rest_newest_first_within_each_sender() {
 
 #[test]
 fn the_reports_to_priority_holds_within_the_loaded_page() {
-    // (dec-01a18ee0 item 14's 0.7.1 bound) orchestrator's note behind a
-    // full page of others waits: the turn answers the newest it loaded,
-    // and orchestrator's goes first once it's on the page.
+    // orchestrator's note behind a full page of others waits: the turn
+    // answers the newest it loaded, and orchestrator's goes first once it's
+    // on the page.
     let s = Setup::new("reports-to-page");
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
     let mut inbox: Vec<Message> = (1..=20)
@@ -2330,7 +2328,7 @@ fn a_worker_is_refused_when_the_launchers_checkout_is_unknown() {
 #[test]
 fn a_nested_repository_is_refused_for_every_harness() {
     // No nested repository in any agent's worktree: git reads its git
-    // folder without checking its files' types (review of 73d412e).
+    // folder without checking its files' types.
     let s = Setup::new("cxnested");
     let nested = s.work.join("vendor/lib");
     fs::create_dir_all(&nested).expect("mkdir");
@@ -2522,7 +2520,7 @@ fn stopping_an_agent_stops_what_it_started() {
 fn linger_child() {
     // Only as that test starts it: with the turn's mark, and the log its
     // fixture names. A `cargo test` run inside a real turn has the mark
-    // but no log path, so nothing lands in the source tree (#14164).
+    // but no log path, so nothing lands in the source tree.
     let Some(log) = std::env::var_os("MDKG_TEST_LINGER_LOG") else {
         return;
     };
@@ -2545,8 +2543,7 @@ fn nothing_the_agent_left_running_outlives_a_turn_that_went_well() {
     let s = Setup::new("linger");
     // What it leaves runs in a session of its own and carries the turn's
     // mark in its environment: this test binary, which isn't one of
-    // Apple's programs, so macOS shows its environment too (review of
-    // 7e6f4b7 and 565f2a2).
+    // Apple's programs, so macOS shows its environment too.
     let exe = std::env::current_exe().expect("exe");
     fs::write(
         s.work.join("fake-linger"),
@@ -2851,9 +2848,9 @@ fn a_failed_renewal_is_retried() {
     assert!(mail.claims.len() >= 2, "{:?}", mail.claims);
 }
 
-/// P3LEASE review 1 F4: a running turn renews the room's lease on the
-/// same event as its own turn lease, so a turn longer than the lease's TTL
-/// keeps the room; one another runtime took ends the turn.
+/// A running turn renews the room's lease on the same event as its own turn
+/// lease, so a turn longer than the lease's TTL keeps the room; one another
+/// runtime took ends the turn.
 #[test]
 fn a_running_turn_renews_the_room_lease_with_its_own() {
     use std::sync::{Arc, Mutex, atomic::AtomicUsize, atomic::Ordering};
@@ -3159,7 +3156,7 @@ fn a_tag_named_like_a_protected_branch_doesnt_hide_it() {
     assert_eq!(e.code, "run.branch_refused");
 }
 
-/// R33: the main ref is protected whatever its name, as the repository's
+/// The main ref is protected whatever its name, as the repository's
 /// config sets it (`mdkg.mainRef`), never as the turn's options or
 /// `$MDKG_MAIN_REF` say: an agent's shell sets those.
 #[test]
@@ -3192,7 +3189,7 @@ fn the_main_ref_is_protected_whatever_its_name() {
     assert_eq!(r.outcome, Outcome::Replied);
 }
 
-/// R33 in graph mode: the graph ref's branch and `graph.remoteRef`'s are
+/// In graph mode, the graph ref's branch and `graph.remoteRef`'s are
 /// protected from a worker, as the push hook protects them, judged by the
 /// refusal's own message so a fail-closed refusal can't pass for it.
 #[test]
@@ -3226,8 +3223,8 @@ fn the_graph_ref_and_its_remote_ref_are_protected_in_graph_mode() {
     assert!(s.read("claude.args").is_empty(), "the agent never ran");
 }
 
-/// R33 fails closed: graph-ref settings that can't be read refuse a
-/// worker's turn rather than guess which branches are protected.
+/// Branch protection fails closed: graph-ref settings that can't be read
+/// refuse a worker's turn rather than guess which branches are protected.
 #[test]
 fn unreadable_graph_ref_settings_refuse_a_worker() {
     let s = Setup::new("graphref-broken");
@@ -3587,8 +3584,8 @@ fn a_reviewer_in_a_subfolder_gets_the_root_agents_md_and_a_huge_one_is_refused()
 #[cfg(unix)]
 #[test]
 fn a_fifo_for_agents_md_in_the_checkout_refuses_the_turn_at_once() {
-    // Any FIFO in a worktree refuses the turn before git lists it (review
-    // of 5e4fdda), so it never hangs the launcher.
+    // Any FIFO in a worktree refuses the turn before git lists it, so it
+    // never hangs the launcher.
     let s = Setup::new("fifo");
     commit_files(&s, &[("AGENTS.md", "Base rules.\n")], "base");
     git(&s.work, &["branch", "main"]);
@@ -3734,7 +3731,7 @@ fn opencode_never_works_in_a_folder_holding_another_worktree() {
         inbox: vec![message("m1", 1, "note", "x")],
         ..FakeMail::default()
     };
-    // Its agent could plant a link there mid-turn (review of 827a389).
+    // Its agent could plant a link there mid-turn.
     let e = turn::turn(&mut mail, &s.dir, &mut oc, &opts("fake-opencode.sh")).expect_err("nested");
     assert!(
         e.message.contains("holds another worktree"),
@@ -4024,7 +4021,7 @@ fn a_harness_that_isnt_logged_in_is_refused_unless_use_key_marks_the_turn() {
     assert!(mail.acked.is_empty());
     // The fallback on alone bills nothing: 0.7.0's automatic key turn for
     // a harness that isn't logged in is gone, and the hint names both
-    // logging in and use-key (decided 2026-10-29).
+    // logging in and use-key.
     let o = with_fallback(opts("fake-claude.sh"), true, keys, &helper);
     let e = turn::turn(&mut mail, &s.dir, &mut agent, &o).expect_err("no account");
     let hint = e.hint.unwrap_or_default();
@@ -4050,9 +4047,9 @@ fn a_harness_that_isnt_logged_in_is_refused_unless_use_key_marks_the_turn() {
 
 #[test]
 fn a_usage_limit_offers_the_key_and_only_use_key_bills_it() {
-    // Nothing charges the key on its own (decided 2026-10-29): a limit ends
-    // the turn with its reason and the offer, and only `agents use-key`
-    // bills the next turn, one, on the key.
+    // Nothing charges the key on its own: a limit ends the turn with its
+    // reason and the offer, and only `agents use-key` bills the next turn,
+    // one, on the key.
     let s = Setup::new("limit");
     let (key, keys, helper) = fake_keys(&s);
     fs::write(s.work.join("fake-mode"), "limit").expect("w");
@@ -4085,7 +4082,7 @@ fn a_usage_limit_offers_the_key_and_only_use_key_bills_it() {
         assert!(!mark.exists(), "nothing arms the key");
     }
     // A limit isn't the mail's doing: its shows don't count toward setting
-    // it aside (friction 62), so the turn below answers it.
+    // it aside, so the turn below answers it.
     assert_eq!(
         mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
         0
@@ -4177,8 +4174,7 @@ fn a_zero_exit_limit_named_only_by_its_event_never_sets_mail_aside() {
 
 /// Provider throttling (a 429 that names no limit) is transient: however
 /// often it repeats, the mail it was shown is never set aside, and no key
-/// is offered (orchestrator, under dec-01a18ee0 item 8; review of
-/// d009bf16).
+/// is offered.
 #[test]
 fn a_throttled_turn_never_sets_mail_aside_or_offers_the_key() {
     let s = Setup::new("throttled");
@@ -4378,7 +4374,7 @@ fn a_key_fallback_mark_is_kept_cleared_and_dropped_as_it_should_be() {
 fn a_mark_for_another_harness_never_bills_this_one_and_is_removed() {
     // A mark use-key wrote while the agent ran Claude: the definition now
     // says Codex, which is logged out. The turn is refused, not billed on
-    // the OpenAI key, and the mark is gone (review of 6b4ee963).
+    // the OpenAI key, and the mark is gone.
     let s = Setup::new("mark-harness");
     let (_key, keys, helper) = fake_keys(&s);
     let mark = arm(&s.dir, "cx", Harness::Claude);
@@ -4521,9 +4517,9 @@ fn the_offer_reads_claudes_structured_result_whatever_its_exit_and_stderr() {
 
 #[test]
 fn a_failure_before_the_harness_starts_keeps_the_mark() {
-    // The mark is consumed only as the harness is about to start
-    // (orchestrator, 2026-10-29, on #6310): a turn that fails before then,
-    // here because its turn folder can't be made, leaves it for the next.
+    // The mark is consumed only as the harness is about to start: a turn
+    // that fails before then, here because its turn folder can't be made,
+    // leaves it for the next.
     let s = Setup::new("mark-prespawn");
     let (_key, keys, helper) = fake_keys(&s);
     let mark = arm(&s.dir, "lane", Harness::Claude);
@@ -4540,8 +4536,7 @@ fn a_failure_before_the_harness_starts_keeps_the_mark() {
     assert!(!s.work.join("claude.args").exists(), "never launched");
     assert!(mark.exists(), "not spent before the harness starts");
     fs::remove_file(&turns).unwrap();
-    // Nor when the turn's log can't be created, just before the spawn
-    // (review of 19ba6448).
+    // Nor when the turn's log can't be created, just before the spawn.
     fs::create_dir_all(turns.join("turn-1.stdout")).unwrap();
     turn::turn(&mut mail, &s.dir, &mut agent, &o).expect_err("no log");
     assert!(!s.work.join("claude.args").exists(), "never launched");
@@ -4554,9 +4549,8 @@ fn a_failure_before_the_harness_starts_keeps_the_mark() {
 
 #[test]
 fn a_mark_consumed_by_a_failed_attempt_is_used_up() {
-    // D3 (orchestrator, #6095): a turn whose harness started on the key and
-    // failed has used its mark; nothing gives it back, and the next turn is
-    // on the subscription (review of 1773d2af).
+    // A turn whose harness started on the key and failed has used its mark;
+    // nothing gives it back, and the next turn is on the subscription.
     use std::os::unix::fs::PermissionsExt;
     let s = Setup::new("mark-used-up");
     let (_key, keys, helper) = fake_keys(&s);
@@ -4597,7 +4591,7 @@ fn a_mark_that_cant_be_consumed_refuses_the_turn() {
     use std::os::unix::fs::PermissionsExt;
     // The key bills only once its mark is consumed, and a consume that
     // fails refuses the turn: it never runs on another account, the
-    // harness's own key included (review of 6b4ee963).
+    // harness's own key included.
     let s = Setup::new("mark-stuck");
     let (_key, keys, helper) = fake_keys(&s);
     let mark = arm(&s.dir, "lane", Harness::Claude);
@@ -5261,7 +5255,7 @@ fn a_capacity_failure_ends_the_turn_in_every_harness_and_is_counted() {
 #[test]
 fn a_structured_capacity_error_counts_only_from_a_structured_harness() {
     // OpenCode runs with `--format json`: its JSON error event on stdout
-    // counts, after an unrelated stderr warning (review of 807dde3a).
+    // counts, after an unrelated stderr warning.
     let s = Setup::new("capacity-structured");
     let mut agent = s.agent("lane", Harness::OpenCode, Role::Worker);
     agent.session = Some("ses_mine".into());
@@ -5286,7 +5280,7 @@ fn a_structured_capacity_error_counts_only_from_a_structured_harness() {
     assert!(turn::at_capacity(&e), "{e:?}");
     // Codex runs without `--json`, so its output is text: a JSON-shaped
     // capacity line on stdout, or as its last line, is quoted text, not its
-    // event (orchestrator, 2026-10-29, on #6209).
+    // event.
     const OLD: &str = "0199c000-0000-7000-8000-0000000000cb";
     let s = Setup::new("capacity-codex-text");
     let mut agent = s.agent("lane", Harness::Codex, Role::Worker);
@@ -5329,7 +5323,7 @@ fn a_structured_capacity_error_counts_only_from_a_structured_harness() {
 fn a_use_key_note_from_the_launchers_own_actor_wakes_the_turn_unseen() {
     // The person running use-key is the launcher's own actor: its wake note
     // is set aside like a launcher note, and the mail the limit left unread
-    // is answered on the key (review of 807dde3a).
+    // is answered on the key.
     let s = Setup::new("use-key-note");
     let (_key, keys, helper) = fake_keys(&s);
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
@@ -5348,7 +5342,7 @@ fn a_use_key_note_from_the_launchers_own_actor_wakes_the_turn_unseen() {
     };
     arm(&s.dir, "lane", Harness::Claude);
     // use-key records the note's id before sending it: that, never its
-    // text, is how the turn knows it (orchestrator, 2026-10-29, on #6209).
+    // text, is how the turn knows it.
     mdkg_run::auth::record_wake(&s.dir, "lane", "n2").expect("recorded");
     // It wakes the supervisor by itself: live mail to peek.
     assert!(turn::peek(&mut mail, "lane", &[]).expect("peek").live);
@@ -5358,8 +5352,7 @@ fn a_use_key_note_from_the_launchers_own_actor_wakes_the_turn_unseen() {
     assert_eq!(r.shown, ["m1"]);
     assert!(s.read("claude.args").contains("apiKeyHelper"));
     // The exact text under an id the record lost (two use-key runs, or a
-    // trimmed record) is still set aside, never wedging the turn
-    // (review of 37c6c894).
+    // trimmed record) is still set aside, never wedging the turn.
     let mut lost = message("n3", 3, "note", mdkg_run::auth::USE_KEY_NOTE);
     lost.sender = "launcher".into();
     lost.room = None;
@@ -5853,10 +5846,10 @@ mod watched {
         completed(turn::turn_watched(mail, &f.dir, agent, options, watch).expect("watched turn")).0
     }
 
-    /// R1 under every harness: a failed turn mails one fault to the agent's
+    /// Under every harness, a failed turn mails one fault to the agent's
     /// reports_to, naming the agent, the code, the turn and a count of
     /// changed paths, never their names; the next turn without an error
-    /// clears it (F1).
+    /// clears it.
     #[test]
     fn a_failed_turn_is_a_fault_and_the_next_good_turn_clears_it() {
         for (harness, fake) in [
@@ -6250,7 +6243,7 @@ mod watched {
 
     /// A reply the secret filter refused is a fault to reports_to and to
     /// the agent itself, naming the filter by its code, never the text; the
-    /// next reply that imports clears it (A26's table, F1).
+    /// next reply that imports clears it.
     #[test]
     fn a_refused_reply_is_a_fault_to_its_author_too() {
         let mut f = WatchFixture::new();
@@ -6289,7 +6282,7 @@ mod watched {
         );
     }
 
-    /// R35: a fault whose send fails keeps its pending file, which the next
+    /// A fault whose send fails keeps its pending file, which the next
     /// loop boundary sends under the same id.
     #[test]
     fn a_failed_fault_send_keeps_its_pending_file_for_the_next_boundary() {
@@ -6322,7 +6315,7 @@ mod watched {
         assert!(mdkg_run::fault::pending(&f.dir, "lane").unwrap().is_empty());
     }
 
-    /// R42: a pending file that can't be written still leaves the fault's
+    /// A pending file that can't be written still leaves the fault's
     /// source, the retained receipt: after a failed send and a crash, the
     /// next start derives the same fault from it and sends it once.
     #[test]
@@ -6443,8 +6436,7 @@ mod watched {
         }
     }
 
-    /// The retained receipt of a refused reply holds no reply text
-    /// (review of dfd9a4e).
+    /// The retained receipt of a refused reply holds no reply text.
     #[test]
     fn a_refused_replys_receipt_withholds_the_reply() {
         let mut f = WatchFixture::new();
@@ -7058,9 +7050,9 @@ mod watched {
         }
     }
 
-    /// R35: a crash after the store took a fault and before its pending
-    /// file was deleted leaves the file, and the next boundary's resend
-    /// stops at the store's copy: the fault is stored once, and the file goes.
+    /// A crash after the store took a fault and before its pending file was
+    /// deleted leaves the file, and the next boundary's resend stops at the
+    /// store's copy: the fault is stored once, and the file goes.
     #[test]
     fn a_crash_before_the_pending_file_is_deleted_resends_as_a_no_op() {
         use std::process::{Command, Stdio};
@@ -7360,7 +7352,7 @@ fn wake_kinds_automatic_turns_skip_deferred_conversations_for_every_harness() {
 
 #[test]
 fn a_channel_post_wakes_a_headless_agent_only_in_a_waking_kind() {
-    // The rule interactive sessions follow (`mdkg_api::hook::mail::wakes`), friction 83.
+    // The rule interactive sessions follow (`mdkg_api::hook::mail::wakes`).
     let wakes = |m: Message| {
         let mut mail = FakeMail {
             inbox: vec![m],
@@ -7643,8 +7635,8 @@ fn a_reply_that_only_mentions_no_reply_is_sent() {
 
 /// One post to a channel of three headless lanes (one per harness): each
 /// lane wakes for one turn, its reply goes to the poster alone, and no
-/// lane wakes again (friction 83: replies into the channel woke every
-/// member, round after round).
+/// lane wakes again (replies into the channel once woke every member,
+/// round after round).
 #[test]
 fn one_post_to_a_three_member_channel_runs_one_turn_per_member_and_no_more() {
     let members = [
@@ -7705,9 +7697,9 @@ fn one_post_to_a_three_member_channel_runs_one_turn_per_member_and_no_more() {
     }
 }
 
-/// friction 62: a failed turn acks nothing, so its mail comes again. Each
-/// repeat is marked with its count, and after three failed shows the next
-/// turn sets the message aside: acked alone, unanswered, and reported.
+/// A failed turn acks nothing, so its mail comes again. Each repeat is
+/// marked with its count, and after three failed shows the next turn sets
+/// the message aside: acked alone, unanswered, and reported.
 #[test]
 fn mail_shown_in_three_failed_turns_is_marked_then_set_aside_and_reported() {
     let s = Setup::new("repeats");
@@ -7753,7 +7745,7 @@ fn mail_shown_in_three_failed_turns_is_marked_then_set_aside_and_reported() {
         "set aside: shown 3 times in turns that failed before acking it"
     );
     assert!(!s.read("claude.prompt").contains("the poison"));
-    // reports_to gets a fault (a-flow-p1), naming the message and sender.
+    // reports_to gets a fault, naming the message and sender.
     assert!(mail.notes.is_empty(), "{:?}", mail.notes);
     let set_aside: Vec<_> = mail
         .faults
@@ -7776,9 +7768,9 @@ fn mail_shown_in_three_failed_turns_is_marked_then_set_aside_and_reported() {
     assert!(shows.messages.is_empty(), "{shows:?}");
 }
 
-/// Step 5 (orchestrator, #12639): after every turn, failed or not, the
-/// launcher releases the agent's clean path leases as the agent, in its
-/// worktree, once the turn lease is gone; a dry run holds nothing.
+/// After every turn, failed or not, the launcher releases the agent's clean
+/// path leases as the agent, in its worktree, once the turn lease is gone;
+/// a dry run holds nothing.
 #[test]
 fn every_turn_ends_by_releasing_the_agents_clean_leases() {
     let s = Setup::new("clean");
@@ -7803,10 +7795,10 @@ fn every_turn_ends_by_releasing_the_agents_clean_leases() {
     assert_eq!(mail.releases.last().map(String::as_str), Some("run:lane"));
 }
 
-/// Only the turn's own failure counts toward setting mail aside (decided,
-/// dec-01a18ee0 item 8): a harness that exits non-zero keeps its show; a
-/// launcher-side failure after delivery, a busy store refusing the reply's
-/// import, gives it back, so load alone never sets mail aside.
+/// Only the turn's own failure counts toward setting mail aside: a harness
+/// that exits non-zero keeps its show; a launcher-side failure after
+/// delivery, a busy store refusing the reply's import, gives it back, so
+/// load alone never sets mail aside.
 #[test]
 fn a_harness_failure_counts_a_show_and_a_launcher_failure_gives_it_back() {
     let s = Setup::new("repeat-whose");
@@ -7839,7 +7831,7 @@ fn a_harness_failure_counts_a_show_and_a_launcher_failure_gives_it_back() {
 
 /// A turn that fails before its harness starts showed nothing: a turn
 /// whose output can't be protected (a full disk) never counts toward
-/// setting the mail aside (review of 350e4288).
+/// setting the mail aside.
 #[test]
 fn a_turn_that_fails_before_its_harness_counts_no_show() {
     let s = Setup::new("repeat-early");
@@ -7890,9 +7882,9 @@ fn set_aside_fault(mail: &FakeMail) -> &mdkg_run::fault::Fault {
 
 /// The store keeps only an agent's latest fault of a code open, so each
 /// set-aside fault names every message set aside in the last day: two in
-/// one turn, and one more in a later turn, stay named (orchestrator,
-/// #12818). Mail whose report can't be recorded anywhere stays unacked and
-/// is set aside again next turn (review of b8c805e0).
+/// one turn, and one more in a later turn, stay named. Mail whose report
+/// can't be recorded anywhere stays unacked and is set aside again next
+/// turn.
 #[test]
 fn every_set_aside_fault_names_all_the_mail_set_aside_that_day() {
     let s = Setup::new("set-aside-batch");
@@ -8065,8 +8057,8 @@ fn dead_pid() -> u32 {
     pid
 }
 
-/// friction 81: a supervisor killed after it claimed the turn but before
-/// it wrote its holder record (and so before any harness started) left a
+/// A supervisor killed after it claimed the turn but before it wrote its
+/// holder record (and so before any harness started) once left a
 /// two-hour lease nobody could tell was orphaned. Its holder is recorded
 /// before the claim now, so the next supervisor takes the lease back.
 #[test]
@@ -8424,11 +8416,10 @@ fn digest_reads_past_the_first_inbox_page() {
     assert_eq!(mail.marked_digest.len(), 25);
 }
 
-/// R3 of the 0.7.3 lease work (friction 148): the agent's clean path
-/// leases, released after every turn, used to stay held until they
-/// expired when that release failed (a busy store). Now the failure is
-/// recorded, the supervisor's between-turn retry gives them back, and a
-/// success clears the record.
+/// The agent's clean path leases, released after every turn, used to stay
+/// held until they expired when that release failed (a busy store). Now the
+/// failure is recorded, the supervisor's between-turn retry gives them
+/// back, and a success clears the record.
 #[test]
 fn clean_leases_a_failed_release_left_are_given_back_between_turns() {
     let s = Setup::new("cleanfail");
@@ -8470,11 +8461,11 @@ fn clean_leases_a_failed_release_left_are_given_back_between_turns() {
     assert!(state::read_clean_failure(&s.dir, "lane").is_none());
 }
 
-/// friction 148: a turn whose end-of-turn lease release failed (a busy
-/// store's `coord.store_failed`) kept its turn lease, its holder record
-/// was already gone, and the next turn was refused until the lease ran
-/// out, with nothing showing why. Now the failure is recorded, the record
-/// stays, and the next turn releases the lease first.
+/// A turn whose end-of-turn lease release failed (a busy store's
+/// `coord.store_failed`) kept its turn lease, its holder record was already
+/// gone, and the next turn was refused until the lease ran out, with
+/// nothing showing why. Now the failure is recorded, the record stays, and
+/// the next turn releases the lease first.
 #[test]
 fn a_turn_whose_lease_release_fails_frees_it_at_the_next_turn() {
     let s = Setup::new("relfail");

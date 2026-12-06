@@ -1,9 +1,8 @@
-//! serve's wire (L1 of the serve design, edd-01a18803): what crosses the
-//! network between machines and a coordinator, and nothing that decides
-//! state.
+//! The serve wire: what crosses the network between machines and a
+//! coordinator, and nothing that decides state.
 //!
-//! - [`sign`]: the client half of RFC 9421's signing profile (S5), the
-//!   machine signature and the person signature over it (S41);
+//! - [`sign`]: the client half of RFC 9421's signing profile, the
+//!   machine signature and the person signature over it;
 //! - [`keys`]: machine and TLS key files, fingerprints, and Ed25519
 //!   verification;
 //! - [`person`]: person-signature verification by key kind;
@@ -15,9 +14,9 @@
 //! - [`digest`]: RFC 9530's `Content-Digest`;
 //! - [`tls`]: TLS 1.3 with the host key pinned, the `TlsAcceptor` trait
 //!   and the client connector;
-//! - [`pair`]: the commitment-based pairing code (S6, S41);
+//! - [`pair`]: the commitment-based pairing code;
 //! - [`push`]: the push runner's private side: one checked private
-//!   repository per push, and the destination's ssh settings (S38).
+//!   repository per push, and the destination's ssh settings.
 
 pub mod b64;
 pub mod client_conn;

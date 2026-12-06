@@ -8,7 +8,7 @@ by hand lists it, with the other reviewer tools and `entry_update`, to every
 actor, and the ledger's own checks below then decide:
 
 ```json
-{"node": "task-01a1878e-3e6f-710b-9d01-68d002aed3e3", "req": "R1", "state": "met", "at": "<reviewed-sha>", "text": "Login retries once."}
+{"node": "task-0192f3a4-0000-7000-8000-00000000c104", "req": "R1", "state": "met", "at": "<reviewed-sha>", "text": "Login retries once."}
 ```
 
 It sends one `review.verdict` op through `entry update`, and no other op can
@@ -48,7 +48,7 @@ tool, which the launcher's profile offers to reviewers only on all three
 harnesses:
 
 ```json
-{"node": "task-01a1878e-3e6f-710b-9d01-68d002aed3e3", "severity": "major", "title": "Retry never stops", "anchor": "src/login.rs:42"}
+{"node": "task-0192f3a4-0000-7000-8000-00000000c104", "severity": "major", "title": "Retry never stops", "anchor": "src/login.rs:42"}
 ```
 
 It runs `entry finding`, which makes one `review.finding` op; `text` is an
@@ -66,7 +66,7 @@ The reviewer then completes its own round with `review_complete`, which the
 launcher's profile also offers to reviewers only:
 
 ```json
-{"node": "task-01a1878e-3e6f-710b-9d01-68d002aed3e3", "round": "V1", "range": "<base>..<reviewed-sha>", "verdict": "clean"}
+{"node": "task-0192f3a4-0000-7000-8000-00000000c104", "round": "V1", "range": "<base>..<reviewed-sha>", "verdict": "clean"}
 ```
 
 It sends one `review.complete` op through `entry update`, and no other op
@@ -97,7 +97,7 @@ the verdict and supplies one typed op per requirement:
 Save the op as a line in a JSONL file, then run:
 
 ```sh
-mdkg entry update task-01a1878e-3e6f-710b-9d01-68d002aed3e3 --op-file /tmp/review-receipts.jsonl --json
+mdkg entry update task-0192f3a4-0000-7000-8000-00000000c104 --op-file /tmp/review-receipts.jsonl --json
 ```
 
 Give the node's full id, as the review request did: a file path isn't a

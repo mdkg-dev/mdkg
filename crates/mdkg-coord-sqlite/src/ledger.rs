@@ -1,6 +1,5 @@
-//! The flow tables (edd-01a1878e, "mdkg flow"): which nodes a message is
-//! about, how it supersedes older mail and when it expires (A23 to A25),
-//! and the ledger's entries (A27).
+//! Tables for message-to-node links, superseded messages, expiration,
+//! and ledger entries.
 //!
 //! - They arrive with store schema 4 (decided 2026-10-29): one bump for all
 //!   of the flow work, so a build that predates it refuses the store
@@ -23,7 +22,7 @@ use crate::store::{Store, StoreError};
 
 /// Part of store schema 4, created on every open (`CREATE TABLE IF NOT
 /// EXISTS`), like the mail tables. `entries_round_request` is unique: one
-/// round per review request (A27 rule 8); it replaces the branch-only
+/// round per review request; it replaces the branch-only
 /// plain `entries_request`, dropped first since schema 4 is unreleased (a
 /// development store holding two rounds for one request then refuses to
 /// open, and is recreated). `msg_links` binds a message to nodes (by
@@ -403,7 +402,7 @@ pub struct SendFlow {
     pub expires: Option<Expiry>,
     /// A review request's round range, `(base, head)` as full commit ids:
     /// part of the request, so a retry naming another range is another
-    /// request (Terra's #11150). The round records it, not this flow.
+    /// request. The round records it, not this flow.
     pub range: Option<(String, String)>,
     /// A review request marked verify (`--verify`): part of the request,
     /// so a retry with the other mark is another request.
@@ -413,11 +412,10 @@ pub struct SendFlow {
     /// budget instead of that part, so a retry is the same request after
     /// the node changes or the body is purged.
     pub pack_budget: Option<usize>,
-    /// A review request that withdraws a routing request's round as its
-    /// own opens (REVIEWWITHDRAW): the source round's id, the request
-    /// that opened it, and the reason given. Part of the request, so a
-    /// retry naming another source or reason under the same id is another
-    /// request.
+    /// A review request that withdraws a routing request's round as its own
+    /// opens: the source round's id, the request that opened it, and the
+    /// reason given. Part of the request, so a retry naming another source or
+    /// reason under the same id is another request.
     pub withdraw: Option<(String, String, Option<String>)>,
 }
 
@@ -502,10 +500,9 @@ pub(crate) fn on_send(
             )?;
         }
     }
-    // Only where the new message goes: a recipient it doesn't reach keeps
-    // the old one (review of 2362c0be, finding 7). mdkg's own fault slots
-    // are the exception: one fault stays open per agent and code even
-    // when its `reports_to` changes (A24).
+    // Only where the new message goes: a recipient it doesn't reach keeps the
+    // old one. mdkg's own fault slots are the exception: one fault stays open
+    // per agent and code even when its `reports_to` changes (A24).
     let everywhere = sender.starts_with("mdkg:")
         && flow
             .slot
@@ -536,8 +533,7 @@ pub(crate) fn on_send(
     // The deliveries to replace, in one query that joins the replaced
     // messages (the named ones, then the slot's earlier ones from this
     // sender) to their unacked deliveries, kept to the mailboxes the new
-    // message reaches unless it supersedes everywhere (Terra's review of
-    // e821ea6e..a1412008, finding 7).
+    // message reaches unless it supersedes everywhere.
     let named_json = serde_json::to_string(&named)?;
     {
         let mut stmt = tx.prepare(SUPERSEDED_DELIVERIES)?;
@@ -797,10 +793,9 @@ fn system_ack_in(
 /// Deletes the body of message `seq` when a system ack ends it: its
 /// retention is `purge_on_ack`, **every** delivery is acked, and any human
 /// hold is over. Stricter than an actor's ack, which may leave a human's
-/// delivery unacked past its hold (review of 4e8bee7e..1afc3d3a, finding
-/// 1): a system ack never purges a body someone hasn't acked. With an ack
-/// grace, the body is kept that long instead, and `purge_due` purges it
-/// (friction item 72).
+/// delivery unacked past its hold: a system ack never purges a body
+/// someone hasn't acked. With an ack grace, the body is kept that long
+/// instead, and `purge_due` purges it.
 fn purge_if_done(
     tx: &Transaction<'_>,
     seq: u64,
@@ -861,11 +856,11 @@ pub struct Expired {
 /// question or review request that expired unanswered and hasn't been
 /// noticed, calls `notify` in this same transaction and marks it noticed,
 /// so a crash or a failed notice loses the ack too, and a later delivery's
-/// expiry sends no second notice (A25, R40).
+/// expiry sends no second notice.
 // Only tests call this yet. It lands in `purge_due` (mail.rs), which every
-// mail transaction runs, when a-flow wires the rest of P2's call sites
+// mail transaction runs, once the rest of the flow's call sites are wired
 // (still in 0.7.1's scope); until then kind expiry, deferred supersessions
-// and A25's expiry notices don't run (Opus's final pass #11366, 1).
+// and expiry notices don't run.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn expire_due_in(
     tx: &Transaction<'_>,
@@ -942,7 +937,7 @@ pub(crate) fn expire_due_in(
     for (seq, message_id, sender, kind) in asked {
         // Only an expiry ack is an expiry: a deferred supersession that
         // falls due in the same pass never sends an "expired unanswered"
-        // notice (Terra's review of e821ea6e..a1412008, finding 8).
+        // notice.
         if !acks.iter().any(|a| a.seq == seq && a.via == "expiry") {
             continue;
         }
@@ -1015,13 +1010,13 @@ fn take_marker(tx: &Transaction<'_>, seq: u64, now_ms: u64) -> Result<bool, Ledg
 /// references it, or, for a question bound to a node, its entry no longer
 /// open.
 // Only tests call this yet. It lands in `purge_due` (mail.rs), which every
-// mail transaction runs, when a-flow wires the rest of P2's call sites
+// mail transaction runs, once the rest of the flow's call sites are wired
 // (still in 0.7.1's scope); until then kind expiry, deferred supersessions
-// and A25's expiry notices don't run (Opus's final pass #11366, 1).
+// and expiry notices don't run.
 #[cfg_attr(not(test), allow(dead_code))]
 fn answered(conn: &Connection, seq: u64, message_id: &str) -> Result<bool, LedgerError> {
     // A review request with a round is answered only by the round closing:
-    // no reply, ack or reference completes a review (A25, A27 rule 8).
+    // no reply, ack or reference completes a review.
     // Every round the request opened is counted, so one open round keeps
     // it unanswered whatever the others are.
     let (rounds, open): (i64, i64) = conn.query_row(
@@ -1181,8 +1176,8 @@ mod tests {
     use crate::mail::{InboxQuery, Outgoing, Retention, Shown, To};
     use crate::store::Upgrade;
 
-    const NODE_A: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
-    const NODE_B: &str = "bug-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+    const NODE_A: &str = "task-0192f3a4-0000-7000-8000-00000000c104";
+    const NODE_B: &str = "bug-0192f3a4-0000-7000-8000-00000000c105";
 
     struct Scratch(std::path::PathBuf);
 
@@ -1418,7 +1413,7 @@ mod tests {
 
     #[test]
     fn names_are_checked() {
-        assert_eq!(node(NODE_A).uuid, "01a1878e-3e6f-710b-9d01-68d002aed3e3");
+        assert_eq!(node(NODE_A).uuid, "0192f3a4-0000-7000-8000-00000000c104");
         assert!(matches!(
             NodeLink::of("task-12"),
             Err(LedgerError::BadNode(_))
@@ -1463,7 +1458,7 @@ mod tests {
         assert_eq!(s.bound_to(&uuid, 0).expect("bound"), vec![seq]);
         assert!(s.bound_to(&uuid, seq).expect("after").is_empty());
         // A retyped node is the same UUID.
-        let retyped = node("feat-01a1878e-3e6f-710b-9d01-68d002aed3e3");
+        let retyped = node("feat-0192f3a4-0000-7000-8000-00000000c104");
         assert_eq!(s.bound_to(&retyped.uuid, 0).expect("bound"), vec![seq]);
     }
 
@@ -1657,9 +1652,9 @@ mod tests {
         );
     }
 
-    /// With an ack grace (friction item 72), a supersession that acks
-    /// every delivery keeps the body as an actor's ack does: readable
-    /// until the grace from the supersession is over, then purged.
+    /// With an ack grace, a supersession that acks every delivery keeps the
+    /// body as an actor's ack does: readable until the grace from the
+    /// supersession is over, then purged.
     #[test]
     fn a_superseded_body_is_kept_for_the_ack_grace() {
         let dir = Scratch::new("supersede-grace");
@@ -1955,9 +1950,9 @@ mod tests {
         s.verify_log().expect("the chain holds");
     }
 
-    /// KERNELFIRST M1 F1: a legacy lowercase `human:` mailbox the person
-    /// grammar refuses (`human:Ana`) keeps its hold through expiry and
-    /// supersession, as before the shared grammar.
+    /// A legacy lowercase `human:` mailbox the person grammar refuses
+    /// (`human:Ana`) keeps its hold through expiry and supersession, as
+    /// before the shared grammar.
     #[test]
     fn a_legacy_human_mailbox_keeps_its_hold() {
         let dir = Scratch::new("hold-legacy");
@@ -2266,10 +2261,9 @@ mod tests {
         assert_eq!(sent, vec!["rf".to_string()]);
     }
 
-    /// Terra's code review #6120: the duplicate-round states a store made
-    /// before `entries_round_request` was unique (the index is dropped to
-    /// make them) notify exactly once: one closed and one open round, in
-    /// both orders, and two open ones.
+    /// The duplicate-round states a store made before `entries_round_request`
+    /// was unique (the index is dropped to make them) notify exactly once:
+    /// one closed and one open round, in both orders, and two open ones.
     #[test]
     fn duplicate_rounds_of_one_request_notify_once() {
         for (n, (first, second)) in [("closed", "open"), ("open", "closed"), ("open", "open")]
@@ -2541,8 +2535,8 @@ mod tests {
     /// commit with no `Task:` line ties its fixes to no node.
     #[test]
     fn trailers_tie_each_fix_to_its_own_commits_task() {
-        let a = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
-        let b = "task-01a1878e-3e6f-710b-9d01-000000000000";
+        let a = "task-0192f3a4-0000-7000-8000-00000000c104";
+        let b = "task-0192f3a4-0000-7000-8000-00000000c103";
         let commits = vec![
             (
                 "c3".to_string(),
@@ -2559,8 +2553,8 @@ mod tests {
             ),
         ];
         let t = trailers(&commits);
-        let ua = "01a1878e-3e6f-710b-9d01-68d002aed3e3".to_string();
-        let ub = "01a1878e-3e6f-710b-9d01-000000000000".to_string();
+        let ua = "0192f3a4-0000-7000-8000-00000000c104".to_string();
+        let ub = "0192f3a4-0000-7000-8000-00000000c103".to_string();
         assert_eq!(t.tasks, [ua.clone(), ub.clone()].into());
         let fixes = |pairs: &[(&str, &[&str])]| -> BTreeMap<String, Vec<String>> {
             pairs

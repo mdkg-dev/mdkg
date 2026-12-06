@@ -156,8 +156,9 @@ pub fn marks_nothing(no_mark: bool) -> bool {
 /// can't be read).
 fn store(call: &Call) -> Result<Store, GraphError> {
     refuse_read_only(call)?;
-    let store = call.graph()?.open_store()?;
-    Ok(with_grace(call, opened(call, store)?))
+    let store = opened(call, call.graph()?.open_store()?)?;
+    call.record_store_notices(&store);
+    Ok(with_grace(call, store))
 }
 
 /// The store for a read that may mark and purge ([`store`]), or, when the
@@ -167,7 +168,9 @@ fn store(call: &Call) -> Result<Store, GraphError> {
 fn read_store(call: &Call, skipped: &str) -> Result<(Store, Option<Diagnostic>), GraphError> {
     refuse_read_only(call)?;
     let (store, writable) = call.graph()?.open_store_or_read_only()?;
-    let store = with_grace(call, opened(call, store)?);
+    let store = opened(call, store)?;
+    call.record_store_notices(&store);
+    let store = with_grace(call, store);
     let warning = (!writable).then(|| crate::store::read_only_notice(skipped));
     Ok((store, warning))
 }
@@ -219,7 +222,7 @@ fn pure_store(call: &Call) -> Result<(Store, Option<Diagnostic>), GraphError> {
     crate::store::unreachable_store(call.graph()?.store()?)?;
     let store = call.graph()?.open_store()?.ok_or_else(|| {
         GraphError::usage(Code::StoreReadOnly, NO_STORE_READ_ONLY).with_hint(
-            "any command run without --read-only creates it; until then there is no mail",
+            "a writing command without --read-only (such as `msg inbox` without --no-mark) creates it; until then there is no mail",
         )
     })?;
     Ok((store, None))
@@ -398,17 +401,22 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
     }
     let limit = check_limit(req.limit)?;
     // Marking writes, even on a read-only graph, which refuses it. A
-    // listing that would mark reads on when the store refuses write
-    // access, and marks and purges nothing.
-    let (mut store, warning) = if !req.mark_shown.is_empty() {
-        (store(call)?, None)
+    // `--no-mark` read opens read-only without creating or upgrading a store;
+    // a marking listing reads on when the store refuses write access, and
+    // marks and purges nothing.
+    let (store, warning) = if !req.mark_shown.is_empty() {
+        (Some(store(call)?), None)
+    } else if req.no_mark && !mdkg_coord_sqlite::store_writes_forbidden() {
+        (call.open_read_only_store()?, None)
     } else if marks_nothing(req.no_mark) {
-        pure_store(call)?
+        let (store, warning) = pure_store(call)?;
+        (Some(store), warning)
     } else {
-        read_store(
+        let (store, warning) = read_store(
             call,
             "store initialization, shown marks and due-body purges",
-        )?
+        )?;
+        (Some(store), warning)
     };
     let mailbox = req.mailbox.as_deref();
     let actor = actor::reader(call, mailbox)?;
@@ -423,6 +431,22 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
         req.all,
         call.now_ms(),
     )?;
+    let Some(mut store) = store else {
+        let mailboxes = mdkg_coord_sqlite::mail_list::select_read_mailboxes(
+            vec![actor.clone()],
+            &actor,
+            mailbox,
+        )
+        .map_err(super::mail_error)?;
+        return Ok((
+            InboxData {
+                mailboxes,
+                cursor: q.after.unwrap_or(0),
+                ..InboxData::default()
+            },
+            Vec::new(),
+        ));
+    };
     if !req.mark_shown.is_empty() {
         let listed = req
             .mark_shown

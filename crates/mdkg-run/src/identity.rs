@@ -1,11 +1,10 @@
 //! Map a hook's worktree to its actor without a process environment or a
-//! basename guess, from the graph authority only (R1, orchestrator #10414,
-//! #11198). A saved location counts only for an actor the authority defines,
-//! and takes precedence over its configured one. The committed worktree
-//! pattern also names an actor with no definition (an interactive
-//! receiver), but never one with saved state: saved state whose definition
-//! is gone (never defined, or removed at the tip) is retired and names
-//! nobody.
+//! basename guess, from the graph authority only. A saved location counts
+//! only for an actor the authority defines, and takes precedence over its
+//! configured one. The committed worktree pattern also names an actor with
+//! no definition (an interactive receiver), but never one with saved state:
+//! saved state whose definition is gone (never defined, or removed at the
+//! tip) is retired and names nobody.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -82,7 +81,7 @@ fn capture(
         None => match authority_or_absent(root)? {
             Some(authority) => authority,
             // A positively absent graph names no actor, even when saved
-            // state maps this checkout (orchestrator #10414).
+            // state maps this checkout.
             None => {
                 return Ok((
                     IdentitySnapshot {
@@ -546,9 +545,8 @@ mod tests {
         );
     }
 
-    /// MCPACTOR R2: each mapping says which kind it is, saved location,
-    /// committed definition (its cwd or its generated worktree) and
-    /// pattern alike.
+    /// Each mapping says which kind it is, saved location, committed
+    /// definition (its cwd or its generated worktree) and pattern alike.
     #[test]
     fn a_mapped_actor_names_its_mapping() {
         let f = Fixture::new();
@@ -573,9 +571,9 @@ mod tests {
         assert_eq!(mapped(&f.0), None);
     }
 
-    /// MCPACTOR R2 (V1 F1): a committed definition, or a defined agent's
-    /// saved location, naming a pattern folder wins over the pattern's
-    /// name; two explicit mappings stay ambiguous.
+    /// A committed definition, or a defined agent's saved location, naming
+    /// a pattern folder wins over the pattern's name; two explicit mappings
+    /// stay ambiguous.
     #[test]
     fn an_explicit_mapping_wins_over_the_pattern() {
         let f = Fixture::new();
@@ -596,8 +594,8 @@ mod tests {
         assert!(mapped(&dave).is_err(), "saved and committed both map it");
     }
 
-    /// MCPACTOR N1: two definitions mapping one folder are refused with
-    /// the error that names both.
+    /// Two definitions mapping one folder are refused with the error that
+    /// names both.
     #[test]
     fn two_definitions_of_one_folder_are_refused_by_name() {
         let f = Fixture::new();
@@ -745,7 +743,7 @@ mod tests {
         assert!(f.actor(&top).is_err());
     }
 
-    /// R1: saved state or a pattern-shaped folder never names an actor the
+    /// Saved state or a pattern-shaped folder never names an actor the
     /// authority doesn't define, whether it never did or the tip removed it.
     #[test]
     fn saved_state_naming_an_undefined_actor_gives_no_actor() {
@@ -774,7 +772,7 @@ mod tests {
     }
 
     /// An interactive receiver has no definition and no saved state: the
-    /// committed worktree pattern still names it (orchestrator #11198).
+    /// committed worktree pattern still names it.
     #[test]
     fn an_interactive_pattern_actor_with_no_saved_state_still_resolves() {
         let f = Fixture::new();

@@ -1,7 +1,7 @@
-//! Upgrade safety end to end (orchestrator, 2026-10-21, D): an upgrade
-//! copies the store first and says where, `store snapshots` lists the
-//! copies, and `store restore` puts one back, refusing while anything has
-//! the store open and refusing copies it can't trust.
+//! Upgrade safety end to end: an upgrade copies the store first and says
+//! where, `store snapshots` lists the copies, and `store restore` puts one
+//! back, refusing while anything has the store open and refusing copies it
+//! can't trust.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,8 +65,7 @@ fn repo(dir: &Scratch, name: &str) -> PathBuf {
     repo
 }
 
-/// Runs the test build, told to upgrade any store, a managed one included
-/// (task-39, P2PARAMS).
+/// Runs the test build, told to upgrade any store, a managed one included.
 fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     let mut all = vec!["--allow-store-upgrade"];
     all.extend_from_slice(args);
@@ -147,11 +146,11 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
         .flatten()
         .find(|d| d["code"] == "coord.store_upgraded")
         .unwrap_or_else(|| panic!("no upgrade notice: {out}"));
-    let copy = db.with_file_name("coord.sqlite.pre-1+msg5-to-8+msg5.sqlite");
+    let copy = db.with_file_name("coord.sqlite.pre-1+msg5-to-9+msg5.sqlite");
     assert!(
         notice["message"]
             .as_str()
-            .is_some_and(|m| m.contains("coord.sqlite.pre-1+msg5-to-8+msg5.sqlite")),
+            .is_some_and(|m| m.contains("coord.sqlite.pre-1+msg5-to-9+msg5.sqlite")),
         "{out}"
     );
     assert!(copy.exists());
@@ -184,7 +183,7 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
             &[
                 "store",
                 "restore",
-                "coord.sqlite.pre-1+msg5-to-8+msg5.sqlite",
+                "coord.sqlite.pre-1+msg5-to-9+msg5.sqlite",
             ],
         );
         assert_eq!(
@@ -205,11 +204,11 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
         &[
             "store",
             "restore",
-            "coord.sqlite.pre-1+msg5-to-8+msg5.sqlite",
+            "coord.sqlite.pre-1+msg5-to-9+msg5.sqlite",
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert_eq!(out["data"]["replaced"], "8+msg5", "{out}");
+    assert_eq!(out["data"]["replaced"], "9+msg5", "{out}");
     assert_eq!(out["data"]["restored"], "1+msg5", "{out}");
     assert!(
         codes(&out).contains(&"coord.store_restored".to_string()),
@@ -231,9 +230,9 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
 
     // Copies it can't trust: a newer build's, another repository's, and a
     // store that isn't a copy.
-    let newer = db.with_file_name("coord.sqlite.pre-9-to-10.sqlite");
+    let newer = db.with_file_name("coord.sqlite.pre-10-to-11.sqlite");
     fs::copy(&copy, &newer).expect("copy");
-    set_schema(&newer, "9");
+    set_schema(&newer, "10");
     let (code, out) = run(&repo, &["store", "restore", newer.to_str().expect("utf-8")]);
     assert_eq!(code, 5, "{out}");
     assert!(
@@ -261,8 +260,7 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
     assert_eq!(code, 5, "{out}");
 }
 
-/// Marks the store of `repo` managed, in the machine-local config beside
-/// it (P2PARAMS).
+/// Marks the store of `repo` managed, in the machine-local config beside it.
 fn mark_managed(repo: &Path) {
     fs::write(
         repo.join(".git/mdkg/config.local.json"),
@@ -271,13 +269,12 @@ fn mark_managed(repo: &Path) {
     .expect("marker");
 }
 
-/// task-39, the 10-22 incident, and P2PARAMS: the store says who upgrades
-/// it, never where the binary is. The build in the Cargo build folder and
-/// the same binary copied out of it (as `cargo install` and the package
-/// managers do) behave the same: both refuse a store marked managed,
-/// changing nothing, until `--allow-store-upgrade`; both upgrade an
-/// unmarked one unasked. No code path reads the install location for
-/// policy.
+/// The store says who upgrades it, never where the binary is. The build in
+/// the Cargo build folder and the same binary copied out of it (as
+/// `cargo install` and the package managers do) behave the same: both refuse
+/// a store marked managed, changing nothing, until `--allow-store-upgrade`;
+/// both upgrade an unmarked one unasked. No code path reads the install
+/// location for policy.
 #[test]
 fn the_store_marker_decides_upgrades_wherever_the_binary_is() {
     let dir = scratch();
@@ -294,10 +291,14 @@ fn the_store_marker_decides_upgrades_wherever_the_binary_is() {
         assert_eq!(code, 0, "{name}: {out}");
         mark_managed(&repo);
         set_schema(&db, "1");
-        // Every command refuses it, and changes nothing. Kernel operations
-        // (`renew`, `claim`, `show`) refuse when they open the graph.
+        // Writing commands refuse it with `store.upgrade_refused`, and plain
+        // reads (`show`) refuse without upgrading; neither changes the store.
         let before = store_state(&db);
-        for args in [&["renew"][..], &["claim", "task-2"], &["show", "task-1"]] {
+        for args in [
+            &["renew"][..],
+            &["claim", "task-2"],
+            &["update", "task-1", "--status", "blocked"],
+        ] {
             let (code, out) = run_as(exe, &repo, args);
             assert_ne!(code, 0, "{name} {args:?}: {out}");
             assert_eq!(codes(&out), vec!["store.upgrade_refused"], "{name}: {out}");
@@ -317,6 +318,10 @@ fn the_store_marker_decides_upgrades_wherever_the_binary_is() {
             );
             assert!(before == store_state(&db), "{name} {args:?} changed it");
         }
+        let (code, out) = run_as(exe, &repo, &["show", "task-1"]);
+        assert_eq!(code, 4, "{name} show: {out}");
+        assert_eq!(codes(&out), vec!["coord.store_failed"], "{name}: {out}");
+        assert!(before == store_state(&db), "{name} show changed it");
         // Told to, it upgrades the managed store, copying first.
         let (code, out) = run_as(exe, &repo, &["--allow-store-upgrade", "renew"]);
         assert_eq!(code, 0, "{name}: {out}");
@@ -374,13 +379,12 @@ fn store_state(db: &Path) -> (Vec<u8>, Vec<u8>, Vec<String>) {
     )
 }
 
-/// REFUSEUPGRADE: under the host's switch (`MDKG_REFUSE_STORE_UPGRADE`,
-/// which the host sets on every mdkg process it starts), a build that would
-/// upgrade an older store on its own, or told to with
-/// `--allow-store-upgrade`, refuses it on every writable open with
-/// `store.upgrade_refused`, naming the host's activation, and the store's
-/// bytes are as they were, with no copy taken. Without the switch, the same
-/// builds upgrade it as before.
+/// Under the host's switch (`MDKG_REFUSE_STORE_UPGRADE`, which the host sets
+/// on every mdkg process it starts), a build that would upgrade an older
+/// store on its own, or told to with `--allow-store-upgrade`, refuses it on
+/// every writable open with `store.upgrade_refused`, naming the host's
+/// activation, and the store's bytes are as they were, with no copy taken.
+/// Without the switch, the same builds upgrade it as before.
 #[test]
 fn the_refuse_upgrade_switch_holds_every_upgrade_and_leaves_the_store_untouched() {
     let dir = scratch();
@@ -402,7 +406,11 @@ fn the_refuse_upgrade_switch_holds_every_upgrade_and_leaves_the_store_untouched(
         (built, None),
         (built, Some("--allow-store-upgrade")),
     ] {
-        for args in [&["renew"][..], &["claim", "task-2"], &["show", "task-1"]] {
+        for args in [
+            &["renew"][..],
+            &["claim", "task-2"],
+            &["update", "task-1", "--status", "blocked"],
+        ] {
             let all: Vec<&str> = flag.into_iter().chain(args.iter().copied()).collect();
             let (code, out) = run_switched(exe, &repo, &all, true);
             assert_ne!(code, 0, "{all:?}: {out}");
@@ -427,11 +435,25 @@ fn the_refuse_upgrade_switch_holds_every_upgrade_and_leaves_the_store_untouched(
             assert!(before.1 == after.1, "{all:?} changed the WAL");
             assert_eq!(before.2, after.2, "{all:?}");
         }
+        let show_args: Vec<&str> = flag.into_iter().chain(["show", "task-1"]).collect();
+        let (code, out) = run_switched(exe, &repo, &show_args, true);
+        assert_eq!(code, 4, "{show_args:?}: {out}");
+        assert_eq!(
+            codes(&out),
+            vec!["coord.store_failed"],
+            "{show_args:?}: {out}"
+        );
+        let after = store_state(&db);
+        assert!(
+            before.0 == after.0,
+            "{show_args:?} changed the store's bytes"
+        );
+        assert!(before.1 == after.1, "{show_args:?} changed the WAL");
+        assert_eq!(before.2, after.2, "{show_args:?}");
     }
 
     // Without the switch, an unmarked store is upgraded unasked by either
-    // binary (P2PARAMS: no policy reads where it's installed), copying
-    // first.
+    // binary (no policy reads where it's installed), copying first.
     let (code, out) = run_as(built, &repo, &["renew"]);
     assert_eq!(code, 0, "{out}");
     assert!(

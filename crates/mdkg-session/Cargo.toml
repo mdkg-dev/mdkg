@@ -11,10 +11,10 @@ readme = "README.md"
 publish = true
 
 [dependencies]
-mdkg-format = { path = "../mdkg-format", version = "0.7.6", features = ["settings-fs"] }
-mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.6" }
-mdkg-index = { path = "../mdkg-index", version = "0.7.6" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.7", features = ["settings-fs"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.7" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.7" }
+mdkg-index = { path = "../mdkg-index", version = "0.7.7" }
 rustix = { workspace = true, features = ["param", "process", "system"] }
 serde.workspace = true
 serde_json.workspace = true

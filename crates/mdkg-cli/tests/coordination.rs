@@ -2,8 +2,8 @@
 //! claim, conflict, renew, release, sync unmerged work, settle through main,
 //! abandon and expire, all through the `mdkg` binary.
 //!
-//! Recording a version needs `done` (task-12), so the test commits leases
-//! through the store, as `done` will.
+//! Recording a version needs `done`, so the test commits leases through the
+//! store, as `done` will.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1088,8 +1088,7 @@ fn a_version_whose_commit_is_gone_says_so() {
         .unwrap_or_default();
     let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
     assert!(message.contains("no longer in this repository"), "{out}");
-    // No branch in prose or a command (task-36 review): it's another
-    // actor's choice.
+    // No branch in prose or a command: it's another actor's choice.
     assert!(hint.contains("mdkg abandon <changeset>"), "{out}");
     assert!(!out.to_string().contains("branch a"), "{out}");
 }
@@ -1293,9 +1292,8 @@ fn lease_policy(worktree: &Path, policy: Value) {
     sh(worktree, &["commit", "-qam", "lease policy"]);
 }
 
-/// e2e 0.7.1 (B3's sweep, orchestrator #15277): the lease policy is the
-/// committed config's. An uncommitted shared glob in an agent's worktree
-/// can't take a lease beside someone's exclusive one.
+/// The lease policy is the committed config's. An uncommitted shared glob in
+/// an agent's worktree can't take a lease beside someone's exclusive one.
 #[test]
 fn an_uncommitted_lease_policy_shares_nothing() {
     let (_dir, _repo, wa, wb) = two_worktrees();
@@ -1521,9 +1519,9 @@ fn renew_renews_every_lease_of_yours_and_names_expired_ones() {
     assert_eq!(codes(&out), vec!["coord.past_deadline"]);
 }
 
-/// #11980: a lease on a path only another worktree has is judged there,
-/// as the claim found it: its changes there keep it, and once they're
-/// committed it lapses like any other.
+/// A lease on a path only another worktree has is judged there, as the claim
+/// found it: its changes there keep it, and once they're committed it lapses
+/// like any other.
 #[test]
 fn a_path_in_another_worktree_is_judged_there() {
     let (_dir, _repo, wa, wb) = two_worktrees();
@@ -1547,9 +1545,9 @@ fn a_path_in_another_worktree_is_judged_there() {
     assert_eq!(out["data"]["not_renewed"][0]["deadline_ms"], 1_400, "{out}");
 }
 
-/// Review of 7a523b05 (orchestrator #15433): claims and mail read only the
-/// committed config, so a committed agent definition that isn't JSON
-/// blocks neither, while the committed lease policy still applies.
+/// Claims and mail read only the committed config, so a committed agent
+/// definition that isn't JSON blocks neither, while the committed lease
+/// policy still applies.
 #[test]
 fn a_broken_agent_definition_blocks_no_claim_or_send() {
     let (_dir, _repo, wa, _wb) = two_worktrees();
@@ -1731,8 +1729,8 @@ fn lease_request_mails_the_holder_and_releases_nothing() {
         "nothing was released: {out}"
     );
 
-    // Terra-1 #12161: a second asker gets its own conversation, so its
-    // mail goes through too, and a sees both.
+    // A second asker gets its own conversation, so its mail goes through too,
+    // and a sees both.
     let (code, out) = run(
         &wb,
         "c",
@@ -1811,9 +1809,9 @@ fn lease_request_mails_the_holder_and_releases_nothing() {
     assert_eq!(code, 1, "{out}");
 }
 
-/// LEASEREQ-TEMPLATE through the CLI: a request about a held task whose
-/// body, as the asker's worktree has it, is still the bundled template
-/// reaches its holder; a claim of it is still refused.
+/// Through the CLI: a request about a held task whose body, as the asker's
+/// worktree has it, is still the bundled template reaches its holder; a claim
+/// of it is still refused.
 #[test]
 fn a_lease_request_for_a_template_body_task_reaches_its_holder() {
     let (_dir, _repo, wa, wb) = two_worktrees();
@@ -1849,7 +1847,7 @@ fn a_lease_request_for_a_template_body_task_reaches_its_holder() {
     assert_eq!(codes(&out), vec!["claim.template_body"], "{out}");
 }
 
-/// Friction items 70 and 75, under #11931's clean-path rule: renew extends
+/// Friction items 70 and 75, under the clean-path rule: renew extends
 /// a path lease only while its path has changes in the worktree; a clean
 /// one past the first quarter of its term isn't renewed, so it lapses, and
 /// while no turn of its owner's runs, `status` flags it idle. A clean one
@@ -1944,8 +1942,8 @@ fn clean_path_leases_lapse_on_renew_and_show_idle() {
     assert_eq!(scopes(&out, "renewed").len(), 2, "{out}");
     assert!(out["data"].get("not_renewed").is_none(), "{out}");
 
-    // Terra-2's fix round: after its done, a claims the file again and
-    // edits it; renew keeps it, and it isn't idle.
+    // After its done, a claims the file again and edits it; renew keeps it,
+    // and it isn't idle.
     let (code, out) = run(&wa, "a", 500, &["done", "task-1"]);
     assert_eq!(code, 0, "{out}");
     run(&wa, "a", 550, &["release", "src/lib.rs"]);
@@ -2203,11 +2201,11 @@ fn status_text_says_how_long_each_lease_has_left() {
     assert!(text.contains("(1 min left)"), "{text}");
 }
 
-/// Option (b) (orchestrator, 2026-10-21): a new file a shared glob names
-/// is exclusive while its creator holds it; once it exists and that lease
-/// ends, a plain claim reads it as a file and shares it. The missing slash
-/// never widens anything: under the exclusive default, `--new docs/api`
-/// (a folder, say) is exclusive although `docs/*` is shared.
+/// Option (b): a new file a shared glob names is exclusive while its creator
+/// holds it; once it exists and that lease ends, a plain claim reads it as a
+/// file and shares it. The missing slash never widens anything: under the
+/// exclusive default, `--new docs/api` (a folder, say) is exclusive although
+/// `docs/*` is shared.
 #[test]
 fn a_new_path_is_exclusive_until_it_exists_and_is_released() {
     let (_dir, _repo, wa, wb) = two_worktrees();
@@ -2406,9 +2404,8 @@ fn a_new_name_an_exclusive_glob_reaches_inside_is_exclusive() {
     assert_eq!(out["data"]["lease"]["mode"], "shared", "{out}");
 }
 
-/// The coordinator's git can't be steered by the environment or the
-/// checkout (orchestrator, 2026-10-21, from the launcher's hardening): an
-/// inherited GIT_DIR is ignored, and a FIFO planted where git reads is
+/// The coordinator's git can't be steered by the environment or the checkout:
+/// an inherited GIT_DIR is ignored, and a FIFO planted where git reads is
 /// refused (or times out) instead of hanging the server.
 #[test]
 fn the_coordinators_git_is_hardened() {
@@ -2505,9 +2502,9 @@ fn an_unreadable_store_is_skipped_loudly() {
             "{args:?}: {out}"
         );
     }
-    // The assigning reads fail with the store's error; `next` answers in
-    // the hold shape, nothing offered and every item held (READYHOLD F6).
-    // `goal next` has no goal here to answer for, so it's the error alone.
+    // The assigning reads fail with the store's error; `next` answers in the
+    // hold shape, nothing offered and every item held. `goal next` has no
+    // goal here to answer for, so it's the error alone.
     let (code, out) = run(&wa, "a", 1, &["goal", "next"]);
     assert_eq!(
         (code, codes(&out)),
@@ -2589,7 +2586,7 @@ fn a_repository_git_refuses_is_not_a_repository_without_leases() {
         let envelope: Value = serde_json::from_slice(&out.stdout).expect("json");
         (out.status.code().unwrap_or(-1), envelope)
     };
-    // Refused, in the hold shape (READYHOLD F6).
+    // Refused, in the hold shape.
     let (code, out) = refused(&["next"]);
     assert_eq!(code, 4, "{out}");
     assert_eq!(codes(&out)[0], "coord.store_failed", "{out}");
@@ -2824,8 +2821,8 @@ fn a_store_that_may_be_there_is_never_ignored() {
     );
 }
 
-/// Audit task-36: a node's lease follows its id, so renaming the file
-/// frees nothing, by the new path, by id, or for an edit.
+/// A node's lease follows its id, so renaming the file frees nothing, by the
+/// new path, by id, or for an edit.
 #[test]
 fn renaming_a_node_doesnt_free_its_lease() {
     let (_dir, _repo, wa, wb) = two_worktrees();
@@ -2976,8 +2973,8 @@ fn lease_text_cant_carry_instructions() {
     );
 }
 
-/// Audit task-36, E1: no lease on the whole graph or repository, and no
-/// more than 32 leases per actor.
+/// No lease on the whole graph or repository, and no more than 32 leases per
+/// actor.
 #[test]
 fn one_actor_cant_lease_everything() {
     let (_dir, _repo, wa, _wb) = two_worktrees();
@@ -3011,10 +3008,10 @@ fn one_actor_cant_lease_everything() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// P2PARAMS: the per-actor cap stays the kernel's rule, with the graph's
-/// committed number (`coordination.leases.max_per_actor`; 32 above with
-/// none set): a cap of 2 refuses the third lease, naming the setting, and
-/// a value outside 1 to 1000 refuses the claim with `config.invalid`.
+/// The per-actor cap stays the kernel's rule, with the graph's committed
+/// number (`coordination.leases.max_per_actor`; 32 above with none set): a
+/// cap of 2 refuses the third lease, naming the setting, and a value outside
+/// 1 to 1000 refuses the claim with `config.invalid`.
 #[test]
 fn the_lease_cap_is_the_graphs_committed_setting() {
     let (_dir, _repo, wa, _wb) = two_worktrees();
@@ -3085,13 +3082,12 @@ fn every_lease_a_command_takes_is_held_to_the_cap() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// ROLECLAIM: `mdkg claim role:*` takes a role through the one
-/// renew-or-claim of a role, which `agents up`'s room lease makes too, with
-/// every claim check in their one place: claimed again it renews the same
-/// lease, which at the per-actor cap is no new lease; a second role is a
-/// new one, refused at the cap, alone or beside the first (none of the
-/// targets is claimed); another actor is refused while it's held, and
-/// takes it once it lapses.
+/// `mdkg claim role:*` takes a role through the one renew-or-claim of a role,
+/// which `agents up`'s room lease makes too, with every claim check in their
+/// one place: claimed again it renews the same lease, which at the per-actor
+/// cap is no new lease; a second role is a new one, refused at the cap, alone
+/// or beside the first (none of the targets is claimed); another actor is
+/// refused while it's held, and takes it once it lapses.
 #[test]
 fn a_role_claim_renews_is_held_to_the_cap_and_refuses_another_holder() {
     let (_dir, _repo, wa, _wb) = two_worktrees();
@@ -3163,9 +3159,9 @@ fn node_folders_arent_leased_wholesale() {
     }
 }
 
-/// Review round 1 of audit-core (L3): `new` checks the leases on the file
-/// it creates, so a lease on some other file in the folder blocks nothing,
-/// and one on the very file it would create does.
+/// Review round 1 of audit-core: `new` checks the leases on the file it
+/// creates, so a lease on some other file in the folder blocks nothing, and
+/// one on the very file it would create does.
 #[test]
 fn new_checks_the_file_it_creates() {
     let (_dir, _repo, wa, wb) = two_worktrees();
@@ -4213,9 +4209,9 @@ fn claim_takes_several_targets_all_or_none() {
     assert_eq!(out["data"]["renewed"], true, "{out}");
 }
 
-/// Only the holder's own commit counts (#16988): after a
-/// fast-forward or a pull that brings in someone else's commit to the
-/// leased path, dated after the claim, `release --committed` keeps it.
+/// Only the holder's own commit counts: after a fast-forward or a pull that
+/// brings in someone else's commit to the leased path, dated after the claim,
+/// `release --committed` keeps it.
 #[test]
 fn a_fast_forward_or_a_pull_never_releases_a_lease() {
     let (_dir, _repo, wa, wb) = worktrees_named("a", "b");
@@ -4265,8 +4261,8 @@ fn a_fast_forward_or_a_pull_never_releases_a_lease() {
     assert_eq!(released, ["src/lib.rs"], "{out}");
 }
 
-/// `release --committed` judges only the holder's own worktree (#16983,
-/// #17125): in a worktree another actor works in, as a lease authority's
+/// `release --committed` judges only the holder's own worktree:
+/// in a worktree another actor works in, as a lease authority's
 /// host is asked `--as` a client, it's refused, and nothing else releases
 /// the client's lease after a commit there.
 #[test]
@@ -4291,7 +4287,7 @@ fn release_at_commit_never_judges_another_actors_worktree() {
     let (_, out) = run(&host, "a", now, &["status"]);
     let lease = status_lease(&out, "src/lib.rs");
     assert_eq!(lease["owner"], "a", "{out}");
-    // No promise of a release the command refuses (#18021).
+    // No promise of a release the command refuses.
     assert_eq!(lease["clean"], true, "{out}");
     assert_eq!(lease["committed"], false, "{out}");
     let text = run_text(&host, Some("a"), now, &["status"]);
@@ -4310,17 +4306,17 @@ fn release_at_commit_never_judges_another_actors_worktree() {
     );
 }
 
-/// `release --committed` needs the lease's paths strictly clean (#16983): an
-/// edit git status can't see (an assume-unchanged or skip-worktree file)
-/// or a moved submodule pointer keeps a folder lease, and status and
-/// holds don't call it clean.
+/// `release --committed` needs the lease's paths strictly clean: an edit git
+/// status can't see (an assume-unchanged or skip-worktree file) or a moved
+/// submodule pointer keeps a folder lease, and status and holds don't call it
+/// clean.
 #[test]
 fn hidden_changes_keep_a_committed_folder_lease() {
     let (dir, _repo, wa, _wb) = worktrees_named("a", "b");
     let granted = 10_000_900;
     let now = 10_001_100;
     // Two more tracked files; the submodule comes after the hidden-file
-    // cases, so it can't mask them (#18265).
+    // cases, so it can't mask them.
     fs::write(wa.join("src/hidden.rs"), "// hidden\n").expect("hidden");
     fs::write(wa.join("src/skipped.rs"), "// skipped\n").expect("skipped");
     sh(&wa, &["add", "."]);
@@ -4369,9 +4365,9 @@ fn hidden_changes_keep_a_committed_folder_lease() {
         assert_eq!(run(&wa, "a", now, &["release", "src/"]).0, 0, "{case}");
     }
 
-    // A skipped file above a `--new` lease isn't work under it (#18265):
-    // a sparse checkout lacks `src/skipped.rs`, and a lease on a path
-    // beneath it is clean.
+    // A skipped file above a `--new` lease isn't work under it: a sparse
+    // checkout lacks `src/skipped.rs`, and a lease on a path beneath it is
+    // clean.
     sh(&wa, &["update-index", "--skip-worktree", "src/skipped.rs"]);
     fs::remove_file(wa.join("src/skipped.rs")).expect("rm");
     let leaf = "src/skipped.rs/intro.md";
@@ -4419,8 +4415,8 @@ fn hidden_changes_keep_a_committed_folder_lease() {
     assert!(kept_uncommitted(&out), "submodule: {out}");
     assert_eq!(run(&wa, "a", now, &["release", "src/"]).0, 0);
 
-    // A lease inside the submodule (#18319): this index can't see an edit
-    // there, so the submodule around it keeps it.
+    // A lease inside the submodule: this index can't see an edit there, so
+    // the submodule around it keeps it.
     let inside = "src/sub/s.txt";
     let (code, out) = run(&wa, "a", granted, &["claim", inside]);
     assert_eq!(code, 0, "{out}");
@@ -4440,9 +4436,9 @@ fn hidden_changes_keep_a_committed_folder_lease() {
     );
 }
 
-/// A `release --committed` whose store write fails is reported (#16983):
-/// it lists the lease under `failed`, read back from the store, and
-/// fails, and the lease stays held until a retry works.
+/// A `release --committed` whose store write fails is reported: it lists the
+/// lease under `failed`, read back from the store, and fails, and the lease
+/// stays held until a retry works.
 #[test]
 fn a_failed_release_at_commit_is_reported() {
     let (_dir, repo, wa, _wb) = worktrees_named("a", "b");
@@ -4493,10 +4489,10 @@ fn a_failed_release_at_commit_is_reported() {
     assert_eq!(out["data"]["released"][0]["scope"], "src/lib.rs", "{out}");
 }
 
-/// The shared-lease merge advisory (#16942): under a shared lease,
-/// a co-holder's branch whose committed work conflicts with yours is
-/// named at your claim (`coord.merge_conflict`, advisory) and in your
-/// status; work that merges cleanly isn't.
+/// The shared-lease merge advisory: under a shared lease, a co-holder's
+/// branch whose committed work conflicts with yours is named at your claim
+/// (`coord.merge_conflict`, advisory) and in your status; work that merges
+/// cleanly isn't.
 #[test]
 fn a_shared_lease_names_a_co_holder_whose_branch_conflicts() {
     let (_dir, repo, wa, wb) = worktrees_named("a", "b");
@@ -4522,10 +4518,9 @@ fn a_shared_lease_names_a_co_holder_whose_branch_conflicts() {
     edit(&wb, "src/lib.rs", "// lib", "// lib, b's way");
     sh(&wb, &["commit", "-qam", "b's lib"]);
 
-    // `--read-only status` skips the check (#18694): `git merge-tree
-    // --write-tree` writes objects, and a read-only command changes
-    // nothing in git. Before any other command runs the check, so its
-    // objects aren't already there.
+    // `--read-only status` skips the check: `git merge-tree --write-tree`
+    // writes objects, and a read-only command changes nothing in git. Before
+    // any other command runs the check, so its objects aren't already there.
     let objects = |dir: &Path| {
         let out = Command::new("git")
             .current_dir(dir)
@@ -4581,9 +4576,9 @@ fn a_shared_lease_names_a_co_holder_whose_branch_conflicts() {
     );
 }
 
-/// A failed claim of several never ends a lease you held before it
-/// (#17023): a committed lease a later target names keeps its id, and
-/// the rolled-back transaction undoes only what the call did.
+/// A failed claim of several never ends a lease you held before it: a
+/// committed lease a later target names keeps its id, and the rolled-back
+/// transaction undoes only what the call did.
 #[test]
 fn a_failed_claim_of_several_keeps_the_leases_you_held() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -4755,9 +4750,9 @@ fn a_claim_of_several_is_refused_whole_on_a_repeat_or_at_the_cap() {
     }
 }
 
-/// The turn-end `release --clean` applies the strict test too (#17073):
-/// past its first quarter, a lease with an ignored draft under it, or an
-/// edit git status can't see, stays; once both are gone it goes.
+/// The turn-end `release --clean` applies the strict test too: past its first
+/// quarter, a lease with an ignored draft under it, or an edit git status
+/// can't see, stays; once both are gone it goes.
 #[test]
 fn release_clean_keeps_a_lease_with_hidden_or_ignored_work() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -4781,7 +4776,7 @@ fn release_clean_keeps_a_lease_with_hidden_or_ignored_work() {
     let (code, out) = run(&wa, "a", 300, &["release", "--clean"]);
     assert_eq!(code, 0, "{out}");
     assert!(scopes(&out).is_empty(), "ignored draft keeps it: {out}");
-    // Status and renew judge it the same way (#17125): not idle.
+    // Status and renew judge it the same way: not idle.
     let (_, out) = run(&wa, "a", 300, &["status"]);
     assert_eq!(status_lease(&out, "src")["idle"], false, "{out}");
     fs::remove_file(wa.join("src/wip.draft")).expect("rm");
@@ -4848,9 +4843,9 @@ fn release_committed_reports_each_lease_when_one_fails() {
     assert_eq!(out["data"]["failed"][0]["why"], "failed", "{out}");
 }
 
-/// Every reflog entry in the lease's window counts, in any order (#17074):
-/// a backdated commit recorded after the holder's commit to the leased
-/// path doesn't hide it.
+/// Every reflog entry in the lease's window counts, in any order: a backdated
+/// commit recorded after the holder's commit to the leased path doesn't hide
+/// it.
 #[test]
 fn a_backdated_commit_never_hides_the_holders_commit() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -4867,14 +4862,13 @@ fn a_backdated_commit_never_hides_the_holders_commit() {
     assert_eq!(out["data"]["released"][0]["scope"], "src/lib.rs", "{out}");
 }
 
-/// A commit in the same second as its lease grant (LEASEPARKSCAN R2): the
-/// reflog's whole second can't order the two, so the commit object's
-/// write time does, to the millisecond. Written at or after the grant, it
-/// counts; written before it, in that second, it doesn't, so a claim made
-/// just after a commit keeps its protection. A write time more than a
-/// second from the reflog entry, or none once the object is packed,
-/// leaves the tie unordered, and it doesn't count: deliberately
-/// conservative (review 1 F3), the lease stays held.
+/// A commit in the same second as its lease grant: the reflog's whole second
+/// can't order the two, so the commit object's write time does, to the
+/// millisecond. Written at or after the grant, it counts; written before it,
+/// in that second, it doesn't, so a claim made just after a commit keeps its
+/// protection. A write time more than a second from the reflog entry, or none
+/// once the object is packed, leaves the tie unordered, and it doesn't count:
+/// deliberately conservative, the lease stays held.
 #[test]
 fn a_commit_in_its_grants_second_is_ordered_by_its_object_write_time() {
     let (_dir, repo, wa, _wb) = worktrees_named("a", "b");
@@ -4932,9 +4926,9 @@ fn a_commit_in_its_grants_second_is_ordered_by_its_object_write_time() {
     assert_eq!(committed(granted + 300), false);
 }
 
-/// The merge-tree advisory never runs a configured merge driver
-/// (#17101): with one defined, claim and status skip the
-/// check, so the driver's command never runs.
+/// The merge-tree advisory never runs a configured merge driver: with one
+/// defined, claim and status skip the check, so the driver's command never
+/// runs.
 #[test]
 fn the_merge_conflict_check_never_runs_a_merge_driver() {
     let (dir, repo, wa, wb) = worktrees_named("a", "b");
@@ -4967,9 +4961,9 @@ fn the_merge_conflict_check_never_runs_a_merge_driver() {
     assert!(!marker.exists(), "the merge driver ran");
 }
 
-/// A commit to a file is no commit to a path beneath it (#17128): a lease
-/// on a file about to replace that file with a folder isn't committed by
-/// it, so `release --committed` keeps it.
+/// A commit to a file is no commit to a path beneath it: a lease on a file
+/// about to replace that file with a folder isn't committed by it, so
+/// `release --committed` keeps it.
 #[test]
 fn a_commit_to_an_ancestor_file_never_counts_for_a_path_beneath_it() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -4997,9 +4991,9 @@ fn a_commit_to_an_ancestor_file_never_counts_for_a_path_beneath_it() {
     );
 }
 
-/// A missing leased path under an ignored folder isn't dirty (#17125):
-/// git status names the ignored folder around it, which isn't work under
-/// the lease; once the path is there, it is.
+/// A missing leased path under an ignored folder isn't dirty: git status
+/// names the ignored folder around it, which isn't work under the lease; once
+/// the path is there, it is.
 #[test]
 fn an_ignored_folder_around_a_missing_path_is_no_open_work() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -5016,8 +5010,8 @@ fn an_ignored_folder_around_a_missing_path_is_no_open_work() {
     assert_eq!(out["data"]["lease"]["clean"], false, "{out}");
 }
 
-/// An untracked folder around a missing leased path isn't open work under
-/// the lease either (#18021): `?? scratch/` names a sibling's folder.
+/// An untracked folder around a missing leased path isn't open work under the
+/// lease either: `?? scratch/` names a sibling's folder.
 #[test]
 fn an_untracked_folder_around_a_missing_path_is_no_open_work() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -5035,18 +5029,18 @@ fn an_untracked_folder_around_a_missing_path_is_no_open_work() {
 }
 
 /// A draft spelled in another letter case under an ignored folder is open
-/// work under the lease (#18021): scopes match in any case, so on a
-/// case-sensitive filesystem `build/draft.md` keeps a lease on
-/// `build/Draft.md`, and `release --clean` and `--committed` keep it.
+/// work under the lease: scopes match in any case, so on a case-sensitive
+/// filesystem `build/draft.md` keeps a lease on `build/Draft.md`, and
+/// `release --clean` and `--committed` keep it.
 #[test]
 fn an_ignored_draft_in_another_case_keeps_its_lease() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
     fs::write(wa.join(".gitignore"), "build/\n").expect("ignore");
     sh(&wa, &["add", ".gitignore"]);
     sh(&wa, &["commit", "-qm", "ignore build"]);
-    // Case variants, git's icase pathspec doesn't match them all
-    // (#18144): Scope alone does. A scope is ASCII, but a file's name may
-    // not be: the Kelvin sign lowercases to `k`, as Scope compares.
+    // Case variants, git's icase pathspec doesn't match them all: Scope alone
+    // does. A scope is ASCII, but a file's name may not be: the Kelvin sign
+    // lowercases to `k`, as Scope compares.
     for (leased, draft) in [
         ("build/Draft.md", "build/draft.md"),
         ("build/DrafT.md", "build/draft.md"),
@@ -5071,8 +5065,8 @@ fn an_ignored_draft_in_another_case_keeps_its_lease() {
 }
 
 /// `release --committed` keeps a committed folder lease while a draft in
-/// another letter case sits under it (#18144): the commit qualifies, and
-/// the draft alone is why it stays.
+/// another letter case sits under it: the commit qualifies, and the draft
+/// alone is why it stays.
 #[test]
 fn a_committed_lease_with_a_draft_in_another_case_stays() {
     let (_dir, _repo, wa, _wb) = worktrees_named("a", "b");
@@ -5489,11 +5483,11 @@ fn a_lease_request_waiting_past_the_threshold_re_notifies_its_holder_once() {
     assert_eq!(listed[0]["stale"], true, "{status}");
 }
 
-/// READSEAM F1: a stale lease request's check reads the committed agents'
-/// records, and a record that doesn't validate (here a legacy inline
-/// entry whose `role` holds a credential put there by mistake) makes the
-/// inbox warn that the requests weren't checked, naming the agent and the
-/// field but never the value.
+/// A stale lease request's check reads the committed agents' records, and a
+/// record that doesn't validate (here a legacy inline entry whose `role`
+/// holds a credential put there by mistake) makes the inbox warn that the
+/// requests weren't checked, naming the agent and the field but never the
+/// value.
 #[test]
 fn a_stale_lease_requests_record_warning_never_echoes_the_value() {
     let (_dir, _repo, wa, wb) = worktrees_named("a", "b");
@@ -5531,11 +5525,10 @@ fn a_stale_lease_requests_record_warning_never_echoes_the_value() {
     assert!(!text.contains(&planted), "{page}");
 }
 
-/// LEASEWAIT R1 and R3 with read commands: `msg stats`, `msg pending` and
-/// `agents status` past the threshold send nothing (a read command writes
-/// nothing); `agents status` reports the request stale. The asker's next
-/// turn read sends both notices once, and the reports_to's `msg pending`
-/// then lists the question to it.
+/// Read commands: `msg stats`, `msg pending` and `agents status` past the
+/// threshold send nothing (a read command writes nothing); `agents status`
+/// reports the request stale. The asker's next turn read sends both notices
+/// once, and the reports_to's `msg pending` then lists the question to it.
 #[test]
 fn read_commands_only_report_a_stale_lease_request_and_a_turn_read_sends_its_notices() {
     let (_dir, _repo, wa, wb) = worktrees_named("a", "b");

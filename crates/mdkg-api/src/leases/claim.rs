@@ -320,7 +320,7 @@ pub(crate) fn resolve(
         let mut config = config::load(&repo.root)?;
         // Which paths are shared is committed authority: an uncommitted
         // edit can't share a path someone holds exclusively (orchestrator,
-        // 2026-11-02, #15277).
+        // 2026-11-02).
         config.leases = committed_lease_policy(&repo)?;
         // A role or a turn is a name, never a path; read as a path under a
         // subfolder root it would quietly become `sub/run:x`.
@@ -540,7 +540,7 @@ pub fn many(
         .iter()
         .map(|t| plan(root, inputs, t, opts, notices))
         .collect::<Result<Vec<Plan>, GraphError>>()?;
-    // Beside a lease authority, one target at a time (#17108): its grants
+    // Beside a lease authority, one target at a time: its grants
     // can't join this store's transaction.
     if !matches!(authority::find(&plans[0].repo, &inputs.env), Ok(None)) {
         return Err(GraphError::usage(

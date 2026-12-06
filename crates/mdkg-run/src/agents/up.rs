@@ -91,7 +91,7 @@ pub trait Show: Sync {
 }
 
 /// The graph sync the interface runs beside the watch, after its first
-/// pull (G13, answer (b)).
+/// pull.
 pub trait GraphSync: Send {
     /// Its timers, until `drained` disconnects (every turn drained).
     fn run(self: Box<Self>, top: &Path, drained: &std::sync::mpsc::Receiver<()>);
@@ -186,7 +186,7 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
     let binary = supervise::reload::binary_at_start();
     // The arguments first: checking them reads nothing, not even the
     // repository. Then the room's lease, before anything that syncs,
-    // prepares, replays or publishes (P3LEASE): a re-exec renews the one it
+    // prepares, replays or publishes: a re-exec renews the one it
     // inherited, and every return releases it. A manual pass takes it too;
     // only a dry run doesn't. A re-exec takes it before its checks, so one
     // that exits early still releases the lease it inherited.
@@ -220,13 +220,13 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
         }
         return failed(iface, e);
     }
-    // G13 (answer (b)): graph sync's timers, in ref mode, with or without
-    // a remote yet (one configured while `up` runs is picked up, Terra
-    // #18984). The first pull runs here, before `ready` reads the
-    // definitions and policies turns are prepared from. No network sync
-    // starts inside an agent's turn (DECISION 19 (T1)): the syncer starts
-    // only after the outside-turn check `graph sync` and `graph remote
-    // approve` make; inside one, `up` runs without sync and says so once.
+    // Graph sync's timers, in ref mode, with or without a remote yet (one
+    // configured while `up` runs is picked up). The first pull runs here,
+    // before `ready` reads the definitions and policies turns are prepared
+    // from. No network sync starts inside an agent's turn: the syncer
+    // starts only after the outside-turn check `graph sync` and `graph
+    // remote approve` make; inside one, `up` runs without sync and says so
+    // once.
     let sync_graph = (!a.once)
         .then(|| (iface.host.open)(root).ok())
         .flatten()
@@ -331,7 +331,7 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
             }
             // A stop its dead supervisor left is honoured here too: the
             // pass skips the agent and the request is done with, as a
-            // drain before any turn would leave it (DECISION 1).
+            // drain before any turn would leave it.
             if held.contains(&agent.name) {
                 if let Err(e) = supervise::stop::remove(&dir, &agent.name) {
                     show.err(&format!(
@@ -416,7 +416,7 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
                     }
                 };
                 // Readers count a turn as running only while its
-                // supervisor's record says so (A7).
+                // supervisor's record says so.
                 number = Some(saved.turns.saturating_add(1));
                 // The turn's id, minted here so its lifecycle start names
                 // it; admission gives the turn this id.
@@ -629,11 +629,10 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
                 }
             })
         });
-        // G13 (answer (b)): graph sync's pull and push timers, with a graph
-        // remote in ref mode only; they push only to an approved, unchanged
-        // destination (the interface's [`GraphSync`]). The first pull finishes before
-        // any turn is admitted, and the timers run until every turn has
-        // drained (Terra #18237).
+        // Graph sync's pull and push timers, with a graph remote in ref mode
+        // only; they push only to an approved, unchanged destination (the
+        // interface's [`GraphSync`]). The first pull finishes before any turn
+        // is admitted, and the timers run until every turn has drained.
         let syncer = sync_graph
             .as_ref()
             .zip(syncer)
@@ -792,10 +791,10 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
                 exited(&progress, ExitReason::Failed, Some(e.code.as_str()));
                 return failed(iface, run_error(e));
             }
-            // Each agent's own end, as its worker noted it (#20977). One
-            // that noted none ended a --once pass, or isn't recorded: its
-            // reason is never guessed. A drained agent was recorded as it
-            // was let go, and its released lock writes nothing here.
+            // Each agent's own end, as its worker noted it. One that noted
+            // none ended a --once pass, or isn't recorded: its reason is
+            // never guessed. A drained agent was recorded as it was let go,
+            // and its released lock writes nothing here.
             for (agent, held) in agents.iter().zip(&progress) {
                 let (reason, code) = match control.ended(&agent.name) {
                     Some(supervise::End::Manual) => (ExitReason::Manual, None),
@@ -847,7 +846,7 @@ fn once_faulted(
 }
 
 /// Records why this `agents up` ended, kept per agent once its process is
-/// gone (#20587). A failure to record it is a warning.
+/// gone. A failure to record it is a warning.
 fn record_exit(
     show: &dyn Show,
     supervisor: Option<&supervise::registry::Registered>,
@@ -880,8 +879,8 @@ fn exit_warning(show: &dyn Show, e: &mdkg_session::RunError) {
 ///
 /// `failed` is the code of a re-exec that couldn't start: each watch it
 /// finishes here gets a `failed` exit with that code, written under that
-/// watch's progress lock and the supervisor id the re-exec inherited
-/// (#20977). One that's busy (another process holds it) gets none.
+/// watch's progress lock and the supervisor id the re-exec inherited. One
+/// that's busy (another process holds it) gets none.
 fn finish_handed_off(
     iface: &Interface<'_>,
     root: &Path,
@@ -1055,9 +1054,9 @@ impl std::fmt::Display for Stop {
 /// A store a newer build moved stops `agents up` one way, whichever of
 /// its parts saw it first: its watcher's `coord.store_failed`, with what to
 /// do. A part that opens the store in process (a worker's lease calls, the
-/// release of its turns) is refused with `coord.store_too_new` (DECISION 6,
-/// 2026-11-12), which would otherwise make the stop's code depend on the
-/// order. Any other refusal is its own.
+/// release of its turns) is refused with `coord.store_too_new`, which would
+/// otherwise make the stop's code depend on the order. Any other refusal is
+/// its own.
 fn newer_store_stop(e: GraphError) -> GraphError {
     if e.diagnostic.code != Code::CoordStoreTooNew {
         return e;

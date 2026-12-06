@@ -2,17 +2,16 @@
 //! with, whether its hardware was attested, and the grade that follows.
 //!
 //! A key's kind is what the enrolling device says. Only an attestation
-//! verified at enrolment makes it evidence of hardware (Terra 2 #6271), so
-//! presence is proven only by a FIDO2 key whose attestation verified;
-//! every other key is `machine-grade` (S41, R129, #7691). wire grades each
-//! signature the same way, from the enrolled record and the assertion's
-//! flags.
+//! verified at enrolment makes it evidence of hardware, so presence is
+//! proven only by a FIDO2 key whose attestation verified; every other key
+//! is `machine-grade`. wire grades each signature the same way, from the
+//! enrolled record and the assertion's flags.
 
 use mdkg_ops::wire::PersonKeyKind;
 use mdkg_wire::pair;
 
 /// The kind as the store and the pairing code spell it: wire's
-/// [`pair::kind_name`], serve-store's names.
+/// [`pair::kind_name`], the store's names.
 pub fn kind_str(kind: PersonKeyKind) -> &'static str {
     pair::kind_name(kind)
 }
@@ -26,8 +25,8 @@ pub fn parse_kind(s: &str) -> Option<PersonKeyKind> {
     }
 }
 
-/// What every signature of the key needs from its person, by
-/// serve-store's names (#7691): `up` and `uv`, where `uv` implies `up`.
+/// What every signature of the key needs from its person, by the store's
+/// names: `up` and `uv`, where `uv` implies `up`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
     /// `up`: the person is present. Touch ID or the password for an
@@ -70,7 +69,7 @@ impl Policy {
 }
 
 /// Whether the key's hardware was proved at enrolment, recorded with the
-/// key as `verified` or `none` (wire's type, serve-store's names). Only a
+/// key as `verified` or `none` (wire's type, the store's names). Only a
 /// FIDO2 attestation chained to a root the approving person supplied is
 /// `verified`.
 pub use mdkg_wire::person::Attestation;
@@ -79,14 +78,14 @@ pub use mdkg_wire::person::Attestation;
 /// `present` or `machine-grade`.
 pub use mdkg_wire::person::Grade;
 
-/// True only for a FIDO2 key whose attestation verified (#7691). A
-/// backup-eligible FIDO2 credential (the BE or BS flag) is recorded with
-/// attestation `none` at enrolment, since it may live on hardware the
-/// attestation never covered, so it is machine-grade too (#8059). A file
-/// key is never present-grade, whatever it claims, and an enclave key
-/// stays machine-grade even if a record says `verified`: Apple offers no
-/// attestation a coordinator can check for a command-line tool's key, so
-/// hardware backing alone is never presence (P1, decided 2026-10-29).
+/// True only for a FIDO2 key whose attestation verified. A backup-eligible
+/// FIDO2 credential (the BE or BS flag) is recorded with attestation `none`
+/// at enrolment, since it may live on hardware the attestation never
+/// covered, so it is machine-grade too. A file key is never present-grade,
+/// whatever it claims, and an enclave key stays machine-grade even if a
+/// record says `verified`: Apple offers no attestation a coordinator can
+/// check for a command-line tool's key, so hardware backing alone is never
+/// presence.
 pub fn presence_proven(kind: PersonKeyKind, attestation: Attestation) -> bool {
     kind == PersonKeyKind::Fido2 && attestation == Attestation::Verified
 }
@@ -136,7 +135,7 @@ mod tests {
         }
         assert_eq!(Policy::Present.as_str(), "up");
         assert_eq!(Policy::Verified.as_str(), "uv");
-        // Exactly wire's list, which is serve-store's.
+        // Exactly wire's list, which is the store's.
         assert_eq!(
             pair::POLICIES.map(|p| Policy::parse(p).map(Policy::as_str)),
             pair::POLICIES.map(Some)

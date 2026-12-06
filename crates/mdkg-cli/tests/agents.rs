@@ -191,7 +191,7 @@ fn ok(root: &Path, actor: &str, args: &[&str]) -> Value {
 }
 
 /// `name`'s `last_exit` in `agents status --no-probe --json`, which a
-/// supervisor leaves when it ends (#20587); null when none.
+/// supervisor leaves when it ends; null when none.
 fn last_exit(root: &Path, name: &str) -> Value {
     let status = ok(root, "launcher", &["agents", "status", "--no-probe"]);
     status["data"]["agents"]
@@ -1256,7 +1256,7 @@ fn codex_ultra_definition_reaches_a_fake_turn_and_other_harnesses_refuse_it() {
     );
     let definition = root.join(".mdkg/agents/astra.json");
     let bytes = fs::read(&definition).unwrap();
-    // agents add commits the definition itself (bug-01a1807c).
+    // agents add commits the definition itself.
     for harness in ["claude", "opencode"] {
         let refused = run(
             "launcher",
@@ -1405,7 +1405,7 @@ fn codex_ultra_definition_reaches_a_fake_turn_and_other_harnesses_refuse_it() {
     let definition_value: Value = serde_json::from_slice(&fs::read(&definition).unwrap()).unwrap();
     assert_eq!(definition_value["harness"], "opencode");
     assert!(definition_value.get("effort").is_none());
-    // The hinted agents add commits the recovered definition itself (bug-01a1807c).
+    // The hinted agents add commits the recovered definition itself.
     let resumed = run(
         "launcher",
         &["agents", "up", "astra", "--once", "--dry-run"],
@@ -1975,7 +1975,7 @@ fn a_manual_agent_isnt_woken_and_a_later_kind_refuses_the_run() {
     assert_eq!(code, 0);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["data"]["event"], "manual");
-    // Its reason is its trigger, never a failure or a cap (#20921).
+    // Its reason is its trigger, never a failure or a cap.
     assert_eq!(last_exit(&graph(&repo), "rev")["reason"], "manual");
     for extra in [&["rev"][..], &["rev", "--max-turns", "2"]] {
         let mut args = vec!["agents", "up"];
@@ -2172,8 +2172,8 @@ fn journal_seq(repo: &Path) -> i64 {
         .expect("journal")
 }
 
-/// A refused start's only store writes since `since`: the room's lease,
-/// taken first (P3LEASE F1) and given back, and no other lease activity.
+/// A refused start's only store writes since `since`: the room's lease, taken
+/// first and given back, and no other lease activity.
 fn room_lease_only(repo: &Path, since: i64, what: &str) {
     let conn = rusqlite::Connection::open(repo.join(".git/mdkg/coord.sqlite")).expect("store");
     let mut rows = conn
@@ -2681,11 +2681,10 @@ fn durable_interrupted_cli_turn_requires_resume_and_carries_recovery_context() {
     );
 }
 
-/// A recovery that fails after it locked the supervisor's record still
-/// shows that record first: the "supervisor recovery metadata:" line on
-/// stderr before the error, in text and JSON mode alike, and the JSON
-/// failure envelope carries only the error, as before the operation moved
-/// (P2CLI-AGENTS review 2 F4).
+/// A recovery that fails after it locked the supervisor's record still shows
+/// that record first: the "supervisor recovery metadata:" line on stderr
+/// before the error, in text and JSON mode alike, and the JSON failure
+/// envelope carries only the error, as before the operation moved.
 #[test]
 fn a_failed_recovery_shows_the_locked_record_before_its_error() {
     let (_scratch, repo) = make_repo(json!({"z": {"harness":"claude", "role":"reviewer"}}));
@@ -3343,11 +3342,11 @@ fn sigterm_lets_the_current_turn_finish_then_leaves_the_watch_finished() {
     assert_eq!(code, 0, "{events:?}");
 }
 
-/// P3LEASE review 1 F1 and F7: `agents up` claims the room's lease before
-/// anything else, so a start refused by another holder leaves nothing
-/// behind (no progress record, supervisor record or worker worktree), and
-/// a start that fails after taking it (an unknown agent, as a re-exec's
-/// rejected definition fails) gives it back.
+/// `agents up` claims the room's lease before anything else, so a start
+/// refused by another holder leaves nothing behind (no progress record,
+/// supervisor record or worker worktree), and a start that fails after taking
+/// it (an unknown agent, as a re-exec's rejected definition fails) gives it
+/// back.
 #[test]
 fn the_room_lease_comes_first_and_a_failed_start_gives_it_back() {
     let (_scratch, repo) = make_repo(json!({}));
@@ -3378,13 +3377,13 @@ fn the_room_lease_comes_first_and_a_failed_start_gives_it_back() {
     ok(&root, "root", &["claim", "role:supervisor"]);
 }
 
-/// The room-supervisor lease (P3LEASE): a second supervisor (`agents up`
-/// watching, or passing once) on a room another supervisor drives is
-/// refused before it starts, and so is an
-/// attached session's claim of the lease; a drain releases it, so the
-/// session can take the room, and `agents up` is then refused in turn. A
-/// supervisor killed with its lease held leaves it to the next start,
-/// which releases it as the gone holder, and releases its own when it drains.
+/// The room-supervisor lease: a second supervisor (`agents up` watching, or
+/// passing once) on a room another supervisor drives is refused before it
+/// starts, and so is an attached session's claim of the lease; a drain
+/// releases it, so the session can take the room, and `agents up` is then
+/// refused in turn. A supervisor killed with its lease held leaves it to the
+/// next start, which releases it as the gone holder, and releases its own
+/// when it drains.
 #[test]
 fn two_supervisors_never_drive_one_room() {
     let (scratch, repo) = make_repo(json!({}));
@@ -4068,8 +4067,8 @@ fn agents_stop_now_stays_stopped_after_a_usage_limit_event() {
 }
 
 /// A stop rings the supervisor's waits once the request is persisted, so an
-/// idle agent drains within a second of `agents stop` (R1), with nothing
-/// polling for it.
+/// idle agent drains within a second of `agents stop`, with nothing polling
+/// for it.
 #[test]
 fn agents_stop_reaches_an_idle_agent_at_its_ring() {
     let (scratch, repo) = make_repo(json!({}));
@@ -4133,8 +4132,8 @@ fn agents_stop_reaches_an_idle_agent_at_its_ring() {
     assert_eq!(out["data"]["agents"], json!([]), "{out}");
 }
 
-/// SIGTERM's handler only sets its flag and rings (R2): the watcher wakes
-/// on the ring and stops the supervisor, whose idle waits end at once.
+/// SIGTERM's handler only sets its flag and rings: the watcher wakes on the
+/// ring and stops the supervisor, whose idle waits end at once.
 #[test]
 fn sigterm_stops_an_idle_supervisor_at_its_ring() {
     let (scratch, repo) = make_repo(json!({}));
@@ -4182,10 +4181,9 @@ fn sigterm_stops_an_idle_supervisor_at_its_ring() {
     assert!(!scratch.0.join("started").exists(), "no turn ran");
 }
 
-/// A stop whose supervisor ended before it drained the agent is honoured
-/// by the next start (R3; DECISION 1, 2026-11-13): the agent drains before
-/// any turn, the start says who asked and when, and the start after it
-/// runs the agent.
+/// A stop whose supervisor ended before it drained the agent is honoured by
+/// the next start: the agent drains before any turn, the start says who asked
+/// and when, and the start after it runs the agent.
 #[test]
 fn a_dead_supervisors_stop_is_honoured_at_the_next_start() {
     let (scratch, repo) = make_repo(json!({}));
@@ -4300,11 +4298,10 @@ fn a_dead_supervisors_stop_holds_a_manual_pass_and_refuses_a_start_it_cant_honou
     assert_eq!(turns(&events, "rev").len(), 1, "{events:?}");
 }
 
-/// A drained agent's reason is recorded as it's let go, so the
-/// supervisor that drained it neither hides nor overwrites it, nor a later
-/// run's (#20921): drain rev while the watch runs rev2, find a pass by
-/// hand refused while the watch holds the room (P3LEASE), SIGTERM the
-/// watch, then run rev once by hand.
+/// A drained agent's reason is recorded as it's let go, so the supervisor
+/// that drained it neither hides nor overwrites it, nor a later run's: drain
+/// rev while the watch runs rev2, find a pass by hand refused while the watch
+/// holds the room, SIGTERM the watch, then run rev once by hand.
 #[test]
 fn a_drained_agents_later_run_keeps_its_own_exit_reason() {
     let (scratch, repo) = make_repo(json!({
@@ -4339,8 +4336,7 @@ fn a_drained_agents_later_run_keeps_its_own_exit_reason() {
     let drained = last_exit(&root, "rev");
     assert_eq!(drained["reason"], "drained", "{drained}");
     assert!(last_exit(&root, "rev2").is_null());
-    // No pass by hand while the watch still runs rev2: it holds the room
-    // (P3LEASE review 1 F2).
+    // No pass by hand while the watch still runs rev2: it holds the room.
     send(&repo, "rev", "by hand", None);
     let (code, out) = mdkg_out(&root, "launcher", &["agents", "up", "--once", "rev"]);
     assert_eq!(code, 5, "{out}");
@@ -4461,8 +4457,7 @@ fn agents_stop_refuses_both_modes_no_mode_and_an_unknown_agent() {
     assert_eq!(out["data"]["agents"][0]["state"], "not_running", "{out}");
 }
 
-/// Inside an agent's turn, `agents stop` stops only that agent
-/// (orchestrator's decision on review #11899, option b).
+/// Inside an agent's turn, `agents stop` stops only that agent.
 #[test]
 fn agents_stop_inside_a_turn_may_stop_only_that_agent() {
     let (_scratch, repo) = make_repo(json!({}));
@@ -4559,9 +4554,9 @@ fn agents_stop_inside_a_turn_may_stop_only_that_agent() {
         out["diagnostics"][0]["code"], "usage.invalid_arguments",
         "{out}"
     );
-    // Outside any turn, any agent. This test's own process recorded
-    // keyed's turn, which made it that turn's launcher, and every process
-    // it starts runs under the turn; it ends the turn first (KM3 D4).
+    // Outside any turn, any agent. This test's own process recorded keyed's
+    // turn, which made it that turn's launcher, and every process it starts
+    // runs under the turn; it ends the turn first.
     drop(_turn);
     let out = ok(&root, "launcher", &["agents", "stop", "other", "--drain"]);
     assert_eq!(out["data"]["agents"][0]["state"], "not_running", "{out}");
@@ -5063,10 +5058,10 @@ const TIMERS: [&str; 6] = [
     "graph_sync_look",
 ];
 
-/// The idle hour's minute (CUT075's done test): with the defaults, an
-/// idle supervisor (no mail, no turn, no stop) starts no process and takes
-/// no timed wake. Its counts, written only when asked, show no child
-/// started and no timer woken over the minute.
+/// The idle hour's minute: with the defaults, an idle supervisor (no mail, no
+/// turn, no stop) starts no process and takes no timed wake. Its counts,
+/// written only when asked, show no child started and no timer woken over the
+/// minute.
 #[test]
 fn an_idle_supervisor_starts_no_process_and_takes_no_timed_wake() {
     let (scratch, repo) = make_repo(json!({}));
@@ -5632,7 +5627,7 @@ fn agents_logs_normalizes_codex_and_opencode_turns_and_refuses_what_it_cant_show
 }
 
 /// A turn just starting has an index line and, for a moment, no journal:
-/// that's a live turn, never purged output (review #11899).
+/// that's a live turn, never purged output.
 #[test]
 fn agents_logs_waits_for_a_turn_just_starting_and_never_calls_it_purged() {
     use std::io::Write as _;
@@ -6219,11 +6214,11 @@ fn use_key_marks_one_key_turn_only_where_the_policy_allows_it() {
     assert!(billing("plain").is_null(), "{status}");
 }
 
-/// `agents resume` on an initialized graph outside any git repository
-/// refuses as the command always did, with git's own message and the hint
-/// that coordination needs a repository: named actor or not. With none
-/// named, the default actor (the worktree's folder name) can't be had, and
-/// the reason is the repository, not a missing actor (P2CLI-AGENTS F1).
+/// `agents resume` on an initialized graph outside any git repository refuses
+/// as the command always did, with git's own message and the hint that
+/// coordination needs a repository: named actor or not. With none named, the
+/// default actor (the worktree's folder name) can't be had, and the reason is
+/// the repository, not a missing actor.
 #[test]
 fn resume_outside_git_names_the_repository_whether_or_not_an_actor_is_named() {
     let scratch = common::temp::dir("mdkg-resume-nogit");
@@ -7280,9 +7275,9 @@ fn a_committed_definition_the_re_exec_refuses_leaves_the_watch_finished() {
         &["--json"],
     );
     watch.wait_for("watch start", |_| progress_file(&repo, "rev").exists());
-    // Every command still parses it, so the running watch keeps going;
-    // only `agents up` refuses it, after the restart. Definitions come only
-    // from the graph authority (R1), so the change is committed there.
+    // Every command still parses it, so the running watch keeps going; only
+    // `agents up` refuses it, after the restart. Definitions come only from
+    // the graph authority, so the change is committed there.
     edit_definition(
         &graph(&repo),
         "policy",
@@ -7296,7 +7291,7 @@ fn a_committed_definition_the_re_exec_refuses_leaves_the_watch_finished() {
     let progress = read_progress(&repo, "rev");
     assert_eq!(progress["finished"], true, "{progress}");
     // The re-exec failed before it registered: its failure is still the
-    // reason, under the supervisor's id (#20921).
+    // reason, under the supervisor's id.
     let exit = last_exit(&root, "rev");
     assert_eq!(exit["reason"], "failed", "{exit}");
     assert!(
@@ -7395,9 +7390,9 @@ fn a_store_moved_under_the_same_binary_stops_once_with_what_to_do() {
     assert!(!watch.err().contains("restarting"), "{}", watch.err());
 }
 
-// API v1 conformance (A22), the CLI drivers of cases 10, 12, 14, 15, 16
-// and 19. Their case files are conformance/api-v1/cases/; case 9's driver
-// is in mdkg-run's turn/live.rs, case 11's are the wrapper tests above.
+// API v1 conformance, the CLI drivers of cases 10, 12, 14, 15, 16 and 19.
+// Their case files are conformance/api-v1/cases/; case 9's driver is in
+// mdkg-run's turn/live.rs, case 11's are the wrapper tests above.
 
 /// Whether a lease on `scope` is active, from everyone's in `status`.
 fn lease_active(root: &Path, scope: &str) -> bool {
@@ -7461,8 +7456,8 @@ fn turns_until(follow: &Follower, n: usize) -> Vec<Value> {
     got
 }
 
-/// Whether `seqs` rise strictly from 1: a filtered stream skips the
-/// `native` events' seqs and never renumbers (A11).
+/// Whether `seqs` rise strictly from 1: a filtered stream skips the `native`
+/// events' seqs and never renumbers.
 fn rising_from_one(seqs: &[u64]) -> bool {
     seqs.first() == Some(&1) && seqs.windows(2).all(|w| w[0] < w[1])
 }
@@ -7503,7 +7498,7 @@ fn conformance_10_a_drain_lets_the_turn_finish_records_no_interruption_and_holds
         "{}",
         watch.err()
     );
-    // A7: the agent reads draining while its turn still runs.
+    // The agent reads draining while its turn still runs.
     let (_, rev) = status_agent(&root, "rev");
     assert_eq!(rev["state"], "draining", "{rev}");
     // The same turn, reported whole while the drain waits on it.
@@ -7913,7 +7908,7 @@ fn an_inline_entry_is_replaced_by_file_and_rm_names_where_it_lives() {
 
 /// Text `agents status` prints an agent's effective settings one field a
 /// line, nested objects indented under their field, so no value reads as
-/// another field's (Opus final on a6ba7012).
+/// another field's.
 #[test]
 fn agents_status_text_nests_effective_settings() {
     let (_dir, repo) = make_repo(json!({}));
@@ -8110,7 +8105,7 @@ fn agents_turns_pages_newest_first_and_logs_lines_carry_their_position() {
     let codes = |diagnostics: &[mdkg_api::Diagnostic]| -> Value {
         diagnostics.iter().map(|d| json!(d.code.as_str())).collect()
     };
-    // Through the registry, the only public entry (TYPEDPRIVATE).
+    // Through the registry, the only public entry.
     let run = |op: &'static mdkg_api::OpSpec, body: Value| {
         call.run(op.name, &mdkg_api::Request { op: op.name, body })
     };
@@ -8622,11 +8617,11 @@ fn a_no_reply_turn_ends_no_reply_everywhere() {
     assert_eq!(inbox["data"]["messages"], json!([]), "{inbox}");
 }
 
-/// A turn that already answered its mail itself (a handoff to its sender
-/// in its context, by MCP or the CLI) has its final message kept, not
-/// imported as a second reply: the recipient gets one message, the turn
-/// ends `no_reply` and the shown mail is acked (#20931). Mail to someone
-/// else, or a question to the sender, doesn't count (review of 710641d2).
+/// A turn that already answered its mail itself (a handoff to its sender in
+/// its context, by MCP or the CLI) has its final message kept, not imported
+/// as a second reply: the recipient gets one message, the turn ends
+/// `no_reply` and the shown mail is acked. Mail to someone else, or a
+/// question to the sender, doesn't count (review of 710641d2).
 #[test]
 fn a_turn_that_already_mailed_its_recipient_imports_no_second_reply() {
     let (_dir, repo) = make_repo(json!({}));
@@ -11038,15 +11033,14 @@ fn a_follower_writing_to_dev_null_keeps_following() {
     assert_eq!(ended, None, "the follower ended writing to /dev/null");
 }
 
-/// GIDLE R1 and R3 (task-01a1dcbb): an idle stream operation, served by
-/// the CLI's one stream dispatcher on an mdkg-api subscription (`agents
-/// events --follow`), with the machine's defaults, writes nothing for a
-/// minute, starts no process and takes no timed wake: no reader look, no
-/// safety poll, no stop look. Children are counted three ways: from the
-/// OS (every child, however started: [`common::children`]), by mdkg's
-/// spawn tally (`MDKG_SPAWN_TALLY`), and by a `git` shim first on its PATH.
-/// A lifecycle event still reaches it, and SIGTERM, which rings its
-/// waiter's socket, stops it at once with exit 0.
+/// An idle stream operation, served by the CLI's one stream dispatcher on an
+/// mdkg-api subscription (`agents events --follow`), with the machine's
+/// defaults, writes nothing for a minute, starts no process and takes no
+/// timed wake: no reader look, no safety poll, no stop look. Children are
+/// counted three ways: from the OS (every child, however started:
+/// [`common::children`]), by mdkg's spawn tally (`MDKG_SPAWN_TALLY`), and by
+/// a `git` shim first on its PATH. A lifecycle event still reaches it, and
+/// SIGTERM, which rings its waiter's socket, stops it at once with exit 0.
 #[test]
 fn an_idle_follower_takes_no_timed_wake_and_starts_no_process() {
     use std::os::unix::fs::PermissionsExt;

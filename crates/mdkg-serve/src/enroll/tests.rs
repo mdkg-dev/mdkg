@@ -22,12 +22,12 @@ struct FakeStore {
     /// Fail `request` this way, when set.
     fail: Mutex<Option<StoreFailed>>,
     /// Fail `lookup` this way, when set: kept apart from `fail`, so the
-    /// write's failure path is still exercised on its own (#7789).
+    /// write's failure path is still exercised on its own.
     fail_lookup: Mutex<Option<StoreFailed>>,
     /// Store lookups made.
     lookups: std::sync::atomic::AtomicUsize,
     /// `lookup` finds nothing, as a read before a concurrent request
-    /// committed would; `request` still sees every row (Terra 3 #8179).
+    /// committed would; `request` still sees every row.
     blind: std::sync::atomic::AtomicBool,
 }
 
@@ -285,7 +285,7 @@ fn a_worker_may_poll_every_two_seconds_for_fifteen_minutes() {
         m.poll(&w).expect("a poll every 2 s");
     }
     w.f.clocks.advance(2_000);
-    // An expired request is refused as an unknown id is (#6717).
+    // An expired request is refused as an unknown id is.
     assert_eq!(
         m.poll(&w).expect_err("expired").test_reason(),
         "bad_signature"
@@ -298,7 +298,7 @@ fn known_pending_and_full_are_refused() {
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000002");
     m.enrol(&w, "a").expect("first");
     assert_eq!(code(m.enrol(&w, "a")), (Code::ApiEnrollPending, "pending"));
-    // A known machine id, in any state, is refused (R78).
+    // A known machine id, in any state, is refused.
     let mut known = Worker::new("01a188cc-aaaa-7000-8000-000000000003");
     w.store
         .machines
@@ -429,8 +429,8 @@ fn an_enrolment_needs_an_id_its_routes_can_carry() {
 
 #[test]
 fn a_caller_without_the_key_cannot_tell_what_an_id_is() {
-    // #6717: unknown, pending and enrolled ids all refuse a reveal or a
-    // poll signed by the wrong key in the same way.
+    // Unknown, pending and enrolled ids all refuse a reveal or a poll
+    // signed by the wrong key in the same way.
     let w = world();
     let mut pending = Worker::new("01a188cc-aaaa-7000-8000-000000000011");
     pending.enrol(&w, "a").expect("pending");
@@ -464,7 +464,7 @@ fn a_caller_without_the_key_cannot_tell_what_an_id_is() {
 
 #[test]
 fn a_reveal_that_loses_a_race_reports_what_won() {
-    // #6717: two reveals read an empty Nc; the loser of the compare-and-set
+    // Two reveals read an empty Nc; the loser of the compare-and-set
     // is told the request was revealed, or succeeds if it sent the same Nc.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000021");
@@ -517,8 +517,8 @@ fn routes() {
 
 #[test]
 fn polls_over_their_rate_take_no_nonce() {
-    // Terra 1 #6726: a pending key's polls past its rate are refused after
-    // the signature and before the nonce, so they can't fill the cache.
+    // A pending key's polls past its rate are refused after the signature
+    // and before the nonce, so they can't fill the cache.
     let mut f = fixture();
     let gate = Arc::new(
         Arc::try_unwrap(std::mem::replace(&mut f.gate, fixture().gate))
@@ -554,7 +554,7 @@ fn polls_over_their_rate_take_no_nonce() {
 
 #[test]
 fn reveals_and_polls_are_limited_per_source_before_the_store() {
-    // Terra 1 #6726: unsigned lookups of unknown ids can't drive the store.
+    // Unsigned lookups of unknown ids can't drive the store.
     let w = world();
     let mut ghost = Worker::new("01a188cc-aaaa-7000-8000-000000000041");
     for _ in 0..LOOKUPS_PER_MINUTE {
@@ -596,7 +596,7 @@ fn reveals_and_polls_are_limited_per_source_before_the_store() {
 
 #[test]
 fn a_busy_store_is_a_retryable_503() {
-    // Terra 1 #6726: a lock timeout is retried by clients, not a 500.
+    // A lock timeout is retried by clients, not a 500.
     let w = world();
     *w.store.fail.lock().expect("lock") = Some(StoreFailed::Busy);
     let e = Worker::new("01a188cc-aaaa-7000-8000-000000000051")
@@ -618,11 +618,10 @@ fn a_busy_store_is_a_retryable_503() {
 
 #[test]
 fn a_signed_poll_returns_what_the_enrolment_response_did() {
-    // Terra 1 #6726: the poll answers the pending request's own key with
-    // the values the enrolment response carried, for a pinned worker to
-    // check against its pins. A worker that lost that response doesn't
-    // take them as pins: it starts over (orchestrator #8343, Terra 4
-    // #8656). The server's answer is what this tests.
+    // The poll answers the pending request's own key with the values the
+    // enrolment response carried, for a pinned worker to check against its
+    // pins. A worker that lost that response doesn't take them as pins: it
+    // starts over. The server's answer is what this tests.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000053");
     let lost = m.enrol(&w, "a").expect("pending");
@@ -646,9 +645,9 @@ fn a_signed_poll_returns_what_the_enrolment_response_did() {
 
 #[test]
 fn an_encoded_own_id_authenticates_and_a_re_encoding_after_signing_does_not() {
-    // Terra 4 #9569: the id is decoded once (S4) to select the row; the
-    // signature covers the raw path, so a spelling changed after signing
-    // fails even when it decodes to the same id.
+    // The id is decoded once to select the row; the signature covers the
+    // raw path, so a spelling changed after signing fails even when it
+    // decodes to the same id.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000061");
     m.enrol(&w, "e").expect("pending");
@@ -679,7 +678,7 @@ fn an_encoded_own_id_authenticates_and_a_re_encoding_after_signing_does_not() {
 }
 
 /// A pending key, signing through mdkg-wire's own signer: the server's
-/// signature base is never what made the signature (Terra 5 #9849).
+/// signature base is never what made the signature.
 struct WireSigner {
     id: String,
     pk: [u8; 32],
@@ -701,9 +700,9 @@ impl mdkg_ops::wire::Signer for WireSigner {
 
 #[test]
 fn a_client_signed_encoded_path_is_verified_as_sent() {
-    // Terra 5 #9849: a lowercase `%2d` for the id's `-`, signed by
-    // wire's client code, verifies as sent: the server never canonicalizes
-    // escapes before checking `@path`.
+    // A lowercase `%2d` for the id's `-`, signed by wire's client code,
+    // verifies as sent: the server never canonicalizes escapes before
+    // checking `@path`.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000071");
     m.enrol(&w, "f").expect("pending");
@@ -754,14 +753,14 @@ fn a_client_signed_encoded_path_is_verified_as_sent() {
 
 #[test]
 fn a_pending_request_records_its_source() {
-    // Terra 1 #6726: `machine list --pending` shows where it came from.
+    // `machine list --pending` shows where it came from.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000054");
     let h = m.enrol(&w, "a").expect("pending");
     let row = w.store.pending.lock().expect("lock")[&m.id].0.clone();
     assert_eq!(row.source, "192.0.2.1");
     // The address stays in the row: the event, which every stream
-    // subscriber sees, doesn't carry it under any key (#7049, #7348).
+    // subscriber sees, doesn't carry it under any key.
     let event = serde_json::to_string(&h.event.expect("event").data).expect("json");
     assert!(!event.contains("192.0.2.1"), "{event}");
     let mut u = Worker::new("01a188cc-aaaa-7000-8000-000000000055");
@@ -778,9 +777,8 @@ fn a_pending_request_records_its_source() {
 
 #[test]
 fn the_pairing_code_is_mdkg_wires_and_matches_its_vectors() {
-    // Orchestrator #8168: the code is mdkg-wire's, checked here against
-    // its published vectors, serve-core's S6 vector (Terra 1 #6726) among
-    // them.
+    // The code is mdkg-wire's, checked here against its published vectors,
+    // the serve design's enrolment vector among them.
     assert_eq!(hex(&vectors::MACHINE.input()), vectors::MACHINE_INPUT_HEX);
     assert_eq!(machine_code(&vectors::MACHINE), vectors::MACHINE_CODE);
     let s6 = |serve_fp, machine_fp, graph_id, ns: &[u8; 32], nc: &[u8; 32]| {
@@ -813,9 +811,9 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn the_store_is_asked_when_the_key_directory_lags() {
-    // Terra 6 #6939: a machine the store holds but the gate's key
-    // directory hasn't loaded yet is refused, and so is a second request
-    // for an id already pending; each refusal used its nonce (#8480).
+    // A machine the store holds but the gate's key directory hasn't loaded
+    // yet is refused, and so is a second request for an id already pending;
+    // each refusal used its nonce.
     let w = world();
     let mut lagged = Worker::new("01a188cc-aaaa-7000-8000-000000000061");
     w.store
@@ -838,9 +836,9 @@ fn the_store_is_asked_when_the_key_directory_lags() {
 
 #[test]
 fn a_signature_that_verifies_against_the_stand_in_key_takes_no_nonce() {
-    // #6951: were a verifier ever to accept a signature against the
-    // stand-in key (a full-order point since #6982), an unknown id is
-    // still refused, before its nonce.
+    // Were a verifier ever to accept a signature against the stand-in key
+    // (a full-order point), an unknown id is still refused, before its
+    // nonce.
     let w = world();
     let mut forger = Worker::new("01a188cc-aaaa-7000-8000-000000000071");
     forger.pk = NO_KEY; // FakeVerifier accepts what it signs under this key.
@@ -860,10 +858,10 @@ fn a_signature_that_verifies_against_the_stand_in_key_takes_no_nonce() {
 
 #[test]
 fn the_stand_in_key_is_a_hash_nobody_chose() {
-    // Terra 1 #6982: not the all-zero, small-order key a strict verifier
-    // refuses early. Its bytes are SHA-256 of a fixed label; that they
-    // decode to a full-order point was checked apart, with the curve's
-    // own arithmetic, when it was picked.
+    // Not the all-zero, small-order key a strict verifier refuses early.
+    // Its bytes are SHA-256 of a fixed label; that they decode to a
+    // full-order point was checked apart, with the curve's own arithmetic,
+    // when it was picked.
     assert_ne!(NO_KEY, [0; 32]);
     let h: [u8; 32] = Sha256::digest(b"mdkg-serve no-key stand-in 19").into();
     assert_eq!(NO_KEY, h);
@@ -871,8 +869,8 @@ fn the_stand_in_key_is_a_hash_nobody_chose() {
 
 #[test]
 fn four_workers_behind_one_source_poll_every_two_seconds_unlimited() {
-    // Orchestrator #7056: a pending key's polls cost only its own bucket,
-    // never the source's lookup budget.
+    // A pending key's polls cost only its own bucket, never the source's
+    // lookup budget.
     let w = world();
     let mut workers: Vec<Worker> = (0..4)
         .map(|i| Worker::new(&format!("01a188cc-aaaa-7000-8000-0000000008{i:02}")))
@@ -898,8 +896,8 @@ fn four_workers_behind_one_source_poll_every_two_seconds_unlimited() {
 
 #[test]
 fn the_lookup_table_keeps_room_for_the_unix_socket() {
-    // Orchestrator #7056, applying #6822: TCP sources filling the lookup
-    // table never refuse the socket's reveals and polls.
+    // TCP sources filling the lookup table never refuse the socket's
+    // reveals and polls.
     let f = fixture();
     let store = Arc::new(FakeStore::default());
     let mut enroller = Enroller::new(f.gate.clone(), store.clone(), Limits::default());
@@ -937,8 +935,8 @@ fn the_lookup_table_keeps_room_for_the_unix_socket() {
 
 #[test]
 fn concurrent_copies_of_one_poll_charge_one_token() {
-    // Orchestrator #7118: a pending key's copies sent at once spend one
-    // token of its 1/s bucket (burst two), the rest are replays.
+    // A pending key's copies sent at once spend one token of its 1/s bucket
+    // (burst two), the rest are replays.
     let w = Arc::new(world());
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000a01");
     m.enrol(&w, "a").expect("pending");
@@ -979,9 +977,8 @@ fn concurrent_copies_of_one_poll_charge_one_token() {
 
 #[test]
 fn a_busy_store_at_the_known_id_lookup_is_a_503_and_a_resigned_retry_passes() {
-    // #7182: the known-id lookup maps a busy store to a retryable 503.
-    // The request used its nonce (#8480), so its retry is signed again, as
-    // every retry is.
+    // The known-id lookup maps a busy store to a retryable 503. The request
+    // used its nonce, so its retry is signed again, as every retry is.
     let w = world();
     *w.store.fail_lookup.lock().expect("lock") = Some(StoreFailed::Busy);
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000b01");
@@ -997,9 +994,9 @@ fn a_busy_store_at_the_known_id_lookup_is_a_503_and_a_resigned_retry_passes() {
 
 #[test]
 fn a_body_for_another_graph_is_refused_before_the_known_id_checks() {
-    // Terra 2 #7204: this server's Mdkg-Graph with another graph in the
-    // signed body gets graph_unknown, whether the store holds the id as a
-    // machine or as a pending request.
+    // This server's Mdkg-Graph with another graph in the signed body gets
+    // graph_unknown, whether the store holds the id as a machine or as a
+    // pending request.
     let w = world();
     let mut machine = Worker::new("01a188cc-aaaa-7000-8000-000000000c01");
     w.store
@@ -1033,10 +1030,10 @@ fn unsigned_poll(w: &World, id: &str) -> RequestHead {
 
 #[test]
 fn unsigned_polls_for_a_pending_and_an_unknown_id_are_limited_alike() {
-    // Orchestrator #7392 and #7770: every request that fails to
-    // authenticate costs the source, whatever the row, so a keyless caller
-    // gets the same answers, refusal for refusal and Retry-After for
-    // Retry-After, for an id that is pending and one that doesn't exist.
+    // Every request that fails to authenticate costs the source, whatever
+    // the row, so a keyless caller gets the same answers, refusal for
+    // refusal and Retry-After for Retry-After, for an id that is pending
+    // and one that doesn't exist.
     let w = world();
     let mut pending = Worker::new("01a188cc-aaaa-7000-8000-000000000d01");
     pending.enrol(&w, "p").expect("pending");
@@ -1077,10 +1074,9 @@ fn unsigned_polls_for_a_pending_and_an_unknown_id_are_limited_alike() {
 
 #[test]
 fn a_foreign_key_learns_only_that_an_id_exists_whatever_its_state() {
-    // Orchestrator #7853, Terra 3 #7835: a self-signed enrolment with
-    // another key gets enroll_exists for a pending id and for an approved
-    // one alike, with the same data; only the pending row's own key
-    // learns enroll_pending.
+    // A self-signed enrolment with another key gets enroll_exists for a
+    // pending id and for an approved one alike, with the same data; only
+    // the pending row's own key learns enroll_pending.
     let w = world();
     let mut pending = Worker::new("01a188cc-aaaa-7000-8000-000000000e01");
     pending.enrol(&w, "p").expect("pending");
@@ -1111,9 +1107,9 @@ fn a_foreign_key_learns_only_that_an_id_exists_whatever_its_state() {
 
 #[test]
 fn a_reveal_or_poll_malformed_or_unsigned_never_reaches_the_store() {
-    // Orchestrator #7278: the request's form is checked before the
-    // store is read, so unsigned or malformed requests can't time the
-    // lookup; the source is still charged.
+    // The request's form is checked before the store is read, so unsigned
+    // or malformed requests can't time the lookup; the source is still
+    // charged.
     let w = world();
     let mut pending = Worker::new("01a188cc-aaaa-7000-8000-000000000e11");
     pending.enrol(&w, "p").expect("pending");
@@ -1136,7 +1132,7 @@ fn a_reveal_or_poll_malformed_or_unsigned_never_reaches_the_store() {
         (Code::UsageInvalidArguments, "nc")
     );
     // A repeated Content-Digest too: the signature's parse refuses it
-    // before the digest check (Opus #8547).
+    // before the digest check.
     let mut twice = reveal.req(&w, "POST", &path, b"{}");
     let digest_value = twice
         .headers
@@ -1150,7 +1146,7 @@ fn a_reveal_or_poll_malformed_or_unsigned_never_reaches_the_store() {
         code(w.enroller.handle(&route, &twice, b"{}", &peer(3))),
         (Code::ApiUnauthenticated, "header_repeated")
     );
-    // A malformed Content-Digest too (Terra 1 #8339).
+    // A malformed Content-Digest too.
     let mut digest = reveal.req(&w, "POST", &path, b"{}");
     for (n, v) in digest.headers.iter_mut() {
         if n == "content-digest" {
@@ -1171,7 +1167,7 @@ fn a_reveal_or_poll_malformed_or_unsigned_never_reaches_the_store() {
 
 #[test]
 fn a_wrong_key_refusal_carries_no_ns() {
-    // Terra 3 #7348: the keyless refusal's data holds nothing of the row.
+    // The keyless refusal's data holds nothing of the row.
     let w = world();
     let mut pending = Worker::new("01a188cc-aaaa-7000-8000-000000000e21");
     pending.enrol(&w, "p").expect("pending");
@@ -1202,10 +1198,9 @@ fn world_with_pending_nonces(capacity: usize) -> World {
 
 #[test]
 fn a_replayed_enrolment_is_refused_as_a_replay_before_the_store() {
-    // Terra 3 #8179, orchestrator #8197: a relay holding the signed
-    // POST /enroll, not the key, learns nothing of the id's state by
-    // sending it again: before approval and after, it is a replay, and
-    // the store isn't asked.
+    // A relay holding the signed POST /enroll, not the key, learns nothing
+    // of the id's state by sending it again: before approval and after, it
+    // is a replay, and the store isn't asked.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000f01");
     let body = m.body("box", crate::auth::tests::GRAPH);
@@ -1239,10 +1234,9 @@ fn a_replayed_enrolment_is_refused_as_a_replay_before_the_store() {
 
 #[test]
 fn a_request_that_loses_the_store_race_learns_only_its_own_keys_state() {
-    // Terra 3 #8179: two keys both find the id unused; the one whose
-    // insert comes second is classified in the store's transaction. A
-    // foreign key learns only that the id exists, and the row's own key
-    // that it is pending.
+    // Two keys both find the id unused; the one whose insert comes second
+    // is classified in the store's transaction. A foreign key learns only
+    // that the id exists, and the row's own key that it is pending.
     let w = world();
     let mut first = Worker::new("01a188cc-aaaa-7000-8000-000000000f11");
     first.enrol(&w, "a").expect("pending");
@@ -1273,9 +1267,9 @@ fn a_request_that_loses_the_store_race_learns_only_its_own_keys_state() {
 
 #[test]
 fn a_verified_poll_on_a_full_cache_costs_its_source_nothing() {
-    // Orchestrator #8197, Terra 2 #8164: a request whose signature
-    // verified is refused as full and never charged to the source window;
-    // only requests that fail to authenticate are.
+    // A request whose signature verified is refused as full and never
+    // charged to the source window; only requests that fail to authenticate
+    // are.
     let w = world_with_pending_nonces(1);
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000f21");
     m.enrol(&w, "box").expect("pending, using the one place");
@@ -1309,9 +1303,9 @@ fn a_verified_poll_on_a_full_cache_costs_its_source_nothing() {
 
 #[test]
 fn a_malformed_reveal_costs_its_source_and_its_origin_comes_first() {
-    // Opus #8132, Terra 3 #8179: a reveal with no Nc is refused before
-    // the store and charged to its source like any failure; and a refused
-    // Origin is answered as such before the body is read.
+    // A reveal with no Nc is refused before the store and charged to its
+    // source like any failure; and a refused Origin is answered as such
+    // before the body is read.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000f31");
     m.enrol(&w, "box").expect("pending");
@@ -1350,9 +1344,8 @@ fn a_malformed_reveal_costs_its_source_and_its_origin_comes_first() {
 
 #[test]
 fn a_signed_enrolment_with_a_bad_form_uses_no_nonce_and_no_store() {
-    // Terra 7 #8463, orchestrator #8480: a request missing its
-    // commitment, or with a bad name, is refused after its origin and
-    // before its signature, the store or a nonce.
+    // A request missing its commitment, or with a bad name, is refused
+    // after its origin and before its signature, the store or a nonce.
     let w = world();
     for (body, reason) in [
         (
@@ -1387,10 +1380,9 @@ fn a_signed_enrolment_with_a_bad_form_uses_no_nonce_and_no_store() {
 
 #[test]
 fn a_malformed_enrolment_gets_one_answer_whatever_the_ids_state() {
-    // Terra 7 #8632, orchestrator #8648: the form is refused before the
-    // key directory or the store is consulted, so a foreign key's
-    // malformed request for a pending, an approved or an unknown id gets
-    // the same answer.
+    // The form is refused before the key directory or the store is
+    // consulted, so a foreign key's malformed request for a pending, an
+    // approved or an unknown id gets the same answer.
     let w = world();
     let mut pending = Worker::new("01a188cc-aaaa-7000-8000-000000000f51");
     pending.enrol(&w, "p").expect("pending");
@@ -1437,8 +1429,8 @@ fn a_malformed_enrolment_gets_one_answer_whatever_the_ids_state() {
 
 #[test]
 fn the_form_is_refused_before_the_signature_is_checked() {
-    // Terra 1 #8723: a malformed enrolment signed with the wrong key gets
-    // the form's refusal, not the signature's: the form comes first.
+    // A malformed enrolment signed with the wrong key gets the form's
+    // refusal, not the signature's: the form comes first.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000f61");
     m.pk = key_of("not-the-bodys-key");
@@ -1465,10 +1457,10 @@ fn the_form_is_refused_before_the_signature_is_checked() {
 
 #[test]
 fn replayed_polls_are_charged_to_their_source_and_then_refused_before_the_store() {
-    // Terra 5 #8890, orchestrator #8788: a captured, verified poll sent
-    // again costs a store lookup before its nonce check refuses it, so
-    // each replay is charged to the source window; once it is spent the
-    // next request is refused before the store.
+    // A captured, verified poll sent again costs a store lookup before its
+    // nonce check refuses it, so each replay is charged to the source
+    // window; once it is spent the next request is refused before the
+    // store.
     let w = world();
     let mut m = Worker::new("01a188cc-aaaa-7000-8000-000000000f71");
     m.enrol(&w, "box").expect("pending");

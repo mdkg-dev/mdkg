@@ -188,7 +188,16 @@ impl Store {
                         "at": proof.now_ms,
                         "message": proof.message,
                     });
-                    complete_round(&tx, &mut e, proof.reviewer, record, &head, &c, env)?;
+                    complete_round(
+                        &tx,
+                        &mut e,
+                        proof.reviewer,
+                        record,
+                        &head,
+                        &Default::default(),
+                        &c,
+                        env,
+                    )?;
                 }
                 Some(stated) => import_findings(&tx, &mut e, proof, stated, &text, &head, &c, env)?,
                 None => {}
@@ -198,15 +207,14 @@ impl Store {
         Ok(())
     }
 
-    /// Applies one op in its own transaction.
-    /// Opens the review round a `review_request` bound to `node` opens (A27
-    /// rule 8), anchored through [`anchored_in`](super::apply::anchored_in) in the same transaction;
-    /// `None` when the request already opened its round. `kind` marks a
-    /// round on a graph range (a design node's text) or a verify round
+    /// Applies one op in its own transaction. Opens the review round a
+    /// `review_request` bound to `node` opens, anchored through
+    /// [`anchored_in`](super::apply::anchored_in) in the same transaction;
+    /// `None` when the request already opened its round. `kind` marks a round
+    /// on a graph range (a design node's text) or a verify round
     /// ([`RoundKind`]). For the mail send's call site, and for tests that
-    /// need a round. The range is resolved
-    /// through [`Env::commit`] to full lowercase commit ids, and one that
-    /// doesn't resolve is refused (Terra's code review #10220, major 4).
+    /// need a round. The range is resolved through [`Env::commit`] to full
+    /// lowercase commit ids, and one that doesn't resolve is refused.
     #[allow(clippy::too_many_arguments)]
     pub fn entry_open_round(
         &mut self,
@@ -297,7 +305,7 @@ impl Store {
     }
 
     /// Whether `actor` may record a residual on `node` now, judged as the
-    /// op would be (A27 rule 4): a coordinator on the node, or a person
+    /// op would be: a coordinator on the node, or a person
     /// outside a turn. `class` is the actor's class before the node's
     /// leases are read, as a [`Change`] carries it. Writes nothing.
     pub fn may_record_residual(
@@ -331,7 +339,7 @@ impl Store {
 
     /// Applies ops in order, in one transaction. A refused op doesn't stop
     /// the others and leaves nothing behind (each runs in a savepoint), as
-    /// a ledger block's lines do (A32).
+    /// a ledger block's lines do.
     pub fn entry_apply_each(
         &mut self,
         changes: &[Change<'_>],
@@ -358,7 +366,7 @@ impl Store {
     }
 
     /// Applies ops in order, all or none: the first refusal refuses the
-    /// whole set (`done --residual`, A29's step 2).
+    /// whole set, as required by `done --residual`.
     pub fn entry_apply_all(
         &mut self,
         changes: &[Change<'_>],
@@ -521,7 +529,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// `S`: the node's highest `entry_events` seq, 0 with none (A29).
+    /// `S`: the node's highest `entry_events` seq, 0 with none.
     pub fn ledger_upto(&self, node_uuid: &str) -> Result<u64, EntryError> {
         let tx = self.conn.unchecked_transaction()?;
         crate::store::check_mail_schema(&tx)?;
@@ -533,8 +541,8 @@ impl Store {
         Ok(top.map(ms).unwrap_or(0))
     }
 
-    /// The node's `# Ledger` section as `done` writes it into the node
-    /// (A31), read in one transaction: every entry, the node's
+    /// The node's `# Ledger` section as `done` writes it into the node,
+    /// read in one transaction: every entry, the node's
     /// `requirements`, and `upto`, the ledger's `S` as of this read.
     /// `None` for a node with no ledger (no entry and no requirement),
     /// which `done` leaves as 0.7.0 did.
@@ -603,7 +611,7 @@ impl Store {
         Ok(counts)
     }
 
-    /// The node's `ledger.settle` record bodies, newest first (A31).
+    /// The node's `ledger.settle` record bodies, newest first.
     pub fn ledger_settles(&self, node: &NodeLink) -> Result<Vec<Value>, EntryError> {
         let tx = self.conn.unchecked_transaction()?;
         settle_records(&tx, node)
@@ -632,7 +640,7 @@ impl Store {
         for row in rows {
             let (uuid, state, data) = row?;
             // A round whose data doesn't decode fails the read: its head
-            // would be lost, and what it holds read as nothing (READYHOLD).
+            // would be lost, and what it holds read as nothing.
             let data = round_data(&data)?;
             let rounds = out.entry(uuid).or_default();
             rounds.open |= !Kind::Review.is_terminal(&state);
@@ -670,7 +678,7 @@ impl Store {
         for row in rows {
             let (node_uuid, id, data) = row?;
             // A round whose data doesn't decode fails the read, as in
-            // `review_rounds` (READYHOLD).
+            // `review_rounds`.
             let data = round_data(&data)?;
             let set = |key: &str| data.get(key).is_some_and(|a| !a.is_null());
             // A withdrawn round holds nothing: its successor holds its head.
@@ -711,7 +719,7 @@ impl Store {
     /// caller read it keeps its disposition, and the round it went to
     /// (over the same range, so on the same dropped head) is closed in its
     /// place, followed in this transaction to the live end of its chain:
-    /// no successor stays open on dropped work (REVIEWWITHDRAW).
+    /// no successor stays open on dropped work.
     pub fn abandon_rounds(
         &mut self,
         rounds: &[RoundHead],
@@ -805,10 +813,10 @@ impl Store {
         Ok(reads)
     }
 
-    /// The task's landing check at full SHA `at` (GATELAND R1-R4), the
-    /// one condition 2 runs, over the entries read in one transaction:
-    /// `None` when no closed review round's head is in `at`'s history.
-    /// The `entry.landing` read op answers it.
+    /// The task's landing check at full SHA `at`, the one condition 2 runs,
+    /// over the entries read in one transaction: `None` when no closed review
+    /// round's head is in `at`'s history. The `entry.landing` read op answers
+    /// it.
     pub fn entry_landing(
         &self,
         node_uuid: &str,
@@ -821,7 +829,7 @@ impl Store {
         Containment::new(&entries, at, env, &tx, Starts::AtGate)?.landed()
     }
 
-    /// A29's gate, conditions 1 to 4, at full SHA `at`, with `S` read in
+    /// The first four settlement conditions at full SHA `at`, with `S` read in
     /// the same transaction as the entries.
     pub fn entry_gate(
         &self,
@@ -835,7 +843,7 @@ impl Store {
 
     /// [`Self::entry_gate`] with the walks taking `starts`: with
     /// [`Starts::Stored`], the verdict `done` and `entry gate --at` choose
-    /// where to judge by (GATEWALK review 1's F1).
+    /// where to judge by.
     pub fn entry_gate_from(
         &self,
         node_uuid: &str,

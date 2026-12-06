@@ -1,4 +1,4 @@
-//! `mdkg install`'s hook-file ignore checks (G24) and the git reads it
+//! `mdkg install`'s hook-file ignore checks and the git reads it
 //! makes of the checkout and the graph's tip.
 
 use std::path::{Path, PathBuf};
@@ -131,16 +131,16 @@ pub(super) fn preview_professional_ignores(
     Ok(())
 }
 
-/// G24: each hook file a sync of `synced` writes is ignored by default,
-/// so a teammate without mdkg never inherits hooks that run it: in the
-/// common `info/exclude` for the professional setup (no tracked file
-/// changes), otherwise in this checkout's `.gitignore`, recorded in
-/// `undo` like the files install writes, so `install --undo` puts it
-/// back. A file git already tracks can't be ignored, so install says so
-/// instead. A per-user hook file (Claude's `.claude/settings.local.json`)
-/// install `created` goes in the common `info/exclude`, personal to the
-/// clone, in either setup, its line owned as the professional ones are;
-/// one it found keeps its ignore state (orchestrator #13444).
+/// Each hook file a sync of `synced` writes is ignored by default, so a
+/// teammate without mdkg never inherits hooks that run it: in the common
+/// `info/exclude` for the professional setup (no tracked file changes),
+/// otherwise in this checkout's `.gitignore`, recorded in `undo` like the
+/// files install writes, so `install --undo` puts it back. A file git
+/// already tracks can't be ignored, so install says so instead. A per-user
+/// hook file (Claude's `.claude/settings.local.json`) install `created`
+/// goes in the common `info/exclude`, personal to the clone, in either
+/// setup, its line owned as the professional ones are; one it found keeps
+/// its ignore state.
 pub(super) fn ignore_hook_files(
     top: &Path,
     synced: &projection::Projections,
@@ -162,8 +162,8 @@ pub(super) fn ignore_hook_files(
             continue;
         }
         // A tracked one keeps its state, but its hooks would reach
-        // teammates with the next commit: said, as for shared files
-        // (#14098). The professional setup never writes a tracked file.
+        // teammates with the next commit: said, as for shared files. The
+        // professional setup never writes a tracked file.
         if tracked(top, &path).unwrap_or(false) {
             if !professional {
                 notes.push(format!(
@@ -180,7 +180,7 @@ pub(super) fn ignore_hook_files(
         // stopped before this, as the record says) gets the line; one it
         // found keeps its ignore state, but a line already there (another
         // worktree's) is recorded as relied on, so that worktree's undo
-        // leaves it (#13893).
+        // leaves it.
         let ours =
             created.iter().any(|c| c == target) || record::created_by_install(top, undo, target);
         let held = ignore::excludes(&exclude, &line);
@@ -225,8 +225,7 @@ pub(super) fn ignore_hook_files(
         )
         .map_err(graph_error)?
         .is_empty();
-        // Git's own answer: a .gitignore negation beats the exclude line
-        // (#14223).
+        // Git's own answer: a .gitignore negation beats the exclude line.
         if !git_ignores(top, target) {
             notes.push(format!(
                 "{target} holds mdkg's hooks, but git doesn't ignore it (a .gitignore rule \
@@ -243,8 +242,8 @@ pub(super) fn ignore_hook_files(
             added.push((*t).to_owned());
         }
     }
-    // Git's own answer, as in the other setups (#14328): a rule elsewhere
-    // (a nested .gitignore's negation) can re-include the file.
+    // Git's own answer, as in the other setups: a rule elsewhere (a nested
+    // .gitignore's negation) can re-include the file.
     for t in &ignored {
         if !git_ignores(top, t) {
             notes.push(format!(
@@ -261,14 +260,14 @@ pub(super) fn ignore_hook_files(
 /// Before a sync writes them: each hook file of `synced` the sync will
 /// write is ignored first, as [`ignore_hook_files`] would ignore it after,
 /// so a crash between the two leaves nothing or an ignored file, never one
-/// `git add -A` takes (orchestrator, #14098). A shared hook file counts
-/// whether it's there or not, unless git tracks it; a per-user one only
-/// when it isn't there yet; neither when `writes` says the sync leaves it
-/// alone. A line left after a failed write can hide the user's own
-/// existing file until `install --undo` takes it out (#14319 D1 (a)). The
-/// targets it added a line for, which [`ignore_hook_files`] reports.
-/// A dry run validates the planned patterns read-only and returns the
-/// prospective targets instead of changing ignore files or records.
+/// `git add -A` takes. A shared hook file counts whether it's there or not,
+/// unless git tracks it; a per-user one only when it isn't there yet;
+/// neither when `writes` says the sync leaves it alone. A line left after a
+/// failed write can hide the user's own existing file until `install
+/// --undo` takes it out. The targets it added a line for, which
+/// [`ignore_hook_files`] reports. A dry run validates the planned patterns
+/// read-only and returns the prospective targets instead of changing ignore
+/// files or records.
 pub(super) fn ignore_hook_files_first(
     top: &Path,
     synced: &projection::Projections,
@@ -282,17 +281,16 @@ pub(super) fn ignore_hook_files_first(
         .map_err(|e| GraphError::failure(Code::IoGitFailed, e.to_string()))?;
     let exclude = common.join("info").join("exclude");
     // A tracking probe that fails stops install before the sync, never
-    // lets it write a file it couldn't ignore first (#14223).
-    // A shared hook file the sync will write, there already or not, as
-    // long as git doesn't track it (#14319 D1 (a)); a per-user one only
-    // when it isn't there yet, since a found one keeps its ignore state
-    // (#13444).
+    // lets it write a file it couldn't ignore first. A shared hook file the
+    // sync will write, there already or not, as long as git doesn't track
+    // it; a per-user one only when it isn't there yet, since a found one
+    // keeps its ignore state.
     let personal = crate::install::personal_hook_targets(synced);
     let to_come = |target: &str| -> Result<bool, GraphError> {
         let path = top.join(target);
         let absent = std::fs::symlink_metadata(&path).is_err();
-        // A path the sync leaves alone (under a link in professional,
-        // #13895) is no file of install's (#14492).
+        // A path the sync leaves alone (under a link in professional) is no
+        // file of install's.
         Ok((absent || !personal.contains(&target)) && !tracked(top, &path)? && writes(&path))
     };
     let mut excluded = Vec::new();
@@ -346,7 +344,7 @@ pub(super) fn ignore_hook_files_first(
     }
     first.extend(ignore::ignore_files(top, &ignored, Some(undo)).map_err(graph_error)?);
     // Git's own answer decides, in every setup, before any hook file is
-    // made (#14381 E): a new one git still wouldn't ignore (a negation
+    // made: a new one git still wouldn't ignore (a negation
     // re-includes it) is refused, naming the rule; an existing one is
     // warned about after the sync.
     for target in crate::install::hook_targets(synced)

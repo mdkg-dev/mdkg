@@ -1,6 +1,6 @@
 # Product lint expectations outside the spawn ledger use [[expect]] rows.
 # Each row names file, reason and owner/expiry (or permanent).
-# Starting 36 existing expectations approved by dec-01a215d3-911a.
+# Starting 36 existing expectations, as a recorded decision approved.
 
 [[expect]]
 file = "crates/mdkg-api/src/context.rs"
@@ -182,7 +182,7 @@ file = "crates/mdkg-wire/src/keys.rs"
 reason = "serializes creation of a machine identity key"
 permanent = "Serializes creation of a machine identity key."
 
-# File lock approval dec-01a215d3-911a and amendment dec-01a21951-9c58 set a ceiling of 56.
+# The file lock approval and its amendment set a ceiling of 56.
 # The ledger has 55 typed product calls.
 # These rows count every lock call, including multiple calls under one expectation.
 
@@ -272,7 +272,7 @@ permanent = "Serializes a graph sync transaction."
 file = "crates/mdkg-lock/src/lib.rs"
 sites = [
     "std::fs::File::lock|20|Wait::Block => file.lock().map(|()| true),",
-    # dec-01a21951-9c58 approves this non-blocking acquisition.
+    # The amended file lock approval covers this non-blocking acquisition.
     "std::fs::File::try_lock|24|Wait::Try => match file.try_lock() {",
 ]
 permanent = "The machine-lock owner performs the blocking and non-blocking file acquisitions."
@@ -430,17 +430,17 @@ permanent = "Serializes creation of a machine identity key. Fences a machine ide
 
 # Product Clippy calls identify the method, zero-based column in the
 # trimmed source line, and the line as written. Duplicate lines are counted.
-# Environment approval dec-01a215d3-911a (152 ceiling, 94 lib-target calls).
-# Directory approval dec-01a215d3-911a, amended by dec-01a21630-6293
-# (122 starting sites, including rustix and the Linux /proc reader), and by
-# dec-01a21fa1-7a33 (123: the commit name check's folder listing).
+# The environment approval: a 152 ceiling, 94 lib-target calls.
+# The directory approval, as amended: 122 starting sites, including rustix
+# and the Linux /proc reader, then 123 (the commit name check's folder
+# listing).
 
 [[call]]
 file = "crates/mdkg-affected/src/git.rs"
 sites = [
     "std::env::vars_os|17|for (name, _) in std::env::vars_os() {",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -451,7 +451,7 @@ sites = [
     "std::env::var_os|13|let gopath = std::env::var_os(\"GOPATH\")",
     "std::env::var_os|17|let gomodcache = std::env::var_os(\"GOMODCACHE\")",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -459,7 +459,7 @@ file = "crates/mdkg-affected/src/tree.rs"
 sites = [
     "std::env::var_os|0|std::env::var_os(name)",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -468,7 +468,7 @@ sites = [
     "std::env::var_os|34|*SWITCH.get_or_init(|| switch_set(std::env::var_os(REFUSE_UPGRADE_ENV).as_deref()))",
     "std::env::var_os|0|std::env::var_os(PLAIN_FSYNC_ENV).is_some_and(|v| v == \"1\")",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -479,7 +479,7 @@ sites = [
     "std::env::var|0|std::env::var(name)",
     "std::env::var|3|if std::env::var(MODE_ENV).is_ok_and(|v| v == \"poll\") {",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -496,7 +496,7 @@ file = "crates/mdkg-git/src/children.rs"
 sites = [
     "std::env::var_os|11|let path = std::env::var_os(TALLY_ENV)?;",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -512,7 +512,7 @@ file = "crates/mdkg-git/src/discover.rs"
 sites = [
     "std::env::var_os|49|None if allow_process_home => Some(PathBuf::from(std::env::var_os(\"HOME\")?).join(rest)),",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -529,7 +529,7 @@ sites = [
     "std::env::vars_os|16|for (key, _) in std::env::vars_os() {",
     "std::env::var_os|9|.any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -537,7 +537,7 @@ file = "crates/mdkg-git/src/plumbing.rs"
 sites = [
     "std::env::var_os|9|.any(|v| std::env::var_os(v).is_some()))",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -547,7 +547,7 @@ sites = [
     "std::env::var_os|15|let Some(tz) = std::env::var_os(\"TZ\") else {",
     "std::env::var_os|3|if std::env::var_os(\"TZDIR\").is_some() {",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -555,7 +555,7 @@ file = "crates/mdkg-git/src/probe.rs"
 sites = [
     "std::env::vars_os|16|for (key, _) in std::env::vars_os() {",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -563,7 +563,7 @@ file = "crates/mdkg-git/src/tracking.rs"
 sites = [
     "std::env::vars_os|21|for (name, value) in std::env::vars_os() {",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -572,7 +572,7 @@ sites = [
     "std::env::var_os|13|let global = std::env::var_os(\"GIT_CONFIG_GLOBAL\")",
     "std::env::var_os|19|stamp.is_some() && std::env::var_os(\"GIT_COMMITTER_DATE\").is_none_or(|d| d.is_empty());",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -581,7 +581,7 @@ sites = [
     "std::env::var|11|let base = std::env::var(\"GIT_REPLACE_REF_BASE\")",
     "std::env::var_os|13|let grafts = std::env::var_os(\"GIT_GRAFT_FILE\")",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -597,7 +597,7 @@ sites = [
     "std::env::var_os|6|mark: std::env::var_os(TURN_MARK),",
     "std::env::var|7|actor: std::env::var(ACTOR_ENV).ok(),",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -606,7 +606,7 @@ sites = [
     "std::env::var_os|6|match std::env::var_os(\"XDG_STATE_HOME\") {",
     "std::env::var_os|5|_ => std::env::var_os(\"HOME\").map(|h| PathBuf::from(h).join(\".local/state\")),",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -614,7 +614,7 @@ file = "crates/mdkg-run/src/agents/logs.rs"
 sites = [
     "std::env::var|9|let ms = std::env::var(\"MDKG_WAIT_POLL_MS\")",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -622,7 +622,7 @@ file = "crates/mdkg-run/src/agents/stop.rs"
 sites = [
     "std::env::var|9|let ms = std::env::var(\"MDKG_WAIT_POLL_MS\")",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -630,7 +630,7 @@ file = "crates/mdkg-run/src/agents/up.rs"
 sites = [
     "std::env::var|0|std::env::var(\"MDKG_RELOAD_LOOK_MS\")",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -639,7 +639,7 @@ sites = [
     "std::env::vars_os|0|std::env::vars_os()",
     "std::env::vars_os|0|std::env::vars_os()",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -655,7 +655,7 @@ file = "crates/mdkg-run/src/harness/builtin.rs"
 sites = [
     "std::env::var_os|0|std::env::var_os(\"CODEX_HOME\")",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -664,7 +664,7 @@ sites = [
     "std::env::var_os|17|let overridden = std::env::var_os(\"MDKG_RUN_MDKG\").filter(|v| !v.is_empty());",
     "std::env::var_os|0|std::env::var_os(HOLD_FIRST_LOOK_ENV)",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -675,7 +675,7 @@ sites = [
     "std::env::var_os|14|let git_dir = std::env::var_os(\"GIT_DIR\").map(PathBuf::from);",
     "std::env::var_os|17|let git_common = std::env::var_os(\"GIT_COMMON_DIR\").map(PathBuf::from);",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -690,7 +690,7 @@ file = "crates/mdkg-run/src/program.rs"
 sites = [
     "std::env::var_os|11|let path = std::env::var_os(\"PATH\")?;",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -698,7 +698,7 @@ file = "crates/mdkg-run/src/receiver/dispatch.rs"
 sites = [
     "std::env::var_os|29|executable_in(program, cwd, &std::env::var_os(\"PATH\").unwrap_or_default())",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -707,7 +707,7 @@ sites = [
     "std::env::var_os|0|std::env::var_os(\"HOME\")",
     "std::env::var_os|17|let xdg_config = std::env::var_os(\"XDG_CONFIG_HOME\")",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -715,7 +715,7 @@ file = "crates/mdkg-run/src/spawn_guard.rs"
 sites = [
     "std::env::var|26|READ.get_or_init(|| match std::env::var(ENV) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -723,7 +723,7 @@ file = "crates/mdkg-run/src/supervise/registry.rs"
 sites = [
     "std::env::var_os|12|let value = std::env::var_os(ENV)?;",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -733,7 +733,7 @@ sites = [
     "std::env::var_os|13|Self::parse(&std::env::var_os(EXEC_ENV)?, std::process::id())",
     "std::env::var_os|35|let found = std::env::split_paths(&std::env::var_os(\"PATH\").unwrap_or_default())",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -741,7 +741,7 @@ file = "crates/mdkg-run/src/turn.rs"
 sites = [
     "std::env::var|0|std::env::var(\"MDKG_STOP_NOW_GRACE_MS\")",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -752,7 +752,7 @@ sites = [
     "std::env::var_os|14|let git_dir = std::env::var_os(\"GIT_DIR\").map(PathBuf::from);",
     "std::env::var_os|17|let git_common = std::env::var_os(\"GIT_COMMON_DIR\").map(PathBuf::from);",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -764,7 +764,7 @@ sites = [
     "std::env::var_os|17|let git_common = std::env::var_os(\"GIT_COMMON_DIR\").map(PathBuf::from);",
     "std::env::var_os|12|.or_else(|| std::env::var_os(key).map(PathBuf::from))",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -773,7 +773,7 @@ sites = [
     "std::env::vars_os|14|for (k, _) in std::env::vars_os() {",
     "std::env::var_os|10|.find(|v| std::env::var_os(v).is_some())",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -781,7 +781,7 @@ file = "crates/mdkg-session/src/branch.rs"
 sites = [
     "std::env::var_os|14|let trusted = std::env::var_os(mdkg_git::TRUSTED_WORKTREE_ENV)",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -790,7 +790,7 @@ sites = [
     "std::env::var_os|11|let home = std::env::var_os(\"HOME\")",
     "std::env::var_os|10|let xdg = std::env::var_os(\"XDG_CONFIG_HOME\").map(PathBuf::from);",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -805,7 +805,7 @@ file = "crates/mdkg-session/src/install/worktree.rs"
 sites = [
     "std::env::var_os|17|let name_it = if std::env::var_os(mdkg_git::MAIN_REF_ENV).is_some() {",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -814,7 +814,7 @@ sites = [
     "std::env::var_os|26|if let Some(p) = absolute(std::env::var_os(\"XDG_STATE_HOME\")) {",
     "std::env::var_os|9|absolute(std::env::var_os(\"HOME\"))",
 ]
-owner = "task-01a21684-2972-7335-bcf8-4aef824acb09"
+owner = "task-0192f3a4-0000-7000-8000-00000000a011"
 expires = 2027-03-31
 
 [[call]]
@@ -835,7 +835,7 @@ file = "crates/mdkg-affected/src/tree.rs"
 sites = [
     "std::fs::read_dir|13|for entry in std::fs::read_dir(&dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -843,7 +843,7 @@ file = "crates/mdkg-api/src/agents.rs"
 sites = [
     "std::fs::read_dir|29|let mut names: Vec<String> = std::fs::read_dir(dir)",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -851,7 +851,7 @@ file = "crates/mdkg-api/src/doctor/full.rs"
 sites = [
     "std::fs::read_dir|13|let skills = std::fs::read_dir(root.join(crate::skills::SKILLS_DIR))",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -859,7 +859,7 @@ file = "crates/mdkg-api/src/export_receipt.rs"
 sites = [
     "rustix::fs::Dir::read_from|14|let listing = rustix::fs::Dir::read_from(fd).map_err(|e| io_at(prefix, e))?;",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -867,7 +867,7 @@ file = "crates/mdkg-api/src/graph_ref.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(&d) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -875,7 +875,7 @@ file = "crates/mdkg-api/src/graph_write.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(&dir) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -883,7 +883,7 @@ file = "crates/mdkg-api/src/guard/hygiene.rs"
 sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -893,7 +893,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(crates)? {",
     "std::fs::read_dir|9|for e in fs::read_dir(dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -902,7 +902,7 @@ sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(root.join(dir)) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -911,7 +911,7 @@ sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(&dir) {",
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(common.join(\"mdkg/graph/rescued\")) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -919,7 +919,7 @@ file = "crates/mdkg-api/src/leases/repo.rs"
 sites = [
     "std::fs::read_dir|13|let stored = std::fs::read_dir(if cased.as_os_str().is_empty() {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -928,7 +928,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(dir)? {",
     "std::fs::read_dir|13|for entry in fs::read_dir(dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -936,7 +936,7 @@ file = "crates/mdkg-api/src/migrate/gather.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -945,7 +945,7 @@ sites = [
     "std::fs::read_dir|26|let mut entries: Vec<_> = fs::read_dir(src)?.collect::<Result<_, _>>()?;",
     "std::fs::read_dir|26|let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -953,7 +953,7 @@ file = "crates/mdkg-api/src/place.rs"
 sites = [
     "std::fs::read_dir|0|std::fs::read_dir(&here).ok().and_then(|entries| {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -961,7 +961,7 @@ file = "crates/mdkg-api/src/record/create.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -969,7 +969,7 @@ file = "crates/mdkg-api/src/skills.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(&dir) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -979,7 +979,7 @@ sites = [
     "std::fs::read_dir|3|&& std::fs::read_dir(path).map_or(true, |mut d| d.next().is_some());",
     "std::fs::read_dir|13|for entry in std::fs::read_dir(&dir).map_err(drop)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -988,7 +988,7 @@ sites = [
     "std::fs::read_dir|0|fs::read_dir(dir).map_err(|e| GraphError::failure(Code::IoReadFailed, e.to_string()))?",
     "std::fs::read_dir|13|for entry in fs::read_dir(dir).map_err(git_error)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -997,7 +997,7 @@ sites = [
     "std::fs::read_dir|14|let entries = fs::read_dir(dir).map_err(|e| refuse(e.to_string()))?;",
     "std::fs::read_dir|12|let extra = fs::read_dir(dir)",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1005,7 +1005,7 @@ file = "crates/mdkg-cli/src/serve_cli/serve/run.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(mdkg_session::hooks::dir(common).join(\"turns\")) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1013,7 +1013,7 @@ file = "crates/mdkg-cli/src/serve_cli/serve/token.rs"
 sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(dir)?.flatten() {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1022,7 +1022,7 @@ sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(dir) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1032,7 +1032,7 @@ sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(&dir) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1040,7 +1040,7 @@ file = "crates/mdkg-first-launch/src/lib.rs"
 sites = [
     "std::fs::read_dir|21|if let Ok(entries) = fs::read_dir(&seen.folder) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1048,7 +1048,7 @@ file = "crates/mdkg-git/src/commit/names.rs"
 sites = [
     "std::fs::read_dir|20|let listing = match std::fs::read_dir(&folder) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1058,7 +1058,7 @@ sites = [
     "std::fs::read_dir|6|match fs::read_dir(&worktrees) {",
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(common.join(\"worktrees\")) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1066,7 +1066,7 @@ file = "crates/mdkg-git/src/objects.rs"
 sites = [
     "std::fs::read_dir|5|drop(std::fs::read_dir(alternate)?);",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1074,7 +1074,7 @@ file = "crates/mdkg-git/src/plumbing.rs"
 sites = [
     "std::fs::read_dir|6|match std::fs::read_dir(&worktrees) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1082,7 +1082,7 @@ file = "crates/mdkg-git/src/plumbing/reflog.rs"
 sites = [
     "std::fs::read_dir|13|for entry in std::fs::read_dir(dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1094,7 +1094,7 @@ sites = [
     "std::fs::read_dir|13|for entry in std::fs::read_dir(folder)? {",
     "std::fs::read_dir|13|for entry in std::fs::read_dir(dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1102,7 +1102,7 @@ file = "crates/mdkg-git/src/status.rs"
 sites = [
     "std::fs::read_dir|14|let listing = std::fs::read_dir(&checkout.git_dir)?;",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1117,7 +1117,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(dir)? {",
     "std::fs::read_dir|13|for entry in fs::read_dir(&dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1125,7 +1125,7 @@ file = "crates/mdkg-graph/src/fs_walk.rs"
 sites = [
     "std::fs::read_dir|26|let mut entries: Vec<_> = std::fs::read_dir(dir)",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1135,7 +1135,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(&self.dir)? {",
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(dir) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1144,7 +1144,7 @@ sites = [
     "std::fs::read_dir|14|let Ok(dir) = std::fs::read_dir(repos) else {",
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(&at) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1152,7 +1152,7 @@ file = "crates/mdkg-graph/src/source.rs"
 sites = [
     "std::fs::read_dir|13|for entry in std::fs::read_dir(&dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1160,7 +1160,7 @@ file = "crates/mdkg-graph/src/validate.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(&skills_root) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1168,7 +1168,7 @@ file = "crates/mdkg-log/src/store.rs"
 sites = [
     "std::fs::read_dir|30|let mut files: Vec<PathBuf> = fs::read_dir(&self.dir)?",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1176,7 +1176,7 @@ file = "crates/mdkg-presence/src/device.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(&self.path) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1184,7 +1184,7 @@ file = "crates/mdkg-run/src/builds.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match fs::read_dir(&dir) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1194,7 +1194,7 @@ sites = [
     "std::fs::read_dir|29|let mut names: Vec<String> = std::fs::read_dir(dir.join(\"receipts\").join(&rel))?",
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(dir.join(FOLDER)) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1202,7 +1202,7 @@ file = "crates/mdkg-run/src/harness/builtin.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1211,7 +1211,7 @@ sites = [
     "std::fs::read_dir|37|let mut loose: Vec<(PathBuf, u64)> = std::fs::read_dir(threads_dir(common))",
     "std::fs::read_dir|27|let mut all: Vec<Thread> = std::fs::read_dir(threads_dir(common))",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1219,7 +1219,7 @@ file = "crates/mdkg-run/src/identity.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match fs::read_dir(dir) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1227,7 +1227,7 @@ file = "crates/mdkg-run/src/install/held.rs"
 sites = [
     "std::fs::read_dir|14|let entries = std::fs::read_dir(dir)",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1235,7 +1235,7 @@ file = "crates/mdkg-run/src/install/hook_files.rs"
 sites = [
     "std::fs::read_dir|21|if let Ok(entries) = std::fs::read_dir(folder) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1245,7 +1245,7 @@ sites = [
     "std::fs::read_dir|0|fs::read_dir(folder).map_err(|e| RunError::io(\"can't list receiver evidence\", e))?",
     "std::fs::read_dir|0|fs::read_dir(dir).map_err(|e| RunError::io(\"can't list receiver thread evidence\", e))?",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1253,7 +1253,7 @@ file = "crates/mdkg-run/src/receiver/route.rs"
 sites = [
     "std::fs::read_dir|24|let mut names: Vec<_> = fs::read_dir(folder(common))",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1261,7 +1261,7 @@ file = "crates/mdkg-run/src/receiver/wake.rs"
 sites = [
     "std::fs::read_dir|6|match fs::read_dir(&threads) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1270,7 +1270,7 @@ sites = [
     "std::fs::read_dir|0|fs::read_dir(dir)",
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(dir) else {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1279,7 +1279,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(dir).map_err(|e| RunError::io(\"can't read progress folder\", e))? {",
     "std::fs::read_dir|13|for entry in fs::read_dir(folder).map_err(|e| RunError::io(\"can't list progress\", e))? {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1288,7 +1288,7 @@ sites = [
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(dir) else {",
     "std::fs::read_dir|20|let entries = match fs::read_dir(&dir) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1298,7 +1298,7 @@ sites = [
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(turns) else {",
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(\"/proc\") else {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1306,7 +1306,7 @@ file = "crates/mdkg-run/src/turn/index.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(journal::folder(run_dir, agent)) else {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1314,7 +1314,7 @@ file = "crates/mdkg-run/src/turn/limit.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(folder(dir)) {",
 ]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31
 
 [[call]]
@@ -1322,7 +1322,7 @@ file = "crates/mdkg-serve/src/state.rs"
 sites = [
     "rustix::fs::Dir::read_from|14|let Ok(dir) = rustix::fs::Dir::read_from(&self.dir.fd) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1332,7 +1332,7 @@ sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(crate::hooks::dir(common).join(\"turns\")) {",
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(crate::hooks::dir(common).join(\"turns\")) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1340,7 +1340,7 @@ file = "crates/mdkg-session/src/branch.rs"
 sites = [
     "std::fs::read_dir|31|let mut admins: Vec<PathBuf> = fs::read_dir(rule.common.join(\"worktrees\"))",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1348,7 +1348,7 @@ file = "crates/mdkg-session/src/install.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(&d) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1357,7 +1357,7 @@ sites = [
     "std::fs::read_dir|14|let entries = fs::read_dir(dir).ok()?;",
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(dir) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1366,7 +1366,7 @@ sites = [
     "rustix::fs::Dir::read_from|13|for entry in rustix::fs::Dir::read_from(&fd)? {",
     "rustix::fs::Dir::read_from|13|for entry in rustix::fs::Dir::read_from(&folder.fd)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1374,7 +1374,7 @@ file = "crates/mdkg-session/src/install/ignore.rs"
 sites = [
     "std::fs::read_dir|23|match dir.parent().map(fs::read_dir) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1383,7 +1383,7 @@ sites = [
     "std::fs::read_dir|0|fs::read_dir(&source)",
     "std::fs::read_dir|20|let entries = match fs::read_dir(&source) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1391,7 +1391,7 @@ file = "crates/mdkg-session/src/install/record.rs"
 sites = [
     "std::fs::read_dir|4|&& !fs::read_dir(pa).is_ok_and(|entries| {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1400,7 +1400,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(copies).into_iter().flatten().flatten() {",
     "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(dir) else {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1408,7 +1408,7 @@ file = "crates/mdkg-session/src/install/worktree.rs"
 sites = [
     "std::fs::read_dir|22|let worktrees = match fs::read_dir(common.join(\"worktrees\")) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1416,7 +1416,7 @@ file = "crates/mdkg-session/src/launcher_git.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match fs::read_dir(&admins) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1424,10 +1424,10 @@ file = "crates/mdkg-session/src/seam/classify.rs"
 sites = [
     "std::fs::read_dir|20|let entries = match std::fs::read_dir(&dir) {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
-# dec-01a21630-6293-7429-9cd4-51ba8e820510 approves the existing Linux
+# The amended directory approval covers the existing Linux
 # process-table reader that was absent from the macOS inventory.
 [[call]]
 file = "crates/mdkg-session/src/seam/procs.rs"
@@ -1440,7 +1440,7 @@ file = "crates/mdkg-wire/src/keys.rs"
 sites = [
     "rustix::fs::Dir::read_from|9|for e in rustix::fs::Dir::read_from(&self.fd).map_err(io::Error::from)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1448,7 +1448,7 @@ file = "crates/mdkg-wire/src/push.rs"
 sites = [
     "std::fs::read_dir|9|for e in fs::read_dir(dir)? {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1457,7 +1457,7 @@ sites = [
     "std::fs::read_dir|13|for entry in fs::read_dir(source).map_err(|e| at(source, e))? {",
     "std::fs::read_dir|13|for entry in fs::read_dir(&folder).ok()?.flatten() {",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
 
 [[call]]
@@ -1465,5 +1465,5 @@ file = "crates/mdkg-xtask/src/notices.rs"
 sites = [
     "std::fs::read_dir|14|let entries = std::fs::read_dir(folder).map_err(|e| format!(\"{}: {e}\", folder.display()))?;",
 ]
-owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28

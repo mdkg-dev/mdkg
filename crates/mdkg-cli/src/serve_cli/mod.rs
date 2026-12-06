@@ -1,15 +1,14 @@
-//! serve's commands: `serve`, `machine`, `person`, `remote`, `git-serve`
-//! and `git-hook` (the serve edd). main.rs flattens [`ServeCommand`] into its
-//! command list and hands every one to [`early`], before any graph is
-//! found, then to [`run`] if `early` passes. So each command is added here
-//! and in its own module, and main.rs never changes for one.
+//! serve's commands: `serve`, `machine`, `person`, `remote`, `git-serve` and
+//! `git-hook`. main.rs flattens [`ServeCommand`] into its command list and
+//! hands every one to [`early`], before any graph is found, then to [`run`]
+//! if `early` passes. So each command is added here and in its own module,
+//! and main.rs never changes for one.
 //!
-//! A command not built yet refuses with `api.unsupported`, naming the
-//! command and nothing that was typed. It's hidden from `--help`, and so
-//! from docs/commands.md, until built: the lane that builds one drops its
-//! `hide` and regenerates the doc. `git-serve` and `git-hook` are built
-//! (lane L4); `git-hook` stays hidden, since only its generated hooks run it.
-//! `serve` is built (lane serve-run).
+//! A command not built yet refuses with `api.unsupported`, naming the command
+//! and nothing that was typed. It's hidden from `--help`, and so from
+//! docs/commands.md, until built: the change that builds one drops its `hide`
+//! and regenerates the doc. `git-serve`, `git-hook` and `serve` are built;
+//! `git-hook` stays hidden, since only its generated hooks run it.
 
 mod git_hook;
 mod git_serve;
@@ -65,8 +64,7 @@ pub enum ServeCommand {
     #[command(name = "git-serve")]
     GitServe(GitServeArgs),
     /// The receiving hooks `git-serve` installs for its pushes; git runs
-    /// them, never a person, so it stays out of --help and the command
-    /// docs (orchestrator, #11064).
+    /// them, never a person, so it stays out of --help and the command docs.
     #[command(name = "git-hook", hide = true)]
     GitHook(GitHookArgs),
 }
@@ -134,7 +132,7 @@ impl ServeCommand {
     pub fn name(&self) -> &'static str {
         match self {
             // `serve status` answers as `mdkg.serve.status.v1`, early
-            // failures included (#11581 item 1).
+            // failures included.
             ServeCommand::Serve(serve::ServeArgs {
                 action: Some(serve::ServeAction::Status { .. }),
                 ..

@@ -78,7 +78,7 @@ pub(crate) fn holds(call: &Call, req: &HoldsRequest) -> Report<HoldsOutput> {
             "; `{} claim {target}` takes it",
             mdkg_format::program::BIN
         ));
-        let mut report = report(
+        let mut report = report_with(
             &repo,
             call.actor().unwrap_or_default(),
             req,
@@ -86,6 +86,8 @@ pub(crate) fn holds(call: &Call, req: &HoldsRequest) -> Report<HoldsOutput> {
             call.clock(),
             call.env(),
             &mut notices,
+            &mut None,
+            Some(call),
         )?;
         report
             .diagnostics
@@ -144,7 +146,9 @@ pub fn report(
     env: &CallerEnv,
     notices: &mut Vec<crate::Diagnostic>,
 ) -> Result<Report<HoldsData>, GraphError> {
-    report_with(repo, actor, req, detail, clock, env, notices, &mut None)
+    report_with(
+        repo, actor, req, detail, clock, env, notices, &mut None, None,
+    )
 }
 
 #[cfg(test)]
@@ -205,6 +209,7 @@ fn unheld_each(
             &inputs.env,
             &mut Vec::new(),
             &mut store,
+            None,
         )
         .map_err(|e| e.diagnostic.message)?;
         match report.data {
@@ -236,6 +241,7 @@ fn report_with(
     env: &CallerEnv,
     notices: &mut Vec<crate::Diagnostic>,
     store: &mut Option<Store>,
+    call: Option<&Call>,
 ) -> Result<Report<HoldsData>, GraphError> {
     let scope = req.scope.as_str();
     let node = req.node.as_deref();
@@ -308,7 +314,18 @@ fn report_with(
         None => {
             #[cfg(test)]
             STORE_OPENS.with(|n| n.set(n.get() + 1));
-            let opened = repo.store_with_ttl(clock.lease_ttl_ms)?;
+            let opened = match call {
+                Some(call) => {
+                    let opened = call.graph()?.open_store()?.ok_or_else(|| {
+                        crate::kernel::store_error(
+                            mdkg_coord_sqlite::StoreError::WritesForbidden,
+                            call.root(),
+                        )
+                    })?;
+                    repo.configure_store(opened)
+                }
+                None => repo.store_with_ttl(clock.lease_ttl_ms)?,
+            };
             notices.extend(crate::store::upgrade_notices(&opened));
             store.insert(opened)
         }

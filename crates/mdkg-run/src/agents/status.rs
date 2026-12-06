@@ -84,7 +84,7 @@ pub struct AgentStatus {
     /// under `--no-probe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<String>,
-    /// What a client needs to re-attach (API v1 A18): `stopped`, `idle`,
+    /// What a client needs to re-attach: `stopped`, `idle`,
     /// `running`, `draining` or `paused` (an open set).
     pub state: String,
     /// The supervisor running it, or the last one whose record names it
@@ -218,7 +218,7 @@ fn serialize_status_policy<S: serde::Serializer>(
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StatusData {
     /// The event stream's head, read with this snapshot: `msg watch
-    /// --after` it to see every change since (A10). Absent without a store.
+    /// --after` it to see every change since. Absent without a store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_cursor: Option<String>,
     pub agents: Vec<AgentStatus>,
@@ -634,8 +634,8 @@ pub fn status_with(
             })
         });
         // Shown unless a live supervisor runs it, undrained, and only
-        // while its record names the agent's current, finished watch
-        // (#20977): a later run hides an older reason, nothing to clear.
+        // while its record names the agent's current, finished watch:
+        // a later run hides an older reason, nothing to clear.
         let last_exit = (!supervise::registry::holds(&supervisors, &name))
             .then(|| {
                 let progress = graph

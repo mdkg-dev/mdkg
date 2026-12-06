@@ -1,17 +1,17 @@
-//! The coordinator tables `serve` needs (the serve edd's Storage, S23):
-//! machines and their pending enrolments, person keys, placements,
-//! supervisors, turns with their candidates, shown sets and kept refusals,
-//! and the idempotency rows of remote writes.
+//! The coordinator tables `serve` needs: machines and their pending
+//! enrolments, person keys, placements, supervisors, turns with their
+//! candidates, shown sets and kept refusals, and the idempotency rows of
+//! remote writes.
 //!
 //! - [`create`] makes the tables with `CREATE TABLE IF NOT EXISTS`, inside
 //!   the caller's transaction. Nothing here changes `meta.schema`: a store
-//!   that never meets serve never gets a row in these tables. **Pending,
-//!   lane L8:** the store's open doesn't call `create` yet, and the
-//!   required-features check (S23) that must keep older builds off a store
-//!   holding serve rows isn't built; the two land together (#10769).
+//!   that never meets serve never gets a row in these tables. **Pending:**
+//!   the store's open doesn't call `create` yet, and the required-features
+//!   check that must keep older builds off a store holding serve rows
+//!   isn't built; the two land together.
 //! - Every write is a function over the caller's open transaction, so a
 //!   served write's changes, its idempotency row, the acting machine's
-//!   recheck and its records commit together (S16, R119). Reads take a
+//!   recheck and its records commit together. Reads take a
 //!   [`Connection`], which a [`Transaction`] derefs to.
 //! - Policy that needs the graph (placement rules, agent definitions) or
 //!   the network (signatures, the pairing code) stays with the caller,
@@ -22,26 +22,24 @@
 //!   transaction, through the mail store; the functions here return what
 //!   those messages need.
 //!
-//! Additions to the edd's table list, all additive, each closing a review
-//! finding: `requests.intent` (a stored success whose graph publish is
+//! Additions to the design's table list, all additive, each closing a
+//! review finding: `requests.intent` (a stored success whose graph publish is
 //! still pending), `machines.revoke_by` and `revoke_started_ms`
 //! (resumable revocation), `persons.machine_id`, `policy`, `attestation`,
-//! `presence_capable` (#9864) and the revocation columns (presence and
-//! person binding),
-//! `person_pending.fingerprint` and `policy` (the compared code binds the
-//! key), `person_pending.proved_ms` (the candidate key's challenge proof,
-//! orchestrator #8047), `person_pending.attestation_object` (bounded
-//! attestation evidence, #8984), `placements.retire_by`, `retire_started_ms`, `handoff_ms` and
-//! `handoff_id` (resumable retirement and its handoff), and
-//! `turns.ended_ms` (retention).
+//! `presence_capable` and the revocation columns (presence and person
+//! binding), `person_pending.fingerprint` and `policy` (the compared code
+//! binds the key), `person_pending.proved_ms` (the candidate key's
+//! challenge proof), `person_pending.attestation_object` (bounded
+//! attestation evidence), `placements.retire_by`, `retire_started_ms`,
+//! `handoff_ms` and `handoff_id` (resumable retirement and its handoff),
+//! and `turns.ended_ms` (retention).
 //!
 //! No migration: these tables have never shipped in a release or on main,
 //! so a store a pre-integration build made isn't kept, and `create` defines
-//! every column from the start; there is no `ALTER TABLE` (orchestrator
-//! #9151). One forward step, for development stores (#10686 item 5): a
-//! `persons` table from before `presence_capable` and its CHECK is
-//! rebuilt in `create`, its rows kept, `presence_capable` set from
-//! `attestation` in the same step.
+//! every column from the start; there is no `ALTER TABLE`. One forward
+//! step, for development stores: a `persons` table from before
+//! `presence_capable` and its CHECK is rebuilt in `create`, its rows kept,
+//! `presence_capable` set from `attestation` in the same step.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -110,16 +108,15 @@ CREATE TABLE IF NOT EXISTS persons (
     machine_id TEXT,
     -- 'verified' only for a FIDO2 key with neither backup flag (BE, BS)
     -- whose kept attestation verified against the approver's roots; every
-    -- other key is 'none'. wire's verifier trusts this value (#7692,
-    -- #8902, #8984).
+    -- other key is 'none'. wire's verifier trusts this value.
     attestation TEXT NOT NULL DEFAULT 'none',
     -- Stored capability, set at approval from a Verified outcome only: its
     -- assertions can grade Present, each by its own flags. Never
-    -- authorization (orchestrator #9717, #9864).
+    -- authorization.
     presence_capable INTEGER NOT NULL DEFAULT 0,
     revoked_ms INTEGER,
     revoked_by TEXT,
-    -- The two can never disagree (orchestrator, answering #9971).
+    -- The two can never disagree.
     CHECK (presence_capable = (attestation = 'verified'))
 );
 CREATE INDEX IF NOT EXISTS persons_human ON persons (human, state);
@@ -140,7 +137,7 @@ CREATE TABLE IF NOT EXISTS person_pending (
     -- The encoded attestation evidence (CBOR {fmt, authData, attStmt}, the
     -- fields this build understands), at most MAX_ATTESTATION_BYTES, kept only
     -- until approval deletes the row or prune_pending sweeps it after
-    -- expiry (#8984, Terra 4 #9145).
+    -- expiry.
     attestation_object BLOB
 );
 CREATE TABLE IF NOT EXISTS placements (
@@ -212,7 +209,7 @@ CREATE TABLE IF NOT EXISTS turn_refusals (
 /// Creates the serve tables if they are missing, in the caller's
 /// transaction. Safe on every open. A [`Transaction`], not a connection,
 /// so the forward step's rebuild of `persons` can't run in autocommit,
-/// where a failure part way would lose the table (Terra 2 #10817).
+/// where a failure part way would lose the table.
 pub fn create(tx: &Transaction<'_>) -> std::result::Result<(), StoreError> {
     forward_persons(tx)?;
     tx.execute_batch(SERVE_SCHEMA)?;
@@ -220,16 +217,16 @@ pub fn create(tx: &Transaction<'_>) -> std::result::Result<(), StoreError> {
 }
 
 /// What `persons` must hold for its two attestation columns never to
-/// disagree (orchestrator, answering #9971).
+/// disagree.
 const PERSONS_CHECK: &str = "CHECK (presence_capable = (attestation = 'verified'))";
 
-/// The development stores' forward step (#10686 item 5): a `persons` table
-/// made before `presence_capable` or its CHECK is rebuilt from
-/// [`SERVE_SCHEMA`], in the caller's transaction. Every column both shapes
-/// have is kept, and `presence_capable` is set where `attestation` is
-/// `verified`, in the same step, so the CHECK holds for every row. No
-/// `ALTER TABLE`: the rows go to a temporary table and back, all inside
-/// `tx`, so a failure part way leaves the old table as it was.
+/// The development stores' forward step: a `persons` table made before
+/// `presence_capable` or its CHECK is rebuilt from [`SERVE_SCHEMA`], in the
+/// caller's transaction. Every column both shapes have is kept, and
+/// `presence_capable` is set where `attestation` is `verified`, in the same
+/// step, so the CHECK holds for every row. No `ALTER TABLE`: the rows go to a
+/// temporary table and back, all inside `tx`, so a failure part way leaves
+/// the old table as it was.
 fn forward_persons(tx: &Transaction<'_>) -> std::result::Result<(), StoreError> {
     let conn: &Connection = tx;
     let sql: Option<String> = conn
@@ -290,7 +287,7 @@ pub const PENDING_MS: u64 = 15 * MINUTE_MS;
 pub const MAX_PENDING: usize = 16;
 
 /// The largest encoded attestation evidence a pending person request keeps,
-/// measured on exactly the bytes stored (#8984, #9600).
+/// measured on exactly the bytes stored.
 pub const MAX_ATTESTATION_BYTES: usize = 16 * 1024;
 /// A stored supervisor heartbeat counts as fresh for this long (S11).
 pub const FRESH_HEARTBEAT_MS: u64 = 180 * 1000;
@@ -309,13 +306,12 @@ pub const LAUNCHER_PREFIX: &str = "launcher:";
 pub enum Refusal {
     /// The machine id already has a row, in any state (R78).
     EnrollExists,
-    /// The machine id, or the person key, already has a pending request
-    /// (R52).
+    /// The machine id, or the person key, already has a pending request.
     EnrollPending,
     /// Too many enrolments are pending.
     EnrollFull,
     /// The pending request isn't the one named, or its revealed value
-    /// doesn't match its commitment (R53).
+    /// doesn't match its commitment.
     EnrollChanged,
     /// A machine or group name isn't actor syntax.
     BadName,
@@ -330,7 +326,7 @@ pub enum Refusal {
     /// A file key without the person's explicit opt-in (S41).
     FileKeyNotAllowed,
     /// The candidate key hasn't proved itself over the pending request's
-    /// challenge yet, so it can't be approved (#8047).
+    /// challenge yet, so it can't be approved.
     PersonUnproved,
     /// The candidate key's challenge proof didn't verify.
     ProofInvalid,
@@ -343,22 +339,21 @@ pub enum Refusal {
     /// The attestation object is over [`MAX_ATTESTATION_BYTES`].
     TooLarge,
     /// A keyless approval once the graph has an enrolled person: the
-    /// approver must sign with their key (S41, R131; Terra 3 #9913).
+    /// approver must sign with their key.
     PersonSignatureRequired,
-    /// The kept attestation evidence didn't verify (#9151 outcome 3). The
-    /// approver may repeat the approval with the machine-grade
-    /// acknowledgement.
+    /// The kept attestation evidence didn't verify. The approver may repeat
+    /// the approval with the machine-grade acknowledgement.
     AttestationFailed {
         reason: FailedReason,
     },
     /// The key would be machine-grade and the approval didn't acknowledge
     /// it (`--machine-grade`, S41): code `api.machine_grade_required`,
-    /// with the Absent reason (orchestrator #9400).
+    /// with the Absent reason.
     MachineGradeRequired {
         reason: AbsentReason,
     },
     /// The key's kind can't carry the policy: `uv` on an enclave or file
-    /// key (#8119).
+    /// key.
     PolicyUnsupported,
     ActorNotAllowed {
         reason: &'static str,
@@ -368,7 +363,7 @@ pub enum Refusal {
     NotPlaced {
         placed_on: Option<String>,
     },
-    /// The agent is retiring or retired (R110).
+    /// The agent is retiring or retired.
     Retired,
     NothingToDo,
     ShownMismatch,
@@ -389,7 +384,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// The refusal's diagnostic code: a registered [`Code`], so the
-    /// compiler refuses one `mdkg-format` doesn't have (#10686 item 2).
+    /// compiler refuses one `mdkg-format` doesn't have.
     pub fn code(&self) -> Code {
         match self {
             Refusal::EnrollExists | Refusal::PersonExists => Code::ApiEnrollExists,
@@ -441,7 +436,7 @@ pub enum ServeError {
     Refused(Refusal),
     /// The attestation verifier couldn't give an outcome. Propagated, never
     /// flattened into Failed: the approval writes nothing, whatever the
-    /// acknowledgement (S41, Terra 3 #9913).
+    /// acknowledgement.
     Verifier(VerifierError),
 }
 
@@ -516,7 +511,7 @@ fn record(
 
 /// A machine or group name: lowercase actor syntax, 1 to 63 characters
 /// of `a-z`, `0-9` and `-`, not starting or ending with `-`. So
-/// `launcher:<name>` is always a valid actor (Opus r5 m4).
+/// `launcher:<name>` is always a valid actor.
 pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
@@ -530,8 +525,8 @@ pub fn valid_name(name: &str) -> bool {
 
 /// An actor the store will write into the hash-chained log: 1 to 128
 /// printable ASCII characters, no whitespace or control characters. The
-/// router validates actor syntax first (#6560); this keeps a malformed
-/// string out of the log even if a caller skipped it (Claude 2 #10171).
+/// router validates actor syntax first; this keeps a malformed
+/// string out of the log even if a caller skipped it.
 fn loggable_actor(actor: &str) -> bool {
     !actor.is_empty() && actor.len() <= 128 && actor.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -562,7 +557,7 @@ fn lower_hex32(s: &str) -> Option<[u8; 32]> {
 }
 
 /// Whether two hex texts are the same bytes: `Nc` is compared decoded, so
-/// its case doesn't matter (Terra 4 #8861).
+/// its case doesn't matter.
 fn same_hex(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) && hex_bytes(a).is_some()
 }
@@ -615,7 +610,7 @@ pub enum Prior {
     /// graph publish (graph.ref's intent journal) hadn't been seen through
     /// when it was stored: the caller replays or finishes that intent before
     /// it returns the result, so a duplicate never reports a success the
-    /// graph doesn't show (Terra 2 #6271).
+    /// graph doesn't show.
     Duplicate {
         result: Value,
         intent: Option<String>,
@@ -825,7 +820,7 @@ pub fn require_approved(conn: &Connection, machine_id: &str) -> Result<Machine> 
 }
 
 /// Whether any remote machine is approved: until one is, no placement row
-/// is written (R136).
+/// is written.
 pub fn has_remote_machine(conn: &Connection) -> Result<bool> {
     Ok(conn
         .prepare("SELECT 1 FROM machines WHERE local = 0 AND state = 'approved' LIMIT 1")?
@@ -883,8 +878,7 @@ fn drop_expired_pending(tx: &Transaction<'_>, now: u64) -> Result<()> {
 /// Writes on these tables drop expired rows too, but a write that is then
 /// refused rolls that back. So callers run this in its own committed
 /// transaction at store open and before each enroll, prove and approve,
-/// where a later failure can't undo it (Terra 4 #9145, orchestrator
-/// #9151).
+/// where a later failure can't undo it.
 pub fn prune_pending(tx: &Transaction<'_>, now: u64) -> Result<usize> {
     let mut n = tx.execute(
         "DELETE FROM pending WHERE expires_ms <= ?1",
@@ -1062,7 +1056,7 @@ fn check_new_machine(conn: &Connection, name: &str, groups: &[String], human: &s
 }
 
 /// `machine approve`: a compare-and-set on the exact pending request
-/// (S6, R16, R53). It writes the machine's row and a `machine.enroll`
+/// by request ID and commitment. It writes the machine's row and a `machine.enroll`
 /// record naming the person, or nothing.
 pub fn approve(tx: &Transaction<'_>, a: &Approval<'_>, now: u64) -> Result<Machine> {
     drop_expired_pending(tx, now)?;
@@ -1223,8 +1217,7 @@ pub enum Revocation {
 
 /// Revocation's first phase (S6, R97): marks the machine `revoking` and
 /// records who asked, so a rerun after a crash resumes at phase 2 with the
-/// same person (Opus r5 m3, Terra 2's recovery finding). A rerun on a
-/// `revoking` machine changes nothing.
+/// same person. A rerun on a `revoking` machine changes nothing.
 pub fn begin_revoke(
     tx: &Transaction<'_>,
     machine_id: &str,
@@ -1304,7 +1297,7 @@ pub fn finish_revoke(tx: &Transaction<'_>, machine_id: &str) -> Result<(Vec<Plac
 }
 
 /// Machines whose revocation began more than `older_than_ms` ago and
-/// hasn't finished, for `serve status` and `doctor` (Opus r5 m3).
+/// hasn't finished, for `serve status` and `doctor`.
 pub fn stalled_revocations(
     conn: &Connection,
     now: u64,
@@ -1473,7 +1466,7 @@ impl PersonKind {
 
 /// What a person key's assertions must carry: `up`, user presence in
 /// each, or `uv`, user verification as well (which implies presence).
-/// These are the policy names every lane uses (orchestrator #7692).
+/// These are the policy names every lane uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonPolicy {
     Up,
@@ -1498,19 +1491,18 @@ impl PersonPolicy {
 
     /// Whether a key of `kind` can carry this policy: `uv` only a FIDO2
     /// key, whose assertions show verification; enclave and file keys take
-    /// `up` only (orchestrator #8119).
+    /// `up` only.
     pub fn allowed_for(self, kind: PersonKind) -> bool {
         self == PersonPolicy::Up || kind == PersonKind::Fido2
     }
 }
 
-/// The evidence column: whether enrolment verified the key's attestation.
-/// In 0.7.1 `Verified` is only a FIDO2 key whose attestation verified
-/// against the approver's roots with neither BE nor BS; hardware backing
-/// alone, a Secure Enclave key's included, is not (Terra 2 #6271, Terra
-/// #7636, orchestrator #7692). It says nothing about any one signature:
-/// each assertion is graded by its own flags, and one with BE or BS set is
-/// machine grade even from a verified key (S41, Terra 3 #9913).
+/// The evidence column: whether enrolment verified the key's attestation. In
+/// 0.7.1 `Verified` is only a FIDO2 key whose attestation verified against
+/// the approver's roots with neither BE nor BS; hardware backing alone, a
+/// Secure Enclave key's included, is not. It says nothing about any one
+/// signature: each assertion is graded by its own flags, and one with BE or
+/// BS set is machine grade even from a verified key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attestation {
     Verified,
@@ -1540,11 +1532,10 @@ pub struct PersonKey {
     /// The device's machine it was enrolled from.
     pub machine_id: Option<String>,
     pub attestation: String,
-    /// Stored at approval: the key's assertions *can* grade Present. This
-    /// is capability, never authorization: `Present` is only ever the grade
-    /// of one verified assertion, with its own flags (S41, orchestrator
-    /// #9717, #9864). Every other key, an enclave or file key included, is
-    /// machine grade (R129).
+    /// Stored at approval: the key's assertions *can* grade Present. This is
+    /// capability, never authorization: `Present` is only ever the grade of
+    /// one verified assertion, with its own flags. Every other key, an
+    /// enclave or file key included, is machine grade.
     pub presence_capable: bool,
 }
 
@@ -1599,7 +1590,7 @@ pub fn person_keys(conn: &Connection) -> Result<Vec<PersonKey>> {
 }
 
 /// Whether `human` has an approved key: if so, their `host` and
-/// `operator` operations need its signature (R131).
+/// `operator` operations need its signature.
 pub fn has_person_key(conn: &Connection, human: &str) -> Result<bool> {
     Ok(conn
         .prepare("SELECT 1 FROM persons WHERE human = ?1 AND state = 'approved' LIMIT 1")?
@@ -1617,9 +1608,8 @@ pub fn has_any_person_key(conn: &Connection) -> Result<bool> {
 
 /// The person key a request was signed with, rechecked inside the write's
 /// transaction: unknown or revoked is `api.person_unknown`, another
-/// person's is `api.actor_not_allowed` (R132). Transport verified it
-/// earlier; this closes the race with a revoke in between (Terra 2's
-/// person-key revocation finding).
+/// person's is `api.actor_not_allowed`. Transport verified it
+/// earlier; this closes the race with a revoke in between.
 pub fn require_person(conn: &Connection, key_id: &str, human: &str) -> Result<PersonKey> {
     match person_key(conn, key_id)? {
         None => refuse(Refusal::PersonUnknown),
@@ -1634,8 +1624,7 @@ pub fn require_person(conn: &Connection, key_id: &str, human: &str) -> Result<Pe
 /// A person key's enrolment request, signed by the device's machine and
 /// by the new key. Every field here is an input of the person pairing
 /// code, and approval compares each one, so a relay that swaps the key,
-/// the person, the device or the policy changes the code and is refused
-/// (Terra 2's person-code finding).
+/// the person, the device or the policy changes the code and is refused.
 #[derive(Debug, Clone)]
 pub struct NewPersonPending<'a> {
     pub pending_id: &'a str,
@@ -1649,10 +1638,10 @@ pub struct NewPersonPending<'a> {
     pub ns: &'a str,
     /// The key's encoded attestation evidence, if the device sent one: the
     /// CBOR encoding of {fmt, authData, attStmt} with the attStmt fields
-    /// this build understands (#9600): complete for packed; for none and the
+    /// this build understands: complete for packed; for none and the
     /// unverified formats it keeps only the fields this build parses, so it
-    /// may not hold every field the authenticator sent (Terra 5 #9674); evidence
-    /// that approval verifies against the approver's roots (#8984).
+    /// may not hold every field the authenticator sent; evidence
+    /// that approval verifies against the approver's roots.
     pub attestation_object: Option<&'a [u8]>,
 }
 
@@ -1684,8 +1673,7 @@ impl PersonPending {
     /// which a verifier treats as a failed proof.
     pub fn possession_bytes(&self) -> Option<([u8; 32], [u8; 32])> {
         let ns = lower_hex32(&self.ns)?;
-        // Only the canonical text `person_reveal` compares against
-        // (Terra 1 #8520).
+        // Only the canonical text `person_reveal` compares against.
         let commitment = lower_hex32(Digest::parse(&self.commitment)?.hex())?;
         Some((ns, commitment))
     }
@@ -1740,7 +1728,7 @@ pub fn person_enroll(tx: &Transaction<'_>, req: &NewPersonPending<'_>, now: u64)
         });
     }
     // The acting device first, so a revoked one hears api.machine_revoked
-    // whatever else is wrong with the request (Terra 1 #8520).
+    // whatever else is wrong with the request.
     require_approved(tx, req.machine_id)?;
     if !req.policy.allowed_for(req.kind) {
         return refuse(Refusal::PolicyUnsupported);
@@ -1822,17 +1810,16 @@ pub fn person_reveal(
 }
 
 /// The candidate key's proof over the pending request's challenge (pending
-/// id, Ns, Nc's commitment and graph id; #8047), with the device's `Nc`
-/// (hex): a person enrolment has no separate reveal (serve-core #8784).
-/// The caller checks wire's `reveal_matches` and the proof; this checks
-/// again that `nc` opens the row's commitment, then runs `verify` on the
-/// stored row (its public key, Ns, commitment and policy), and records
-/// `nc` and `proved_ms` together only if both pass, in this same
-/// transaction, so the row it checked is the row it marks. The acting
-/// device must be the one that asked, and still approved. Proving a row
-/// already proved, with the same `Nc` and a proof that verifies, returns
-/// the row and records nothing, so a worker whose response was lost can
-/// retry (S41, serve-core #8851); a wrong `Nc` or a failed proof is still
+/// id, Ns, Nc's commitment and graph id), with the device's `Nc` (hex): a
+/// person enrolment has no separate reveal. The caller checks wire's
+/// `reveal_matches` and the proof; this checks again that `nc` opens the
+/// row's commitment, then runs `verify` on the stored row (its public key,
+/// Ns, commitment and policy), and records `nc` and `proved_ms` together only
+/// if both pass, in this same transaction, so the row it checked is the row
+/// it marks. The acting device must be the one that asked, and still
+/// approved. Proving a row already proved, with the same `Nc` and a proof
+/// that verifies, returns the row and records nothing, so a worker whose
+/// response was lost can retry; a wrong `Nc` or a failed proof is still
 /// refused.
 pub fn person_prove(
     tx: &Transaction<'_>,
@@ -1872,8 +1859,8 @@ pub fn person_prove(
 }
 
 /// Why evidence proves nothing either way: the key is machine-grade, and
-/// nothing is wrong with it (orchestrator #9151, #9281, #9299). The names
-/// are person-keys' `Outcome::Absent` reasons.
+/// nothing is wrong with it. The names are person-keys' `Outcome::Absent`
+/// reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsentReason {
     /// No attestation object, format "none", or a key kind that has none.
@@ -1883,12 +1870,12 @@ pub enum AbsentReason {
     /// No roots supplied to check the chain against.
     Unanchored,
     /// Backup-eligible or backed up (BE or BS): valid evidence, but the key
-    /// can leave the authenticator it describes (#8902, Terra 4 #8994).
+    /// can leave the authenticator it describes.
     Backup,
     /// A format this build doesn't verify (fido-u2f, tpm, android-key,
     /// apple, any other).
     UnsupportedFormat,
-    /// A signature algorithm this build doesn't verify (Terra 2 #9478).
+    /// A signature algorithm this build doesn't verify.
     UnsupportedAlg,
 }
 
@@ -1906,21 +1893,19 @@ impl AbsentReason {
 }
 
 /// What approval's attestation check found in a pending row's evidence,
-/// person-keys' `Outcome` one to one (orchestrator #9151, #9299). These are
-/// judgements of the evidence: `Failed` is evidence shown to be wrong, which
-/// the machine-grade acknowledgement can accept. A verifier that can't
-/// judge returns `Err`, which propagates as [`ServeError::Verifier`] and is
-/// never accepted (Terra 3 #9913, #9999).
+/// person-keys' `Outcome` one to one. These are judgements of the evidence:
+/// `Failed` is evidence shown to be wrong, which the machine-grade
+/// acknowledgement can accept. A verifier that can't judge returns `Err`,
+/// which propagates as [`ServeError::Verifier`] and is never accepted.
 ///
-/// Precedence (orchestrator #9345 and #9455; person-keys owns the order):
-/// the format-independent checks run first, and any failure there is
-/// `Failed` whatever the format: malformed CBOR or evidence, or an
-/// attested key that isn't the pending key. The challenge is checked only
-/// where a verified signature covers it (packed); for a format this build
-/// doesn't verify, the proof of possession binds the key instead. Only
-/// evidence that passes these can be `Absent` or `Verified`, and the first
-/// applicable Absent reason wins, in this order: none, self,
-/// unsupported_format, unsupported_alg, unanchored, backup (#9491).
+/// Precedence (person-keys owns the order): the format-independent checks run
+/// first, and any failure there is `Failed` whatever the format: malformed
+/// CBOR or evidence, or an attested key that isn't the pending key. The
+/// challenge is checked only where a verified signature covers it (packed);
+/// for a format this build doesn't verify, the proof of possession binds the
+/// key instead. Only evidence that passes these can be `Absent` or
+/// `Verified`, and the first applicable Absent reason wins, in this order:
+/// none, self, unsupported_format, unsupported_alg, unanchored, backup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttestationCheck {
     /// The chain verifies against the approver-supplied roots, the attested
@@ -1930,7 +1915,7 @@ pub enum AttestationCheck {
     /// No proof either way, from evidence that passed the
     /// format-independent checks: machine-grade, approved only with the
     /// acknowledgement. Without it, refused `api.machine_grade_required`
-    /// with this reason (#9400).
+    /// with this reason.
     Absent(AbsentReason),
     /// The evidence shows something wrong, for one of a closed set of
     /// reasons.
@@ -1938,10 +1923,8 @@ pub enum AttestationCheck {
 }
 
 /// Why evidence failed: a closed set of stable words, so the store never
-/// records or returns a verifier's free text (the serve edd's S41, Opus
-/// #9424; Claude 2 #9621; the words are orchestrator #9633's and #9829's). A verifier
-/// error that maps to none of them is the adapter's to refuse; it can't
-/// reach the store.
+/// records or returns a verifier's free text. A verifier error that maps to
+/// none of them is the adapter's to refuse; it can't reach the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailedReason {
     /// The evidence or its CBOR is unreadable, or `fmt` is missing or empty.
@@ -1961,7 +1944,7 @@ pub enum FailedReason {
     ChainFailed,
     /// A leaf whose signature verifies but that doesn't fit the packed
     /// attestation profile: wrong OU, an AAGUID extension that doesn't match
-    /// authData, a leaf that is a CA (#9829). A leaf that is itself one of
+    /// authData, a leaf that is a CA. A leaf that is itself one of
     /// the supplied roots is `malformed`.
     Profile,
 }
@@ -1997,17 +1980,15 @@ impl FailedReason {
     }
 }
 
-/// Approval's attestation check over a pending row and its stored
-/// evidence: an outcome, or the verifier's own error.
-/// The lifetime lets an adapter's closure borrow request-scoped roots
-/// (Terra 3 #9999).
+/// Approval's attestation check over a pending row and its stored evidence:
+/// an outcome, or the verifier's own error. The lifetime lets an adapter's
+/// closure borrow request-scoped roots.
 pub type VerifyAttestation<'a> =
     dyn Fn(&PersonPending, &[u8]) -> std::result::Result<AttestationCheck, VerifierError> + 'a;
 
 /// The caller is the host's own in-process command, the direct host CLI
 /// or its stdio MCP, never `serve`'s listener: the only context in which a
-/// keyless host approval is allowed (S41; orchestrator #10206, Terra 7
-/// #10200). It can't be built from request data; only
+/// keyless host approval is allowed. It can't be built from request data; only
 /// [`DirectHost::in_process_host_command`] makes one, and the serve paths
 /// must never call it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2034,32 +2015,29 @@ pub struct PersonApproval<'a> {
     pub machine_id: &'a str,
     pub policy: PersonPolicy,
     /// The approving actor: a `human:*` person for a signed approval; for
-    /// a keyless host approval, whatever actor the host command ran as
-    /// (orchestrator #10046).
+    /// a keyless host approval, whatever actor the host command ran as.
     pub approver: &'a str,
     /// The authenticated writer's machine: the machine the approval came
-    /// from, not the candidate's (S22; orchestrator #9717, Terra 2 #9703).
-    /// Rechecked as approved in the transaction.
+    /// from, not the candidate's. Rechecked as approved in the transaction.
     pub approver_machine: &'a str,
     /// The person key the approver signed with, if any; rechecked as the
     /// approver's live key in the transaction.
     pub approver_person_key: Option<&'a str>,
     /// Set only by the direct host CLI or MCP; a keyless approval without
-    /// it is refused (#10206).
+    /// it is refused.
     pub direct_host: Option<DirectHost>,
     /// `--allow-file-key`: the explicit opt-in a file key needs.
     pub allow_file_key: bool,
     /// `--machine-grade`: the approver accepts a key that will be
     /// machine-grade. Without it, an Absent or Failed check, or a
-    /// non-FIDO2 key, refuses and changes nothing (S41, #9151).
+    /// non-FIDO2 key, refuses and changes nothing.
     pub machine_grade_ack: bool,
     /// Checks the row's stored attestation object against the approval's
-    /// roots, inside the approval's transaction, so the evidence checked
-    /// is the evidence of the row approved (#8984). It must bind the
-    /// object to the stored row (its key and enrolment challenge), never
-    /// to values in the request. Called only for a FIDO2 row that kept an
-    /// object; any other row is Absent.
-    /// An `Err` is the verifier's own failure, propagated as
+    /// roots, inside the approval's transaction, so the evidence checked is
+    /// the evidence of the row approved. It must bind the object to the
+    /// stored row (its key and enrolment challenge), never to values in the
+    /// request. Called only for a FIDO2 row that kept an object; any other
+    /// row is Absent. An `Err` is the verifier's own failure, propagated as
     /// [`ServeError::Verifier`].
     pub verify_attestation: &'a VerifyAttestation<'a>,
 }
@@ -2083,14 +2061,13 @@ impl fmt::Debug for PersonApproval<'_> {
     }
 }
 
-/// `person approve`: a compare-and-set on the exact pending request
-/// (S41, R130), which the candidate key must have proved (#8047). Writes
-/// the key and `person.enroll`, or nothing. A key that would be
-/// machine-grade needs `machine_grade_ack`, checked here in the same
-/// transaction: Failed evidence is refused `api.attestation_failed` with
-/// its reason, Absent `api.machine_grade_required` with its reason (#9151,
-/// #9299, #9400). With the acknowledgement it is recorded
-/// attestation "none", and the event carries the Absent reason as
+/// `person approve`: a compare-and-set on the exact pending request,
+/// which the candidate key must have proved. Writes the key and
+/// `person.enroll`, or nothing. A key that would be machine-grade needs
+/// `machine_grade_ack`, checked here in the same transaction: Failed evidence
+/// is refused `api.attestation_failed` with its reason, Absent
+/// `api.machine_grade_required` with its reason. With the acknowledgement it
+/// is recorded attestation "none", and the event carries the Absent reason as
 /// `machine_grade_reason` or the Failed one as `attestation_failed`; the
 /// evidence's claims are never used.
 pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) -> Result<PersonKey> {
@@ -2111,11 +2088,10 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
         }
         // Keyless only while the graph has no enrolled person, rechecked
         // here, so of two keyless bootstrap approvals only the first
-        // commits (S41, Terra 3 #9913).
+        // commits.
         None if has_any_person_key(tx)? => return refuse(Refusal::PersonSignatureRequired),
         // And only from the host itself: the in-process host command, on
-        // the stored host machine, never a worker or the serve path
-        // (orchestrator #10206, Terra 7 #10200).
+        // the stored host machine, never a worker or the serve path.
         None if a.direct_host.is_none() => return refuse(Refusal::PersonSignatureRequired),
         None if !machine(tx, a.approver_machine)?.is_some_and(|m| m.local) => {
             return refuse(Refusal::ActorNotAllowed {
@@ -2152,8 +2128,7 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
         return refuse(Refusal::FileKeyNotAllowed);
     }
     // Only a FIDO2 key whose kept attestation is Verified is evidence of
-    // presence; every other key is machine-grade (#7692, #8902, #8984,
-    // #9151, #9299).
+    // presence; every other key is machine-grade.
     let check = match &p.attestation_object {
         Some(object) if a.kind == PersonKind::Fido2 => {
             (a.verify_attestation)(&p, object).map_err(ServeError::Verifier)?
@@ -2202,11 +2177,10 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
         vec![p.human.clone(), format!("person_key:{}", key.key_id)],
         // `human`, `machine` and `person_key` are S22's: the authenticated
         // person, their machine and the key they signed with. The new key,
-        // its person and its device are the candidate's (orchestrator
-        // #9717, Terra 3 #9913).
+        // its person and its device are the candidate's.
         json!({
             // A keyless host approval names its human only if the host
-            // command ran as one (orchestrator #10046).
+            // command ran as one.
             "human": is_person(a.approver).then_some(a.approver),
             "machine": a.approver_machine,
             "person_key": a.approver_person_key,
@@ -2221,8 +2195,8 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
             "kind": key.kind,
             "policy": key.policy,
             "attestation": key.attestation,
-            // The edd's `capability` field: the stored capability by name,
-            // never `present` (S41, orchestrator #9718).
+            // The design's `capability` field: the stored capability by name,
+            // never `present`.
             "capability": key.capability(),
             "machine_grade_reason": machine_grade_reason,
             "attestation_failed": failure,
@@ -2265,7 +2239,7 @@ pub fn revoke_person(tx: &Transaction<'_>, key_id: &str, human: &str, now: u64) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementState {
     Placed,
-    /// Retirement's first phase committed (R110).
+    /// Retirement's first phase committed.
     Retiring,
     Retired,
 }
@@ -2370,7 +2344,7 @@ impl Rule {
 }
 
 /// A `run:<agent>` claim's placement facts, checked in the claim's own
-/// transaction (lane L8, R32, R33).
+/// transaction.
 #[derive(Debug, Clone)]
 pub struct PlacementClaim<'a> {
     pub agent: &'a str,
@@ -2386,7 +2360,7 @@ pub struct PlacementClaim<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placed {
-    /// No remote machine is approved: no row, 0.7.0's behaviour (R136).
+    /// No remote machine is approved: no row, 0.7.0's behaviour.
     Unplaced,
     /// Already placed on this machine.
     Existing(Placement),
@@ -2494,11 +2468,11 @@ pub fn require_placed_here(
     }
 }
 
-/// Retirement's first phase (S12, R110): marks the placement `retiring`
-/// and records who asked, so a rerun resumes. An agent never placed gets
-/// a `retiring` row with no machine, so its name can't be claimed again.
-/// Returns the placement; its `machine_id`, when not empty, is the machine
-/// whose git fence the caller takes before [`finish_retire`].
+/// Retirement's first phase: marks the placement `retiring` and records who
+/// asked, so a rerun resumes. An agent never placed gets a `retiring` row
+/// with no machine, so its name can't be claimed again. Returns the
+/// placement; its `machine_id`, when not empty, is the machine whose git
+/// fence the caller takes before [`finish_retire`].
 pub fn begin_retire(tx: &Transaction<'_>, agent: &str, human: &str, now: u64) -> Result<Placement> {
     if !is_person(human) {
         return refuse(Refusal::ActorNotAllowed {
@@ -2534,12 +2508,11 @@ pub fn begin_retire(tx: &Transaction<'_>, agent: &str, human: &str, now: u64) ->
     Ok(p)
 }
 
-/// Retirement's commit, under the machine's git fence: marks the
-/// placement `retired` and writes `placement.release` naming the person
-/// who began it. The handoff is then due until [`mark_handoff`] records
-/// it, so a crash after this commit can't lose it (Terra 2's retirement
-/// finding). The `agent.define` with `retired: true` is the caller's graph
-/// publish.
+/// Retirement's commit, under the machine's git fence: marks the placement
+/// `retired` and writes `placement.release` naming the person who began it.
+/// The handoff is then due until [`mark_handoff`] records it, so a crash
+/// after this commit can't lose it. The `agent.define` with `retired: true`
+/// is the caller's graph publish.
 pub fn finish_retire(tx: &Transaction<'_>, agent: &str, now: u64) -> Result<Placement> {
     let Some(p) = placement(tx, agent)? else {
         return refuse(Refusal::NotPlaced { placed_on: None });
@@ -2612,8 +2585,7 @@ pub fn stalled_retirements(
 pub struct SupervisorAgent {
     pub name: String,
     /// Registered only to close turns admitted before the agent was
-    /// retired: it may finish those turns, and admit nothing (Terra 2's
-    /// recovery-registration finding).
+    /// retired: it may finish those turns, and admit nothing.
     pub recovery_only: bool,
 }
 
@@ -2896,8 +2868,8 @@ pub fn stop_supervisor(
 }
 
 /// Whether `supervisor_id` is a live supervisor on `machine_id`
-/// registered for `agent`: the binding a turn's recovery steps need
-/// (S10, R121). Live means not stopped, with a stored heartbeat within
+/// registered for `agent`: the binding a turn's recovery steps need.
+/// Live means not stopped, with a stored heartbeat within
 /// [`FRESH_HEARTBEAT_MS`].
 pub fn registered_for(
     conn: &Connection,
@@ -2945,7 +2917,7 @@ pub enum CandidateKind {
     /// `<message id> <fingerprint>`.
     Fingerprint,
     /// A message body past a fingerprint cap: `ref` is the message id. A
-    /// block from a turn shown it is refused whole (R123).
+    /// block from a turn shown it is refused whole.
     Capped,
 }
 
@@ -3024,7 +2996,7 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// A turn is running while it has no end, `lost` included (R114).
+    /// A turn is running while it has no end, `lost` included.
     pub fn running(&self) -> bool {
         self.end_seq.is_none()
     }
@@ -3066,7 +3038,7 @@ pub fn turn(conn: &Connection, turn_id: &str) -> Result<Option<Turn>> {
         .optional()?)
 }
 
-/// An agent's turns with no end, in number order (R114).
+/// An agent's turns with no end, in number order.
 pub fn running_turns(conn: &Connection, agent: &str) -> Result<Vec<Turn>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {TURN_COLS} FROM turns WHERE agent = ?1 AND end_seq IS NULL ORDER BY number"
@@ -3116,8 +3088,8 @@ pub struct Admission<'a> {
     /// SHA-256 of the turn's nonce, as a [`Digest`]'s text.
     pub nonce_digest: &'a str,
     /// Built by the caller from the coordinator's state, with every
-    /// candidate body's fingerprints already computed (a-flow P5's
-    /// function).
+    /// candidate body's fingerprints already computed (the mail flow's
+    /// fingerprint function).
     pub candidates: &'a [Candidate],
 }
 
@@ -3128,13 +3100,12 @@ pub struct Admitted {
     pub duplicate: bool,
 }
 
-/// `turn.admit` (S29): idempotent by turn id for good. A resend checks
-/// only the machine and returns the stored turn and candidates (R92,
-/// R134). A new admission needs the agent placed on this machine and
-/// not retiring, a supervisor there registered for it (not
-/// recovery-only), and at least one candidate; with none it writes
-/// nothing (R124). The `run:` lease holder check is the caller's, in
-/// this transaction.
+/// `turn.admit` (S29): idempotent by turn id for good. A resend checks only
+/// the machine and returns the stored turn and candidates. A new admission
+/// needs the agent placed on this machine and not retiring, a supervisor
+/// there registered for it (not recovery-only), and at least one candidate;
+/// with none it writes nothing. The `run:` lease holder check is the
+/// caller's, in this transaction.
 pub fn admit(tx: &Transaction<'_>, a: &Admission<'_>, now: u64) -> Result<Admitted> {
     let m = require_approved(tx, a.machine_id)?;
     if let Some(t) = turn(tx, a.turn_id)? {
@@ -3251,13 +3222,13 @@ fn running_turn_from(conn: &Connection, turn_id: &str, machine_id: &str) -> Resu
     Ok(t)
 }
 
-/// `:shown` (S29): the set the launcher rendered, which must be within
-/// the candidates. Messages carry `body` or `header`. The fingerprints and
-/// caps of every shown message are copied from the candidates, the
-/// header-only ones included, since a turn can read a header-only body
-/// later with `msg show` (Terra 2's fingerprint finding). Idempotent by
-/// turn id: the same set again is a duplicate, another set is refused.
-/// Returns the stored shown set and whether this was a resend.
+/// `:shown` (S29): the set the launcher rendered, which must be within the
+/// candidates. Messages carry `body` or `header`. The fingerprints and caps
+/// of every shown message are copied from the candidates, the header-only
+/// ones included, since a turn can read a header-only body later with
+/// `msg show`. Idempotent by turn id: the same set again is a duplicate,
+/// another set is refused. Returns the stored shown set and whether this was
+/// a resend.
 pub fn shown(
     tx: &Transaction<'_>,
     turn_id: &str,
@@ -3344,8 +3315,8 @@ fn shown_rows(conn: &Connection, turn_id: &str) -> Result<Vec<Candidate>> {
 
 /// A body the running turn read after its shown set committed (`msg show`
 /// inside the turn): its fingerprints join the turn's shown set, so the
-/// import's replay check covers it (Terra 2's fingerprint finding). The
-/// caller computes the fingerprints with a-flow P5's function.
+/// import's replay check covers it. The caller computes the fingerprints with
+/// the mail flow's fingerprint function.
 pub fn record_body_read(
     tx: &Transaction<'_>,
     turn_id: &str,
@@ -3372,8 +3343,7 @@ pub struct ShownSet {
     pub entries: BTreeSet<String>,
     pub messages: BTreeSet<String>,
     pub fingerprints: BTreeSet<String>,
-    /// Any shown body past a fingerprint cap: the whole block is refused
-    /// (R123).
+    /// Any shown body past a fingerprint cap: the whole block is refused.
     pub capped: bool,
 }
 
@@ -3401,14 +3371,12 @@ pub fn shown_set(conn: &Connection, turn_id: &str) -> Result<ShownSet> {
     Ok(set)
 }
 
-/// The store's half of `:import`'s checks (S29, S10): the turn exists,
-/// has no end, was started on this machine, and its shown set committed;
-/// the supervisor is live there and registered for the agent; the nonce
-/// opens the turn's digest; and the agent isn't retiring or retired, so
-/// a turn pushed before its agent's retirement can't apply its block after
-/// it (Terra 2's retired-import finding; see the open question to the
-/// orchestrator). Scope, the block parse and the replay check are the
-/// caller's, against [`shown_set`].
+/// The store's half of `:import`'s checks: the turn exists, has no end, was
+/// started on this machine, and its shown set committed; the supervisor is
+/// live there and registered for the agent; the nonce opens the turn's
+/// digest; and the agent isn't retiring or retired, so a turn pushed before
+/// its agent's retirement can't apply its block after it. Scope, the block
+/// parse and the replay check are the caller's, against [`shown_set`].
 pub fn check_import(
     conn: &Connection,
     turn_id: &str,
@@ -3441,7 +3409,7 @@ pub fn check_import(
 #[derive(Debug, Clone)]
 pub enum EndBy<'a> {
     /// A live supervisor on the turn's machine registered for its agent,
-    /// recovery-only included (S10, R121).
+    /// recovery-only included.
     Supervisor {
         machine_id: &'a str,
         supervisor_id: &'a str,
@@ -3733,7 +3701,7 @@ mod tests {
             refused(f.tx(|tx| reveal(tx, "m1", &NC.replace('0', "1"), NOW))),
             Refusal::EnrollChanged
         );
-        // Nc is stored lowercase and compared as bytes (Terra 4 #8861).
+        // Nc is stored lowercase and compared as bytes.
         let p = f
             .tx(|tx| reveal(tx, "m1", &NC.to_uppercase(), NOW))
             .unwrap();
@@ -4078,7 +4046,7 @@ mod tests {
             ..a
         };
         // The file-key opt-in doesn't stand in for the machine-grade
-        // acknowledgement (Terra 6 #9359).
+        // acknowledgement.
         let a = PersonApproval {
             allow_file_key: true,
             machine_grade_ack: false,
@@ -4102,11 +4070,11 @@ mod tests {
         assert!(!key.presence_capable);
     }
 
-    /// A stand-in for person-keys' evaluation order (#9345, #9455, #9491):
-    /// the attested key first, for every format; the challenge only inside
-    /// packed's signed data; then the format. `object` is "<fmt>|<key>",
-    /// or "packed|<key>|<signed challenge>": an unverified format carries
-    /// no challenge the store could read.
+    /// A stand-in for person-keys' evaluation order: the attested key first,
+    /// for every format; the challenge only inside packed's signed data; then
+    /// the format. `object` is "<fmt>|<key>", or "packed|<key>|<signed
+    /// challenge>": an unverified format carries no challenge the store could
+    /// read.
     fn by_precedence(p: &PersonPending, object: &[u8]) -> Checked {
         let text = std::str::from_utf8(object).unwrap_or("");
         let mut parts = text.splitn(3, '|');
@@ -4466,7 +4434,7 @@ mod tests {
         f.tx(|tx| approve_person(tx, &a, NOW)).unwrap();
         let body = &f.records("person.enroll")[1]["body"];
         // The authenticated person, machine and key are the approver's; the
-        // candidate's are apart (Terra 3 #9913).
+        // candidate's are apart.
         assert_eq!(body["human"], "human:peer");
         assert_eq!(body["candidate_human"], "human:bob");
         // The subjects name the resource that changed: Bob and his key.
@@ -4623,10 +4591,9 @@ mod tests {
 
     #[test]
     fn a_development_store_s_persons_table_is_carried_forward_with_its_check() {
-        // #10686 item 5: a `persons` table from before presence_capable and
-        // its CHECK is rebuilt by `create`, every row kept, presence_capable
-        // set from attestation in the same step; a second `create` changes
-        // nothing.
+        // A `persons` table from before presence_capable and its CHECK is
+        // rebuilt by `create`, every row kept, presence_capable set from
+        // attestation in the same step; a second `create` changes nothing.
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE persons (
@@ -4749,7 +4716,7 @@ mod tests {
             assert_eq!(body["candidate_machine"], "m1");
             assert_eq!(body["candidate_person_key"], "pfp");
         }
-        // A keyless approver must still be a valid actor (Claude 2 #10171).
+        // A keyless approver must still be a valid actor.
         for bad in ["", "bad\nactor", "with space", "tab\there"] {
             let mut f = fixture();
             host(&mut f);
@@ -4783,7 +4750,7 @@ mod tests {
     }
 
     /// An approval names a person by the ledger's grammar
-    /// (`mdkg_format::actor::is_person`, KERNELFIRST M1), not any
+    /// (`mdkg_format::actor::is_person`), not any
     /// `human:<something>`.
     #[test]
     fn an_approval_names_a_person_by_the_ledger_grammar() {
@@ -4826,7 +4793,7 @@ mod tests {
             assert!(f.records("person.enroll").is_empty());
         };
         // A worker's machine id passed as the approver's: refused, even from
-        // the host command (Terra 7 #10200).
+        // the host command.
         let mut f = setup();
         let a = PersonApproval {
             approver_machine: "m1",
@@ -4866,7 +4833,7 @@ mod tests {
         f.tx(|tx| person_enroll(tx, &req, NOW)).unwrap();
         f.tx(|tx| person_prove(tx, "pp1", "m1", NC, NOW, |_| true))
             .unwrap();
-        // Roots that live only as long as this request (Terra 3 #9999).
+        // Roots that live only as long as this request.
         let roots: Vec<u8> = b"request roots".to_vec();
         let check = |_: &PersonPending, object: &[u8]| -> Checked {
             Ok(if object == ATT && !roots.is_empty() {
@@ -4987,7 +4954,7 @@ mod tests {
             assert_eq!(FailedReason::parse(r.as_str()), Some(r));
         }
         // Free text from a verifier never maps to a reason, so it can't be
-        // stored or returned (Claude 2 #9621).
+        // stored or returned.
         for text in [
             "chain: bad signature at depth 2",
             "Malformed",
@@ -5028,7 +4995,7 @@ mod tests {
     #[test]
     fn a_backed_up_key_is_absent_not_failed() {
         // BE or BS: nothing wrong with the evidence, it just doesn't bind
-        // the key to one device (#9299). Refused machine_grade without the
+        // the key to one device. Refused machine_grade without the
         // acknowledgement; recorded "none" with the reason in the event.
         let mut f = fixture();
         host(&mut f);
@@ -5394,7 +5361,7 @@ mod tests {
     fn placement_is_fixed_by_the_first_eligible_claim() {
         let mut f = fixture();
         host(&mut f);
-        // No remote machine: no row, as 0.7.0 (R136).
+        // No remote machine: no row, as 0.7.0.
         assert_eq!(
             f.tx(|tx| claim_placement(tx, &claim("lane-a", "m-host", None), NOW))
                 .unwrap(),

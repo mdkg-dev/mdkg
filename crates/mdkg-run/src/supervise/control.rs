@@ -56,7 +56,7 @@ impl Ring {
 }
 
 /// Why a worker returned on its own, not on a stop: kept so the
-/// supervisor's exit record names its own reason (#20977).
+/// supervisor's exit record names its own reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
     /// Its trigger is `manual`: a watch runs it no turns.

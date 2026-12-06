@@ -155,6 +155,82 @@ pub fn partial_of(dst: &Path) -> PathBuf {
     dst.with_file_name(name)
 }
 
+/// The folder `rel`'s file goes in, under `dir`, each folder on the way
+/// made (when `make`) or checked: a link or a file where a folder belongs
+/// is an error, so nothing is ever written or removed through a link.
+/// `None` when a folder is missing and `make` is unset.
+fn parent_in(dir: &Path, rel: &str, make: bool) -> io::Result<Option<PathBuf>> {
+    let mut at = dir.to_path_buf();
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    parts.pop();
+    for part in parts {
+        if matches!(part, "" | "." | "..") {
+            return Err(io::Error::other(format!(
+                "{rel} isn't a plain relative path"
+            )));
+        }
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{} is a link or a file, not a folder",
+                    at.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && make => fs::create_dir(&at)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(at))
+}
+
+/// Writes `bytes` to `dir`/`rel` (synced) as a new file, never through a
+/// link: a file there is replaced (its permissions kept), a link or a
+/// folder is an error, and the new file is made with `create_new`.
+pub fn write_in(dir: &Path, rel: &str, bytes: &[u8]) -> io::Result<()> {
+    let parent = parent_in(dir, rel, true)?.unwrap_or_else(|| dir.to_path_buf());
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let target = parent.join(name);
+    let mut permissions = None;
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() => {
+            permissions = Some(meta.permissions());
+            fs::remove_file(&target)?;
+        }
+        Ok(_) => {
+            return Err(io::Error::other(format!(
+                "{} is a link or a folder, not a file",
+                target.display()
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)?;
+    f.write_all(bytes)?;
+    if let Some(permissions) = permissions {
+        f.set_permissions(permissions)?;
+    }
+    f.sync_all()
+}
+
+/// Removes the file `dir`/`rel`, if it's there, never through a link in
+/// the folders above it (a link itself is removed, not what it names).
+pub fn remove_in(dir: &Path, rel: &str) -> io::Result<()> {
+    let Some(parent) = parent_in(dir, rel, false)? else {
+        return Ok(());
+    };
+    match fs::remove_file(parent.join(rel.rsplit('/').next().unwrap_or(rel))) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// Exchanges two paths in one step: after it, each names what the other
 /// did. Both must exist on the same filesystem.
 pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {

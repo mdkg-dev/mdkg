@@ -25,7 +25,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const NODE_A: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
+const NODE_A: &str = "task-0192f3a4-0000-7000-8000-00000000c104";
 
 #[test]
 fn ledger_reads_use_the_settlement_index_and_read_old_stores_without_writing() {
@@ -180,6 +180,8 @@ fn op_fields_lists_exactly_what_each_op_takes() {
             "anchor" => "src/a.rs:3".into(),
             "blocking" | "supersede" => true.into(),
             "commits" | "paths" => json!(["c1"]),
+            "confirm_fix_paths" if op == "review.complete" => json!(["F1:src/a.rs"]),
+            "confirm_fix_paths" => json!(["src/a.rs"]),
             "kind" if op == "ask" => "question".into(),
             "kind" if decision => "decision".into(),
             "kind" => "finding".into(),
@@ -255,7 +257,7 @@ fn op_fields_lists_exactly_what_each_op_takes() {
     assert_eq!(op_fields("bogus"), None);
 }
 
-const NODE_B: &str = "bug-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+const NODE_B: &str = "bug-0192f3a4-0000-7000-8000-00000000c105";
 
 struct Scratch(std::path::PathBuf);
 
@@ -322,6 +324,9 @@ struct Fake {
     /// Commits whose ancestry reads fail, as a commit missing from the
     /// object store makes them.
     missing: Vec<&'static str>,
+    /// Commits whose `commit_paths` reads fail, as an unreadable legacy
+    /// commit makes them.
+    unread_commits: BTreeSet<&'static str>,
     unread_verification: Option<(String, String)>,
     /// Commit -> its tree id, where two commits share one; any other
     /// commit's tree is its own.
@@ -369,6 +374,7 @@ impl Fake {
             main_log: None,
             main_moves: None,
             missing: Vec::new(),
+            unread_commits: BTreeSet::new(),
             unread_verification: None,
             tree_ids: BTreeMap::new(),
         }
@@ -451,6 +457,9 @@ impl Env for Fake {
             .map(|t| t.iter().map(|k| sha(k)).collect()))
     }
     fn commit_paths(&self, c: &str) -> Result<(BTreeSet<String>, Option<String>), EntryError> {
+        if self.unread_commits.iter().any(|u| sha(u) == c) {
+            return Err(EntryError::Git("can't list the changed paths".into()));
+        }
         let key = self.parents.keys().find(|k| sha(k) == c).copied();
         let paths = key
             .and_then(|k| self.paths.get(k))
@@ -935,7 +944,7 @@ fn a_verify_needs_a_round_another_actor_and_the_fix_in_place() {
         "entry.not_covered"
     );
     round(&mut s, "c1", "c3", "m1");
-    // The fixer never verifies, whatever its class (R53).
+    // The fixer never verifies, whatever its class.
     let e = run_env(&mut s, &env, "fixer", Person, verify("c2")).expect_err("fixer");
     assert_eq!(e.code(), Some("entry.not_allowed"));
     // At c3 the fix is undone: c2's every path reads as c1 had it.
@@ -1038,9 +1047,8 @@ fn walks_start_anchored_and_chain_head_to_base() {
     );
 }
 
-/// The orchestrator on Terra's #6548, call 5: predecessors are closed
-/// before ranges are deduplicated, so an open duplicate never hides a
-/// closed one.
+/// Predecessors are closed before ranges are deduplicated, so an open
+/// duplicate never hides a closed one.
 #[test]
 fn an_open_duplicate_never_hides_a_closed_predecessor() {
     let r = |id: &str, n: u64, base: &str, head: &str, closed: bool| Round {
@@ -1065,9 +1073,8 @@ fn an_open_duplicate_never_hides_a_closed_predecessor() {
     assert_eq!(ids[0], vec!["V2", "V3"]);
 }
 
-/// The orchestrator on Terra's #7598, finding 5: an unanchored
-/// duplicate never hides an anchored round with the same range, as a
-/// predecessor or as the walk's own last round.
+/// An unanchored duplicate never hides an anchored round with the same range,
+/// as a predecessor or as the walk's own last round.
 #[test]
 fn an_unanchored_duplicate_never_hides_an_anchored_round() {
     let r = |id: &str, n: u64, base: &str, head: &str, anchored: Option<&str>| Round {
@@ -1098,8 +1105,8 @@ fn an_unanchored_duplicate_never_hides_an_anchored_round() {
     assert_eq!(ids(&rounds[3]), vec![vec!["V2"]]);
 }
 
-/// Terra's code review #6548: branching and rejoining rounds refuse
-/// past a bound rather than enumerate every walk.
+/// Branching and rejoining rounds refuse past a bound rather than enumerate
+/// every walk.
 #[test]
 fn walks_past_the_bound_refuse() {
     let mut rounds = Vec::new();
@@ -1130,8 +1137,7 @@ fn walks_past_the_bound_refuse() {
     assert_eq!(e.code(), Some("entry.not_covered"));
 }
 
-/// The orchestrator on Terra's #6548, call 1: a graph range never
-/// anchors on main, even when main holds its base.
+/// A graph range never anchors on main, even when main holds its base.
 #[test]
 fn a_graph_range_never_anchors_on_main() {
     let dir = Scratch::new("graph-anchor");
@@ -1150,9 +1156,8 @@ fn a_graph_range_never_anchors_on_main() {
     assert_eq!(at(&mut s, "c2"), Some("first"));
 }
 
-/// The orchestrator on Terra's #6548, call 4: verify needs an anchored
-/// walk; it never falls back to a round's own base, and picks a later
-/// round with a walk over an earlier one without.
+/// Verify needs an anchored walk; it never falls back to a round's own base,
+/// and picks a later round with a walk over an earlier one without.
 #[test]
 fn a_verify_needs_an_anchored_walk() {
     let dir = Scratch::new("verify-walk");
@@ -1186,9 +1191,8 @@ fn a_verify_needs_an_anchored_walk() {
     assert_eq!(f.data["verified"]["review"], "V2");
 }
 
-/// The orchestrator on Terra's #6548, call 7: on a reopened finding a
-/// fixer may replace its declared commits (`supersede`); they drop out
-/// of the checks.
+/// On a reopened finding a fixer may replace its declared commits
+/// (`supersede`); they drop out of the checks.
 #[test]
 fn a_fixer_supersedes_its_declared_commits_on_a_reopened_finding() {
     let dir = Scratch::new("supersede");
@@ -1251,12 +1255,11 @@ fn a_fixer_supersedes_its_declared_commits_on_a_reopened_finding() {
     .expect("verify");
 }
 
-/// ENTRYREBIND R1 and R3, DOCSRESPIN-MCP's shape: F2 and F3 verified at
-/// c3, on a branch a rewrite dropped, and F1 verified at the rebuilt head
-/// e2 while still declaring the dropped c2. The reviewer the latest round
-/// names, who never fixed them, reopens each at that round's head e2 with
-/// a reason; a fixer supersedes the fix with e1, and a non-fixer verifies
-/// it there, with the old head c3 pruned; the gate then passes.
+/// F2 and F3 verified at c3, on a branch a rewrite dropped, and F1 verified
+/// at the rebuilt head e2 while still declaring the dropped c2. The reviewer
+/// the latest round names, who never fixed them, reopens each at that round's
+/// head e2 with a reason; a fixer supersedes the fix with e1, and a non-fixer
+/// verifies it there, with the old head c3 pruned; the gate then passes.
 #[test]
 fn a_verified_finding_whose_fix_a_rewrite_dropped_reopens_and_reverifies() {
     let dir = Scratch::new("rewrite-reopen");
@@ -1377,8 +1380,8 @@ fn a_verified_finding_whose_fix_a_rewrite_dropped_reopens_and_reverifies() {
     go(&mut s, "g", Worker, supersede("F1")).expect("supersede F1");
     let f2 = s.entry(&node(NODE_A).uuid, "F2").expect("r").expect("F2");
     assert_eq!(f2.data["superseded_commits"], json!([sha("c2")]));
-    // The old head c3 pruned (review 1's F3): V1 covers nothing, and
-    // never refuses the verify V2 and V3 cover.
+    // The old head c3 pruned: V1 covers nothing, and never refuses the verify
+    // V2 and V3 cover.
     let mut pruned = Fake::new();
     pruned.parents.insert("e2", Some("e1"));
     pruned.parents.remove("c3");
@@ -1403,9 +1406,8 @@ fn a_verified_finding_whose_fix_a_rewrite_dropped_reopens_and_reverifies() {
     );
 }
 
-/// Terra's code review #6548: a finding fixed before `fixers` and
-/// `fix_commits` were recorded carries them forward; its fixer never
-/// verifies.
+/// A finding fixed before `fixers` and `fix_commits` were recorded carries
+/// them forward; its fixer never verifies.
 #[test]
 fn a_legacy_fix_carries_its_fixer_and_commit_forward() {
     let dir = Scratch::new("legacy-fix");
@@ -1456,9 +1458,8 @@ fn a_legacy_fix_carries_its_fixer_and_commit_forward() {
     assert_eq!(f.data["fixers"], json!(["w", "w2"]));
 }
 
-/// Terra's code review #7598, finding 4: a legacy finding fixed twice,
-/// by two actors, carries both fixers and every commit forward from
-/// its history, not only its last fix.
+/// A legacy finding fixed twice, by two actors, carries both fixers and every
+/// commit forward from its history, not only its last fix.
 #[test]
 fn a_legacy_finding_carries_every_earlier_fix_forward() {
     let dir = Scratch::new("legacy-fixes");
@@ -1512,8 +1513,7 @@ fn a_legacy_finding_carries_every_earlier_fix_forward() {
     assert_eq!(declared, vec![sha("c2"), sha("c1"), sha("c3")]);
     assert_eq!(fixers, vec!["alice", "bob"]);
     // A partly migrated record (an earlier build filled the fields
-    // from the last fix only) is reconciled with its history too
-    // (Terra's #8466).
+    // from the last fix only) is reconciled with its history too.
     s.conn
         .execute(
             &format!(
@@ -1534,8 +1534,8 @@ fn a_legacy_finding_carries_every_earlier_fix_forward() {
     );
 }
 
-/// Terra's code review #6548: a repeat with no severity is the
-/// default, `major`, and raises a minor finding.
+/// A repeat with no severity is the default, `major`, and raises a minor
+/// finding.
 #[test]
 fn a_repeat_without_a_severity_raises_a_minor_to_major() {
     let dir = Scratch::new("second-default");
@@ -1711,8 +1711,8 @@ fn a_coordinator_is_judged_per_node_from_the_leases_the_op_reads() {
     run_classed(&mut s, &env, NODE_B, "rev", None, finding("by rev")).expect("reviewer");
 }
 
-/// Terra's code review #6278, finding 2: a lease on the same node id in
-/// another graph sharing the coordinator makes no one a coordinator.
+/// A lease on the same node id in another graph sharing the coordinator makes
+/// no one a coordinator.
 #[test]
 fn a_lease_in_another_graph_grants_no_coordinator() {
     let dir = Scratch::new("coordinator-graphs");
@@ -1729,18 +1729,17 @@ fn a_lease_in_another_graph_grants_no_coordinator() {
     assert_eq!(code(r), "entry.not_allowed");
     lease_node(&mut s, "wrk", &format!(".mdkg#{NODE_A}"), ".mdkg/work/a.md");
     run_classed(&mut s, &env, NODE_A, "orch", None, finding("this graph")).expect("coordinator");
-    // A node the graph ref doesn't hold has no worker by any lease
-    // (the orchestrator on Terra's #6919, call 2).
+    // A node the graph ref doesn't hold has no worker by any lease.
     env.folder = NodeFolder::Nowhere;
     let r = run_classed(&mut s, &env, NODE_A, "orch", None, finding("off the ref"));
     assert_eq!(code(r), "entry.not_allowed");
 }
 
-/// Terra's code review #10490: a lease of the actor's own on the node,
-/// keyed in another folder than the one the gate reads (a checkout
-/// that moved the file, a workspace list changed since the claim),
-/// never leaves it a coordinator on its own work, live or as the most
-/// recent holder; a later lease by its subordinate makes it one again.
+/// A lease of the actor's own on the node, keyed in another folder than the
+/// one the gate reads (a checkout that moved the file, a workspace list
+/// changed since the claim), never leaves it a coordinator on its own work,
+/// live or as the most recent holder; a later lease by its subordinate makes
+/// it one again.
 #[test]
 fn its_own_lease_keyed_elsewhere_still_makes_the_node_its_own_work() {
     let dir = Scratch::new("coordinator-split");
@@ -1817,8 +1816,7 @@ fn a_person_op_is_refused_inside_a_turn_and_accepted_outside() {
 
 /// Only the exact lowercase `human:` with a well-formed name is a
 /// person in the store too: `human:Ana` reaching an op without the
-/// CLI's check is classed by its definition, here none, so `other`
-/// (Opus #11514).
+/// CLI's check is classed by its definition, here none, so `other`.
 #[test]
 fn a_misspelled_human_is_no_person_in_a_store_op() {
     assert_eq!(Class::of("human:Ana", &[]), Other);
@@ -1919,7 +1917,7 @@ fn a_finding_runs_open_fixed_verified_and_then_takes_nothing() {
             "h",
             Person,
             // A residual on a verified finding is bound to a head, so
-            // it needs `at` (A29, "Re-verify").
+            // it needs `at`.
             json!({"op": "residual", "entry": "F1", "text": "x"})
         )),
         "entry.bad_op"
@@ -2147,8 +2145,7 @@ fn shas_are_checked_against_the_range() {
 
 /// P4's reader: an existing store's requirement states, read-only and
 /// scoped to the graph; a missing, linked, foldered or other-version
-/// store is unavailable, nothing is created, and a bad id says so
-/// (Opus's #8400, Terra's #8445).
+/// store is unavailable, nothing is created, and a bad id says so.
 #[test]
 fn the_requirement_reader_reads_states_and_never_creates_a_store() {
     use mdkg_format::Code;
@@ -2182,9 +2179,8 @@ fn the_requirement_reader_reads_states_and_never_creates_a_store() {
         json!({"op": "req", "req": "R3", "state": "met"}),
     )
     .expect("other graph");
-    // Graph B's change to the R1 graph A recorded is refused, never
-    // written across graphs (Terra's #8791); so is one from a node
-    // whose graph can't be told.
+    // Graph B's change to the R1 graph A recorded is refused, never written
+    // across graphs; so is one from a node whose graph can't be told.
     for folder in [NodeFolder::In("b/.mdkg".into()), NodeFolder::Nowhere] {
         env.folder = folder;
         assert_eq!(
@@ -2337,7 +2333,7 @@ fn the_requirement_reader_follows_a_linked_folder_but_never_a_linked_store() {
     }
 }
 
-/// A29 condition 2: a serious verified finding is contained when a
+/// A serious verified finding meets the containment condition when a
 /// walk ending at the final round covers it and nothing unreviewed
 /// landed after it; a later touch to its fix's paths needs a
 /// re-verify, which a bound residual accepts only while nothing after
@@ -2461,12 +2457,11 @@ fn the_gate_checks_coverage_landing_and_reverify() {
     assert!(gate(&s, &env, "m2").ok());
 }
 
-/// P2CAP C (VELOCITY1119): the gate's `needs_reverify` accepts a clean
-/// verify round as it accepts a clean code round over the same commits.
-/// A fix verified in the closed round V1 (c1..c3) needs a re-verify
-/// once d1 touches its path; a second round over c1..d1, re-verified at
-/// d1 and completed clean, settles it, the same whether it was opened
-/// as a code round or marked verify.
+/// The gate's `needs_reverify` accepts a clean verify round as it accepts a
+/// clean code round over the same commits. A fix verified in the closed round
+/// V1 (c1..c3) needs a re-verify once d1 touches its path; a second round
+/// over c1..d1, re-verified at d1 and completed clean, settles it, the same
+/// whether it was opened as a code round or marked verify.
 #[test]
 fn a_clean_verify_round_settles_needs_reverify_as_a_code_round_does() {
     let outcome = |kind: RoundKind| {
@@ -2482,7 +2477,7 @@ fn a_clean_verify_round_settles_needs_reverify_as_a_code_round_does() {
                 Box::leak(format!("100644 blob {oid}\tsrc/a.rs").into_boxed_str()),
             );
         }
-        // Main's merge of the lane at d1, off c1 (GATELAND R1).
+        // Main's merge of the lane at d1, off c1.
         env.parents.insert("md1", Some("c1"));
         env.sides.insert("md1", "d1");
         env.main = Some(vec!["md1"]);
@@ -2548,11 +2543,10 @@ fn a_clean_verify_round_settles_needs_reverify_as_a_code_round_does() {
     assert!(!code.3 && verify.3, "only the verify round is marked");
 }
 
-/// Terra's #9504, major 3: a residual is bound to the walk it
-/// accepted, by its work base. History C1 < B0 < C2 < B1 < V < F0 <
-/// F1; the fix's commits are C1 and C2. A residual accepted C1 outside
-/// the walk from B0; once the walk starts at B1, C2 is outside too,
-/// and the residual no longer holds.
+/// A residual is bound to the walk it accepted, by its work base. History
+/// a1 < b0 < a2 < b1 < a5 < f0 < f1; the fix's commits are a1 and a2. A
+/// residual accepted a1 outside the walk from b0; once the walk starts at
+/// b1, a2 is outside too, and the residual no longer holds.
 #[test]
 fn a_residual_binds_the_walk_base_it_accepted() {
     let dir = Scratch::new("residual-base");
@@ -2636,8 +2630,8 @@ fn a_residual_binds_the_walk_base_it_accepted() {
         "{:?}",
         gate(&s, &env, "m0").failures
     );
-    // A round from B1, which main holds, becomes the final round: its
-    // walk starts at B1, leaving C2 outside as well. F1 touches no
+    // A round from b1, which main holds, becomes the final round: its
+    // walk starts at b1, leaving a2 outside as well. f1 touches no
     // fixed path, so only the base binds the residual.
     round_with(&mut s, "b1", "f1", "m2", Some("main"));
     run_env(
@@ -2696,7 +2690,7 @@ fn verify_first_slice(s: &mut Store, env: &Fake) {
     .expect("verify first slice");
 }
 
-/// The T1 and GITGAPS shape: the second slice starts from main after
+/// Two landed slices: the second slice starts from main after
 /// main merged the first. Its reviews start a separate walk.
 fn two_landed_slices(s: &mut Store, second_path: &'static str) -> Fake {
     let mut env = Fake::new();
@@ -2978,10 +2972,9 @@ fn a_clean_round_over_a_backfill_verifies_a_finding_fixed_before_it() {
     );
 }
 
-/// Terra's #9504, major 4, with GATELAND R1-R4: the landing check runs
-/// even with no finding. A fast-forward to the reviewed head fails
-/// closed (`linear_landing`), a merge of it passes, the lane's
-/// unreviewed commit a merge lands is residue, and a direct main edit
+/// The landing check runs even with no finding. A fast-forward to the
+/// reviewed head fails closed (`linear_landing`), a merge of it passes, the
+/// lane's unreviewed commit a merge lands is residue, and a direct main edit
 /// of a landed path after the landing is `main_unattributed`.
 #[test]
 fn a_clean_walk_is_checked_on_its_landing() {
@@ -3177,15 +3170,13 @@ fn absent_foreign_base_leaves_the_merge_side_not_covered() {
     assert!(!evidence_names(&gate, NODE_B, "V1"));
 }
 
-/// GATELINEAR D1 (2026-11-23): a fast-forward landing of a walk
-/// whose first round is anchored on main is judged from that round's
-/// base, the main tip the head arrived on (c1, in the reflog) holding it.
-/// The reviewed head itself passes (GITPARITYFX's `--at H`), and so does
-/// a clean remerge main made on top of it (N4X's 0037e7e, first parent
-/// H). A commit on the line after H that changed anything and isn't a
-/// clean remerge fails `fast_forward`, which no residual takes: a direct
-/// edit of any path, or a dirty remerge, with every path it differs from
-/// a parent in.
+/// A fast-forward landing of a walk whose first round is anchored on main is
+/// judged from that round's base, the main tip the head arrived on (c1, in
+/// the reflog) holding it. The reviewed head itself passes (`--at H`), and so
+/// does a clean remerge main made on top of it (first parent H). A commit on
+/// the line after H that changed anything and isn't a clean remerge fails
+/// `fast_forward`, which no residual takes: a direct edit of any path, or a
+/// dirty remerge, with every path it differs from a parent in.
 #[test]
 fn an_anchored_fast_forward_is_judged_from_its_main_base() {
     let dir = Scratch::new("ff-anchored");
@@ -3205,8 +3196,8 @@ fn an_anchored_fast_forward_is_judged_from_its_main_base() {
     env.main_log = Some(vec!["n1", "m1", "c3", "c1"]);
     env.main = Some(vec!["n1"]);
     clean_round(&mut s, &env, "V1", ("c1", "c3"), Some("main"));
-    // D2 (review 2's F7): m1's side e1 is judged as a `--no-ff` landing
-    // would judge it; unreviewed, it fails, though m1 is a clean remerge.
+    // D2: m1's side e1 is judged as a `--no-ff` landing would judge it;
+    // unreviewed, it fails, though m1 is a clean remerge.
     assert_eq!(
         uncovered_of(&gate_at(&mut s, &env, "m1")),
         json!([{"commit": sha("e1"), "why": "residue", "paths": ["src/e.rs"]}]),
@@ -3238,11 +3229,10 @@ fn an_anchored_fast_forward_is_judged_from_its_main_base() {
     );
 }
 
-/// GATELINEAR review 1's F3: a merge after the fast-forwarded head that
-/// kept its first parent's tree, dropping its side's change, changed
-/// nothing against its first parent; it is judged by its remerge before
-/// any diff, so it fails `fast_forward` (4bc154bf passed it on its empty
-/// first-parent diff).
+/// A merge after the fast-forwarded head that kept its first parent's tree,
+/// dropping its side's change, changed nothing against its first parent; it
+/// is judged by its remerge before any diff, so it fails `fast_forward`
+/// (an earlier build passed it on its empty first-parent diff).
 #[test]
 fn a_dirty_merge_with_no_first_parent_change_after_a_fast_forward_fails() {
     let dir = Scratch::new("ff-ours");
@@ -3269,16 +3259,16 @@ fn a_dirty_merge_with_no_first_parent_change_after_a_fast_forward_fails() {
     );
 }
 
-/// GATELINEAR review 1's F1: the walk's main base bounds a fast-forward
-/// only when the main tip the head arrived on still holds it. Main took
-/// c2 when V1 opened over c2..c3, then went back to c1 and fast-forwarded
-/// to c3, bringing c2 again: the reflog shows c1 as the tip c3 arrived
-/// on, so the gate fails closed (`StaleAnchor`). So does a head checked
-/// before it lands while main (the local ref, whatever its upstream
-/// holds) is at c1, and one whose rewind entry expired: the move that
-/// brought c3 in still names c1 as its start. A reflog that can't show
-/// the arrival (a gap, a ref created holding c3, none at all) fails
-/// closed too (`NoArrival`). 4bc154bf passed all of them.
+/// The walk's main base bounds a fast-forward only when the main tip the head
+/// arrived on still holds it. Main took c2 when V1 opened over c2..c3, then
+/// went back to c1 and fast-forwarded to c3, bringing c2 again: the reflog
+/// shows c1 as the tip c3 arrived on, so the gate fails closed
+/// (`StaleAnchor`). So does a head checked before it lands while main (the
+/// local ref, whatever its upstream holds) is at c1, and one whose rewind
+/// entry expired: the move that brought c3 in still names c1 as its start. A
+/// reflog that can't show the arrival (a gap, a ref created holding c3, none
+/// at all) fails closed too (`NoArrival`). An earlier build passed all of
+/// them.
 #[test]
 fn a_stale_main_anchor_bounds_no_fast_forward() {
     let dir = Scratch::new("ff-stale");
@@ -3307,9 +3297,9 @@ fn a_stale_main_anchor_bounds_no_fast_forward() {
             g.failures[0].hint
         );
     }
-    // The rewind's entry expired (Sol's audit of F1): the newer ids alone
-    // read c2 as the tip c3 arrived on, but the move that brought c3 in
-    // started at c1, and that old id is what the gate reads.
+    // The rewind's entry expired: the newer ids alone read c2 as the tip c3
+    // arrived on, but the move that brought c3 in started at c1, and that old
+    // id is what the gate reads.
     env.main_log = None;
     env.main = Some(vec!["c3"]);
     env.main_moves = Some(vec![(Some("c1"), "c3"), (Some("c1"), "c2"), (None, "c1")]);
@@ -3338,7 +3328,7 @@ fn a_stale_main_anchor_bounds_no_fast_forward() {
     env.main = Some(vec!["c3"]);
     let g = gate_at(&mut s, &env, "c3");
     assert!(g.ok(), "{:?}", g.failures);
-    // Review 2's F8: the newest move didn't leave main where it is now (an
+    // The newest move didn't leave main where it is now (an
     // unlogged write, or deleted entries), so the log shows nothing.
     env.main = Some(vec!["n1"]);
     assert_eq!(
@@ -3347,11 +3337,11 @@ fn a_stale_main_anchor_bounds_no_fast_forward() {
     );
 }
 
-/// GATELINEAR review 1's F2: each landing is judged. V1's head c3 landed
-/// by main's merge aa, which changed src/a.rs; V2 then reviewed d1 on top
-/// of aa, and main fast-forwarded through d1 to bb, an unreviewed edit of
-/// src/b.rs. The merge landing doesn't stand in for the fast-forward: bb
-/// fails `fast_forward` (4bc154bf passed it, as R4 reads only aa's paths).
+/// Each landing is judged. V1's head c3 landed by main's merge aa, which
+/// changed src/a.rs; V2 then reviewed d1 on top of aa, and main
+/// fast-forwarded through d1 to bb, an unreviewed edit of src/b.rs. The merge
+/// landing doesn't stand in for the fast-forward: bb fails `fast_forward`
+/// (an earlier build passed it, as R4 reads only aa's paths).
 #[test]
 fn a_merge_landing_doesnt_cover_a_later_fast_forward() {
     let dir = Scratch::new("ff-after-merge");
@@ -3380,15 +3370,15 @@ fn a_merge_landing_doesnt_cover_a_later_fast_forward() {
     assert_eq!(g.landings.len(), 1, "{:?}", g.landings);
 }
 
-/// D3 (2026-11-24): a fast-forwarded head with no bound of its own
-/// is skipped when a later head holds it, that later head is bounded, and
-/// the tip the earlier head arrived on holds the later head's base. V1
-/// (c1..c2) and V2 (c2..c3) anchor "first", as rounds opened before a
-/// main ref was set do, and main fast-forwarded from c1 to c3 in one move:
-/// both heads fail. A later code round over c1..c3, anchored on main (the
-/// route for N4X and PREFLIGHT), bounds c3, and c2 arrived on c1 too, so
-/// the gate passes. It must not skip c2 when c2 arrived earlier, from c1,
-/// and the new round's base is c2: nothing bounds what that move brought.
+/// D3 (2026-11-24): a fast-forwarded head with no bound of its own is skipped
+/// when a later head holds it, that later head is bounded, and the tip the
+/// earlier head arrived on holds the later head's base. V1 (c1..c2) and V2
+/// (c2..c3) anchor "first", as rounds opened before a main ref was set do,
+/// and main fast-forwarded from c1 to c3 in one move: both heads fail. A
+/// later code round over c1..c3, anchored on main (the usual route), bounds
+/// c3, and c2 arrived on c1 too, so the gate passes. It must not skip c2 when
+/// c2 arrived earlier, from c1, and the new round's base is c2: nothing
+/// bounds what that move brought.
 #[test]
 fn a_later_bounded_head_covers_an_earlier_fast_forwarded_one() {
     let mut env = Fake::new();
@@ -3429,15 +3419,15 @@ fn a_later_bounded_head_covers_an_earlier_fast_forwarded_one() {
     );
 }
 
-/// GATELINEAR F9: a merge the gate judges has every side's residue
-/// judged, not only the side that brought the task's head. After H (c2)
-/// fast-forwarded, octopus f1 merges H, the task's other reviewed head A
-/// (e1) and U (a1), which nothing reviewed. f1 lands A, and before F9 the
-/// gate judged it as A's two-parent merge alone, so U was never read; it
-/// now fails as `residue`. An octopus has no remerge, so f1 itself passes
-/// only when its tree is each parent's (the fake's never is). The same
-/// holds for a merge landing straight from a main tip (b1 over c1). Once
-/// another task's clean round covers U, U is no longer listed.
+/// A merge the gate judges has every side's residue judged, not only the side
+/// that brought the task's head. After H (c2) fast-forwarded, octopus f1
+/// merges H, the task's other reviewed head A (e1) and U (a1), which nothing
+/// reviewed. f1 lands A, and before F9 the gate judged it as A's two-parent
+/// merge alone, so U was never read; it now fails as `residue`. An octopus
+/// has no remerge, so f1 itself passes only when its tree is each parent's
+/// (the fake's never is). The same holds for a merge landing straight from a
+/// main tip (b1 over c1). Once another task's clean round covers U, U is no
+/// longer listed.
 #[test]
 fn every_side_of_an_octopus_landing_is_judged() {
     let mut env = Fake::new();
@@ -3479,12 +3469,11 @@ fn every_side_of_an_octopus_landing_is_judged() {
     assert_eq!(uncovered_of(&gate_at(&mut s, &env, "b1")), json!([b1]));
 }
 
-/// GATELINEAR D1: a fast-forward no main-anchored walk bounds still
-/// fails closed as `linear_landing`, its note and the hint saying why
-/// (review 1's F6): a round after an unreviewed commit between the main
-/// base and the head (a gap no walk crosses), and a head the judged
-/// commit's first-parent line doesn't hold as far as it is read, whose
-/// hint names the read, not a missing anchor.
+/// A fast-forward no main-anchored walk bounds still fails closed as
+/// `linear_landing`, its note and the hint saying why: a round after an
+/// unreviewed commit between the main base and the head (a gap no walk
+/// crosses), and a head the judged commit's first-parent line doesn't hold as
+/// far as it is read, whose hint names the read, not a missing anchor.
 #[test]
 fn an_unbounded_fast_forward_fails_closed_with_a_note() {
     let mut env = Fake::new();
@@ -3541,8 +3530,8 @@ fn an_unbounded_fast_forward_fails_closed_with_a_note() {
     assert!(!hint.contains("no walk"), "{hint}");
 }
 
-/// Terra's #9504, major 5: the final round among many is found with
-/// one batched history read, never a check per pair of heads.
+/// The final round among many is found with one batched history read, never a
+/// check per pair of heads.
 #[test]
 fn the_final_round_among_many_takes_one_history_read() {
     let dir = Scratch::new("many-rounds");
@@ -3585,7 +3574,7 @@ fn the_final_round_among_many_takes_one_history_read() {
     assert_eq!(env.checks.get(), 0, "no per-head ancestry check");
 }
 
-/// A29 step 4: the settle evaluates the gate inside the settling
+/// The settle evaluates the gate inside the settling
 /// transaction; a failing gate writes nothing, a passing one appends
 /// `ledger.settle` with what it checked.
 #[test]
@@ -3610,7 +3599,7 @@ fn a_settle_checks_the_gate_and_records_what_it_settled() {
         at: &at,
         revision: "sha256:rev",
         changeset: Some("cs-1"),
-        reason: Some("Wave kf60, gate passed"),
+        reason: Some("Batch 60, gate passed"),
     };
     let log_before: i64 = s
         .conn
@@ -3661,7 +3650,7 @@ fn a_settle_checks_the_gate_and_records_what_it_settled() {
         tx.commit().expect("commit");
     }
     let records = s.ledger_settles(&link).expect("settles");
-    assert_eq!(records[0]["reason"], "Wave kf60, gate passed");
+    assert_eq!(records[0]["reason"], "Batch 60, gate passed");
     assert_eq!(
         s.ledger_reads()
             .expect("fresh settlement")
@@ -3703,7 +3692,7 @@ fn a_settle_checks_the_gate_and_records_what_it_settled() {
         .expect("entries");
     assert_eq!(
         listed[0].done_reason.as_deref(),
-        Some("Wave kf60, gate passed")
+        Some("Batch 60, gate passed")
     );
     s.verify_log().expect("the chain holds");
 }
@@ -3912,7 +3901,7 @@ fn a_review_finding_needs_an_open_round_naming_the_actor() {
     assert_eq!(findings(&s), 1);
 }
 
-/// A27 rule 8: a findings verdict needs a finding the completing
+/// A findings verdict needs a finding the completing
 /// reviewer opened, reopened or seconded since the round opened.
 #[test]
 fn a_findings_verdict_is_backed() {
@@ -3945,9 +3934,9 @@ fn the_node_text_drops_status_updated_and_the_ledger() {
     assert_eq!(node_revision_text(a), node_revision_text(b));
     let c = b"---\nid: x\nstatus: done\n---\n# Body\n\nText changed.\n";
     assert_ne!(node_revision_text(a), node_revision_text(c));
-    // Only the writer's own rendering is stripped (Opus #10156, 1):
-    // an appended requirement line, a lower heading or a line outside
-    // the markers keeps the section in the comparison.
+    // Only the writer's own rendering is stripped: an appended requirement
+    // line, a lower heading or a line outside the markers keeps the section
+    // in the comparison.
     let ledger = "# Ledger\n\n<!-- mdkg:ledger begin upto=7 -->\n- F1 major verified@0123456789ab by rev: Title (src/a.rs:3)\n- R2 met@0123456789ab by rev\n- R3 waived by human:peer: later\n- \u{2026} 4 more: mdkg entry list task-x\n<!-- mdkg:ledger end -->\n";
     let d = format!("# Body\nText.\n{ledger}");
     assert_eq!(
@@ -3979,8 +3968,7 @@ fn the_node_text_drops_status_updated_and_the_ledger() {
     let unmarked = b"# Body\n# Ledger\n- F1 major\n";
     assert_eq!(node_revision_text(unmarked), unmarked.to_vec());
     // Only the last level-one heading can be the writer's section:
-    // one followed by another, ATX or setext, strips nothing (Terra's
-    // #9504, blocker 1).
+    // one followed by another, ATX or setext, strips nothing.
     for kept in [
         &b"# Ledger\n- F1\n# After\nkept\n"[..],
         b"# Ledger\n- F1\n   # Indented after\nkept\n",
@@ -3995,9 +3983,9 @@ fn the_node_text_drops_status_updated_and_the_ledger() {
     for kept in [&b"```\n# Ledger\n```\n"[..], b"x\n # Ledger\n- F1\n"] {
         assert_eq!(node_revision_text(kept), kept.to_vec());
     }
-    // A three-backtick line inside a four-backtick block is fenced
-    // text, so a quoted `# Ledger` after it hides nothing (Opus #9431,
-    // minor 2); a tilde run never closes a backtick fence.
+    // A three-backtick line inside a four-backtick block is fenced text, so a
+    // quoted `# Ledger` after it hides nothing; a tilde run never closes a
+    // backtick fence.
     let f = b"````\n```\n# Ledger\nreviewed change\n````\n# After\n";
     assert_eq!(node_revision_text(f), f.to_vec());
     let g = b"```\n~~~\n# Ledger\nx\n```\n";
@@ -4008,11 +3996,10 @@ fn the_node_text_drops_status_updated_and_the_ledger() {
         node_revision_text(h.as_bytes()),
         b"```\n```rust\n# Ledger\nx\n`````\n".to_vec()
     );
-    // The reviewer's case: a ledger heading inside an HTML comment
-    // never strips text that isn't the writer's, so a change to R1
-    // after it shows. Comments aren't tracked (Terra's #10220, major
-    // 5): the commented `# Ledger` counts, and `# Other` after it is
-    // the last heading.
+    // The reviewer's case: a ledger heading inside an HTML comment never
+    // strips text that isn't the writer's, so a change to R1 after it shows.
+    // Comments aren't tracked: the commented `# Ledger` counts, and `# Other`
+    // after it is the last heading.
     let reviewed =
         b"# Overview\n<!--\n# Ledger\n-->\n## Requirements\n- R1: reviewed text\n# Other\n";
     let changed =
@@ -4031,12 +4018,10 @@ fn the_node_text_drops_status_updated_and_the_ledger() {
     );
 }
 
-/// Terra's code review #10220, blockers 2 and 3, with the
-/// orchestrator's call: escaped comment text, a tab-indented fence or
-/// an over-indented closing fence between `# Ledger` and a real
-/// `# Requirements` strips nothing, since the tail isn't plainly the
-/// writer's grammar; so a change to R1 shows. Before the section, a
-/// misread can strip only writer-grammar lines.
+/// Escaped comment text, a tab-indented fence or an over-indented closing
+/// fence between `# Ledger` and a real `# Requirements` strips nothing, since
+/// the tail isn't plainly the writer's grammar; so a change to R1 shows.
+/// Before the section, a misread can strip only writer-grammar lines.
 #[test]
 fn misread_markdown_after_the_ledger_heading_strips_nothing() {
     let grammar =
@@ -4086,10 +4071,9 @@ fn misread_markdown_after_the_ledger_heading_strips_nothing() {
     );
 }
 
-/// Terra's code review #10220, major 5: unmatched backtick runs of
-/// every length up to two thousand on one line, about 2 MB, read in
-/// one linear pass (the comment scan that rescanned the line per run
-/// is gone).
+/// Unmatched backtick runs of every length up to two thousand on one line,
+/// about 2 MB, read in one linear pass (the comment scan that rescanned the
+/// line per run is gone).
 #[test]
 fn a_line_of_unmatched_backtick_runs_reads_in_linear_time() {
     let mut line = String::from("# Ledger ");
@@ -4110,10 +4094,10 @@ fn a_line_of_unmatched_backtick_runs_reads_in_linear_time() {
     );
 }
 
-/// READYHOLD F1: a review round whose stored data doesn't decode (text
-/// SQLite's JSON functions take, JSON5 here, that isn't JSON; or JSON
-/// that isn't an object) fails both review reads, so a completed
-/// round's head is never lost as if nothing held its node.
+/// A review round whose stored data doesn't decode (text SQLite's JSON
+/// functions take, JSON5 here, that isn't JSON; or JSON that isn't an object)
+/// fails both review reads, so a completed round's head is never lost as if
+/// nothing held its node.
 #[test]
 fn review_reads_fail_on_round_data_that_doesnt_decode() {
     let dir = Scratch::new("rounds-bad");
@@ -4400,10 +4384,9 @@ fn fixes_after_c3() -> Fake {
     env
 }
 
-/// P2CAP B (VELOCITY1119): verify rounds don't count. After two closed
-/// code rounds, a third and a fourth round open marked verify with no
-/// override, while a third code round is still refused; the count
-/// says so.
+/// Verify rounds don't count. After two closed code rounds, a third and a
+/// fourth round open marked verify with no override, while a third code round
+/// is still refused; the count says so.
 #[test]
 fn verify_rounds_open_past_the_cap_and_a_third_code_round_is_still_refused() {
     let dir = Scratch::new("round-cap-verify");
@@ -4463,11 +4446,10 @@ fn verify_rounds_open_past_the_cap_and_a_third_code_round_is_still_refused() {
     assert_eq!(review_count(&s, &a), 4);
 }
 
-/// P2CAP A (VELOCITY1119): a round marked verify opens only when the
-/// node's latest round is closed, the range starts at a closed round's
-/// base, and its head descends past the newest closed round's head;
-/// each refusal is `entry.verify_refused` naming its condition, and
-/// opens nothing.
+/// A round marked verify opens only when the node's latest round is closed,
+/// the range starts at a closed round's base, and its head descends past the
+/// newest closed round's head; each refusal is `entry.verify_refused` naming
+/// its condition, and opens nothing.
 #[test]
 fn a_verify_round_is_refused_for_each_condition_it_misses() {
     let dir = Scratch::new("verify-refused");
@@ -4518,12 +4500,11 @@ fn a_verify_round_is_refused_for_each_condition_it_misses() {
     );
 }
 
-/// Review 1 F1 (P2CAP C): a verify round covers only the commits after
-/// the head it judges after. Two closed rounds leave a gap (c1..c2,
-/// then c3..c4); a verify round from the first round's base opens over
-/// c1..c5, but its reviewer judges only c4..c5, so a fix at c3, in the
-/// gap, is neither verified by its clean completion nor covered for
-/// `entry verify`.
+/// A verify round covers only the commits after the head it judges after. Two
+/// closed rounds leave a gap (c1..c2, then c3..c4); a verify round from the
+/// first round's base opens over c1..c5, but its reviewer judges only c4..c5,
+/// so a fix at c3, in the gap, is neither verified by its clean completion
+/// nor covered for `entry verify`.
 #[test]
 fn a_verify_round_never_credits_a_gap_before_the_head_it_judges_after() {
     let dir = Scratch::new("verify-gap");
@@ -4597,10 +4578,9 @@ fn a_verify_round_never_credits_a_gap_before_the_head_it_judges_after() {
     assert!(walks_to(&rounds, v3).expect("walks").is_empty());
 }
 
-/// Review 1 F2: one ruling is one override. A person's title-based
-/// ruling, recorded again typed, again typed for them by the
-/// coordinator (`--for`) and once more as an issue with the same
-/// words, lifts the cap by exactly one.
+/// One ruling is one override. A person's title-based ruling, recorded again
+/// typed, again typed for them by the coordinator (`--for`) and once more as
+/// an issue with the same words, lifts the cap by exactly one.
 #[test]
 fn a_ruling_counts_once_however_it_is_recorded() {
     let dir = Scratch::new("ruling-once");
@@ -4659,9 +4639,9 @@ fn a_ruling_counts_once_however_it_is_recorded() {
     ));
 }
 
-/// Review 1 F3: a verify request waits for every live round after the
-/// newest closed one, graph rounds included: an open graph round on
-/// the node refuses it with `latest_round_open`.
+/// A verify request waits for every live round after the newest closed one,
+/// graph rounds included: an open graph round on the node refuses it with
+/// `latest_round_open`.
 #[test]
 fn an_open_graph_round_refuses_a_verify_round() {
     let dir = Scratch::new("verify-graph-open");
@@ -4691,8 +4671,8 @@ fn an_open_graph_round_refuses_a_verify_round() {
         .expect("a round");
 }
 
-/// A typed override recorded by an agent before COORDOVERRIDE remains in
-/// the ledger and still grants no extra round.
+/// A typed override an agent recorded before only a person's override
+/// counted remains in the ledger and still grants no extra round.
 #[test]
 fn a_legacy_agent_override_is_read_without_counting_or_rewriting_it() {
     let dir = Scratch::new("legacy-agent-override");
@@ -4722,7 +4702,7 @@ fn a_legacy_agent_override_is_read_without_counting_or_rewriting_it() {
     assert_eq!(s.entry(&a.uuid, "D1").expect("read after"), Some(original));
 }
 
-/// P2CAP: the graph's cap (`coordination.reviews.round_cap`) sets the
+/// The graph's cap (`coordination.reviews.round_cap`) sets the
 /// code rounds a node takes, and a person's decision with the typed
 /// `override: round_cap` lifts it by one, whatever its title. Unknown
 /// overrides and overrides on ops that do not take them are refused.
@@ -4919,8 +4899,7 @@ fn graph_rounds_are_exempt_and_uncounted() {
         .expect("a round");
 }
 
-/// Terra's code review #10220, major 4, with the orchestrator's call:
-/// a round's range is stored as full lowercase commit ids, resolved
+/// A round's range is stored as full lowercase commit ids, resolved
 /// when it opens; one that doesn't resolve, or isn't full, is
 /// refused; and a stored row that isn't (an earlier build's) fails the
 /// gate closed, never skipping the content check.
@@ -5013,9 +4992,8 @@ fn round_ranges_are_full_commit_ids_and_a_short_stored_one_fails_closed() {
     }
 }
 
-/// Terra's code review #10220, major 6: the final round's distinct
-/// heads are counted as they're added, so more than the walk limit
-/// is refused before any history read.
+/// The final round's distinct heads are counted as they're added, so more
+/// than the walk limit is refused before any history read.
 #[test]
 fn the_final_round_refuses_past_the_head_limit_before_reading_history() {
     let env = Fake::new();
@@ -5408,7 +5386,7 @@ fn an_attested_fix_in_a_main_tip_satisfies_fixes_unverified() {
     assert!(g.attested.is_empty());
     // With main's merge of c3 a main tip, the attestation settles `fixes_unverified`,
     // and only that: with no closed round's walk in c3's history the
-    // fix is `not_covered`, as a verified one would be (Terra's V1 F1).
+    // fix is `not_covered`, as a verified one would be.
     env.main = Some(vec!["m1"]);
     let g = gate(&s, &env, "m1");
     assert_eq!(reasons(&g), vec!["not_covered"], "{:?}", g.failures);
@@ -5538,12 +5516,11 @@ fn an_attested_fix_in_a_main_tip_satisfies_fixes_unverified() {
     assert_eq!(records[0]["attested"], json!(g.attested));
 }
 
-/// K6 R2 and K6b with GATELAND R2: review 2's finding, fixed after the
-/// final round, attested, and landed in a main tip by main's merge of
-/// the lane, settles the gate with no new round: the ledger names its
-/// fix commit by SHA, so it covers itself in the landing's residue.
-/// Not landed, or unattested, the commit is residue; a later commit
-/// that fixes nothing still needs a round of its own.
+/// A second review's finding, fixed after the final round, attested, and
+/// landed in a main tip by main's merge of the lane, settles the gate with no
+/// new round: the ledger names its fix commit by SHA, so it covers itself in
+/// the landing's residue. Not landed, or unattested, the commit is residue; a
+/// later commit that fixes nothing still needs a round of its own.
 #[test]
 fn an_attested_landed_fix_covers_the_reviewed_path_it_changed() {
     let dir = Scratch::new("attest-walk");
@@ -5658,7 +5635,7 @@ fn an_attested_landed_fix_covers_the_reviewed_path_it_changed() {
     assert_eq!(g.failures[1].data["uncovered"], residue("d1"));
 }
 
-/// ATTESTUNREC R1: review 2 reported a finding no one recorded on the
+/// A second review reported a finding no one recorded on the
 /// ledger, and the worker fixed it after the final round. Unrecorded,
 /// the landed fix is `not_covered`, with nothing to attest. An
 /// `attest` with a title and no entry records the finding as its
@@ -5769,9 +5746,8 @@ fn a_fix_no_one_recorded_is_attested_by_recording_its_finding() {
     assert_eq!(f1.data["fix_commits"], json!([sha("d1")]));
     assert_eq!(f1.data["attested"]["sha"], json!(sha("d1")));
     assert_eq!(f1.data["fixers"], json!(["w"]));
-    // Landed but unconfirmed, it settles nothing and covers nothing
-    // (root's ruling on V1 F1): the gate names it `unconfirmed`, and
-    // the reviewed path stays `not_covered`.
+    // Landed but unconfirmed, it settles nothing and covers nothing: the gate
+    // names it `unconfirmed`, and the reviewed path stays `not_covered`.
     let g = gate(&s, &env, "md1");
     assert_eq!(
         reasons(&g),
@@ -5848,13 +5824,12 @@ fn a_fix_no_one_recorded_is_attested_by_recording_its_finding() {
     );
 }
 
-/// ATTESTUNREC R1: recording a finding by attesting never records or
-/// changes a reviewer's verdict. A worker may not `add` a finding
-/// (Rule::Review: reviewers, persons, coordinators). The finding it
-/// records by attesting leaves every round as it was, backs no
-/// reviewer's `findings` verdict, and isn't verified by the worker:
-/// only a reviewer's own verdict (here a clean round over its fix)
-/// verifies it, recorded as the reviewer's.
+/// Recording a finding by attesting never records or changes a reviewer's
+/// verdict. A worker may not `add` a finding (Rule::Review: reviewers,
+/// persons, coordinators). The finding it records by attesting leaves every
+/// round as it was, backs no reviewer's `findings` verdict, and isn't
+/// verified by the worker: only a reviewer's own verdict (here a clean round
+/// over its fix) verifies it, recorded as the reviewer's.
 #[test]
 fn an_attestation_never_records_or_changes_a_reviewers_verdict() {
     let dir = Scratch::new("attest-verdict");
@@ -5950,16 +5925,15 @@ fn an_attestation_never_records_or_changes_a_reviewers_verdict() {
     );
 }
 
-/// K6c R1 to R3: a requirement a review left `unmet`, its fix
-/// attested by one who may fix (`--commits` naming the fix), settles
-/// `requirements_open` once a main tip holds every fix commit and an
-/// anchored walk of closed rounds is in the head's history; the gate
-/// names it under `attested`, and it stays `unmet`. With no fix commit
-/// named, one the verdict's head already holds (Terra's V1 F1), a
-/// verdict with no head, at a head or main that misses one, or with
-/// only an unanchored closed round (V1 F2), it doesn't; a review's
-/// later `unmet` drops the attestation; an unverified or met
-/// requirement can't be attested; a reviewer can't attest.
+/// K6c R1 to R3: a requirement a review left `unmet`, its fix attested by one
+/// who may fix (`--commits` naming the fix), settles `requirements_open` once
+/// a main tip holds every fix commit and an anchored walk of closed rounds is
+/// in the head's history; the gate names it under `attested`, and it stays
+/// `unmet`. With no fix commit named, one the verdict's head already holds, a
+/// verdict with no head, at a head or main that misses one, or with only an
+/// unanchored closed round (V1 F2), it doesn't; a review's later `unmet`
+/// drops the attestation; an unverified or met requirement can't be attested;
+/// a reviewer can't attest.
 #[test]
 fn an_attested_unmet_requirement_settles_once_main_holds_its_fix() {
     let dir = Scratch::new("attest-req");
@@ -6025,7 +5999,7 @@ fn an_attested_unmet_requirement_settles_once_main_holds_its_fix() {
         "entry.not_allowed"
     );
     // Only commits after the verdict: c2, where R1 was judged unmet,
-    // already holds c1 and c2 (Terra's V1 F1).
+    // already holds c1 and c2.
     for before in [json!(["c2"]), json!(["c3", "c1"])] {
         let refused = run(&mut s, "w", Worker, attest(before)).expect_err("before");
         assert!(
@@ -6064,7 +6038,7 @@ fn an_attested_unmet_requirement_settles_once_main_holds_its_fix() {
     env.main = Some(vec!["c2"]);
     assert_eq!(reasons(&gate(&s, &env, "m1")), vec!["requirements_open"]);
     // Landed, but with no closed round, or only an unanchored one, no
-    // walk is read: still open (Terra's V1 F2).
+    // walk is read: still open.
     env.main = Some(vec!["m1"]);
     let g = gate(&s, &env, "m1");
     assert_eq!(reasons(&g), vec!["requirements_open"], "{:?}", g.failures);
@@ -6246,7 +6220,7 @@ fn the_gate_fails_each_condition_alone_and_residuals_settle_what_they_may() {
         json!({"op": "verify", "entry": "F1", "at": "c3"}),
     )
     .expect("verify");
-    // No closed round covers it yet (A29: no coverage without one).
+    // No closed round covers it yet.
     assert_eq!(gate(&s, "m1").failures[0].reason, "not_covered");
     run(
         &mut s,
@@ -6475,7 +6449,7 @@ fn op_objects_refuse_unknown_fields_and_any_actor() {
         Some("entry.bad_op")
     );
     assert_eq!(bad(json!({"op": "nope"})), Some("entry.bad_op"));
-    // A missing field names itself, never reads as an unknown op (e2e N5).
+    // A missing field names itself, never reads as an unknown op.
     let missing = Op::from_object(
         json!({"op": "add", "kind": "finding", "text": "x"})
             .as_object()
@@ -6576,10 +6550,9 @@ fn every_kind(s: &mut Store) {
 
 const LEDGER_NODE: &str = "---\nid: x\nstatus: todo\nupdated: 1\n---\n# Overview\n\nText.\n\n# Requirements\n\n- R1: The writer shall render the strip's grammar.\n- R2: The writer shall cap its lines.\n- R3 (adds edd-x#R1): The writer shall cap its section.\n";
 
-/// A31 and the strip's grammar (the orchestrator on Opus #10156, 1):
-/// the writer's section for every entry kind and a node with
-/// requirements, written into the node file, strips back to the file's
-/// own text; rewriting it replaces it whole, and the same section
+/// The writer's section for every entry kind and
+/// a node with requirements, written into the node file, strips back to the
+/// file's own text; rewriting it replaces it whole, and the same section
 /// leaves the same bytes.
 #[test]
 fn the_ledger_section_strips_back_for_every_kind() {
@@ -6623,7 +6596,7 @@ fn the_ledger_section_strips_back_for_every_kind() {
         String::new(),
     ] {
         let written = with_ledger_section(file.as_bytes(), &section).expect("written");
-        // In the file's own line ending (Terra's #11075, minor 2).
+        // In the file's own line ending.
         let ending = if file.starts_with("---\r\n") {
             section.replace('\n', "\r\n")
         } else {
@@ -6666,8 +6639,8 @@ fn the_ledger_section_strips_back_for_every_kind() {
     );
 }
 
-/// Terra's #11158: a file's own section can be taken out again, leaving
-/// exactly the file it was written into; a file without one has none.
+/// A file's own section can be taken out again, leaving exactly the file it
+/// was written into; a file without one has none.
 #[test]
 fn the_writers_section_comes_out_whole() {
     let section = render_ledger_section(NODE_A, 3, &[], &Default::default(), &["R1".into()]);
@@ -6705,7 +6678,7 @@ fn a_file_that_cannot_strip_the_section_back_gets_none() {
     }
 }
 
-/// The caps (A31): each line at most 240 bytes, cut at a character
+/// The caps: each line at most 240 bytes, cut at a character
 /// boundary, and the section at most 16 KiB, ending in the `more` line;
 /// either way it still strips back.
 #[test]
@@ -6742,7 +6715,7 @@ fn the_ledger_section_is_capped_and_still_strips_back() {
     );
 }
 
-// ---- REVIEWWITHDRAW: a routing request's round, withdrawn as its
+// ---- Withdrawal: a routing request's round, withdrawn as its
 // named reviewer's round opens.
 
 /// A round on NODE_A over `base..head`, from `sender` to `to`, as a
@@ -7125,7 +7098,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
         assert_eq!(done.successor, format!("{NODE_A}#V2"), "{actor}");
         assert_eq!(entry_of(&s, "V1").data["withdrawn"]["by"], actor);
     }
-    // F1 (review 1): every successor recipient completes as
+    // F1: every successor recipient completes as
     // `review.complete` allows, a committed reviewer or a person: a
     // worker, a role mailbox, another graph's address and an undefined
     // name are refused, writing nothing.
@@ -7354,9 +7327,9 @@ fn completion_and_abandon_race_a_withdrawal_and_one_disposition_survives() {
         head: sha("c2"),
         tasks: None,
     }];
-    // F3 (review 1): an abandon that read V1 before the withdrawal
-    // closes its successor, on the same dropped head, in its own
-    // transaction; V1 keeps its first disposition.
+    // F3: an abandon that read V1 before the withdrawal closes its successor,
+    // on the same dropped head, in its own transaction; V1 keeps its first
+    // disposition.
     let changed = s
         .abandon_rounds(&all, "work", "dropped", "orch", 4)
         .expect("abandon");
@@ -7478,11 +7451,10 @@ fn a_placeholders_replacement_fits_the_cap_and_a_third_real_round_does_not() {
     );
 }
 
-/// R4: a node whose only closed round is a withdrawn one has no
-/// reviewed head (ATTESTUNREC refuses, naming no round), and a
-/// withdrawn first round keeps the node's work base: once its
-/// successor is abandoned, a round from another base isn't anchored
-/// as the first.
+/// R4: a node whose only closed round is a withdrawn one has no reviewed head
+/// (an attestation that names no entry refuses, naming no round), and a
+/// withdrawn first round keeps the node's work base: once its successor is
+/// abandoned, a round from another base isn't anchored as the first.
 #[test]
 fn a_withdrawn_round_is_no_reviewed_head_and_keeps_the_first_base() {
     let dir = Scratch::new("withdraw-evidence");
@@ -7892,8 +7864,8 @@ fn a_persons_ruling_is_recorded_only_by_the_coordinator_outside_a_turn() {
         "ruling": "R2 works, I tried it"});
     run_outside(&mut s, "orchestrator", Coordinator, met, &env).expect("met");
     assert_eq!(entry_a(&s, "R2").state, "met");
-    // Review 1 F3: a later ruling on it is added, never replacing the
-    // first: both people and both rulings stay.
+    // A later ruling on it is added, never replacing the first: both people
+    // and both rulings stay.
     let unmet = json!({"op": "req", "req": "R2", "state": "unmet", "for": "human:ann",
         "ruling": "R2 broke again"});
     run_outside(&mut s, "orchestrator", Coordinator, unmet, &env).expect("unmet");
@@ -7998,9 +7970,9 @@ fn a_delegated_override_lifts_the_round_cap_by_exactly_one() {
         .expect("fourth")
         .expect("a round");
     assert_eq!(refused(&mut s, "m5"), (4, 2));
-    // Review 1 F2: a person's override issue, resolved, still counts,
-    // and so the same issue opened again is that one, not a second
-    // override: a repeat matches exactly what the cap counts.
+    // A person's override issue, resolved, still counts, and so the same
+    // issue opened again is that one, not a second override: a repeat matches
+    // exactly what the cap counts.
     let issue = json!({"op": "add", "kind": "issue", "title": "round cap: a fifth pass"});
     run(&mut s, "human:peer", Person, issue.clone()).expect("issue");
     run(
@@ -8072,9 +8044,8 @@ fn a_persons_ruling_recorded_twice_is_recorded_once() {
     assert!(again.changed.is_empty());
 }
 
-// GATEWALK slice 1 (R1): a stacked round whose base has landed under
-// another node's clean round starts a walk at gate time (the design
-// note's §2-§3).
+// A stacked round whose base has landed under another node's clean round
+// starts a walk at gate time.
 
 /// Node `on`'s round `id` of `kind` over `base..head`, stored anchored as
 /// `anchored`, then completed by `rev` with `verdict`.
@@ -8167,10 +8138,10 @@ fn reasons_of(g: &Gate) -> Vec<&'static str> {
     g.failures.iter().map(|f| f.reason).collect()
 }
 
-/// The `Fake` of GATEWALK's case A (namescan) in miniature: NODE_B's
-/// clean code round c1..b1 stands for guardwording's; NODE_A's lane is
-/// b1 ← a1 ← a2 ← a3, F1 and F2 are fixed at a2 (src/a.rs), and main is
-/// at c1, so a round opened on b1 now is stored unanchored.
+/// The `Fake` of a stacked lane in miniature: NODE_B's clean code round
+/// c1..b1 stands for the predecessor task's; NODE_A's lane is b1 ← a1 ← a2 ←
+/// a3, F1 and F2 are fixed at a2 (src/a.rs), and main is at c1, so a round
+/// opened on b1 now is stored unanchored.
 fn namescan() -> Fake {
     let mut env = Fake::new();
     for (c, p) in [("b1", "c1"), ("a1", "b1"), ("a2", "a1"), ("a3", "a2")] {
@@ -8227,14 +8198,13 @@ fn namescan_to_v2(s: &mut Store, env: &Fake) {
         .expect("a round");
 }
 
-/// GATEWALK R1, case A with V4 (the design note's §1 and §3): V2 and V3
-/// completed clean while main lacked b1, so neither verified F1 or F2;
-/// V4, a counted code round anchored on main, was opened to verify them;
-/// and `final_round` picks V3, the verify round at the same head, whose
-/// stored walk has no start: today F1 and F2 fail `not_covered`. Once
-/// main holds b1, V1 starts a walk on NODE_B's witness, and the gate
-/// passes at F with V3 final, the range from b1, and the witness in its
-/// evidence.
+/// The stacked lane with V4: V2 and V3 completed clean while main lacked b1,
+/// so neither verified F1 or F2; V4, a counted code round anchored on main,
+/// was opened to verify them; and `final_round` picks V3, the verify round at
+/// the same head, whose stored walk has no start: today F1 and F2 fail
+/// `not_covered`. Once main holds b1, V1 starts a walk on NODE_B's witness,
+/// and the gate passes at F with V3 final, the range from b1, and the witness
+/// in its evidence.
 #[test]
 fn namescan_with_v4_passes_at_its_final_head() {
     let dir = Scratch::new("gatewalk-namescan-v4");
@@ -8292,11 +8262,10 @@ fn namescan_with_v4_passes_at_its_final_head() {
     assert!(v1.data["anchored"].is_null(), "{:?}", v1.data);
 }
 
-/// GATEWALK R1, case A without V4 (the design note's §2.1 and §3): once
-/// main holds b1, V2's clean completion closes V2 before it verifies the
-/// fixes, so it verifies F1 and F2 through the promoted V1; an explicit
-/// `verify`, refused while main lacked b1, does the same separately.
-/// Then the gate passes at V2's head.
+/// The stacked lane without V4: once main holds b1, V2's clean completion
+/// closes V2 before it verifies the fixes, so it verifies F1 and F2 through
+/// the promoted V1; an explicit `verify`, refused while main lacked b1, does
+/// the same separately. Then the gate passes at V2's head.
 #[test]
 fn namescan_without_v4_verifies_through_the_promoted_round() {
     for explicit in [false, true] {
@@ -8390,13 +8359,12 @@ fn promotion(
     (gate_at(&mut s, &env, "a1"), id)
 }
 
-/// GATEWALK §2.1's witness rule: a closed clean code round on another
-/// node, headed at the base with the base inside its reviewed range. An
-/// empty b1..b1 round vouches for nothing, a stacked b0..b1 does (and is
-/// the one used when both exist), and each of the rest leaves the
-/// candidate unpromoted: its own node's round, a findings round, a
-/// withdrawn or abandoned round, a graph round, a verify round, a legacy
-/// row without `graph` (as witness or as candidate), and a base main
+/// A closed clean code round on another node, headed at the base with the
+/// base inside its reviewed range. An empty b1..b1 round vouches for nothing,
+/// a stacked b0..b1 does (and is the one used when both exist), and each of
+/// the rest leaves the candidate unpromoted: its own node's round, a findings
+/// round, a withdrawn or abandoned round, a graph round, a verify round, a
+/// legacy row without `graph` (as witness or as candidate), and a base main
 /// never holds.
 #[test]
 fn only_a_foreign_clean_code_round_holding_the_base_witnesses_it() {
@@ -8568,10 +8536,9 @@ fn only_a_foreign_clean_code_round_holding_the_base_witnesses_it() {
     );
 }
 
-/// GATEWALK §2.1's start rules: a verify round never starts a walk, even
-/// on a witnessed base main holds; an open round is never promoted, so a
-/// verify through it is refused; and an open round's stored anchor still
-/// admits a verify, as before.
+/// A verify round never starts a walk, even on a witnessed base main holds;
+/// an open round is never promoted, so a verify through it is refused; and an
+/// open round's stored anchor still admits a verify, as before.
 #[test]
 fn only_closed_code_rounds_are_promoted() {
     let dir = Scratch::new("gw-verify-start");
@@ -8666,10 +8633,10 @@ fn only_closed_code_rounds_are_promoted() {
     );
 }
 
-/// GATEWALK §2.1: every `verify_at` refusal stands under a promoted walk
-/// (the fixer, a fix outside every round, `fix_absent`), and a gate read
-/// verifies nothing: a fixed finding stays fixed and `fixes_unverified`
-/// stays. The reviewer's verify then goes through the promoted V1.
+/// Every `verify_at` refusal stands under a promoted walk (the fixer, a fix
+/// outside every round, `fix_absent`), and a gate read verifies nothing: a
+/// fixed finding stays fixed and `fixes_unverified` stays. The reviewer's
+/// verify then goes through the promoted V1.
 #[test]
 fn a_promoted_walk_keeps_every_verify_refusal() {
     let dir = Scratch::new("gw-verify-refusals");
@@ -8737,9 +8704,8 @@ fn a_promoted_walk_keeps_every_verify_refusal() {
     assert_eq!(e.data["verified"]["review"], "V1");
 }
 
-/// GATEWALK §2.1's ranking: a promoted round never displaces a stored
-/// start sharing its range, as a predecessor or as the walk's last
-/// round; and the walks share one budget.
+/// A promoted round never displaces a stored start sharing its range, as a
+/// predecessor or as the walk's last round; and the walks share one budget.
 #[test]
 fn a_promoted_duplicate_never_displaces_a_stored_start() {
     let r = |id: &str, n: u64, base: &str, head: &str, anchored: Option<&str>| Round {
@@ -8790,9 +8756,9 @@ fn a_promoted_duplicate_never_displaces_a_stored_start() {
     assert_eq!(g.range, Some((sha("b1"), sha("a1"))));
 }
 
-/// GATEWALK §2.2: with two incomparable latest heads, only the final
-/// round's head is walked. V1 b1..a1 is promoted; V2 c1..e1, anchored on
-/// main, ends at the other head of the merge mm and adds nothing.
+/// With two incomparable latest heads, only the final round's head is walked.
+/// V1 b1..a1 is promoted; V2 c1..e1, anchored on main, ends at the other head
+/// of the merge mm and adds nothing.
 #[test]
 fn an_incomparable_head_adds_no_walk() {
     let dir = Scratch::new("gw-incomparable");
@@ -8866,11 +8832,10 @@ fn residual_gate(
     gate_at(&mut s, &env, "n1")
 }
 
-/// GATEWALK §2.2's landing residuals: with no stored walk to the final
-/// round, its own `(base, F)` pair bound a residual, and it still binds
-/// beside the promoted range (which binds too), with today's checks: not
-/// for an unnamed path, not for an old walk's other base, not when a
-/// landing-residue commit sits on a named path.
+/// With no stored walk to the final round, its own `(base, F)` pair bound a
+/// residual, and it still binds beside the promoted range (which binds too),
+/// with today's checks: not for an unnamed path, not for an old walk's other
+/// base, not when a landing-residue commit sits on a named path.
 #[test]
 fn a_legacy_walk_residual_still_binds_its_own_pair() {
     let g = residual_gate("gw-legacy", None, false, ("a1", "a2"), &["src/x.rs"]);
@@ -8905,9 +8870,9 @@ fn a_legacy_walk_residual_still_binds_its_own_pair() {
     assert!(!g.failures[0].residual);
 }
 
-/// GATEWALK §2.4's bound: of competing stored main anchors, the one the
-/// arrival tip holds bounds the fast-forward. V1 c2..c3 is stale (main
-/// went back to c1 before c3 arrived) and V2 c1..c3 is valid.
+/// Of competing stored main anchors, the one the arrival tip holds bounds the
+/// fast-forward. V1 c2..c3 is stale (main went back to c1 before c3 arrived)
+/// and V2 c1..c3 is valid.
 #[test]
 fn a_valid_main_anchor_bounds_beside_a_stale_one() {
     let dir = Scratch::new("gw-stale-valid");
@@ -8924,12 +8889,12 @@ fn a_valid_main_anchor_bounds_beside_a_stale_one() {
     assert!(g.ok(), "{:?}", g.failures);
 }
 
-/// GATEWALK §2.4's union, on Astra r2's discriminating shape: main
+/// The fast-forward bound's union, on a shape that tells the arms apart: main
 /// fast-forwards c1 → a1 in one move, bringing NODE_B's b1 with NODE_A's
-/// promoted V1 b1..a1. The residue is `a1 ^c1 ∪ a1 ^b1`, each arm with
-/// its own lower bound: it passes when NODE_B's clean c1..b1 covers b1,
-/// and fails `residue` naming d0 when NODE_B's witness is a stacked
-/// d0..b1 and d0, below b1, arrived unreviewed in the same move.
+/// promoted V1 b1..a1. The residue is `a1 ^c1 ∪ a1 ^b1`, each arm with its
+/// own lower bound: it passes when NODE_B's clean c1..b1 covers b1, and fails
+/// `residue` naming d0 when NODE_B's witness is a stacked d0..b1 and d0,
+/// below b1, arrived unreviewed in the same move.
 #[test]
 fn a_same_move_promoted_base_bounds_with_the_arrival_tip() {
     let judge = |stacked: bool| {
@@ -8974,14 +8939,13 @@ fn a_same_move_promoted_base_bounds_with_the_arrival_tip() {
     );
 }
 
-/// GATEWALK review 1's F2 (the design note's §2.4, revision 5): main
-/// moves c1 → d1 → b1 → a1 → a2 (O → X → B → H1 → H2). NODE_A's V1
-/// c1..a1 is anchored on main, so today's code bounds H1 by c1 and
-/// charges d1 (X) in H1's landed commits; V2 b1..a2 is stored unanchored,
-/// and NODE_B's clean d1..b1 promotes it. A promoted bound fills H2,
-/// which today's code leaves `Unanchored`, so promotion adds coverage
-/// there; but it never lets D3 skip H1, so d1 stays charged (cb43beda
-/// skipped H1 and dropped it).
+/// Only the stored starts' bound lets a later head cover an earlier one: main
+/// moves c1 → d1 → b1 → a1 → a2 (O → X → B → H1 → H2). NODE_A's V1 c1..a1 is
+/// anchored on main, so today's code bounds H1 by c1 and charges d1 (X) in
+/// H1's landed commits; V2 b1..a2 is stored unanchored, and NODE_B's clean
+/// d1..b1 promotes it. A promoted bound fills H2, which today's code leaves
+/// `Unanchored`, so promotion adds coverage there; but it never lets D3 skip
+/// H1, so d1 stays charged (an earlier build skipped H1 and dropped it).
 #[test]
 fn a_promoted_bound_never_lets_d3_skip_an_earlier_head() {
     let dir = Scratch::new("gw-d3");
@@ -9034,12 +8998,12 @@ fn a_promoted_bound_never_lets_d3_skip_an_earlier_head() {
     );
 }
 
-/// GATEWALK review 1's F3: an optional walk search past the walk bound
-/// finds nothing and never fails a gate its stored walk passes. V1
-/// c1..c3, anchored on main, bounds main's fast-forward to c3 as before;
-/// two more rounds end at c3 over a branching history of rounds (on
-/// commits outside c3's history) whose walks pass [`WALK_WORK`].
-/// cb43beda searched every round at c3 and failed `entry.not_covered`.
+/// An optional walk search past the walk bound finds nothing and never fails
+/// a gate its stored walk passes. V1 c1..c3, anchored on main, bounds main's
+/// fast-forward to c3 as before; two more rounds end at c3 over a branching
+/// history of rounds (on commits outside c3's history) whose walks pass
+/// [`WALK_WORK`]. An earlier build searched every round at c3 and failed
+/// `entry.not_covered`.
 #[test]
 fn an_optional_walk_search_past_the_bound_finds_nothing() {
     let dir = Scratch::new("gw-walk-limit");
@@ -9086,11 +9050,11 @@ fn an_optional_walk_search_past_the_bound_finds_nothing() {
     assert_eq!(g.range, Some((sha("c1"), sha("c3"))));
 }
 
-/// GATEWALK review 1's F4: a witness whose base this env can't read (a
-/// commit missing here) vouches for nothing, and never fails a gate its
-/// stored walk passes. V1 b1..a1 and V2 a1..a2 walk from main's b1;
-/// V2's base a1 is the head of NODE_B's clean d9..a1, whose d9 is
-/// missing. cb43beda read that ancestry and failed the gate.
+/// A witness whose base this env can't read (a commit missing here) vouches
+/// for nothing, and never fails a gate its stored walk passes. V1 b1..a1 and
+/// V2 a1..a2 walk from main's b1; V2's base a1 is the head of NODE_B's clean
+/// d9..a1, whose d9 is missing. An earlier build read that ancestry and
+/// failed the gate.
 #[test]
 fn an_unreadable_witness_never_fails_a_gate() {
     let dir = Scratch::new("gw-missing-witness");
@@ -9119,8 +9083,7 @@ fn an_unreadable_witness_never_fails_a_gate() {
     assert!(!evidence_names(&g, NODE_B, "V1"), "{:?}", g.rounds);
 }
 
-/// Astra's check of revision 5 (GATEWALK §2.4, revision 6; R6): a
-/// fallback bound never clears a re-verify obligation. Main's line is
+/// A fallback bound never clears a re-verify obligation. Main's line is
 /// c1 → a5 → d1 → b1 → e7 (O → V → X → B → H), e7 a clean merge of b1
 /// and f0 (S, empty, off c1); main moved c1 → f0 → c1 → b1 → e7. F1's
 /// fix at a5 changes src/p.rs and is verified there; d1 edits it again.
@@ -9128,7 +9091,7 @@ fn an_unreadable_witness_never_fails_a_gate() {
 /// is stored unanchored, and NODE_B's clean d1..b1 promotes it. The
 /// promoted bound clears `StaleAnchor`, but its landed list ({e7}) no
 /// longer stands in for the a5..e7 scan: d1 still needs F1 re-verified
-/// on src/p.rs (f8e2bc22 dropped it).
+/// on src/p.rs (an earlier build dropped it).
 #[test]
 fn a_fallback_bound_keeps_every_reverify_obligation() {
     let dir = Scratch::new("gw-reverify");
@@ -9352,12 +9315,12 @@ fn reverify_union_extending_a_residual() {
     check_reverify_union(ReverifyLanding::StoredWithResidual);
 }
 
-/// ENTRYREPOINT's fixture, credleft's F3: F1's fix c2 is amended to a2,
-/// changing only its identity (the same parent and tree). a2's `Fixes:`
-/// trailer declares it beside c2, and the clean round over c1..a2
-/// verifies F1 there with both. c2 lies outside every reviewed walk, so
-/// the gate at m1, main's merge of the lane at a2, asks for a re-verify,
-/// and its hint names the re-point to a2 (R2).
+/// The re-point fixture: F1's fix c2 is amended to a2, changing only its
+/// identity (the same parent and tree). a2's `Fixes:` trailer declares it
+/// beside c2, and the clean round over c1..a2 verifies F1 there with both. c2
+/// lies outside every reviewed walk, so the gate at m1, main's merge of the
+/// lane at a2, asks for a re-verify, and its hint names the re-point to a2
+/// (R2).
 fn amended_fix(s: &mut Store) -> Fake {
     let mut env = Fake::new();
     env.parents.insert("a2", Some("c1"));
@@ -9427,10 +9390,10 @@ fn rounds_on_a(s: &Store) -> usize {
         .count()
 }
 
-/// ENTRYREPOINT R1 and R2: the fixer re-points F1's fix from c2 to a2,
-/// whose trees are the same. Both commits and the tree are recorded, F1
-/// stays verified with no reopen and no new round, c2 drops out of its
-/// fix commits, and the gate reads the fix at a2 and passes.
+/// The fixer re-points F1's fix from c2 to a2, whose trees are the same. Both
+/// commits and the tree are recorded, F1 stays verified with no reopen and no
+/// new round, c2 drops out of its fix commits, and the gate reads the fix at
+/// a2 and passes.
 #[test]
 fn an_identity_only_amend_re_points_the_fix_and_the_gate_passes() {
     let dir = Scratch::new("repoint");
@@ -9483,11 +9446,11 @@ fn an_identity_only_amend_re_points_the_fix_and_the_gate_passes() {
     assert!(g.ok(), "{:?}", g.failures);
 }
 
-/// ENTRYREPOINT N (R1's "if the trees differ"): a re-point to a commit
-/// whose tree differs is refused, as is one from a commit that was never
-/// a fix commit, one to the fix itself, one by a worker who didn't fix
-/// it, one with other commits, and one on an open finding. Each writes
-/// nothing; a coordinator may then re-point it.
+/// If the trees differ, a re-point to a commit whose tree differs is refused,
+/// as is one from a commit that was never a fix commit, one to the fix
+/// itself, one by a worker who didn't fix it, one with other commits, and one
+/// on an open finding. Each writes nothing; a coordinator may then re-point
+/// it.
 #[test]
 fn a_re_point_across_different_trees_is_refused() {
     let dir = Scratch::new("repoint-refused");
@@ -9567,13 +9530,12 @@ fn a_re_point_across_different_trees_is_refused() {
     assert_eq!(g.failures[0].items, ["F2"]);
 }
 
-/// Review 1's F2 on ENTRYREPOINT: the hint searches the walk carrying the
-/// verification, not the final one. two_landed_slices' shape, with F1
-/// fixed first at a2 and then, by c2's trailer, at c2 (the same tree):
-/// the earlier landed walk c1..c3 carries its verification at c3 and
-/// holds c2, while a2 lies outside it and the final walk b2..d1 holds
-/// neither. The gate names the re-point to c2, and once it's made, the
-/// carried verification settles F1.
+/// The hint searches the walk carrying the verification, not the final one.
+/// two_landed_slices' shape, with F1 fixed first at a2 and then, by c2's
+/// trailer, at c2 (the same tree): the earlier landed walk c1..c3 carries its
+/// verification at c3 and holds c2, while a2 lies outside it and the final
+/// walk b2..d1 holds neither. The gate names the re-point to c2, and once
+/// it's made, the carried verification settles F1.
 #[test]
 fn the_re_point_hint_searches_the_walk_that_carries_the_verification() {
     let dir = Scratch::new("repoint-carried");
@@ -9656,7 +9618,7 @@ fn the_re_point_hint_searches_the_walk_that_carries_the_verification() {
 /// RC3 R7 and N3: an existing ledger holding a finding stored `high` (a
 /// word the write path has always taken) is read by this gate, which fails
 /// `findings_open` on it; the open `info` one fails it too, as every open
-/// finding does (CHECKGATEOPEN). The read leaves every file of the store
+/// finding does. The read leaves every file of the store
 /// byte-identical, so nothing is migrated or rewritten.
 #[test]
 fn a_stored_unknown_severity_fails_the_gate_and_the_ledger_is_never_rewritten() {
@@ -9708,11 +9670,11 @@ fn a_stored_unknown_severity_fails_the_gate_and_the_ledger_is_never_rewritten() 
     );
 }
 
-/// RC3 with CHECKGATEOPEN: where the threshold applies (rejected findings
-/// and fix checks), an unknown severity word ranks as major. At the
-/// default threshold a rejected `high` finding fails `findings_open` and a
-/// fixed, unverified `high` one fails `fixes_unverified`, while the
-/// `minor` ones beside them don't fail either condition.
+/// Where the threshold applies (rejected findings and fix checks), an unknown
+/// severity word ranks as major. At the default threshold a rejected `high`
+/// finding fails `findings_open` and a fixed, unverified `high` one fails
+/// `fixes_unverified`, while the `minor` ones beside them don't fail either
+/// condition.
 #[test]
 fn a_rejected_or_unverified_high_finding_blocks_at_the_default_threshold() {
     let dir = Scratch::new("gate-unknown-threshold");
@@ -9750,4 +9712,1265 @@ fn a_rejected_or_unverified_high_finding_blocks_at_the_default_threshold() {
     };
     assert_eq!(items("findings_open"), ["F1"], "{:?}", g.failures);
     assert_eq!(items("fixes_unverified"), ["F3"], "{:?}", g.failures);
+}
+
+/// The per-finding scope replay fixture: c2 fixes F1 (src/a.rs),
+/// F2 (src/b.rs) and F3 (src/a.rs) in one grouped commit, each fix
+/// declaring its path; c3 then changes `edit`'s path to its blob. F1 is
+/// verified at c2 with `confirm` as its watch scope, F2 confirming
+/// src/b.rs, and F3 with none, so it keeps the full commit union. Round
+/// V1 (c1..c3) closes clean and main merges the lane at c3 (m1).
+fn scoped_fix(s: &mut Store, edit: (&'static str, &'static str), confirm: &[&str]) -> Fake {
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c3", vec![edit.0]);
+    for (at, path, blob) in [
+        ("c1", "src/a.rs", "aaa"),
+        ("c1", "src/b.rs", "bbb"),
+        ("c1", "src/c.rs", "ccc"),
+        ("c2", "src/a.rs", "a22"),
+        ("c2", "src/b.rs", "b22"),
+        ("c2", "src/c.rs", "ccc"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    for path in ["src/a.rs", "src/b.rs", "src/c.rs"] {
+        let blob = match path {
+            p if p == edit.0 => edit.1,
+            "src/a.rs" => "a22",
+            "src/b.rs" => "b22",
+            _ => "ccc",
+        };
+        env.trees.insert(
+            ("c3", path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    for (id, path) in [("F1", "src/a.rs"), ("F2", "src/b.rs"), ("F3", "src/a.rs")] {
+        run_env(s, &env, "rev", Reviewer, finding(id)).expect("finding");
+        run_env(
+            s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": id, "sha": "c2", "paths": [path]}),
+        )
+        .expect("fix");
+    }
+    round(s, "c1", "c3", "m1");
+    for (id, scope) in [
+        ("F1", confirm.to_vec()),
+        ("F2", vec!["src/b.rs"]),
+        ("F3", vec![]),
+    ] {
+        run_env(
+            s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "verify", "entry": id, "at": "c2", "confirm_fix_paths": scope}),
+        )
+        .expect("verify");
+    }
+    run_env(
+        s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    env
+}
+
+/// The findings `needs_reverify` names at m1, each with its paths.
+fn reverify_at_m1(s: &Store, env: &Fake) -> Vec<(String, Value)> {
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), env)
+        .expect("gate");
+    assert!(
+        g.failures.iter().all(|f| f.reason == "needs_reverify"),
+        "{:?}",
+        g.failures
+    );
+    g.failures
+        .iter()
+        .map(|f| (f.items.join(","), f.data["paths"].clone()))
+        .collect()
+}
+
+/// Replay 1: c3 edits only src/b.rs, which the grouped commit c2 also
+/// changed. F1, whose reviewer confirmed src/a.rs, stays verified; F2,
+/// watching src/b.rs, and F3, confirmed by no one and so watching c2's whole
+/// union, are re-flagged. The verification keeps its evidence (`fix_paths`)
+/// apart from the watch scope, and the store carries the narrowed marker.
+#[test]
+fn a_grouped_fix_s_unrelated_edit_re_flags_only_the_findings_watching_it() {
+    let dir = Scratch::new("scope-grouped");
+    let mut s = dir.store();
+    let env = scoped_fix(&mut s, ("src/b.rs", "b33"), &["src/a.rs"]);
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [
+            ("F2".to_string(), json!(["src/b.rs"])),
+            ("F3".to_string(), json!(["src/b.rs"])),
+        ]
+    );
+    let get = |id: &str| {
+        load(&s.conn, &node(NODE_A).uuid, id)
+            .expect("load")
+            .expect("finding")
+    };
+    let (f1, f3) = (get("F1"), get("F3"));
+    assert_eq!(
+        f1.data["fix_declared_paths"],
+        json!({sha("c2"): ["src/a.rs"]})
+    );
+    assert_eq!(f1.data["verified"]["fix_paths"], json!(["src/a.rs"]));
+    // Confirmed, adding nothing past the declaration.
+    assert_eq!(f1.data["verified"]["watch_paths"], json!([]));
+    assert_eq!(
+        f3.data["verified"]["fix_paths"],
+        json!(["src/a.rs", "src/b.rs"])
+    );
+    assert!(f3.data["verified"].get("watch_paths").is_none());
+    let marker: String = s
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [super::fixes::NARROWED_SCOPE_META],
+            |r| r.get(0),
+        )
+        .expect("the narrowed-scope marker");
+    assert_eq!(marker, "1");
+}
+
+/// Replay 2, a widened scope: F1's reviewer widened its scope past its fix to
+/// src/c.rs, a path c2 never changed. c3's edit to src/c.rs alone re-flags
+/// F1, as does any edit to a confirmed path; F2 and F3 are untouched.
+#[test]
+fn an_edit_to_a_confirmed_path_re_flags_its_finding() {
+    let dir = Scratch::new("scope-widened");
+    let mut s = dir.store();
+    let env = scoped_fix(&mut s, ("src/c.rs", "c33"), &["src/a.rs", "src/c.rs"]);
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [("F1".to_string(), json!(["src/c.rs"]))]
+    );
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.data["verified"]["fix_paths"], json!(["src/a.rs"]));
+    assert_eq!(f1.data["verified"]["watch_paths"], json!(["src/c.rs"]));
+}
+
+/// Replay 3, a semantic reversal: c3 puts src/a.rs back as it was before the
+/// fix, reversing its semantics, while git still holds the fix commit c2. F1
+/// (confirmed src/a.rs) and F3 (the union) are re-flagged; F2 is not. The
+/// fixer can't settle it, and an independent reviewer's re-verify of the
+/// confirmed scope at c3 finds the fix absent there, though c2's src/b.rs
+/// still stands: F1 is reopened, never re-verified away.
+#[test]
+fn a_semantic_reversal_in_a_confirmed_path_still_reaches_a_reviewer() {
+    let dir = Scratch::new("scope-reversal");
+    let mut s = dir.store();
+    let env = scoped_fix(&mut s, ("src/a.rs", "aaa"), &["src/a.rs"]);
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [
+            ("F1".to_string(), json!(["src/a.rs"])),
+            ("F3".to_string(), json!(["src/a.rs"])),
+        ]
+    );
+    let again = |s: &mut Store, actor: &str, class: Class, id: &str| {
+        run_env(
+            s,
+            &env,
+            actor,
+            class,
+            json!({"op": "verify", "entry": id, "at": "c3", "confirm_fix_paths": ["src/a.rs"]}),
+        )
+    };
+    assert_eq!(
+        code(again(&mut s, "wrk", Worker, "F1")),
+        "entry.not_allowed"
+    );
+    let err = again(&mut s, "rev", Reviewer, "F1").expect_err("the fix is gone");
+    assert_eq!(err.code(), Some("entry.fix_absent"));
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [
+            ("F1".to_string(), json!(["src/a.rs"])),
+            ("F3".to_string(), json!(["src/a.rs"])),
+        ]
+    );
+}
+
+/// A declared path the fix commit didn't change, a watch scope leaving out a
+/// declared path, and confirmations on a findings verdict or for no finding
+/// are each refused, writing nothing.
+#[test]
+fn a_scope_outside_its_fix_or_short_of_its_declaration_is_refused() {
+    let dir = Scratch::new("scope-refused");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    for c in ["c2", "c3"] {
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("finding");
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/c.rs"]}),
+    )
+    .expect_err("not in c2");
+    assert_eq!(err.code(), Some("entry.bad_op"));
+    assert_eq!(err.data()["path"], "src/c.rs");
+    for bad in ["/src/a.rs", "src/../a.rs", "", "src//a.rs"] {
+        let parsed = Op::from_object(
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": [bad]})
+                .as_object()
+                .expect("an object"),
+        );
+        assert!(
+            matches!(parsed, Err(EntryError::BadOp(ref f)) if f == "paths"),
+            "{bad:?}: {parsed:?}"
+        );
+    }
+    for bad in ["src/a.rs", "F1", "X1:src/a.rs", "F1:/a.rs"] {
+        let parsed = Op::from_object(
+            json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                   "verdict": "clean", "confirm_fix_paths": [bad]})
+            .as_object()
+            .expect("an object"),
+        );
+        assert!(
+            matches!(parsed, Err(EntryError::BadOp(ref f)) if f == "confirm_fix_paths"),
+            "{bad:?}: {parsed:?}"
+        );
+    }
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2", "confirm_fix_paths": ["src/b.rs"]}),
+    )
+    .expect_err("short of the declaration");
+    assert_eq!(err.code(), Some("entry.bad_op"));
+    assert_eq!(err.data()["field"], "confirm_fix_paths");
+    assert_eq!(err.data()["path"], "src/a.rs");
+    for (verdict, scope) in [("findings", "F1:src/a.rs"), ("clean", "F9:src/a.rs")] {
+        assert_eq!(
+            code(run_env(
+                &mut s,
+                &env,
+                "rev",
+                Reviewer,
+                json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                       "verdict": verdict, "confirm_fix_paths": [scope]}),
+            )),
+            "entry.bad_op",
+            "{verdict} {scope}"
+        );
+    }
+    // An added watch path the verified head doesn't hold.
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src/typo.rs"]}),
+    )
+    .expect_err("no such path");
+    assert_eq!(err.data()["path"], "src/typo.rs");
+    assert_eq!(err.data()["commit"], json!(sha("c2")));
+    // A scoped finding whose verify is refused, or that isn't fixed,
+    // fails the whole completion: the round stays open.
+    run_env(&mut s, &env, "rev", Reviewer, finding("Two")).expect("F2");
+    for (scope, want) in [
+        ("F1:src/typo.rs", "entry.bad_op"),
+        ("F2:src/a.rs", "entry.bad_transition"),
+    ] {
+        assert_eq!(
+            code(run_env(
+                &mut s,
+                &env,
+                "rev",
+                Reviewer,
+                json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                       "verdict": "clean", "confirm_fix_paths": ["F1:src/a.rs", scope]}),
+            )),
+            want,
+            "{scope}"
+        );
+        let v1 = load(&s.conn, &node(NODE_A).uuid, "V1")
+            .expect("load")
+            .expect("V1");
+        assert_ne!(v1.state, "closed", "{scope}");
+    }
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "fixed");
+    // A clean completion confirming F1's scope verifies it with it.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+               "verdict": "clean", "confirm_fix_paths": ["F1:src/a.rs"]}),
+    )
+    .expect("complete");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "verified");
+    assert_eq!(f1.data["verified"]["watch_paths"], json!([]));
+    assert_eq!(f1.data["verified"]["fix_paths"], json!(["src/a.rs"]));
+}
+
+/// A re-point keeps a narrowed scope exact or is refused with
+/// `scope_differs`, never dropping it. a2 and a3 have c2's tree; a2 changes
+/// only src/b.rs, a3 what c2 did.
+#[test]
+fn a_re_point_that_would_change_a_narrowed_scope_is_refused() {
+    let dir = Scratch::new("scope-repoint");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("e1"));
+    env.parents.insert("a3", Some("c1"));
+    env.parents.insert("a4", Some("e1"));
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("a2", vec!["src/b.rs"]);
+    env.paths.insert("a3", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("a4", vec!["src/a.rs", "src/b.rs"]);
+    // a4's first parent e1 held another src/a.rs than c2's (c1): the same
+    // tree and paths, but another change.
+    env.trees
+        .insert(("c1", "src/a.rs"), "100644 blob aaa\tsrc/a.rs");
+    env.trees
+        .insert(("e1", "src/a.rs"), "100644 blob zzz\tsrc/a.rs");
+    for c in ["c2", "a2", "a3", "a4"] {
+        env.tree_ids.insert(c, "e2");
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+        env.trees
+            .insert((c, "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    }
+    let repoint = |s: &mut Store, entry: &str, to: &str| {
+        run_env(
+            s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": entry, "sha": to, "repoint": "c2"}),
+        )
+    };
+    // F1 declared src/a.rs, which a2 doesn't change.
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("F1");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    let before = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    let err = repoint(&mut s, "F1", "a2").expect_err("declared path dropped");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    let after = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(after, before, "a refused re-point writes nothing");
+    let err = repoint(&mut s, "F1", "a4").expect_err("another change to src/a.rs");
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    // a3 changes it: the declaration moves to a3.
+    repoint(&mut s, "F1", "a3").expect("same scope");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(
+        f1.data["fix_declared_paths"],
+        json!({sha("a3"): ["src/a.rs"]})
+    );
+    assert_eq!(
+        f1.snapshot()["fix_declared_paths"],
+        f1.data["fix_declared_paths"]
+    );
+    // The fix event keeps the declaration it made.
+    let first: String = s
+        .conn
+        .query_row(
+            "SELECT l.record FROM entry_events ev JOIN log l ON l.seq = ev.log_seq
+              WHERE ev.node_uuid = ?1 AND ev.entry_id = 'F1' AND ev.op = 'fix'",
+            [node(NODE_A).uuid],
+            |r| r.get(0),
+        )
+        .expect("the fix record");
+    let first: Value = serde_json::from_str(&first).expect("json");
+    assert_eq!(
+        first.pointer("/body/snapshot/fix_declared_paths"),
+        Some(&json!({sha("c2"): ["src/a.rs"]}))
+    );
+    // F2 declared nothing, but its verify confirmed a watch scope: a2,
+    // changing other paths than c2, is refused while it's verified.
+    run_env(&mut s, &env, "rev", Reviewer, finding("Two")).expect("F2");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2"}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F2", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs"]}),
+    )
+    .expect("verify");
+    let err = repoint(&mut s, "F2", "a2").expect_err("watched scope");
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    let err = repoint(&mut s, "F2", "a4").expect_err("watched, another change");
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    repoint(&mut s, "F2", "a3").expect("the same paths");
+    // F3, verified with no scope, re-points to a2 freely, and its
+    // evidence is read again from a2.
+    run_env(&mut s, &env, "rev", Reviewer, finding("Three")).expect("F3");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F3", "sha": "c2"}),
+    )
+    .expect("fix");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F3", "at": "c2"}),
+    )
+    .expect("verify");
+    repoint(&mut s, "F3", "a2").expect("unscoped");
+    let f3 = load(&s.conn, &node(NODE_A).uuid, "F3")
+        .expect("load")
+        .expect("F3");
+    assert_eq!(f3.data["verified"]["fix_paths"], json!(["src/b.rs"]));
+    assert!(f3.snapshot().get("fix_declared_paths").is_none());
+}
+
+/// A verification that recorded no `fix_paths` (one made before they
+/// were kept) is read from its fix commits on an ordinary walk
+/// too, never as watching nothing: c3's edit to the fix's src/a.rs
+/// re-flags it.
+#[test]
+fn a_verification_without_recorded_paths_reads_them_on_every_walk() {
+    let dir = Scratch::new("scope-legacy");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("c3", vec!["src/a.rs"]);
+    for (at, blob) in [("c1", "aaa"), ("c2", "a22"), ("c3", "a33")] {
+        env.trees.insert(
+            (at, "src/a.rs"),
+            Box::leak(format!("100644 blob {blob}\tsrc/a.rs").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Legacy")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2"}),
+    )
+    .expect("verify");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    let mut f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    if let Some(Value::Object(v)) = f1.data.get_mut("verified") {
+        v.remove("fix_paths");
+    }
+    super::rows::update(&s.conn, &f1).expect("an older verification");
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [("F1".to_string(), json!(["src/a.rs"]))]
+    );
+}
+
+/// The gate's re-point hint, which never reads git, names no re-point of a
+/// scoped fix commit: [`amended_fix`]'s shape, with F1's fix at c2 declaring
+/// src/a.rs. The op judges such a re-point itself.
+#[test]
+fn the_re_point_hint_leaves_a_scoped_fix_to_the_op() {
+    let dir = Scratch::new("scope-hint");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("c1"));
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "a2");
+    for c in ["c2", "a2", "m1"] {
+        env.paths.insert(c, vec!["src/a.rs"]);
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob bbb\tsrc/a.rs");
+        env.tree_ids.insert(c, "e2");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Leaks")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "a2", "m1");
+    assert_eq!(trailer_fix(&mut s, &env, "F1", "a2").len(), 1);
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..a2", "verdict": "clean"}),
+    )
+    .expect("complete");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert_eq!(reasons_of(&g), ["needs_reverify"], "{:?}", g.failures);
+    assert!(
+        g.failures[0].data.get("repoint").is_none(),
+        "{:?}",
+        g.failures
+    );
+    assert!(
+        !g.failures[0].hint.contains("--repoint"),
+        "{}",
+        g.failures[0].hint
+    );
+}
+
+/// A watch scope goes only with the completion that closes the round, and
+/// never from one who fixed the finding. In a round naming human:peer, who
+/// fixed F1, and rev, human:peer's scope is refused while rev hasn't
+/// completed, and again once rev has.
+#[test]
+fn a_fixer_s_or_an_early_completion_s_scope_is_refused() {
+    let dir = Scratch::new("scope-fixer");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    for c in ["c2", "c3"] {
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "human:peer",
+        Person,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    let tx = s.conn.transaction().expect("tx");
+    open_review_from_mail_in(
+        &tx,
+        &node(NODE_A),
+        "review",
+        (&sha("c1"), &sha("c3")),
+        &["human:peer".into(), "rev".into()],
+        "orchestrator",
+        "m1",
+        1,
+        Some("first"),
+        &Default::default(),
+        RoundKind::Code,
+        None,
+        &Fake::new(),
+    )
+    .expect("round");
+    tx.commit().expect("commit");
+    let complete = |s: &mut Store, actor: &str, class: Class, scope: &[&str]| {
+        run_env(
+            s,
+            &env,
+            actor,
+            class,
+            json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                   "verdict": "clean", "confirm_fix_paths": scope}),
+        )
+    };
+    assert_eq!(
+        code(complete(&mut s, "human:peer", Person, &["F1:src/a.rs"])),
+        "entry.bad_op"
+    );
+    complete(&mut s, "rev", Reviewer, &[]).expect("rev completes");
+    assert_eq!(
+        code(complete(&mut s, "human:peer", Person, &["F1:src/a.rs"])),
+        "entry.not_allowed"
+    );
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "fixed");
+}
+
+/// A supersede replaces every declaration with only those it gives for its
+/// own commit, even re-declaring the same commit.
+#[test]
+fn a_supersede_replaces_the_fix_s_declarations() {
+    let dir = Scratch::new("scope-supersede");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    for path in ["src/a.rs", "src/b.rs"] {
+        env.trees.insert(
+            ("c2", path),
+            Box::leak(format!("100644 blob x22\t{path}").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("finding");
+    let fix = |s: &mut Store, paths: &[&str], supersede: bool| {
+        run_env(
+            s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": paths,
+                   "supersede": supersede}),
+        )
+        .expect("fix")
+    };
+    let declared = |s: &Store| {
+        load(&s.conn, &node(NODE_A).uuid, "F1")
+            .expect("load")
+            .expect("F1")
+            .data
+            .get("fix_declared_paths")
+            .cloned()
+    };
+    let reopen = |s: &mut Store| {
+        run_env(
+            s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "reopen", "entry": "F1", "at": "c2"}),
+        )
+        .expect("reopen")
+    };
+    fix(&mut s, &["src/a.rs"], false);
+    round(&mut s, "c1", "c3", "m1");
+    reopen(&mut s);
+    fix(&mut s, &["src/b.rs"], true);
+    assert_eq!(declared(&s), Some(json!({sha("c2"): ["src/b.rs"]})));
+    reopen(&mut s);
+    fix(&mut s, &[], true);
+    assert_eq!(declared(&s), None);
+}
+
+/// A scope path is Git's literal name, commas, globs and tabs included, never
+/// split or matched; a NUL is refused; `ScopeRefused` escapes control
+/// characters for display; and literal names round-trip through the SQLite
+/// store (`fix`, `entry`, `verify`, `entry_gate`).
+#[test]
+fn a_scope_path_is_taken_literally() {
+    let paths = ["a,b.rs", "src/*.rs", "t\tab.rs"];
+    let o = op(json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": paths}));
+    let Action::Fix { paths: got, .. } = o.action else {
+        panic!("a fix")
+    };
+    let mut want: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+    want.sort();
+    assert_eq!(got, want);
+    let o = op(
+        json!({"op": "review.complete", "round": "V1", "range": "a1..b2",
+                      "verdict": "clean", "confirm_fix_paths": ["F1:t\tab.rs", "F1:a,b.rs"]}),
+    );
+    let Action::ReviewComplete {
+        confirm_fix_paths, ..
+    } = o.action
+    else {
+        panic!("a completion")
+    };
+    assert_eq!(
+        confirm_fix_paths["F1"],
+        BTreeSet::from(["t\tab.rs".to_string(), "a,b.rs".to_string()])
+    );
+    let parsed = Op::from_object(
+        json!({"op": "verify", "entry": "F1", "at": "c2", "confirm_fix_paths": ["a\0b"]})
+            .as_object()
+            .expect("an object"),
+    );
+    assert!(matches!(parsed, Err(EntryError::BadOp(ref f)) if f == "confirm_fix_paths"));
+
+    // Control characters in `ScopeRefused` paths are escaped for display.
+    let ctrl = "t\tab\n\x1b.rs";
+    for err in [
+        EntryError::ScopeRefused {
+            entry: "n#F1".into(),
+            field: "paths",
+            path: ctrl.into(),
+            commit: Some(sha("c2")),
+        },
+        EntryError::ScopeRefused {
+            entry: "n#F1".into(),
+            field: "confirm_fix_paths",
+            path: ctrl.into(),
+            commit: Some(sha("c2")),
+        },
+        EntryError::ScopeRefused {
+            entry: "n#F1".into(),
+            field: "confirm_fix_paths",
+            path: ctrl.into(),
+            commit: None,
+        },
+    ] {
+        let rendered = err.to_string();
+        assert!(
+            !rendered.chars().any(char::is_control),
+            "unescaped control char in {rendered:?}"
+        );
+        assert!(rendered.contains("\\t"), "{rendered}");
+        assert!(rendered.contains("\\n"), "{rendered}");
+        assert!(rendered.contains("\\u{1b}"), "{rendered}");
+    }
+
+    // Real SQLite coordinator round-trip: fix, show (`entry`), verify, gate.
+    let dir = Scratch::new("scope-literal-store");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths
+        .insert("c2", vec!["a,b.rs", "src/*.rs", "t\tab.rs", "other.rs"]);
+    env.paths.insert("c3", vec!["t\tab.rs"]);
+    for (at, path, blob) in [
+        ("c1", "a,b.rs", "a11"),
+        ("c1", "src/*.rs", "g11"),
+        ("c1", "t\tab.rs", "t11"),
+        ("c1", "watch\t*.rs", "w11"),
+        ("c2", "a,b.rs", "a22"),
+        ("c2", "src/*.rs", "g22"),
+        ("c2", "t\tab.rs", "t22"),
+        ("c2", "watch\t*.rs", "w11"),
+        ("c3", "a,b.rs", "a22"),
+        ("c3", "src/*.rs", "g22"),
+        ("c3", "t\tab.rs", "t33"),
+        ("c3", "watch\t*.rs", "w11"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Literal")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": paths}),
+    )
+    .expect("fix");
+    let shown = s
+        .entry(&node(NODE_A).uuid, "F1")
+        .expect("read")
+        .expect("F1");
+    assert_eq!(shown.data["fix_declared_paths"], json!({sha("c2"): want}));
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["a,b.rs", "src/*.rs", "t\tab.rs", "watch\t*.rs"]}),
+    )
+    .expect("verify");
+    let shown = s
+        .entry(&node(NODE_A).uuid, "F1")
+        .expect("read")
+        .expect("F1");
+    assert_eq!(shown.data["verified"]["fix_paths"], json!(want));
+    assert_eq!(
+        shown.data["verified"]["watch_paths"],
+        json!(["watch\t*.rs"])
+    );
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [("F1".to_string(), json!(["t\tab.rs"]))]
+    );
+    env.paths.insert("c3", vec!["other.rs"]);
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert!(g.ok(), "{:?}", g.failures);
+}
+
+/// On an ordinary walk, a legacy verification missing `fix_paths` whose fix
+/// commit is unreadable fails closed per-finding as `needs_reverify`
+/// (`unread`), without aborting the node gate: a major finding fails, a minor
+/// finding warns, a finding verified at the final head passes without reading
+/// the commit, and a residual at the final head settles it. Without a closed
+/// round, it reports `not_covered` without aborting.
+#[test]
+fn an_unreadable_legacy_fix_commit_flags_only_its_finding_as_unread() {
+    let dir = Scratch::new("scope-legacy-unread");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("c3", vec!["src/b.rs"]);
+    for (at, path, blob) in [
+        ("c1", "src/a.rs", "aaa"),
+        ("c2", "src/a.rs", "a22"),
+        ("c3", "src/a.rs", "a22"),
+        ("c1", "src/b.rs", "bbb"),
+        ("c2", "src/b.rs", "bbb"),
+        ("c3", "src/b.rs", "b33"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    for (title, severity) in [("Major", "major"), ("Minor", "minor"), ("AtFinal", "major")] {
+        run_env(
+            &mut s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "add", "kind": "finding", "title": title, "severity": severity}),
+        )
+        .expect("finding");
+    }
+    for id in ["F1", "F2", "F3"] {
+        run_env(
+            &mut s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": id, "sha": "c2"}),
+        )
+        .expect("fix");
+    }
+    round(&mut s, "c1", "c3", "m1");
+    for (id, at) in [("F1", "c2"), ("F2", "c2"), ("F3", "c3")] {
+        run_env(
+            &mut s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "verify", "entry": id, "at": at}),
+        )
+        .expect("verify");
+        let mut entry = load(&s.conn, &node(NODE_A).uuid, id)
+            .expect("load")
+            .expect("finding");
+        if let Some(Value::Object(v)) = entry.data.get_mut("verified") {
+            v.remove("fix_paths");
+        }
+        super::rows::update(&s.conn, &entry).expect("legacy row");
+    }
+    // Before any closed round: unreadable legacy commit doesn't abort;
+    // findings report `not_covered`.
+    env.unread_commits.insert("c2");
+    let before = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate without closed round");
+    assert!(
+        before.failures.iter().all(|f| f.reason == "not_covered"),
+        "{:?}",
+        before.failures
+    );
+
+    // Close the ordinary walk c1..c3 and run the gate with unreadable c2.
+    env.unread_commits.clear();
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    env.unread_commits.insert("c2");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate must not abort on unreadable legacy commit");
+    assert_eq!(g.failures.len(), 1, "{:?}", g.failures);
+    assert_eq!(g.failures[0].reason, "needs_reverify");
+    assert_eq!(g.failures[0].items, ["F1"]);
+    assert!(
+        g.failures[0].hint.contains("history could not be read"),
+        "{}",
+        g.failures[0].hint
+    );
+    assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+    assert_eq!(g.warnings[0].reason, "needs_reverify");
+    assert_eq!(g.warnings[0].items, ["F2"]);
+    assert!(
+        g.warnings[0].hint.contains("history could not be read"),
+        "{}",
+        g.warnings[0].hint
+    );
+
+    // A coordinator's residual bound at the final head settles F1.
+    run_env(
+        &mut s,
+        &env,
+        "orchestrator",
+        Coordinator,
+        json!({"op": "residual", "entry": "F1", "at": "m1", "text": "accepted at final head"}),
+    )
+    .expect("residual");
+    let after = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate after residual");
+    assert!(after.ok(), "{:?}", after.failures);
+    assert_eq!(after.warnings.len(), 1);
+    assert_eq!(after.warnings[0].items, ["F2"]);
+}
+
+/// Multi-commit `fix_absent` judges each fix commit strictly against its own
+/// declared paths (or all its changed paths when it declared none), never
+/// against the combined union of all fix commits. When c2 edits a.rs + b.rs
+/// declaring only a.rs, and c4 edits b.rs declaring b.rs, reverting a.rs at
+/// c5 triggers `entry.fix_absent` for c2 even though b.rs still differs from
+/// c2's first parent.
+#[test]
+fn multi_commit_fix_absent_judges_each_commit_against_its_own_scope() {
+    let dir = Scratch::new("scope-multi-fix-absent");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("c4", Some("c2"));
+    env.parents.insert("c5", Some("c4"));
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c4", vec!["src/b.rs"]);
+    env.paths.insert("c5", vec!["src/a.rs"]);
+    for (at, path, blob) in [
+        ("c1", "src/a.rs", "aaa"),
+        ("c1", "src/b.rs", "bbb"),
+        ("c2", "src/a.rs", "a22"),
+        ("c2", "src/b.rs", "b22"),
+        ("c4", "src/a.rs", "a22"),
+        ("c4", "src/b.rs", "b44"),
+        ("c5", "src/a.rs", "aaa"),
+        ("c5", "src/b.rs", "b44"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Multi")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix c2");
+    round(&mut s, "c1", "c5", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c2"}),
+    )
+    .expect("reopen");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c4", "paths": ["src/b.rs"]}),
+    )
+    .expect("fix c4");
+    // At c5, a.rs is reverted to c1 while b.rs stays at b44: c2 is undone.
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c5",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs"]}),
+    )
+    .expect_err("c2's declared fix a.rs was reverted");
+    assert_eq!(err.code(), Some("entry.fix_absent"));
+    assert_eq!(err.data()["commit"], json!(sha("c2")));
+    // At c4, both c2's a.rs and c4's b.rs stand: verify succeeds.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c4",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs"]}),
+    )
+    .expect("verify at c4");
+}
+
+/// `watch_paths` validation rejects directory (`040000 tree`) entries, which
+/// `diff-tree -r` never emits, while accepting blobs (`100644`, `100755`),
+/// symlinks (`120000`), and submodules (`160000 commit`).
+#[test]
+fn a_directory_watch_path_is_refused_while_leaf_entries_are_accepted() {
+    let dir = Scratch::new("scope-dir-watch");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.trees
+        .insert(("c1", "src/a.rs"), "100644 blob aaa\tsrc/a.rs");
+    env.trees
+        .insert(("c2", "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+    env.trees.insert(("c2", "src"), "040000 tree ddd\tsrc");
+    env.trees
+        .insert(("c2", "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    env.trees
+        .insert(("c2", "bin/run"), "100755 blob e22\tbin/run");
+    env.trees
+        .insert(("c2", "src/link"), "120000 blob l22\tsrc/link");
+    env.trees
+        .insert(("c2", "vendor/sub"), "160000 commit s22\tvendor/sub");
+    run_env(&mut s, &env, "rev", Reviewer, finding("Tree")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src"]}),
+    )
+    .expect_err("directory watch path refused");
+    assert_eq!(err.code(), Some("entry.bad_op"));
+    assert_eq!(err.data()["field"], "confirm_fix_paths");
+    assert_eq!(err.data()["path"], "src");
+    assert_eq!(err.data()["commit"], json!(sha("c2")));
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs", "bin/run", "src/link", "vendor/sub"]}),
+    )
+    .expect("blobs, symlinks and submodules accepted");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(
+        f1.data["verified"]["watch_paths"],
+        json!(["bin/run", "src/b.rs", "src/link", "vendor/sub"])
+    );
+}
+
+/// Review 1's F2 (R3 across builds): narrowed fix scope writes require
+/// Schema "9", so pre-scope Schema "8" binaries cannot open a protected
+/// store or run legacy `repoint` against narrowed findings.
+#[test]
+fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_store() {
+    use crate::store::{SCHEMA_VERSION, StoreError, Upgrade};
+    use rusqlite::OptionalExtension;
+
+    assert_eq!(SCHEMA_VERSION, "9");
+    let dir = Scratch::new("scope-schema-9");
+    let db = dir.0.join("mdkg").join("coord.sqlite");
+    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("open schema 9");
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("e1"));
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("a2", vec!["src/b.rs"]);
+    for c in ["c2", "a2"] {
+        env.tree_ids.insert(c, "e2");
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+        env.trees
+            .insert((c, "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Scoped")).expect("F1");
+
+    // A store at Schema "8" refuses narrowed fix writes both at the
+    // transaction schema check and inside `mark_narrowed`, writing nothing.
+    s.conn
+        .execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
+        .expect("stamp 8");
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect_err("schema 8 refuses entry write");
+    assert!(
+        matches!(err, EntryError::Store(StoreError::BadMeta(ref m)) if m.contains("\"8\"")),
+        "expected BadMeta(schema \"8\"), got {err:?}"
+    );
+    {
+        let a = node(NODE_A);
+        let o = op(json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}));
+        let tx = s.conn.transaction().expect("raw tx");
+        let err = super::apply::apply_in(
+            &tx,
+            &Change {
+                op: &o,
+                actor: "wrk",
+                class: Worker,
+                node: Some(&a),
+                message: None,
+                turn: Some("turn-1"),
+                now_ms: 5,
+            },
+            &env,
+        )
+        .expect_err("mark_narrowed refuses schema 8");
+        assert!(
+            matches!(err, EntryError::Store(StoreError::BadMeta(ref m)) if m.contains("\"8\"")),
+            "expected BadMeta(schema \"8\"), got {err:?}"
+        );
+    }
+    let marker: Option<String> = s
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [super::fixes::NARROWED_SCOPE_META],
+            |r| r.get(0),
+        )
+        .optional()
+        .expect("meta");
+    assert_eq!(marker, None, "refused write must not set marker");
+    drop(s);
+
+    // Reopening a Schema "8" store with Upgrade::Allow upgrades it to "9"
+    // with a backup copy and permits narrowed scope writes.
+    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("upgrade 8->9");
+    let schema: String = s
+        .conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .expect("schema");
+    assert_eq!(schema, "9");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix on schema 9");
+    let marker: String = s
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [super::fixes::NARROWED_SCOPE_META],
+            |r| r.get(0),
+        )
+        .expect("narrowed marker on schema 9");
+    assert_eq!(marker, "1");
+    let before = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+
+    // Cross-version refusal: a store one schema ahead of an opener's build
+    // (standing in for a pre-scope Schema "8" binary opening this Schema "9"
+    // store) is refused on open AND on in-transaction `repoint`, leaving the
+    // narrowed finding untouched.
+    s.conn
+        .execute("UPDATE meta SET value = '10' WHERE key = 'schema'", [])
+        .expect("stamp newer");
+    match Store::open_with(&db, 1_000, Upgrade::Allow) {
+        Err(StoreError::Schema(v)) => assert_eq!(v, "10"),
+        Err(other) => panic!("expected Schema(10), got {other:?}"),
+        Ok(_) => panic!("older build opened a newer protected store"),
+    }
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "a2", "repoint": "c2"}),
+    )
+    .expect_err("older handle must not repoint a newer protected store");
+    assert!(
+        matches!(err, EntryError::Store(StoreError::Schema(ref v)) if v == "10"),
+        "expected Schema(10), got {err:?}"
+    );
+    let after = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(after, before, "refused cross-version repoint wrote nothing");
 }

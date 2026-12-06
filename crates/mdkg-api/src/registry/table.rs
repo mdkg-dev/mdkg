@@ -1,13 +1,13 @@
 //! The operation table: every CLI `--json` command that is an operation.
 //!
 //!
-//! In 0.7.1 each served operation runs as one CLI subprocess (dec-01a18dd9),
-//! so an entry is the CLI command as it is: its words, its output schema,
-//! whether it writes. Routes follow A2's resources and S4's forms: a read
-//! is `GET`, a create `POST {collection}`, any other write
-//! `POST {resource}:{verb}`, and a collection operation puts its `:verb` on
-//! the collection segment. `{graph_id}` names the served graph; every
-//! other `{name}` is the CLI argument of that name.
+//! In 0.7.1 each served operation runs as one CLI subprocess, so an entry is
+//! the CLI command as it is: its words, its output schema, whether it writes.
+//! Routes follow the API's resources and forms: a read is `GET`, a create
+//! `POST {collection}`, any other write `POST {resource}:{verb}`, and a
+//! collection operation puts its `:verb` on the collection segment.
+//! `{graph_id}` names the served graph; every other `{name}` is the CLI
+//! argument of that name.
 //!
 //! Not served over HTTP (`http: None`):
 //! - operator, decision and person-only operations (class `operator`):
@@ -47,7 +47,7 @@ const CORE: &[OpSpec] = &[
             .class(Class::Host)
             .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
-    // Nodes and the graph (A4).
+    // Nodes and the graph.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::records::list)),
         ..read(
@@ -60,9 +60,10 @@ const CORE: &[OpSpec] = &[
         .graph_files()
         .no_actor()
         // Only a report: a coordinator it can't open (or, read-only, can't
-        // read without writing) is warned about, its leases and states
-        // shown as absent, and the nodes still given (RULINGS1118).
+        // read without writing) is warned about, its leases and states shown
+        // as absent, and the nodes still given.
         .authority_leg()
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     },
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::records::show)),
@@ -76,9 +77,10 @@ const CORE: &[OpSpec] = &[
         .graph_files()
         .no_actor()
         // Only a report: a coordinator it can't open (or, read-only, can't
-        // read without writing) is warned about, its leases and states
-        // shown as absent, and the nodes still given (RULINGS1118).
+        // read without writing) is warned about, its leases and states shown
+        // as absent, and the nodes still given.
         .authority_leg()
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     },
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::search::search)),
@@ -92,9 +94,10 @@ const CORE: &[OpSpec] = &[
         .graph_files()
         .no_actor()
         // Only a report: a coordinator it can't open (or, read-only, can't
-        // read without writing) is warned about, its leases and states
-        // shown as absent, and the nodes still given (RULINGS1118).
+        // read without writing) is warned about, its leases and states shown
+        // as absent, and the nodes still given.
         .authority_leg()
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     },
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::goals::next)),
@@ -106,6 +109,7 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::NEXT])
         .graph_files()
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     },
     mcp_op!(
         node.new,
@@ -201,6 +205,7 @@ const CORE: &[OpSpec] = &[
         )
     )
     .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     .no_actor(),
     mcp_op!(
         graph.backrefs,
@@ -215,6 +220,7 @@ const CORE: &[OpSpec] = &[
         )
     )
     .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     .no_actor(),
     // The graph checkout's own writes in checkout mode: a commit of named
     // files, and keeping main and the graph branch on one line of history.
@@ -242,11 +248,22 @@ const CORE: &[OpSpec] = &[
         .tools(&[tools::GRAPH_CHECKOUT_SYNC])
         .class(Class::Host)
     },
-    // graph.remote sync (edd-01a18867, section 4): a person's, outside any
-    // agent turn, run on the clone's graph ref in the folder it's started
-    // in, with no graph or store opened first. Host operations: network
-    // git with graph.remote, never served, and no MCP tool, since MCP
-    // serves agents.
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::graph_migrate::migrate_ref)),
+        ..write(
+            "graph.migrate_ref",
+            &["graph", "migrate-ref"],
+            None,
+            "mdkg.graph.migrate-ref.v1",
+        )
+        .class(Class::Host)
+        .folder()
+        .no_actor()
+    },
+    // graph.remote sync: a person's, outside any agent turn, run on the
+    // clone's graph ref in the folder it's started in, with no graph or store
+    // opened first. Host operations: network git with graph.remote, never
+    // served, and no MCP tool, since MCP serves agents.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::graph_sync::remote_approve)),
         ..write(
@@ -298,7 +315,8 @@ const CORE: &[OpSpec] = &[
             "mdkg.graph.ready.v1",
         )
     )
-    .graph_files(),
+    .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot),
     mcp_op!(
         graph.critical_path,
         crate::walks::critical_path,
@@ -311,7 +329,8 @@ const CORE: &[OpSpec] = &[
             "mdkg.graph.critical-path.v1",
         )
     )
-    .graph_files(),
+    .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot),
     // A commit range's changed paths, in the graph's repository, read
     // in-process (full ids and refs only; no git process).
     OpSpec {
@@ -338,6 +357,7 @@ const CORE: &[OpSpec] = &[
         )
     )
     .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     .no_actor(),
     mcp_op!(
         goal.current,
@@ -354,7 +374,8 @@ const CORE: &[OpSpec] = &[
     .graph_files()
     // Only a report: a coordinator it can't open is warned about, and
     // the goals are still listed, as before it moved.
-    .authority_leg(),
+    .authority_leg()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot),
     mcp_op!(
         goal.next,
         crate::goals::goal_next,
@@ -367,7 +388,8 @@ const CORE: &[OpSpec] = &[
             "mdkg.goal.next.v1",
         )
     )
-    .graph_files(),
+    .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot),
     // A goal's state, written to its file under its lease: operator
     // writes, never served and no tool.
     OpSpec {
@@ -430,8 +452,7 @@ const CORE: &[OpSpec] = &[
         .class(Class::Host)
         .graph_files()
     },
-    // The ledger (A27).
-    // Requirements (A28).
+    // The ledger. Requirements.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::requirements::list)),
         // On the graph, not one node, so serve lists several nodes
@@ -457,6 +478,7 @@ const CORE: &[OpSpec] = &[
     }
     .tools(&[tools::ENTRY_LIST])
     .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     .no_actor(),
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::entries::ops::show)),
@@ -494,8 +516,8 @@ const CORE: &[OpSpec] = &[
         .store_opening(mdkg_ops::registry::StoreOpening::Handler)
         .no_actor()
     },
-    // The task's landing check alone (GATELAND R1), the one condition 2
-    // of `entry.gate` runs.
+    // The task's landing check alone, the one condition 2 of `entry.gate`
+    // runs.
     mcp_op!(
         entry.landing,
         crate::entries::ops::landing,
@@ -510,8 +532,8 @@ const CORE: &[OpSpec] = &[
     )
     .graph_files()
     .no_actor(),
-    // The review round cap's read (P2CAP): the rule a review request is
-    // refused by, so a coordinator asks before it sends.
+    // The review round cap's read: the rule a review request is refused by,
+    // so a coordinator asks before it sends.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::entries::ops::rounds)),
         ..read(
@@ -622,7 +644,7 @@ const CORE: &[OpSpec] = &[
     .graph_files(),
     // A reviewer's finding on a node an open review round names it on
     // (`review.finding`): the ledger refuses it anywhere else, and the
-    // refusal fails the call, from every interface (MCPAUTH).
+    // refusal fails the call, from every interface.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::entries::ops::finding)),
         ..write(
@@ -841,7 +863,7 @@ const CORE: &[OpSpec] = &[
         )
     )
     .graph_files(),
-    // Leases and changesets (A6).
+    // Leases and changesets.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::leases::claim::claim)),
         ..write(
@@ -863,7 +885,9 @@ const CORE: &[OpSpec] = &[
         read(&["holds"], get("/v1/leases"), "mdkg.holds.v1",)
     )
     .graph_files()
-    .authority_leg(),
+    .authority_leg()
+    // `holds --actor` reads a snapshot; scope checks open in the handler.
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler),
     mcp_op!(
         lease.renew,
         crate::leases::renew::renew,
@@ -961,9 +985,9 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::MAIN_CONTAINS])
     },
-    // A wave's receipt (WAVERCPTREQ): a coordinator records the range main
-    // took from a wave, the close gate's evidence for the wave's own
-    // commits. On the coordinator's host only.
+    // A wave's receipt: a coordinator records the range main took from a
+    // wave, the close gate's evidence for the wave's own commits. On the
+    // coordinator's host only.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::code_main::wave)),
         ..write("main.wave", &["main", "wave"], None, "mdkg.main.wave.v1")
@@ -972,8 +996,8 @@ const CORE: &[OpSpec] = &[
             // The preview opens at most a read-only store, even on a writable graph.
             .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
-    // The receipt read back by its wave's name (MAINRECEIPTREAD): one key
-    // lookup on the snapshot preflight's read-only store open.
+    // The receipt read back by its wave's name: one key lookup on the
+    // snapshot preflight's read-only store open.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::code_main::receipt)),
         ..read(
@@ -998,6 +1022,7 @@ const CORE: &[OpSpec] = &[
             "mdkg.session.list.v1",
         )
         .tools(&[tools::SESSION_LIST])
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
         .no_actor()
     },
     OpSpec {
@@ -1009,6 +1034,7 @@ const CORE: &[OpSpec] = &[
             "mdkg.session.show.v1",
         )
         .tools(&[tools::SESSION_SHOW])
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
         .no_actor()
     },
     OpSpec {
@@ -1018,6 +1044,17 @@ const CORE: &[OpSpec] = &[
             &["session", "boot"],
             post("/v1/sessions:boot"),
             "mdkg.session.boot.v1",
+        )
+    },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(
+            crate::session::clear_boot_disposition
+        )),
+        ..write(
+            "session.clear_boot_disposition",
+            &["session", "clear-boot-disposition"],
+            post("/v1/sessions/{session}:clear_boot_disposition"),
+            "mdkg.session.clear-boot-disposition.v1",
         )
     },
     OpSpec {
@@ -1062,6 +1099,7 @@ const CORE: &[OpSpec] = &[
             "mdkg.queue.list.v1",
         )
         .tools(&[tools::QUEUE_LIST])
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
         .no_actor()
     },
     mcp_op!(
@@ -1076,6 +1114,7 @@ const CORE: &[OpSpec] = &[
             "mdkg.queue.show.v1",
         )
     )
+    .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
     .no_actor(),
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::queue::summary)),
@@ -1086,6 +1125,18 @@ const CORE: &[OpSpec] = &[
             "mdkg.queue.summary.v1",
         )
         .tools(&[tools::QUEUE_SUMMARY])
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
+        .no_actor()
+    },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::queue::due)),
+        ..read(
+            "queue.due",
+            &["queue", "due"],
+            get("/v1/queue:due"),
+            "mdkg.queue.due.v1",
+        )
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
         .no_actor()
     },
     mcp_op!(
@@ -1146,14 +1197,12 @@ const CORE: &[OpSpec] = &[
     .tools(&[tools::SCRATCH_PATH])
     .coordinator()
     .no_actor(),
-    // Mail and channels (A5, A21). An inbox and a thread mark what they
-    // show, so each is a write (S4). A wait is A2's stream that ends at
-    // its first match, served as a long poll: a GET answered once with
-    // `msg wait`'s envelope (orchestrator #11923); the mark it makes is
-    // the command's own, as on the CLI and MCP.
-    // A ranged review request opens its round in the send's transaction;
-    // its nodes resolve in the graph's files, which a served call in ref
-    // mode binds first.
+    // Mail and channels. An inbox and a thread mark what they show, so each
+    // is a write. A wait is a stream that ends at its first match, served as
+    // a long poll: a GET answered once with `msg wait`'s envelope; the mark
+    // it makes is the command's own, as on the CLI and MCP. A ranged review
+    // request opens its round in the send's transaction; its nodes resolve in
+    // the graph's files, which a served call in ref mode binds first.
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::mail::sending::send)),
         ..write(
@@ -1205,6 +1254,8 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::INBOX])
         .coordinator()
+        // `--no-mark` reads a snapshot; marking inbox opens in the handler.
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::mail::reads::wait)),
@@ -1218,8 +1269,8 @@ const CORE: &[OpSpec] = &[
         .coordinator()
         .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
-    // The A30 digest as a computed read of the caller's own unacked mail
-    // (edd-01a1878e). Its HTTP route remains a 0.7.3 residual.
+    // The pending-mail digest as a computed read of the caller's own unacked
+    // mail. Its HTTP route remains a 0.7.3 residual.
     mcp_op!(
         msg.pending,
         crate::mail::reads::pending,
@@ -1269,8 +1320,8 @@ const CORE: &[OpSpec] = &[
         // A malformed ack touches no store: the handler checks it first.
         .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
-    // The graph's API events as a stream (A9, A10): `msg watch`, served
-    // as `GET /v1/events`.
+    // The graph's API events as a stream: `msg watch`, served as
+    // `GET /v1/events`.
     OpSpec {
         stream: Some(crate::op::kernel_stream!(crate::events::watch)),
         ..spec(
@@ -1331,11 +1382,10 @@ const CORE: &[OpSpec] = &[
         .class(Class::Operator)
         .graph_files()
     },
-    // A person's read across mailboxes, outside agent turns (edd-01a1a1f1
-    // L2, L8): not served until person-signed requests are, and no MCP
-    // tool, since MCP serves agents.
-    // A person's or the role holder's read across mailboxes; an agent's
-    // MCP read is of its own sent mail only (`--mine`).
+    // A person's read across mailboxes, outside agent turns: not served until
+    // person-signed requests are, and no MCP tool, since MCP serves agents. A
+    // person's or the role holder's read across mailboxes; an agent's MCP
+    // read is of its own sent mail only (`--mine`).
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::mail::reads::list_mail)),
         ..read("msg.list", &["msg", "list"], None, "mdkg.msg.list.v1")

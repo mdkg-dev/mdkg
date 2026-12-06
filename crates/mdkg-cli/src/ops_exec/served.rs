@@ -1,9 +1,8 @@
-//! serve's side of the operations: the arguments each served operation
-//! takes, derived from its command's clap definition, and what serve
-//! admits of a request ([`admit`]) before the registry's one dispatcher
-//! runs it in this process (`crate::dispatch`). No operation runs as a CLI
-//! subprocess: the last one without a handler, `affected.select`, was
-//! withdrawn in 0.7.5 (dec-01a211ab-5a55).
+//! serve's side of the operations: the arguments each served operation takes,
+//! derived from its command's clap definition, and what serve admits of a
+//! request ([`admit`]) before the registry's one dispatcher runs it in this
+//! process (`crate::dispatch`). No operation runs as a CLI subprocess: the
+//! last one without a handler, `affected.select`, was withdrawn in 0.7.5.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -135,7 +134,9 @@ fn derive_request_args(
         let flag = leak(format!("--{long}"));
         if let Some(stem) = long.strip_suffix("-file") {
             match stem {
-                "data" | "op" => args.push((id, Arg::Data(leak(stem.to_string()), flag))),
+                "data" | "op" | "dispositions" => {
+                    args.push((id, Arg::Data(leak(stem.to_string()), flag)))
+                }
                 // A text file: the request carries its text as `body`
                 // ([`is_text_file`]).
                 "body" => args.push((id, Arg::Text(leak(stem.to_string()), flag))),
@@ -192,12 +193,12 @@ fn normalise(args: &[Arg], given: &mut Map<String, Value>) {
     }
 }
 
-/// What the HTTP surface refuses that the CLI takes (dec-01a18dd9): a
-/// decision as a ledger op, and any person's ruling a coordinator records
-/// (`for`), which are made with the CLI or MCP (a decision post the
-/// send's handler refuses over HTTP itself); a turn's or a role's lease,
-/// which belong to the launcher and interactive sessions; and a lease id
-/// in place of the scope a release names, since it could name either.
+/// What the HTTP surface refuses that the CLI takes: a decision as a ledger
+/// op, and any person's ruling a coordinator records (`for`), which are made
+/// with the CLI or MCP (a decision post the send's handler refuses over HTTP
+/// itself); a turn's or a role's lease, which belong to the launcher and
+/// interactive sessions; and a lease id in place of the scope a release
+/// names, since it could name either.
 fn refused(op: &OpSpec, given: &Map<String, Value>) -> Option<String> {
     // A ruling on any served op (`entry req`'s `--for`, say), not only in
     // an op object: serve judges its own process's turn, never its HTTP
@@ -296,8 +297,8 @@ pub(crate) fn admit(
             ));
         }
     }
-    // Who acts comes from the request alone, never the server's own
-    // actor (dec-01a18dd9: `Mdkg-Actor` is trusted exactly as `--as`).
+    // Who acts comes from the request alone, never the server's own actor:
+    // `Mdkg-Actor` is trusted exactly as `--as`.
     if actor.trim().is_empty() {
         return Err(refusal_with(
             op,
@@ -359,9 +360,9 @@ pub(crate) fn admit(
 }
 
 /// Why serve's check before a call refused it: the envelope's code and
-/// message, and the report's kind. serve checks that its binary is the
-/// one it started (`Binary::check`), so a reinstalled build drains the
-/// server rather than serving requests (orchestrator #12137).
+/// message, and the report's kind. serve checks that its binary is the one it
+/// started (`Binary::check`), so a reinstalled build drains the server rather
+/// than serving requests.
 #[derive(Debug, Clone)]
 pub(crate) struct Refused {
     pub(crate) code: Code,
@@ -444,7 +445,7 @@ mod tests {
         assert!(compared > 50, "only {compared} operations have a command");
     }
 
-    const GRAPH: &str = "01a18dfe-04fb-71e2-9052-a7d796b38783";
+    const GRAPH: &str = "0192f3a4-0000-7000-8000-000000000c04";
 
     #[test]
     fn a_command_s_request_table_is_derived_once() {
@@ -483,8 +484,8 @@ mod tests {
     }
 
     /// A long poll's wait over its longest is refused, never quietly cut
-    /// short (S3); one up to it, or one that isn't a number (for the
-    /// handler to refuse), is admitted.
+    /// short; one up to it, or one that isn't a number (for the handler to
+    /// refuse), is admitted.
     #[test]
     fn a_long_poll_is_admitted_up_to_its_limit() {
         let op = find("msg.wait").expect("msg.wait");
@@ -568,8 +569,8 @@ mod tests {
         for ops in [
             json!({"op": "decide"}),
             json!([{"op": "add"}, {"op": " residual "}]),
-            // A person's ruling the coordinator records, on any op: the
-            // HTTP restriction (dec-01a18dd9) covers it too.
+            // A person's ruling the coordinator records, on any op: the HTTP
+            // restriction covers it too.
             json!({"op": "req", "req": "R1", "state": "waived", "for": "human:alice",
                 "ruling": "later"}),
         ] {

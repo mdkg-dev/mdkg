@@ -14,8 +14,8 @@ use crate::entries::ledger::{check_secrets, node_link};
 use crate::git_env::{HISTORY_LIMIT, git_error};
 use crate::leases::repo::Repo;
 
-/// The gate's conditions 1 to 4 for `node` at `at` (A29). Condition 5,
-/// design edits checked by content, comes with P4's requirement parser.
+/// The gate's conditions 1 to 4 for `node` at `at`. Condition 5, design edits
+/// checked by content, comes with P4's requirement parser.
 pub fn gate_of(
     repo: &Repo,
     inputs: &Inputs<'_>,
@@ -25,10 +25,10 @@ pub fn gate_of(
     gate_from(repo, inputs, node, at, Starts::AtGate)
 }
 
-/// [`gate_of`] with the walks taking `starts`. Where `done` and `entry
-/// gate --at` judge is chosen from [`Starts::Stored`]'s gate, the gate as
-/// it was before GATEWALK, so a gate-time start changes the verdict at a
-/// target and never the target (the design note's §2.3; review 1's F1).
+/// [`gate_of`] with the walks taking `starts`. Where `done` and
+/// `entry gate --at` judge is chosen from [`Starts::Stored`]'s gate, the gate
+/// as it was before gate-time starts, so a gate-time start changes the
+/// verdict at a target and never the target.
 fn gate_from(
     repo: &Repo,
     inputs: &Inputs<'_>,
@@ -61,9 +61,9 @@ fn gate_from(
     Ok((at, gate))
 }
 
-/// The task's landing check for `node` at `at` (GATELAND R1; default
-/// this checkout's HEAD), the one condition 2 runs: the `entry.landing`
-/// read op's kernel function.
+/// The task's landing check for `node` at `at` (default this checkout's
+/// HEAD), the one condition 2 runs: the `entry.landing` read op's kernel
+/// function.
 pub fn landing_residue(
     repo: &Repo,
     inputs: &Inputs<'_>,
@@ -96,17 +96,17 @@ pub fn landing_residue(
 /// otherwise the head is the final round's, as the gate at HEAD finds it
 /// (a squash or rebase merge holds none, so HEAD stays as before).
 ///
-/// The merges are those in HEAD's history whose first parent lacks the
-/// head while another parent holds it, oldest first: a lane merged into
-/// an integration branch that main then merged gives both. The first
-/// where the gate passes is taken; with `--residual`, else the first
-/// whose failures it may all accept; else the oldest. A head `--at` names
-/// that no merge brought in (one on HEAD's own first-parent line, such as
-/// the landing merge or a later main commit) is judged itself, with a
-/// residual's authority; one the gate found keeps HEAD, judged from its
-/// walk's main base (GATELINEAR D1), and its refusal says the head has no
-/// landing (`linear_landing`) when no such walk bounds it. None judges HEAD:
-/// nothing to find, HEAD itself, or a node without a ledger.
+/// The merges are those in HEAD's history whose first parent lacks the head
+/// while another parent holds it, oldest first: a lane merged into an
+/// integration branch that main then merged gives both. The first where the
+/// gate passes is taken; with `--residual`, else the first whose failures it
+/// may all accept; else the oldest. A head `--at` names that no merge brought
+/// in (one on HEAD's own first-parent line, such as the landing merge or a
+/// later main commit) is judged itself, with a residual's authority; one the
+/// gate found keeps HEAD, judged from its walk's main base, and its refusal
+/// says the head has no landing (`linear_landing`) when no such walk bounds
+/// it. None judges HEAD: nothing to find, HEAD itself, or a node without a
+/// ledger.
 pub fn judged_head(
     repo: &Repo,
     inputs: &Inputs<'_>,
@@ -126,12 +126,11 @@ pub fn judged_head(
 pub struct Judged {
     /// The commit the gate is judged at; none judges HEAD.
     pub head: Option<String>,
-    /// The final round's head the gate found when no merge brought it
-    /// into HEAD, and whether main holds it (a fast-forward): HEAD is
-    /// judged, from the walk's main base when one bounds it (GATELINEAR
-    /// D1), and a refusal says the head has no landing when none does
-    /// (`linear_landing`, GATELAND R1), or, before main holds it, that the
-    /// commits after it need a review.
+    /// The final round's head the gate found when no merge brought it into
+    /// HEAD, and whether main holds it (a fast-forward): HEAD is judged, from
+    /// the walk's main base when one bounds it, and a refusal says the head
+    /// has no landing when none does (`linear_landing`), or, before main
+    /// holds it, that the commits after it need a review.
     pub straight: Option<(String, bool)>,
     /// `--at` named a head no merge brought in, one on HEAD's own
     /// first-parent line: main holds it (checked here), and judging there
@@ -274,9 +273,9 @@ fn judge(
             head
         }
         None => {
-            // The stored-starts gate alone, so a gate-time start never
-            // moves the judgment on or off HEAD (GATEWALK §2.3): it
-            // changes the verdict at a target, never the target.
+            // The stored-starts gate alone, so a gate-time start never moves
+            // the judgment on or off HEAD: it changes the verdict at a
+            // target, never the target.
             let gate = stored_gate(repo, inputs, node, None)?;
             match gate.range {
                 Some((_, f)) if !gate.ok() && f != top => f,
@@ -463,20 +462,18 @@ pub fn record_done_fixes(
     Ok(())
 }
 
-/// `done --residual "<reason>"` (A29, "Residuals", and completion step
-/// 1): a residual for every failure of the gate at HEAD that a residual
-/// may record, in one store transaction, all or none, before the
-/// pre-check. A residual is true whether or not `done` finishes. Refused
-/// whole, with nothing recorded, when a failure can't take one
-/// (condition 2's out-of-range verified findings: `entry.gate_failed`,
-/// saying how to fix them), or when the actor may not record residuals
-/// (`entry.not_allowed`: only a person or a coordinator). Returns the
-/// entries it recorded residuals on; none for a node without a ledger, or
-/// one whose gate passes. The gate is read before the residuals'
-/// transaction, so a fix or verify landing between them can leave a
-/// residual that's no longer needed: each op is still judged by the store
-/// in its transaction, and `done`'s settle evaluates the gate again
-/// (Terra's #11173, minor 2: a stated residual).
+/// `done --residual "<reason>"`: a residual for every failure of the gate at
+/// HEAD that a residual may record, in one store transaction, all or none,
+/// before the pre-check. A residual is true whether or not `done` finishes.
+/// Refused whole, with nothing recorded, when a failure can't take one
+/// (condition 2's out-of-range verified findings: `entry.gate_failed`, saying
+/// how to fix them), or when the actor may not record residuals
+/// (`entry.not_allowed`: only a person or a coordinator). Returns the entries
+/// it recorded residuals on; none for a node without a ledger, or one whose
+/// gate passes. The gate is read before the residuals' transaction, so a fix
+/// or verify landing between them can leave a residual that's no longer
+/// needed: each op is still judged by the store in its transaction, and
+/// `done`'s settle evaluates the gate again (a stated residual).
 pub fn record_residuals(
     repo: &Repo,
     inputs: &Inputs<'_>,
@@ -485,11 +482,9 @@ pub fn record_residuals(
     reason: &str,
     head: Option<&str>,
 ) -> Result<Vec<String>, GraphError> {
-    // A person's `done --residual` never runs inside a turn, even where
-    // the gate passes and nothing would be recorded: person-class
-    // operations are refused there (decided 2026-10-29; the orchestrator on
-    // #11043).
-    // Any spelling of `human:` (Terra's #11173): main.rs admits only the
+    // A person's `done --residual` never runs inside a turn, even where the
+    // gate passes and nothing would be recorded: person-class operations are
+    // refused there. Any spelling of `human:`: main.rs admits only the
     // lowercase one, and this never lets another past the turn rule.
     let human = crate::actor::has_person_prefix(actor);
     if human
@@ -567,9 +562,8 @@ pub fn record_residuals(
             }
         }
     }
-    // Failures that name no entry give a residual nothing to accept:
-    // refused here, saying so, rather than by the pre-check (Terra's
-    // #11173, minor 3).
+    // Failures that name no entry give a residual nothing to accept: refused
+    // here, saying so, rather than by the pre-check.
     if items.is_empty() && walks.is_empty() {
         return Err(gate_failed(&link, &gate, None).with_hint(
             "--residual found nothing it may accept: these failures name no entry; fix them, \
@@ -635,10 +629,10 @@ pub fn record_residuals(
         .collect())
 }
 
-/// The nodes a `msg send --node` names (A23), each resolved like `show`'s
-/// handle against this checkout's index and kept by its UUID, once each,
-/// in the order given. A handle that doesn't resolve, or a node without a
-/// UUID (a format 0.6 graph's), is `node.not_found`.
+/// The nodes a `msg send --node` names, each resolved like `show`'s handle
+/// against this checkout's index and kept by its UUID, once each, in the
+/// order given. A handle that doesn't resolve, or a node without a UUID (a
+/// format 0.6 graph's), is `node.not_found`.
 pub fn send_nodes(
     repo: &Repo,
     handles: &[String],

@@ -49,13 +49,12 @@ pub use mdkg_wire::sign::ALG_FIDO2_ES256 as ALG_ES256;
 pub const LEGACY_FILE_NAME: &str = "fido2.json";
 
 /// The handle's file name for a graph, in the person's folder:
-/// `fido2-<graph_id>.json` (#9579, #9743 call). A FIDO2 credential is
-/// bound to one graph through enrol::challenge, so each graph has its own
-/// credential, attestation and handle; a security key holds many. The
-/// graph id must be a plain name (lowercase letters, digits, `.`, `_`,
-/// `-`): lowercase only, so two ids that differ in case never share a file
-/// on a case-insensitive volume (Claude #9899); graph ids are lowercase
-/// UUIDs.
+/// `fido2-<graph_id>.json`. A FIDO2 credential is bound to one graph
+/// through enrol::challenge, so each graph has its own credential,
+/// attestation and handle; a security key holds many. The graph id must be
+/// a plain name (lowercase letters, digits, `.`, `_`, `-`): lowercase only,
+/// so two ids that differ in case never share a file on a case-insensitive
+/// volume; graph ids are lowercase UUIDs.
 pub fn handle_file(graph_id: &str) -> Result<String, Box<Diagnostic>> {
     let plain = !graph_id.is_empty()
         && graph_id.len() <= 128
@@ -247,9 +246,9 @@ pub struct Handle {
     pub policy: Policy,
 }
 
-/// serve-store's limit on an enrolment's attestation object, as its
-/// canonical CBOR (`MAX_ATTESTATION_BYTES`, #8984): a handle never keeps
-/// evidence the coordinator would refuse (Terra #9354).
+/// The store's limit on an enrolment's attestation object, as its
+/// canonical CBOR (`MAX_ATTESTATION_BYTES`): a handle never keeps
+/// evidence the coordinator would refuse.
 pub const MAX_ATTESTATION_BYTES: usize = 16 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -259,13 +258,12 @@ struct HandleFile {
     public_key: String,
     policy: String,
     /// The makeCredential evidence, so an enrolment interrupted after the
-    /// save resends the same attested request (#9160, #9162). Absent only
-    /// in the older format, which is refused.
+    /// save resends the same attested request. Absent only in the older
+    /// format, which is refused.
     #[serde(default)]
     evidence: Option<EvidenceFile>,
     /// What the credential was made for, compared on resume: `none` and
-    /// unverified formats carry nothing else that binds them (Terra
-    /// #9354, #9368).
+    /// unverified formats carry nothing else that binds them.
     #[serde(default)]
     binding: Option<BindingFile>,
 }
@@ -337,10 +335,10 @@ fn cbor_bstr(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// The enrolment evidence exactly as it is sent and stored (#9743 call):
-/// the canonical CBOR attestation object `{"fmt": tstr, "attStmt":
-/// {"alg": int, "sig": bstr, "x5c": [bstr]}, "authData": bstr}`, keys in
-/// CTAP2's canonical order, with only the statement members present.
+/// The enrolment evidence exactly as it is sent and stored: the canonical
+/// CBOR attestation object `{"fmt": tstr, "attStmt": {"alg": int, "sig":
+/// bstr, "x5c": [bstr]}, "authData": bstr}`, keys in CTAP2's canonical
+/// order, with only the statement members present.
 ///
 /// The statement holds the fields this build understands: complete for
 /// `packed` and `none`. For formats it doesn't verify (tpm, apple, ...) it
@@ -512,7 +510,7 @@ fn read_handle(
     };
     // The file's name is only an index: the graph inside it must be the
     // one asked for, so a handle renamed or restored under another
-    // graph's name is never that graph's (#9748, Terra #9916).
+    // graph's name is never that graph's.
     if saved_for.graph_id != graph_id {
         return Err(Box::new(
             Diagnostic::error(
@@ -555,12 +553,12 @@ fn read_handle(
 
 /// Resumes an enrolment whose request never went out: loads `name`'s
 /// handle and returns it with the same evidence, for an identical resend
-/// through the enrolment flow's existing pins (#9162). The binding the
-/// handle was saved for must be exactly `binding` (graph, machine,
-/// person, kind, policy and commitment), whatever the attestation format
-/// (Terra #9354, #9368); the evidence is rechecked too, so a packed one
-/// must also sign [`enrol::challenge`] of this binding, and its credential
-/// must be the handle's. A handle saved for another enrolment is refused.
+/// through the enrolment flow's existing pins. The binding the handle was
+/// saved for must be exactly `binding` (graph, machine, person, kind,
+/// policy and commitment), whatever the attestation format; the evidence is
+/// rechecked too, so a packed one must also sign [`enrol::challenge`] of
+/// this binding, and its credential must be the handle's. A handle saved
+/// for another enrolment is refused.
 pub fn resume(
     state: &Path,
     name: &str,
@@ -614,9 +612,9 @@ fn now() -> UnixTime {
 }
 
 /// Makes `name`'s credential for an enrolment on the plugged-in key and
-/// saves its handle, all under one hold of the person-key lock (Terra
-/// #9347), so two processes never create credentials at once. Refuses if
-/// a handle is already there: resume it ([`resume`]) or remove it.
+/// saves its handle, all under one hold of the person-key lock, so two
+/// processes never create credentials at once. Refuses if a handle is
+/// already there: resume it ([`resume`]) or remove it.
 pub fn enrol_credential(
     backend: &dyn Fido2Backend,
     binding: &Binding<'_>,
@@ -625,7 +623,7 @@ pub fn enrol_credential(
     lock: &UserLock,
 ) -> Result<(Handle, Evidence), Box<Diagnostic>> {
     // A binding this crate could never resume or check is refused before
-    // the person is asked to touch anything (Terra #9579).
+    // the person is asked to touch anything.
     if binding.kind != PersonKeyKind::Fido2 || !binding.policy.allowed_for(binding.kind) {
         return Err(Box::new(Diagnostic::error(
             Code::IoWriteFailed,
@@ -636,10 +634,10 @@ pub fn enrol_credential(
     let held = lock.hold()?;
     let dir = device::PersonDir::open(state, name, true, &held)?;
     refuse_legacy(&dir)?;
-    // Only this graph's handle blocks creation (#9743 call).
+    // Only this graph's handle blocks creation.
     let path = dir.path().join(&file);
     // Only "not found" means no handle; any other error is returned before
-    // the person is asked to touch the key (Claude #9518).
+    // the person is asked to touch the key.
     match handle_lookup(&path) {
         Ok(_) => {
             return Err(Box::new(
@@ -689,9 +687,9 @@ fn handle_lookup(path: &Path) -> std::io::Result<fs::Metadata> {
 /// Runs a backend call, turning a panic into an authenticator-data error:
 /// ctap-hid-fido2 3.6.0's `parse_cbor_authdata` slices the first 32 bytes
 /// of a device's authData without checking its length, so a device that
-/// returns a short authData would otherwise abort the process (Terra
-/// #9579; to be reported upstream). The workspace doesn't build with
-/// `panic = "abort"`, so this holds in release builds too.
+/// returns a short authData would otherwise abort the process (to be
+/// reported upstream). The workspace doesn't build with `panic = "abort"`,
+/// so this holds in release builds too.
 fn contained<T>(f: impl FnOnce() -> T) -> Result<T, Box<Diagnostic>> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| {
         Box::new(Diagnostic::error(
@@ -854,8 +852,8 @@ enum Verification<'a> {
 
 /// A supplied PIN is always used: `up` is a minimum, and a key that asks
 /// for its PIN on every operation (alwaysUv, or PIN-protected creation)
-/// refuses without it (Terra #8056 9). Without a PIN, `uv` asks the key
-/// for its built-in verification, and `up` asks for presence alone.
+/// refuses without it. Without a PIN, `uv` asks the key for its built-in
+/// verification, and `up` asks for presence alone.
 #[cfg_attr(
     not(all(
         feature = "fido2",
@@ -947,7 +945,7 @@ mod hid {
     }
 
     /// The key types offered at creation, most preferred first: wire
-    /// verifies both (Terra #8056 10).
+    /// verifies both.
     const KEY_TYPES: [CredentialSupportedKeyType; 2] = [
         CredentialSupportedKeyType::Ecdsa256,
         CredentialSupportedKeyType::Ed25519,
@@ -980,8 +978,7 @@ mod hid {
                 .make_credential_with_args(&args.build())
                 .map_err(|e| classify(&e))?;
             // The library reports a missing alg as 0; any other value is
-            // passed on, for `none` too, where the checker refuses it
-            // (Terra #10099).
+            // passed on, for `none` too, where the checker refuses it.
             let alg = (att.attstmt_alg != 0).then_some(i64::from(att.attstmt_alg));
             Ok(MadeCredential {
                 auth_data: att.auth_data,
@@ -1323,7 +1320,7 @@ pub(crate) mod tests {
 
     /// The process saves the handle, then crashes before the enrolment
     /// request goes out. The next run resumes it and sends the identical
-    /// request, which the coordinator's check accepts (#9162).
+    /// request, which the coordinator's check accepts.
     #[test]
     fn a_crash_after_save_resumes_the_identical_request() {
         let tmp = crate::testutil::TempDir::new("fido2-resume");
@@ -1537,7 +1534,7 @@ pub(crate) mod tests {
     }
 
     /// A `none` handle has no signature binding it, so its saved binding
-    /// is what refuses another enrolment (Terra #9354, #9368).
+    /// is what refuses another enrolment.
     #[test]
     fn a_none_format_handle_for_another_binding_is_refused() {
         let tmp = crate::testutil::TempDir::new("fido2-none");
@@ -1589,7 +1586,7 @@ pub(crate) mod tests {
     }
 
     /// Credential creation holds the lock and refuses a second credential
-    /// while a handle exists (Terra #9347).
+    /// while a handle exists.
     #[test]
     fn enrol_credential_makes_one_credential_and_saves_it() {
         let tmp = crate::testutil::TempDir::new("fido2-enrol");
@@ -1605,8 +1602,8 @@ pub(crate) mod tests {
         assert!(err.message.contains("already holds"), "{}", err.message);
     }
 
-    /// The cap is the attestation object's CBOR size, at serve-store's
-    /// 16 KiB (Terra #9354).
+    /// The cap is the attestation object's CBOR size, at the store's
+    /// 16 KiB.
     #[test]
     fn the_evidence_cap_is_the_encoded_object_at_16_kib() {
         let tmp = crate::testutil::TempDir::new("fido2-cap");
@@ -1683,11 +1680,11 @@ pub(crate) mod tests {
     }
 
     /// The person-key lock is held while the credential is made: another
-    /// holder is locked out through makeCredential (Claude #9518, Terra #9347).
+    /// holder is locked out through makeCredential.
     #[test]
     fn the_lock_is_held_while_the_credential_is_made() {
         // Observed directly, by a non-blocking attempt during the creation:
-        // no thread, no timing (Terra #9679, #10099).
+        // no thread, no timing.
         struct Watching {
             inner: Fake,
             lock: crate::lock::UserLock,
@@ -1736,8 +1733,7 @@ pub(crate) mod tests {
         assert!(!lock.is_held(), "and released after");
     }
 
-    /// Longer CBOR heads and an x5c array, against a hand encoding
-    /// (Claude #9518).
+    /// Longer CBOR heads and an x5c array, against a hand encoding.
     #[test]
     fn the_cbor_length_matches_a_long_encoding() {
         let auth_data = vec![7u8; 300]; // a two-byte bstr head
@@ -1784,8 +1780,8 @@ pub(crate) mod tests {
     }
 
     /// A binding that isn't FIDO2 is refused before the hardware is
-    /// touched: no credential and no handle (Terra #9579).
-    /// A backend that counts make-credential calls.
+    /// touched: no credential and no handle. A backend that counts
+    /// make-credential calls.
     struct Counting(Fake, std::sync::atomic::AtomicUsize);
 
     impl Fido2Backend for Counting {
@@ -1810,7 +1806,7 @@ pub(crate) mod tests {
     }
 
     /// A handle lookup that fails other than "not found" (EIO, EACCES) is
-    /// returned before the person is asked to touch the key (Terra #9679).
+    /// returned before the person is asked to touch the key.
     #[test]
     fn a_failed_handle_lookup_touches_nothing() {
         let tmp = crate::testutil::TempDir::new("fido2-lookup");
@@ -1872,13 +1868,12 @@ pub(crate) mod tests {
     }
 
     /// Each graph has its own credential and handle; one graph's handle
-    /// blocks only that graph (#9743 call).
+    /// blocks only that graph.
     #[test]
     fn each_graph_has_its_own_handle() {
         let tmp = crate::testutil::TempDir::new("fido2-graphs");
         let lock = crate::lock::UserLock::at(&tmp.path().join("locks")).expect("lock");
-        // Two authenticators' worth of credentials, so the handles differ
-        // (Terra #9916).
+        // Two authenticators' worth of credentials, so the handles differ.
         let fake = Fake::new(FLAG_UP);
         let other = Fake::new(FLAG_UP);
         let a = binding(Policy::Present);
@@ -1902,10 +1897,7 @@ pub(crate) mod tests {
         let err = enrol_credential(&fake, &a, tmp.path(), "peer", &lock).expect_err("A again");
         assert!(err.message.contains("this graph's"), "{}", err.message);
         assert!(handle_file("../x").is_err() && handle_file("").is_err());
-        assert!(
-            handle_file("Graph-A").is_err(),
-            "lowercase only (Claude #9899)"
-        );
+        assert!(handle_file("Graph-A").is_err(), "lowercase only");
         // Graph A's handle copied under graph 3's name isn't graph 3's.
         let dir = device::person_dir(tmp.path(), "peer");
         let copied = dir.join(handle_file("graph-3").expect("file"));
@@ -1913,14 +1905,13 @@ pub(crate) mod tests {
         let err = Handle::load(tmp.path(), "peer", "graph-3", &lock).expect_err("refused");
         assert!(err.message.contains("another graph's"), "{}", err.message);
         // Over an enrolled graph's handle: refused, and the hint says to
-        // revoke that graph's old key first (Terra #10099).
+        // revoke that graph's old key first.
         let b_file = dir.join(handle_file("graph-2").expect("file"));
         fs::remove_file(&b_file).expect("rm");
         fs::copy(dir.join(handle_file("graph-1").expect("file")), &b_file).expect("copy over B");
         let err = Handle::load(tmp.path(), "peer", "graph-2", &lock).expect_err("refused");
         let hint = err.hint.as_deref().expect("hint");
-        // Both must be there: None < Some would pass a dropped step
-        // (Terra #10276).
+        // Both must be there: None < Some would pass a dropped step.
         let at = |s: &str| hint.find(s).unwrap_or_else(|| panic!("{s} in {hint}"));
         assert!(at("revoke") < at("remove this file"), "{hint}");
     }
@@ -1953,7 +1944,7 @@ pub(crate) mod tests {
 
     /// A backend that panics (as ctap-hid-fido2 does on a short authData)
     /// gives an authenticator-data error with the remove-credential hint,
-    /// and no handle (#9743 call 7).
+    /// and no handle.
     #[test]
     fn a_panicking_backend_is_contained() {
         struct Panicking;
@@ -2021,8 +2012,7 @@ pub(crate) mod tests {
     }
 
     /// Two creators at once, each blocking in makeCredential: exactly one
-    /// credential is made, one creator wins, the other is refused (Terra
-    /// #9579 #6).
+    /// credential is made, one creator wins, the other is refused.
     #[test]
     fn concurrent_creators_make_one_credential() {
         struct Slow(Fake, std::sync::atomic::AtomicUsize);

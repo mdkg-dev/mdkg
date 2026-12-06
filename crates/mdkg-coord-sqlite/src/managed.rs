@@ -1,13 +1,13 @@
-//! The managed-store marker (P2PARAMS; root DKERNELFIRST, SOCAUDIT Q8):
-//! whether a store's upgrades belong to its host. A store is managed when
-//! the machine-local config beside it, `<git common dir>/mdkg/config.local.json`
-//! (the settings engine's local layer, which every worktree of the
-//! repository reads), sets `coordination.store.managed` to `true`. Then a
-//! standalone process ([`Upgrade::Standalone`]: the CLI, MCP and serve
-//! without `--allow-store-upgrade`) refuses to upgrade it, wherever its
-//! binary is installed; only an explicit [`Upgrade::Allow`] (the host's
-//! activation, or `--allow-store-upgrade`) does. An unmarked store is
-//! upgraded by any standalone process. No policy reads where a binary is.
+//! The managed-store marker: whether a store's upgrades belong to its host. A
+//! store is managed when the machine-local config beside it,
+//! `<git common dir>/mdkg/config.local.json` (the settings engine's local
+//! layer, which every worktree of the repository reads), sets
+//! `coordination.store.managed` to `true`. Then a standalone process
+//! ([`Upgrade::Standalone`]: the CLI, MCP and serve without
+//! `--allow-store-upgrade`) refuses to upgrade it, wherever its binary is
+//! installed; only an explicit [`Upgrade::Allow`] (the host's activation, or
+//! `--allow-store-upgrade`) does. An unmarked store is upgraded by any
+//! standalone process. No policy reads where a binary is.
 //!
 //! The marker is the store's machine's, not the graph's: it sits beside
 //! the store, outside git, so it marks this machine's store and no other
@@ -71,7 +71,7 @@ fn marked(dir: &Path) -> Result<bool, StoreError> {
 }
 
 /// Whether the machine-local config beside the store at `store` routes its
-/// checkout to a store on another machine (REACH1): it names a `reach`
+/// checkout to a store on another machine: it names a `reach`
 /// that isn't an empty object. Such a store is never opened, created,
 /// copied or restored here ([`crate::store::routed_fence`]): the checkout's
 /// coordinator is the far machine's. Read beside the store and beside the
@@ -231,7 +231,7 @@ mod tests {
     }
 
     /// The default, with no marker: a standalone process upgrades an
-    /// older store, as an installed build did before P2PARAMS.
+    /// older store, as an installed build did before the managed marker.
     #[test]
     fn a_standalone_process_upgrades_an_unmarked_store() {
         let dir = Dir::new();
@@ -265,9 +265,9 @@ mod tests {
         assert_eq!(dir.schema(), SCHEMA_VERSION);
     }
 
-    /// Review 1 F1: a store opened through a link is the file SQLite
-    /// writes, so a marker beside that file refuses the upgrade even when
-    /// the link's own folder has none, and changes nothing.
+    /// A store opened through a link is the file SQLite writes, so a marker
+    /// beside that file refuses the upgrade even when the link's own folder
+    /// has none, and changes nothing.
     #[test]
     fn a_link_to_a_managed_store_is_managed() {
         let dir = Dir::new();
@@ -303,8 +303,8 @@ mod tests {
         assert_eq!(dir.schema(), SCHEMA_VERSION);
     }
 
-    /// Review 1 F5: a bad marker is refused before a new store is made,
-    /// so the refused open leaves no store behind.
+    /// A bad marker is refused before a new store is made, so the refused
+    /// open leaves no store behind.
     #[test]
     fn a_bad_marker_refuses_before_a_new_store_is_made() {
         let dir = Dir::new();
@@ -314,9 +314,9 @@ mod tests {
         assert!(!dir.store().exists(), "no store made");
     }
 
-    /// REACH1 F2: a routed checkout's store is never opened, created,
-    /// read, copied or restored: every entry refuses `StoreError::Routed`,
-    /// and an older store stays byte for byte as it was.
+    /// A routed checkout's store is never opened, created, read, copied or
+    /// restored: every entry refuses `StoreError::Routed`, and an older store
+    /// stays byte for byte as it was.
     #[test]
     fn a_routed_store_is_never_opened_created_copied_or_restored() {
         let fresh = Dir::new();
@@ -356,10 +356,10 @@ mod tests {
         ));
     }
 
-    /// REACH1 review 2 F1: a machine-local config that's there but can't
-    /// be read as config (not JSON, a link the settings reader refuses)
-    /// may name a reach, so its store refuses every open: read-only, raw,
-    /// its check, and an upgrade-allowed one.
+    /// A machine-local config that's there but can't be read as config (not
+    /// JSON, a link the settings reader refuses) may name a reach, so its
+    /// store refuses every open: read-only, raw, its check, and an
+    /// upgrade-allowed one.
     #[test]
     fn an_unreadable_config_shuts_the_store_beside_it() {
         let linked = Dir::new();

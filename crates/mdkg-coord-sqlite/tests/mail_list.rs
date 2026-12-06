@@ -1,5 +1,5 @@
-//! `msg list` in the store (edd-01a1a1f1): mail across mailboxes by kind,
-//! scope and state, paged, and read-only: the store's bytes don't change.
+//! `msg list` in the store: mail across mailboxes by kind, scope and state,
+//! paged, and read-only: the store's bytes don't change.
 
 #[path = "common/temp.rs"]
 mod temp;
@@ -622,10 +622,10 @@ fn a_missing_store_has_no_backlog() {
     assert!(!dir.db().exists(), "the read created no store");
 }
 
-/// The role reads design (2026-11-12) R4, R6 and R10, in the store: the
-/// holder of a role lists across mailboxes while the lease is live in the
-/// listing's snapshot, and a local-only listing leaves out mail held for
-/// another graph, by scope and by id. Nothing is written either way.
+/// Role reads, in the store: the holder of a role lists across mailboxes
+/// while the lease is live in the listing's snapshot, and a local-only
+/// listing leaves out mail held for another graph, by scope and by id.
+/// Nothing is written either way.
 #[test]
 fn a_role_holder_lists_this_graphs_mail_while_it_holds_the_role() {
     let dir = Scratch::new("role-holder");
@@ -710,6 +710,6 @@ fn a_role_holder_lists_this_graphs_mail_while_it_holds_the_role() {
         .map(|_| ())
     ));
     // The caller's time is inside the lease, but the snapshot began after
-    // its deadline (review 1): refused by the clock read then.
+    // its deadline: refused by the clock read then.
     assert!(refused(listed_at(&q, 1_000).map(|_| ())));
 }

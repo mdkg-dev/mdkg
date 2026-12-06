@@ -784,7 +784,7 @@ pub fn supervise_durable(
     // shorter scale, reset by the next wait that answers.
     let mut mail_failures = supervise::MailBackoff::default();
     loop {
-        // Each step reads the repository fresh (#13066 D2).
+        // Each step reads the repository fresh.
         mdkg_git::fresh_reads();
         supervise::checkpoint(Some(saved), current)?;
         supervise::save_progress(&a.name, current);
@@ -914,7 +914,7 @@ fn supervise_steps(
     // shorter scale, reset by the next wait that answers.
     let mut mail_failures = supervise::MailBackoff::default();
     loop {
-        // Each step reads the repository fresh (#13066 D2).
+        // Each step reads the repository fresh.
         mdkg_git::fresh_reads();
         supervise::save_progress(
             name,
@@ -2021,8 +2021,7 @@ exit 0
     }
 
     /// A receiver that returns because its mode changed, or at its cap,
-    /// says so, so its exit names that reason and not an unknown agent
-    /// (#20977).
+    /// says so, so its exit names that reason and not an unknown agent.
     #[test]
     fn supervise_steps_notes_why_it_returned() {
         let mut mail = DispatchMail {

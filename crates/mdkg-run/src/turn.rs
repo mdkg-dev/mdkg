@@ -53,7 +53,7 @@ pub const RESUMED_AFTER_RESTART: &str = "resumed_after_restart";
 
 /// The cause of a turn a supervisor runs with no new mail because the
 /// agent's last turn ended holding a task it didn't hold when it began:
-/// the turn that starts that task (decided 2026-11-14).
+/// the turn that starts that task.
 pub const CLAIMED_TASK: &str = "claimed_task";
 
 #[derive(Debug, Clone)]
@@ -89,8 +89,7 @@ pub struct TurnOptions {
     pub flags: SpecFlags,
     /// The repository's main branch: always protected from workers, and the
     /// default base whose AGENTS.md gives a reviewer its rules. `None` in
-    /// ref mode with no code base configured: mdkg never requires main
-    /// (row 16, orchestrator #14254).
+    /// ref mode with no code base configured: mdkg never requires main.
     pub main_ref: Option<String>,
     /// The folders an agent may work in (the repository's worktrees). The
     /// saved spec is checked against them under the lease, since an agent
@@ -174,7 +173,7 @@ pub struct TurnOptions {
     /// The worktree the launcher's graph root is in (canonical), which every
     /// mdkg it starts for an agent must find there
     /// ($MDKG_TRUSTED_WORKTREE): a `.git` removed or swapped can't send it
-    /// to another worktree (lease-guard, 2026-10-22). `None` in tests.
+    /// to another worktree. `None` in tests.
     pub trusted_worktree: Option<PathBuf>,
     /// The base the launcher just cut the agent's new worktree from
     /// (`run --worktree`), saved as its `work_base` under the turn lease.
@@ -185,7 +184,7 @@ pub struct TurnOptions {
     /// Where `agents up` appends each turn's spans (`telemetry.otlp_file`
     /// in the config); `None`, the default, exports nothing.
     pub telemetry: Option<mdkg_session::otlp::Export>,
-    /// The program that gates the harness's start (H19): the launcher's own
+    /// The program that gates the harness's start: the launcher's own
     /// binary, run as `agents turn gate`, which names the harness in its
     /// live-turn record before it runs. `None` (a library caller with no
     /// such binary) records the harness just after its spawn instead.
@@ -249,12 +248,11 @@ pub enum Outcome {
     /// The agent answered its mail with exactly [`mdkg_session::digest::NO_REPLY`],
     /// or had already answered the newest message during the turn (a
     /// handoff or findings to its sender in reply or in its context; its
-    /// final message isn't imported as a second reply, #20931):
-    /// the launcher sent no final reply and acked as answered the shown mail
-    /// still held and still unacked (the agent's own earlier acks keep their
-    /// outcome; a role lost during the turn leaves its mail unacked), and
-    /// there's no `reply` and no `reply_id`. A launcher receipt may
-    /// still go to `reports_to`.
+    /// final message isn't imported as a second reply): the launcher sent no
+    /// final reply and acked as answered the shown mail still held and still
+    /// unacked (the agent's own earlier acks keep their outcome; a role lost
+    /// during the turn leaves its mail unacked), and there's no `reply` and no
+    /// `reply_id`. A launcher receipt may still go to `reports_to`.
     NoReply,
     /// A task-only turn ran; with no message to reply to, nothing was
     /// imported and the reply is in the report.
@@ -402,10 +400,10 @@ pub struct Peek {
 }
 
 /// Looks through the agent's unacked mail, page after page, for any a
-/// reply can reach outside the `paused` threads, acking nothing (review of 19f1e58: a
-/// fixed window let paused mail hide live mail behind it). A channel post
-/// counts only in a kind that wakes ([`wakes`]): a channel note waits for
-/// a turn something else starts (friction 83).
+/// reply can reach outside the `paused` threads, acking nothing (a fixed
+/// window would let paused mail hide live mail behind it). A channel post
+/// counts only in a kind that wakes ([`wakes`]): a channel note waits for a
+/// turn something else starts.
 pub fn peek(mail: &mut dyn Mail, agent: &str, paused: &[String]) -> Result<Peek, RunError> {
     peek_for(mail, agent, paused, false, None)
 }
@@ -524,7 +522,7 @@ pub(crate) fn claim_turn(
     let scope = lease_scope(name);
     let mine = lease_record(mail.holder());
     // A turn isn't re-entrant, so a lease this launcher's last turn
-    // couldn't give back is released first (friction 148).
+    // couldn't give back is released first.
     let left_held = release_left_locked(mail, dir, name, &mine);
     let mail = std::cell::RefCell::new(mail);
     let claimed = claim_recorded(
@@ -558,13 +556,12 @@ pub(crate) fn claim_turn(
              it's tried again at the next turn (`{BIN} agents status` shows the failure)"
         )));
     }
-    // `install` holds the turn while it changes the agent's folder
-    // (review of d0a0f84).
+    // `install` holds the turn while it changes the agent's folder.
     if records.iter().any(|r| r.holder.contains(INSTALL_HOLDER)) {
         return Err(e.with_hint(format!("{INSTALLING}; run the agent again once it's done")));
     }
     // Install writes its record just after its claim, but its marker
-    // before: in between, the marker says so (round 6).
+    // before: in between, the marker says so.
     state::not_installing(dir, cwd)?;
     Err(e)
 }
@@ -573,8 +570,8 @@ pub(crate) fn claim_turn(
 /// ([`state::lock_lease_record`]), with the holder recorded first: `mine`
 /// goes to the pending record ([`state::pending_record_path`]) before the
 /// claim, which a claimant killed between its claim and its record leaves
-/// behind (friction 81). On success it becomes the holder record. Refused,
-/// the pending record is put back as it was.
+/// behind. On success it becomes the holder record. Refused, the pending
+/// record is put back as it was.
 ///
 /// When the claim is refused as held (`held`), the holder record and the
 /// pending record found beforehand each name a claimant: one that's gone
@@ -662,7 +659,7 @@ pub fn holder_gone_for(r: &LeaseRecord, mine: &LeaseRecord) -> bool {
 /// A release that fails (a busy store's `coord.store_failed`, after its
 /// own wait) may leave the lease held: the holder record stays, so the next claim (this launcher's, which releases it first, or
 /// another's once this process is gone) can take it, and the failure is
-/// recorded for `agents status` ([`state::ReleaseFailure`], friction 148).
+/// recorded for `agents status` ([`state::ReleaseFailure`]).
 pub(crate) fn release_turn(mail: &mut dyn Mail, dir: &Path, name: &str) -> Result<(), RunError> {
     let lock = state::lock_lease_record(dir, name);
     let holder = mail.holder();
@@ -728,10 +725,9 @@ fn release_left_locked(mail: &mut dyn Mail, dir: &Path, name: &str, mine: &Lease
 
 /// The supervisor's retry between turns: gives back a turn lease this
 /// launcher's last turn couldn't release, so an idle supervisor doesn't
-/// hold it until its next turn or the lease's expiry (friction 148).
-/// True while one is still left.
-/// The agent's clean path leases left after a failed `release --clean`
-/// ([`state::CleanFailure`]) are tried again here too.
+/// hold it until its next turn or the lease's expiry. True while one is
+/// still left. The agent's clean path leases left after a failed `release
+/// --clean` ([`state::CleanFailure`]) are tried again here too.
 pub fn release_left(mail: &mut dyn Mail, dir: &Path, name: &str) -> Result<bool, RunError> {
     let clean_left = match state::read_clean_failure(dir, name) {
         Some(f) => release_clean_noted(mail, dir, name, &f.top).is_none(),
@@ -791,8 +787,7 @@ pub const INSTALLING: &str = "mdkg install is changing this agent's worktree";
 
 /// Whether an error is a turn refused because `install` holds it (its
 /// lease, or its marker on the agent's worktree): `--watch` waits it out.
-/// By the hint the launcher set: the coordinator's message names no holder
-/// (audit-core).
+/// By the hint the launcher set: the coordinator's message names no holder.
 pub fn install_holds(e: &RunError) -> bool {
     e.code == "coord.lease_held" && e.hint.as_deref().is_some_and(|h| h.starts_with(INSTALLING))
 }
@@ -895,8 +890,8 @@ pub(crate) fn render_turn_prompt(
             reply_kind,
             default_reply_kind(&m.kind),
         ),
-        // What people read is a channel (API v1 A21); the stored room name
-        // stays as it is. The reply goes to the post's sender alone.
+        // What people read is a channel; the stored room name stays as it
+        // is. The reply goes to the post's sender alone.
         channel: m.room.as_deref(),
         // A direct reply to a room post starts a new conversation, and so
         // does one to a direct message an older build put in a room's: the
@@ -935,7 +930,7 @@ fn turn_with_lifecycle(
     // The flags' changes are saved as soon as they're accepted, under the
     // lease, so a turn that ends idle (or is refused later) still keeps
     // them: `run coder --role reviewer` with no mail must still leave a
-    // reviewer for the next wake (RC1 audit O3).
+    // reviewer for the next wake.
     let result = (|| {
         if opts.require_headless {
             let root = opts
@@ -1076,9 +1071,9 @@ pub(crate) fn base_sha(m: &mdkg_session::mail::Message) -> Option<String> {
 /// qualified ref that exists exactly (`refs/heads/main`), or a bare name
 /// read as a local branch, then a remote-tracking one (`main` is
 /// `refs/heads/main`, `origin/main` is `refs/remotes/origin/main`; never a
-/// tag or another ref a worker made with the same name; orchestrator,
-/// 2026-10-21). An option-like value is refused. A git failure reads as
-/// `None`: the reviewer then gets the main branch's rules, or none.
+/// tag or another ref a worker made with the same name). An option-like
+/// value is refused. A git failure reads as `None`: the reviewer then gets
+/// the main branch's rules, or none.
 fn resolve_commit(repo: &Path, base: &str) -> Option<String> {
     named(repo, base).ok().flatten().map(|(_, commit)| commit)
 }
@@ -1209,11 +1204,10 @@ fn checkout_agents_md(top: &Path) -> Option<Vec<u8>> {
 
 /// A reviewer's rules: the AGENTS.md at the review's base, which the change
 /// under review can't have edited. The checkout's own instruction files (a
-/// PR head) are data; where its AGENTS.md differs, the reviewer is told so
-/// (orchestrator, 2026-10-21). The base is the human's `--base` (echoed,
-/// escaped, when it can't be read), else a review request's full-hex
-/// `base_sha` if it's on the main branch (never echoed), else the main
-/// branch.
+/// PR head) are data; where its AGENTS.md differs, the reviewer is told so.
+/// The base is the human's `--base` (echoed, escaped, when it can't be
+/// read), else a review request's full-hex `base_sha` if it's on the main
+/// branch (never echoed), else the main branch.
 pub(crate) fn reviewer_rules(
     repo: &Path,
     top: &Path,
@@ -1230,8 +1224,7 @@ pub(crate) fn reviewer_rules(
     );
     // The human's --base first; then a review request's base only if it's a
     // full commit id already on the main branch (its sender can't pick the
-    // PR head, its own branch or a missing commit); else the main branch
-    // (orchestrator, 2026-10-21).
+    // PR head, its own branch or a missing commit); else the main branch.
     let mut chosen = None;
     if let Some(b) = human_base {
         chosen = resolve_commit(repo, b);
@@ -1263,7 +1256,7 @@ pub(crate) fn reviewer_rules(
     };
     let mut rules = agents_md_at(repo, &sha);
     // A base with no AGENTS.md (an old commit, the root) gets main's rules,
-    // not none (orchestrator, 2026-10-21).
+    // not none.
     if rules.is_none()
         && let Some(m) = main_sha.filter(|m| *m != sha)
     {
@@ -1415,7 +1408,7 @@ pub fn verify_pin(common: &Path, pin: &Pinned) -> Result<(), RunError> {
             .flatten()
     } else if meta.is_file() {
         // Never blocks: the checkout could swap a FIFO in after the look
-        // above (audit, 2026-10-22).
+        // above.
         read_record(&dotgit)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
@@ -1457,7 +1450,7 @@ pub fn agent_branch(agent: &str) -> String {
 /// rest of the name, since the branch is checked out. Only an own branch
 /// spelled `agent/<agent>`, the agent's name as it is, has side branches:
 /// an encoded name or another `orchestration.branch` pattern names
-/// branches the ops tools don't count as the lane's own (review 1, F1).
+/// branches the ops tools don't count as the lane's own.
 fn side_suffix<'a>(agent: &str, own: &str, branch: &'a str) -> Option<&'a str> {
     if own.strip_prefix("agent/") != Some(agent) {
         return None;
@@ -1468,13 +1461,12 @@ fn side_suffix<'a>(agent: &str, own: &str, branch: &'a str) -> Option<&'a str> {
         .filter(|suffix| !suffix.is_empty() && !suffix.contains('/'))
 }
 
-/// Whether `branch` is one of `agent`'s side branches (DECISION 4,
-/// 2026-11-11): `<own>-<suffix>` with a plain suffix, where no other
-/// defined agent's own branch equals it or is a prefix of it longer than
-/// `agent`'s own. So lane `k` never gets `agent/k-mail`, which is lane
-/// `k-mail`'s, nor `agent/k-mail-x`. Letter case is ignored here, which
-/// only refuses more. Every name this allows is one the ops tools also
-/// count as the lane's own.
+/// Whether `branch` is one of `agent`'s side branches: `<own>-<suffix>`
+/// with a plain suffix, where no other defined agent's own branch equals it
+/// or is a prefix of it longer than `agent`'s own. So lane `k` never gets
+/// `agent/k-mail`, which is lane `k-mail`'s, nor `agent/k-mail-x`. Letter
+/// case is ignored here, which only refuses more. Every name this allows is
+/// one the ops tools also count as the lane's own.
 pub(crate) fn side_branch_allowed(
     names: &mdkg_session::orchestration::Names,
     agent: &str,
@@ -1522,8 +1514,7 @@ pub(crate) fn check_branch(pin: &Pinned, rule: &BranchRule) -> Result<String, Ru
             ));
         }
     };
-    // A disk can fold Unicode names whatever the config says (audit,
-    // 2026-10-22).
+    // A disk can fold Unicode names whatever the config says.
     if !full.is_ascii() {
         return Err(refuse(format!(
             "branch names must be ASCII; {} isn't",
@@ -1534,7 +1525,7 @@ pub(crate) fn check_branch(pin: &Pinned, rule: &BranchRule) -> Result<String, Ru
     let folds = folds_case(rule);
     let same = |a: &str, b: &str| same_name(folds, a, b);
     // Start the worker on its own branch, spelled exactly, or on one of
-    // its side branches (DECISION 4, 2026-11-11).
+    // its side branches.
     let own = &rule.own;
     if branch != *own {
         // Name the rule as built: side branches exist only for an own
@@ -1668,8 +1659,8 @@ pub(crate) enum Stall {
 }
 
 /// How deep [`stall_check`] walks: a deeper folder is refused rather than
-/// walked (round 5). The walk holds one descriptor per level, so this stays
-/// well inside macOS's default limit of 256 (round 6).
+/// walked. The walk holds one descriptor per level, so this stays
+/// well inside macOS's default limit of 256.
 const MAX_DEPTH: usize = 128;
 
 /// Checks a worktree before any git lists it: git opens files without
@@ -1677,7 +1668,7 @@ const MAX_DEPTH: usize = 128;
 /// `HEAD`, `commondir`, `config` and refs, wherever links lead), and a FIFO
 /// blocks it until the time limit, stalling the commit and every agent's
 /// turn start. Predicting which files it opens failed, so the rule is
-/// firm (review of 73d412e):
+/// firm:
 /// - no `.git` entry (any case; file, folder or link) below the top: no
 ///   nested repository at all, except a submodule's `.git` file whose
 ///   `gitdir:` leads into `<common>/modules/`, which no agent writes;
@@ -1716,7 +1707,7 @@ fn stall_walk(
     use std::os::unix::ffi::OsStrExt;
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let unlistable = || Some(Stall::Unlistable(path.to_path_buf()));
-    // Removed since it was opened: nothing left in it to check (round 5).
+    // Removed since it was opened: nothing left in it to check.
     let gone = |e: Errno| path != top && e == Errno::NOENT;
     let dir = match Dir::read_from(fd) {
         Ok(dir) => dir,
@@ -1724,7 +1715,7 @@ fn stall_walk(
         Err(_) => return unlistable(),
     };
     // Walked once this folder's listing is closed, so the walk holds one
-    // descriptor per level, not two (round 6).
+    // descriptor per level, not two.
     let mut folders = Vec::new();
     for entry in dir {
         let entry = match entry {
@@ -1746,7 +1737,7 @@ fn stall_walk(
             .any(|g| bytes.eq_ignore_ascii_case(g.as_bytes()));
         // The type as listed, for most entries: only a folder, a type the
         // listing doesn't give, and the names git reads are looked at
-        // again (four times faster on a large tree; round 5).
+        // again (four times faster on a large tree).
         let listed = entry.file_type();
         let look = listed == FileType::Directory
             || listed == FileType::Unknown
@@ -1801,7 +1792,7 @@ fn stall_walk(
 
 /// Opens the folder `name` in `fd` that `st` looked at, not one swapped in
 /// since: `None` when it's gone (removed, as a build does), an error when
-/// it can't be opened or is still another after one more look (round 5).
+/// it can't be opened or is still another after one more look.
 fn open_same(
     fd: &std::os::fd::OwnedFd,
     name: &std::ffi::CStr,
@@ -2012,8 +2003,7 @@ pub(crate) const SET_ASIDE: &str = "set aside: shown 3 times in turns that faile
 /// Whether a message has a launcher note's form: a `note` whose text
 /// starts with one of [`NOTE_PREFIXES`], or one whose body was purged (a
 /// retention policy purges bodies, acked or not), which can't be told
-/// apart and is taken as one (review of 5e4fdda). Its sender is checked
-/// apart.
+/// apart and is taken as one. Its sender is checked apart.
 fn is_launcher_note(m: &mdkg_session::mail::Message) -> bool {
     m.kind == "note"
         && (m.parts.is_empty()
@@ -2027,7 +2017,7 @@ fn is_launcher_note(m: &mdkg_session::mail::Message) -> bool {
 /// Who a turn answers: a context and, in it, the sender of a direct
 /// message, or the sender of a post in a room. A reply to a post goes to
 /// its sender alone, never back to the room, where it would wake every
-/// member again (friction 83), so each sender's posts are answered apart.
+/// member again, so each sender's posts are answered apart.
 #[derive(PartialEq, Eq)]
 pub(crate) enum Answering {
     Room { room: String, sender: String },
@@ -2037,8 +2027,7 @@ pub(crate) enum Answering {
 /// Orders a turn's mail as it's delivered: the agent's `reports_to` first,
 /// then each other sender by its newest message, and within each sender
 /// newest first, so a newer instruction is read before the one it
-/// supersedes (friction cluster C1). A turn's lead conversation is its
-/// first message's.
+/// supersedes. A turn's lead conversation is its first message's.
 pub(crate) fn delivery_order(messages: &mut [mdkg_session::mail::Message], reports_to: &str) {
     let mut newest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     for m in messages.iter() {
@@ -2116,7 +2105,7 @@ pub(crate) fn unanswerable(
     // that's the launcher's own actor, it's set aside like a launcher note,
     // never refusing the turn it wakes. It's known by the id use-key
     // recorded, or by its exact text, so a lost or trimmed record can't
-    // wedge the turn; never by a prefix (orchestrator, #6209 D-5).
+    // wedge the turn; never by a prefix.
     let wake = m.kind == "note"
         && (wakes.contains(&m.message_id)
             || m.parts
@@ -2238,7 +2227,7 @@ fn held_turn_with_receipts(
     let newest = newest_of(&inbox.messages);
     // What the agent had already sent answering the newest message, before
     // the harness runs: the import skips the final message if the turn
-    // answers it itself (#20931).
+    // answers it itself.
     let sent_before = newest.and_then(|m| mail.sent_to(&name, m, 0).ok());
     let output_file = stem.with_extension("reply");
     let new_session = uuid::Uuid::now_v7().to_string();
@@ -2386,7 +2375,7 @@ fn held_turn_with_receipts(
         r.prompt = Some(prompt);
         return Ok(r);
     }
-    // The launch wrapper (A19), read before admission: one that's
+    // The launch wrapper, read before admission: one that's
     // configured but can't be used refuses the turn, never runs it bare.
     let launch_wrapper = {
         let root = opts
@@ -2400,11 +2389,11 @@ fn held_turn_with_receipts(
         }
         loaded.wrapper
     };
-    // The account this turn bills (decided 2026-10-29): the key only for a
-    // turn `agents use-key` marked for this harness, which the policy
-    // allows, logged in or not; otherwise the harness's own subscription
-    // login, or a refusal before anything is charged or run. Nothing bills
-    // the key on its own, and nothing is re-run within a turn.
+    // The account this turn bills: the key only for a turn `agents use-key`
+    // marked for this harness, which the policy allows, logged in or not;
+    // otherwise the harness's own subscription login, or a refusal before
+    // anything is charged or run. Nothing bills the key on its own, and
+    // nothing is re-run within a turn.
     let mark = if opts.auth.api_key_fallback {
         match crate::auth::read_mark(dir, &name) {
             crate::auth::MarkRead::None => None,
@@ -2585,13 +2574,13 @@ fn held_turn_with_receipts(
             .map_err(|e| RunError::io("can't record the turn's start context", e))?;
             // The mark is consumed by run_agent, the last step before the
             // harness spawns: after admission, the turn's files and context,
-            // its logs, preflight and arguments (orchestrator, 2026-10-29,
-            // on #6310; review of 19ba6448). A failure before that leaves
-            // it for the next turn; a crash between the consume and the
-            // spawn, or a harness that fails to spawn, uses it up unbilled.
-            // Exactly the mark this turn read, or the turn is refused, never
-            // run on another account (the harness's own key included), and
-            // a crash during the turn can't bill the key again on it.
+            // its logs, preflight and arguments. A failure before that
+            // leaves it for the next turn; a crash between the consume and
+            // the spawn, or a harness that fails to spawn, uses it up
+            // unbilled. Exactly the mark this turn read, or the turn is
+            // refused, never run on another account (the harness's own key
+            // included), and a crash during the turn can't bill the key
+            // again on it.
             let mut consume = || match &mark {
                 Some(m) => crate::auth::consume_mark(dir, &name, m).map_err(|e| {
                     e.and_hint(
@@ -2636,13 +2625,13 @@ fn held_turn_with_receipts(
         })()
         .and_then(|(stdout, stderr)| {
             // Codex's reply: its `-o` file, or on a key turn its stdout,
-            // which reached its file redacted (review of 3a09b88).
+            // which reached its file redacted.
             let codex_reply = match &cmd.output_file {
                 Some(f) => fs::read_to_string(f).ok(),
                 None if adapter.reply_on_stdout() => Some(stdout.clone()),
                 None => None,
             };
-            // Codex's reply reaches its journal at the end, from `-o` (A18).
+            // Codex's reply reaches its journal at the end, from `-o`.
             if let (Some(_), Some(reply), Some(journal)) = (
                 &cmd.output_file,
                 codex_reply.as_deref().filter(|r| !r.trim().is_empty()),
@@ -2715,8 +2704,7 @@ fn held_turn_with_receipts(
                     !stopped && !capacity && subscription && usage_limit_offer(harness, &stem);
                 // Provider throttling (Claude's 429 with no limit named) is
                 // transient, as capacity and the limit are: never the turn's
-                // own failure, and no key offered (orchestrator, under
-                // dec-01a18ee0 item 8).
+                // own failure, and no key offered.
                 let throttled = !stopped
                     && !capacity
                     && !limited
@@ -2748,7 +2736,7 @@ fn held_turn_with_receipts(
                     // The subscription's limit: the turn ends with that
                     // reason and the key is offered (`agents use-key`),
                     // never charged. Nothing here bills the key, so no text
-                    // can (decided 2026-10-29).
+                    // can.
                     if let Err(w) = crate::auth::note_limited(dir, &name) {
                         eprintln!(
                             "warning: can't note the usage limit for agents status: {}",
@@ -3012,9 +3000,9 @@ fn final_error_line(stem: &Path) -> Option<String> {
 
 /// Whether a failed turn ended on the subscription's usage limit, so the
 /// key is offered (it's never charged, so a miss costs only the hint),
-/// however it exited (a Claude result can exit zero; review of 6b4ee963):
-/// by [`harness_error`], so a structured result counts only from Claude and
-/// OpenCode, and Codex's output is read as text.
+/// however it exited (a Claude result can exit zero): by [`harness_error`],
+/// so a structured result counts only from Claude and OpenCode, and Codex's
+/// output is read as text.
 fn usage_limit_offer(h: Harness, stem: &Path) -> bool {
     // In a structured protocol every stdout line is the harness's own
     // event, so its adapter reads the whole stream: a limit event before
@@ -3143,17 +3131,17 @@ fn usage_limit_reset(h: Harness, stem: &Path) -> Option<String> {
 /// Whether the harness launches in a structured protocol, so a JSON line it
 /// prints is its own event: Claude (`stream-json`) and OpenCode (`--format
 /// json`). Codex runs without `--json`, so its output is text, and a JSON
-/// line in it may be quoted (orchestrator, 2026-10-29, on #6209).
+/// line in it may be quoted.
 fn structured(h: Harness) -> bool {
     h.adapter().structured_output()
 }
 
 /// Whether the harness's own error says `test`. For a harness in a
 /// structured protocol, its structured result, the last JSON line of its
-/// stdout, is read first, whatever its stderr says (review of 807dde3a: an
-/// unrelated stderr warning hid it). Then, for every harness, its final
-/// error line, which for one whose output is text counts only as text,
-/// never as a JSON event.
+/// stdout, is read first, whatever its stderr says (an unrelated stderr
+/// warning could hide it). Then, for every harness, its final error line,
+/// which for one whose output is text counts only as text, never as a JSON
+/// event.
 fn harness_error(h: Harness, stem: &Path, test: impl Fn(&str) -> bool) -> bool {
     if structured(h) {
         let stdout = fs::read_to_string(stem.with_extension("stdout")).unwrap_or_default();
@@ -3188,8 +3176,7 @@ fn redact_turn(
         let bytes = match fs::read(f) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            // One it can't read might hold the key: it goes (review of
-            // 2fc7848).
+            // One it can't read might hold the key: it goes.
             Err(_) => match fs::remove_file(f) {
                 Ok(()) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -3267,10 +3254,10 @@ fn signal_group(pgid: u32, sig: &str) -> bool {
 /// environment they started with, however far they got from the agent: a
 /// tool command's `nohup … &` runs in a session of its own (Claude's shell
 /// is spawned detached, Codex's with setsid), and once its shell exits it
-/// is in no tree or group of the agent's (review of 7e6f4b7). Linux shows
-/// every process's environment in /proc; macOS's `ps -E` shows it for the
-/// user's processes except Apple's own programs (`/bin/sh`, zsh, perl,
-/// sleep), whose leftovers can outlive the turn, inside its sandbox.
+/// is in no tree or group of the agent's. Linux shows every process's
+/// environment in /proc; macOS's `ps -E` shows it for the user's processes
+/// except Apple's own programs (`/bin/sh`, zsh, perl, sleep), whose
+/// leftovers can outlive the turn, inside its sandbox.
 fn marked(mark: &str) -> Vec<u32> {
     let needle = format!("{}={mark}", mdkg_ops::caller::TURN_MARK);
     let me = std::process::id();
@@ -3292,7 +3279,7 @@ fn marked(mark: &str) -> Vec<u32> {
     // `ps -E` prints the arguments, then the environment. Only the
     // environment counts: an argument can be anyone's text (OpenCode's
     // prompt quotes mail), so each line loses its arguments, as plain `ps`
-    // prints them, before the search (review of 565f2a2).
+    // prints them, before the search.
     let lines = |env: bool| -> Option<String> {
         let mut c = Command::new(system_tool("ps"));
         c.arg("-A");
@@ -3325,14 +3312,14 @@ fn marked(mark: &str) -> Vec<u32> {
 
 /// Stops the agent and everything it started, after every turn however it
 /// ended: a `nohup … &` the agent left would otherwise keep running after
-/// the turn's lease is released (review of e4f833e). Found by its tree
-/// while it runs, its process group, and the turn's mark in their
-/// environment ([`marked`]). A process that drops the mark and leaves the
-/// group can outlive the turn, still in its sandbox: macOS hides the
-/// environment of its own programs (`/bin/sh`), and a scan by folder would
-/// kill the user's own processes there (a tmux server, a dev server),
-/// review of 565f2a2. Gently first; the last kills go only to what a fresh
-/// look still finds, so a reused pid or group id is never hit.
+/// the turn's lease is released. Found by its tree while it runs, its
+/// process group, and the turn's mark in their environment ([`marked`]). A
+/// process that drops the mark and leaves the group can outlive the turn,
+/// still in its sandbox: macOS hides the environment of its own programs
+/// (`/bin/sh`), and a scan by folder would kill the user's own processes
+/// there (a tmux server, a dev server). Gently first; the last kills go
+/// only to what a fresh look still finds, so a reused pid or group id is
+/// never hit.
 /// How long a turn's process group has after a gentle stop, without a
 /// launch wrapper (which sets its own, `timeout_grace_ms`).
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -3379,14 +3366,13 @@ fn stop_agent(child: &mut Child, mark: Option<&str>, grace: Duration) {
 /// launcher that dies any other way, killed outright included, closes the
 /// pipe the guard blocks on, so its `read` ends at once. While the
 /// launcher runs, the guard waits in that `read` and starts nothing: it
-/// used to tick `sleep 1` a second per live turn (GUARDSLEEP, 2026-11-12).
-/// Only the group: a marked process in a session of its own outlives a
-/// launcher killed mid-turn. Run with no environment and only `kill` and
-/// `read` (shell builtins) and `sleep` by the absolute path the launcher
-/// found, for the stop's grace, so nothing a worker can write runs as the
-/// launcher (review of 565f2a2). With no `sleep` found there's no guard,
-/// and only the launcher's own stop after the turn remains (review of
-/// 827a389). Killed by the launcher after the turn.
+/// used to tick `sleep 1` a second per live turn. Only the group: a marked
+/// process in a session of its own outlives a launcher killed mid-turn. Run
+/// with no environment and only `kill` and `read` (shell builtins) and
+/// `sleep` by the absolute path the launcher found, for the stop's grace,
+/// so nothing a worker can write runs as the launcher. With no `sleep`
+/// found there's no guard, and only the launcher's own stop after the turn
+/// remains. Killed by the launcher after the turn.
 const GROUP_GUARD: &str = "g=$1; s=$2; stop() { kill -s TERM -- \"-$g\" 2>/dev/null; \
      \"$s\" 2; kill -s KILL -- \"-$g\" 2>/dev/null; exit 0; }; trap stop INT TERM HUP; \
      while read -r x; do :; done; stop";
@@ -3429,9 +3415,9 @@ fn group_guard(pgid: u32) -> Option<GroupGuard> {
 }
 
 /// Renews the turn lease, retrying a transient failure a few times, and
-/// then the room's lease on the same event (P3LEASE): a turn longer than
-/// the room lease's TTL keeps the room, and one another runtime took ends
-/// the turn ([`crate::supervise::room::renew_running`]).
+/// then the room's lease on the same event: a turn longer than the room
+/// lease's TTL keeps the room, and one another runtime took ends the turn
+/// ([`crate::supervise::room::renew_running`]).
 fn renew(mail: &mut dyn Mail, scope: &str) -> Result<(), RunError> {
     let mut last = None;
     for attempt in 0..3 {
@@ -3450,9 +3436,9 @@ fn renew(mail: &mut dyn Mail, scope: &str) -> Result<(), RunError> {
 /// An agent program's process: the environment its policy gives it
 /// (`cmd.environment`, by default the allowlist; crate::env), which never
 /// carries the launcher's pins, a supervisor's re-exec token
-/// (`MDKG_SUPERVISOR_EXEC`; final review of the a-supervisor chain) or a
-/// provider key (crate::auth), plus the agent's variables and the
-/// fallback's key, if any, for the agent's own process.
+/// (`MDKG_SUPERVISOR_EXEC`) or a provider key (crate::auth), plus the
+/// agent's variables and the fallback's key, if any, for the agent's own
+/// process.
 fn agent_process(cmd: &AgentCommand, program: &Path) -> Command {
     let mut c = Command::new(program);
     cmd.environment.apply(&mut c);
@@ -3487,8 +3473,8 @@ fn run_agent(
     let out = File::create(&out_path).map_err(|e| RunError::io("can't create the turn log", e))?;
     let err = File::create(&err_path).map_err(|e| RunError::io("can't create the turn log", e))?;
     // With a launch wrapper, the wrapper is what spawns, with the harness's
-    // own everything (A19). With the gate, the gate spawns, and `exec`s
-    // that once the live record names it (H19).
+    // own everything. With the gate, the gate spawns, and `exec`s
+    // that once the live record names it.
     let program = launch_wrapper.map_or(cmd.program.as_path(), |w| w.wrapper.program.as_path());
     let mut command = match &opts.gate {
         Some(gate) => {
@@ -3503,7 +3489,7 @@ fn run_agent(
     };
     // With a key in play, the agent's output reaches its files only
     // through the launcher, with the key taken out first: a crash never
-    // leaves it on disk (review of 2f2320e).
+    // leaves it on disk.
     let (stdout_to, stderr_to, files) = match secret {
         Some(_) => (Stdio::piped(), Stdio::piped(), Some((out, err))),
         None => (Stdio::from(out), Stdio::from(err), None),
@@ -3518,7 +3504,7 @@ fn run_agent(
         .stdout(stdout_to)
         .stderr(stderr_to)
         // A process group of its own, so what it leaves running can be
-        // found and stopped after the turn (review of e4f833e).
+        // found and stopped after the turn.
         .process_group(0);
     // This is the sole agent spawn boundary. Re-evaluate after all setup,
     // including on billing retries; never cache an earlier positive result.
@@ -3542,7 +3528,7 @@ fn run_agent(
     let grace = launch_wrapper.map_or(STOP_GRACE, |w| w.wrapper.grace);
     // The last step before the spawn: a use-key mark is consumed here.
     before_spawn()?;
-    // From here the harness may have run (A7): synced before the spawn.
+    // From here the harness may have run: synced before the spawn.
     let mut journal = journal.filter(|(slot, _)| slot.is_some());
     let mut live = mdkg_session::seam::live::starting(
         journal.as_mut().and_then(|(slot, _)| slot.as_mut()),
@@ -3568,7 +3554,7 @@ fn run_agent(
     })?;
     *prompt_delivered = !cmd.prompt_on_stdin;
     // Its output, as it's written to the turn's files (redacted on a key
-    // turn), into its journal (A11).
+    // turn), into its journal.
     let tailer = journal.as_mut().and_then(|(slot, seed)| {
         slot.take().map(|writer| {
             live::Tailer::start(
@@ -3605,7 +3591,7 @@ fn run_agent(
     });
     let started = Instant::now();
     // The live record names the harness's process once it's guarded and
-    // timed; its start time is read off this path (review of 3a6d8300).
+    // timed; its start time is read off this path.
     mdkg_session::seam::live::spawned(live.as_mut(), child.id());
     let mut renewed = Instant::now();
     let mut checked = false;
@@ -3885,7 +3871,7 @@ pub fn watch(
             Err(e) => Err(e),
         };
         // An install in the agent's worktree is brief: wait it out, as
-        // neither a turn nor a failure (review of c99eb3b).
+        // neither a turn nor a failure.
         if let Err(e) = &result
             && install_holds(e)
         {
@@ -4224,8 +4210,7 @@ mod tests {
 
     #[test]
     fn a_mark_only_in_a_processs_arguments_isnt_its_mark() {
-        // OpenCode's prompt, in its arguments, can quote anyone's mail
-        // (review of 565f2a2).
+        // OpenCode's prompt, in its arguments, can quote anyone's mail.
         let mark = uuid::Uuid::now_v7().to_string();
         let mut child = Command::new(std::env::current_exe().expect("exe"))
             .args([
@@ -5106,7 +5091,7 @@ mod tests {
                 .expect_err("plan");
         assert_eq!(e.code, CODE_NO_BASE);
         // Install's plan (no base) still plans the path, so install can
-        // defer on an unborn main (wave E2).
+        // defer on an unborn main.
         plan_agent_worktree(&common, "w", "main", &Default::default(), &[]).expect("install plan");
         let e = agent_worktree(&common, "w", "main", &Default::default()).expect_err("make");
         assert_eq!(e.code, CODE_NO_BASE);
@@ -5147,8 +5132,8 @@ mod tests {
         let common = f.common();
         // Unset: checkout mode.
         assert_eq!(graph_ref_setting(&common).expect("unset"), None);
-        // A subsection in another case is the same key to the authority
-        // (review of 9c0e5000), so the checkout on it is still no base.
+        // A subsection in another case is the same key to the authority, so
+        // the checkout on it is still no base.
         f.git(&["config", "mdkg.Graph.ref", "mdkg-graph"]);
         assert_eq!(
             graph_ref_setting(&common).expect("set").as_deref(),
@@ -5175,7 +5160,7 @@ mod tests {
     #[test]
     fn a_pinned_linked_checkout_reads_the_graph_ref_in_itself() {
         // A launcher pinned to a linked checkout can't read in the main
-        // one (review of ed66b104): the fallback still finds its base.
+        // one: the fallback still finds its base.
         let f = Fixture::unborn("mdkg-graph");
         f.commit("a");
         let common = f.common();

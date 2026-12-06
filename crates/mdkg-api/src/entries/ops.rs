@@ -1,7 +1,7 @@
-//! The ledger's operations (A27): `entry list`, `show` and `gate`, and the
-//! ledger writes (`entry update` and one command per op), on the call's
-//! graph files and its repository's store. Every interface runs them
-//! through the registry.
+//! The ledger's operations: `entry list`, `show` and `gate`, and the ledger
+//! writes (`entry update` and one command per op), on the call's graph files
+//! and its repository's store. Every interface runs them through the
+//! registry.
 
 use mdkg_coord_sqlite::entries::{
     self, Change, Class, EntryError, Env as _, Kind, gate::Filter, op::Op,
@@ -18,7 +18,7 @@ use crate::Call;
 use crate::entries::env::{Inputs, RepoEnv, noted_node, resolve_node};
 use crate::entries::judge::{gate_judged, gate_of, landing_residue};
 use crate::entries::ledger::{
-    body_requirement_rows, changed_out, check_secrets, node_link, unverified_out,
+    body_requirement_rows_opt, changed_out, check_secrets, node_link, unverified_out,
 };
 use crate::entries::records::{
     EntryEvent, EntryRecord, GateData, GateReceipt, GateReceiptVerdict, LandingData, ListData,
@@ -221,6 +221,16 @@ pub struct OpRequest {
     pub supersede: bool,
     #[serde(default)]
     pub repoint: Option<String>,
+    /// For `fix`: a path `sha` changed that fixes the finding, its
+    /// narrowed scope once a reviewer confirms it. For `residual` with
+    /// `range`: a path whose content failure the walk didn't cause.
+    #[serde(default, rename = "path", deserialize_with = "crate::op::one_or_many")]
+    pub paths: Vec<String>,
+    /// For `verify`: the paths whose later edit re-flags the finding,
+    /// every one its fix declared and any more; for `complete` with a
+    /// clean verdict, `F<n>:<path>` each, for the findings it verifies.
+    #[serde(default, deserialize_with = "crate::op::one_or_many")]
+    pub confirm_fix_paths: Vec<String>,
     #[serde(default)]
     pub at: Option<String>,
     #[serde(default)]
@@ -366,9 +376,28 @@ fn list_in(call: &Call, a: &ListRequest) -> Result<Report<ListOutput>, GraphErro
     } else {
         entries::gate::NodeSet::Named(&links)
     };
-    let store = store(call)?;
-    let mut lists = store.entry_lists(nodes, &filter).map_err(entry_failure)?;
-    body_requirement_rows(&store, &index, &links, nodes, &filter, &mut lists)?;
+    let store = call.open_read_only_store()?;
+    let mut lists = match &store {
+        Some(store) => store.entry_lists(nodes, &filter).map_err(entry_failure)?,
+        None => {
+            let mut empty: Vec<entries::gate::NodeEntries> = Vec::new();
+            if matches!(nodes, entries::gate::NodeSet::Named(_)) {
+                for link in &links {
+                    if !empty.iter().any(|n| n.node.uuid == link.uuid) {
+                        empty.push(entries::gate::NodeEntries {
+                            node: link.clone(),
+                            entries: Vec::new(),
+                            done_reason: None,
+                            input_required: Vec::new(),
+                            decisions_in_force: Vec::new(),
+                        });
+                    }
+                }
+            }
+            empty
+        }
+    };
+    body_requirement_rows_opt(store.as_ref(), &index, &links, nodes, &filter, &mut lists)?;
     let shown = |n: entries::gate::NodeEntries| ListData {
         node: n.node.id,
         entries: n.entries.iter().map(EntryRecord::from).collect(),
@@ -414,9 +443,9 @@ fn show_in(call: &Call, a: &ShowRequest) -> Result<Report<ShowData>, GraphError>
     ))
 }
 
-/// `review rounds` (`review.rounds`, P2CAP): the node's review rounds as
-/// the round cap counts them, by the one rule a review request is refused
-/// by ([`entries::rounds::round_count`]), against the graph's committed cap.
+/// `review rounds` (`review.rounds`): the node's review rounds as the round
+/// cap counts them, by the one rule a review request is refused by
+/// ([`entries::rounds::round_count`]), against the graph's committed cap.
 pub(crate) fn rounds(call: &Call, req: &RoundsRequest) -> Report<RoundsData> {
     report(rounds_in(call, req))
 }
@@ -448,9 +477,8 @@ fn rounds_in(call: &Call, a: &RoundsRequest) -> Result<Report<RoundsData>, Graph
     ))
 }
 
-/// `entry gate`: what `done` would refuse for (A29). A failing gate is a
-/// check that found errors, with its data: the failures are the answer
-/// (e2e UX).
+/// `entry gate`: what `done` would refuse for. A failing gate is a check that
+/// found errors, with its data: the failures are the answer (e2e UX).
 pub(crate) fn gate(call: &Call, req: &GateRequest) -> Report<GateData> {
     match gate_in(call, req) {
         Ok(r) => match r.data {
@@ -489,10 +517,10 @@ fn gate_in(call: &Call, a: &GateRequest) -> Result<Report<GateData>, GraphError>
     let repo = Repo::of_call(call)?;
     let open = || store(call);
     let inputs = inputs(call, &open);
-    // On the room's graph, then this checkout (GATEGRAPH): a node filed
-    // on the graph is gated before the checkout syncs. It reads committed
-    // objects (or files, as the checkout lookup always has), so it takes
-    // no graph lock: the gate's own is its one.
+    // On the room's graph, then this checkout: a node filed on the graph is
+    // gated before the checkout syncs. It reads committed objects (or files,
+    // as the checkout lookup always has), so it takes no graph lock: the
+    // gate's own is its one.
     let (node, notes) = RepoEnv::git_only(&repo, &inputs)?.resolve_graph_first(&a.node)?;
     // `at` a head a merge brought into HEAD's history is judged where
     // `done --at` judges it: at that merge, which `at` names, with the
@@ -547,8 +575,8 @@ fn gate_in(call: &Call, a: &GateRequest) -> Result<Report<GateData>, GraphError>
     ))
 }
 
-/// `entry landing`: the task's landing check alone (GATELAND R1), what
-/// the gate's condition 2 judges of its landings, writing nothing.
+/// `entry landing`: the task's landing check alone, what the gate's condition
+/// 2 judges of its landings, writing nothing.
 pub(crate) fn landing(call: &Call, req: &LandingRequest) -> Report<LandingData> {
     report(landing_in(call, req))
 }
@@ -648,8 +676,8 @@ fn apply(
         }
     }
     // A head-checked op takes its node only by its full id, refused before
-    // any node is read (ROUNDNODE V4 F5); the op parser holds the op's own
-    // handles to the same rule.
+    // any node is read; the op parser holds the op's own handles to the same
+    // rule.
     if ops.iter().any(|(_, op)| op.action.checks_head()) && !entries::op::is_full_id(node_handle) {
         return Err(entry_failure(EntryError::ShortHandle("node".into())));
     }
@@ -667,11 +695,10 @@ fn apply(
     inputs.turn_marked |= in_a_turn;
     let mut env = RepoEnv::new(&repo, &inputs)?;
     env.set_store(&held);
-    // Each op's node where that op reads it: a head-checked op's on the
-    // graph authority, given from the candidate's checkout, whose tree may
-    // predate the node; every other op's in this checkout (ROUNDNODE).
-    // The ledger reads each op's other handles and folders the same way
-    // (`Env::head_checked`).
+    // Each op's node where that op reads it: a head-checked op's on the graph
+    // authority, given from the candidate's checkout, whose tree may predate
+    // the node; every other op's in this checkout. The ledger reads each op's
+    // other handles and folders the same way (`Env::head_checked`).
     let (link, graph_link, notes) = op_nodes(&env, node_handle, &ops)?;
     let mut notes = notes;
     let changes: Vec<Change<'_>> = ops
@@ -795,6 +822,7 @@ pub(crate) fn mcp_request(name: &str, mut schema: Value) -> Value {
             "entry" => entry_key(op),
             "ref" => "refs",
             "commit" => "commits",
+            "path" => "paths",
             key => key,
         };
         if required.contains(&field) {
@@ -868,6 +896,8 @@ pub fn object_of(op: &str, a: &OpRequest) -> Map<String, Value> {
     list("supersedes", &a.supersedes);
     list("evidence", &a.evidence);
     list("commits", &a.commits);
+    list("paths", &a.paths);
+    list("confirm_fix_paths", &a.confirm_fix_paths);
     if a.blocking {
         m.insert("blocking".into(), true.into());
     }
@@ -977,6 +1007,20 @@ op_commands! {
 mod tests {
     use super::*;
 
+    /// `entry fix --path` reaches the op as `paths`, each Git name literal: a
+    /// comma, a glob or a tab is part of it, never a separator.
+    #[test]
+    fn a_fix_s_paths_reach_the_op_literally() {
+        let paths = ["a,b.rs", "src/*.rs", "t\tab.rs"];
+        let a: OpRequest = serde_json::from_value(json!({
+            "node": "n", "entry": "F1", "sha": "c1", "path": paths,
+        }))
+        .expect("request");
+        let obj = object_of("fix", &a);
+        assert_eq!(obj["paths"], json!(paths));
+        assert!(Op::from_object(&obj).is_ok());
+    }
+
     #[test]
     fn an_op_request_builds_only_the_fields_it_was_given() {
         let a: OpRequest = serde_json::from_value(json!({
@@ -1017,9 +1061,9 @@ mod tests {
         assert!(serde_json::from_value::<ListRequest>(json!({"blocking": "maybe"})).is_err());
     }
 
-    /// Terra's review of KM4 slice 4b, F1: a refused request value is
-    /// named by its kind, never echoed, since a refusal reaches the
-    /// caller's output and logs and a value may be a credential.
+    /// A refused request value is named by its kind, never echoed, since a
+    /// refusal reaches the caller's output and logs and a value may be a
+    /// credential.
     #[test]
     fn a_refused_request_value_is_never_echoed() {
         let secret = concat!("sk-", "live-", "0123456789abcdef");

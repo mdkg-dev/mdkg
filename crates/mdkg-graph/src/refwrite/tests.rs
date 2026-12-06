@@ -1079,7 +1079,7 @@ fn one_failed_step_then_a_retry_publishes_exactly_once() {
     }
 }
 
-/// C7 at the library level: two writers of the same path at once. One
+/// At the library level: two writers of the same path at once. One
 /// wins; the other is refused as stale before it publishes.
 #[test]
 fn same_path_writers_one_wins_the_other_is_refused_before_publishing() {
@@ -1630,8 +1630,8 @@ fn replay_after_publication_and_a_folder_replaced_by_a_file() {
     );
 }
 
-/// orchestrator #7002: a no-op has no receipt; its retry after an
-/// intervening write is refused by its preimage, never applied over it.
+/// A no-op has no receipt; its retry after an intervening write is refused
+/// by its preimage, never applied over it.
 #[test]
 fn a_retried_no_op_after_an_intervening_write_is_refused_by_its_preimage() {
     let repo = Repo::new();
@@ -1666,7 +1666,7 @@ fn a_retried_no_op_after_an_intervening_write_is_refused_by_its_preimage() {
     );
 }
 
-/// Terra #6994: a create that changes nothing is refused, never a no-op.
+/// A create that changes nothing is refused, never a no-op.
 #[test]
 fn a_create_that_changes_nothing_is_refused() {
     let repo = Repo::new();
@@ -1686,7 +1686,7 @@ fn a_create_that_changes_nothing_is_refused() {
     assert!(writer.tip().expect("tip").is_none());
 }
 
-/// orchestrator #7181: pins move only under the exclusive graph lock.
+/// Pins move only under the exclusive graph lock.
 #[test]
 fn unpinning_needs_the_exclusive_lock() {
     let repo = Repo::new();
@@ -1710,8 +1710,8 @@ fn unpinning_needs_the_exclusive_lock() {
     assert!(writer.pending().expect("pins").is_empty());
 }
 
-/// Terra #7173: a prepared record whose preimage set was edited no longer
-/// matches its commit, so it's never published against a dropped preimage.
+/// A prepared record whose preimage set was edited no longer matches its
+/// commit, so it's never published against a dropped preimage.
 #[test]
 fn an_edited_preimage_set_fails_verification() {
     let repo = Repo::new();
@@ -1738,8 +1738,8 @@ fn an_edited_preimage_set_fails_verification() {
     writer.publish(&lock, &prepared).expect("publish");
 }
 
-/// Terra #7173: a pinned request on a ref that now holds another graph is
-/// refused at prepare, before any intent is recorded.
+/// A pinned request on a ref that now holds another graph is refused at
+/// prepare, before any intent is recorded.
 #[test]
 fn a_pinned_request_on_another_graph_is_refused_at_prepare() {
     let repo = Repo::new();
@@ -1760,8 +1760,8 @@ fn a_pinned_request_on_another_graph_is_refused_at_prepare() {
     ));
 }
 
-/// Terra #7173: an existing folder keeps its owner bits; one its owner
-/// can't use is refused, never widened.
+/// An existing folder keeps its owner bits; one its owner can't use is
+/// refused, never widened.
 #[test]
 fn private_dir_never_widens_an_existing_folder() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1785,7 +1785,7 @@ fn private_dir_never_widens_an_existing_folder() {
     assert_eq!(mode(&fresh), 0o700);
 }
 
-/// Terra #7300: a lock refusal reads as one sentence.
+/// A lock refusal reads as one sentence.
 #[test]
 fn a_lock_refusal_renders_as_one_sentence() {
     let err = Error::LockRequired("intent replay needs this clone's exclusive graph lock".into());
@@ -1795,10 +1795,9 @@ fn a_lock_refusal_renders_as_one_sentence() {
     );
 }
 
-/// Terra #7480: a crash right after the graph ref moved, before the
-/// receipt was written, then a later write that turns the request's folder
-/// into a file: replay finds the publish by history, keeps it superseded,
-/// and cleans up.
+/// A crash right after the graph ref moved, before the receipt was written,
+/// then a later write that turns the request's folder into a file: replay
+/// finds the publish by history, keeps it superseded, and cleans up.
 #[test]
 fn replay_after_a_receipt_free_crash_and_a_folder_replaced_by_a_file() {
     use crate::intent::Replayed;
@@ -1863,7 +1862,7 @@ fn replay_after_a_receipt_free_crash_and_a_folder_replaced_by_a_file() {
     assert!(writer.pending().expect("pins").is_empty());
     assert_eq!(writer.snapshot().expect("tip").commit(), tip.commit());
     // The receipt is recorded, so a rerun from any base finds the publish
-    // without walking history (Opus #8542).
+    // without walking history.
     assert!(
         repo.0
             .join(".git/mdkg/graph/receipts/receipt-free.json")
@@ -1871,8 +1870,8 @@ fn replay_after_a_receipt_free_crash_and_a_folder_replaced_by_a_file() {
     );
 }
 
-/// Terra #8228: a preimage list edited to smuggle two paths into one
-/// (with a NUL) fails verification instead of hashing to the same digest.
+/// A preimage list edited to smuggle two paths into one (with a NUL) fails
+/// verification instead of hashing to the same digest.
 #[test]
 fn a_preimage_with_a_nul_fails_verification() {
     let repo = Repo::new();
@@ -1889,7 +1888,7 @@ fn a_preimage_with_a_nul_fails_verification() {
     assert!(writer.publish(&lock, &prepared).is_err());
 }
 
-/// Terra #8228: a squash that also changed another graph file is still the
+/// A squash that also changed another graph file is still the
 /// request's publish, and its retry returns the receipt.
 #[test]
 fn a_retry_finds_its_publish_inside_a_wider_squash() {
@@ -1910,8 +1909,8 @@ fn a_retry_finds_its_publish_inside_a_wider_squash() {
     assert_eq!(again.commit, squash);
 }
 
-/// Opus #8328: a bare id of an object that exists but isn't a commit is an
-/// error, never absence.
+/// A bare id of an object that exists but isn't a commit is an error, never
+/// absence.
 #[test]
 fn a_bare_id_of_a_tree_is_an_error_not_absence() {
     let repo = Repo::new();
@@ -1921,8 +1920,8 @@ fn a_bare_id_of_a_tree_is_an_error_not_absence() {
     assert!(writer.resolve(&tree).is_err());
 }
 
-/// orchestrator #8586: after a rewind strands a receipt, orphan cleanup
-/// keeps the pin and reports the request unpublished.
+/// After a rewind strands a receipt, orphan cleanup keeps the pin and
+/// reports the request unpublished.
 #[test]
 fn a_stale_receipt_never_drops_a_pin() {
     use crate::intent::Replayed;
@@ -1948,9 +1947,9 @@ fn a_stale_receipt_never_drops_a_pin() {
     );
 }
 
-/// orchestrator #8234: an intent an earlier build prepared (no preimage
-/// trailer) is published only onto its own parent, else refused; once on
-/// the graph, it's recognized as applied.
+/// An intent an earlier build prepared (no preimage trailer) is published
+/// only onto its own parent, else refused; once on the graph, it's
+/// recognized as applied.
 #[test]
 fn an_older_intent_without_the_trailer_is_never_rebuilt() {
     let repo = Repo::new();
@@ -1985,7 +1984,7 @@ fn an_older_intent_without_the_trailer_is_never_rebuilt() {
     assert!(again.already_applied);
 }
 
-/// orchestrator #8398: FAT and exFAT are refused.
+/// FAT and exFAT are refused.
 #[test]
 fn fat_and_exfat_are_refused() {
     for magic in [0x0000_4D44_u32, 0x2011_BAB0] {
@@ -1996,9 +1995,9 @@ fn fat_and_exfat_are_refused() {
     }
 }
 
-/// orchestrator #8013: the journal remembers a request whole; a retry by
-/// id resends the original base, so a no-op retried after an intervening
-/// write is refused, and a different request under the id is id reuse.
+/// The journal remembers a request whole; a retry by id resends the
+/// original base, so a no-op retried after an intervening write is refused,
+/// and a different request under the id is id reuse.
 #[test]
 fn a_remembered_request_is_retried_with_its_original_base() {
     let repo = Repo::new();
@@ -2040,9 +2039,9 @@ fn a_remembered_request_is_retried_with_its_original_base() {
     assert!(journal.request("cli-retry").expect("read").is_none());
 }
 
-/// orchestrator #9415 (Terra #9366): an intent whose recorded path list
-/// was emptied never matches a cherry-pick that kept its marker but dropped
-/// the change; replay keeps the real intent and pin.
+/// An intent whose recorded path list was emptied never matches a
+/// cherry-pick that kept its marker but dropped the change; replay keeps
+/// the real intent and pin.
 #[test]
 fn an_emptied_intent_never_matches_a_marker_only_cherry_pick() {
     use crate::intent::Replayed;
@@ -2072,8 +2071,8 @@ fn an_emptied_intent_never_matches_a_marker_only_cherry_pick() {
     assert_eq!(writer.pending().expect("pins").len(), 1, "pin kept");
 }
 
-/// orchestrator #9415: a link where a private folder belongs is refused,
-/// and the link's target keeps its mode.
+/// A link where a private folder belongs is refused, and the link's target
+/// keeps its mode.
 #[test]
 fn private_dir_never_changes_a_link_target() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2093,9 +2092,9 @@ fn private_dir_never_changes_a_link_target() {
     assert_eq!(mode, 0o755, "the target is untouched");
 }
 
-/// Claude #10147: a temporary name a crashed process left (its pid reused)
-/// doesn't make `remember` refuse a request nobody recorded, and a stale
-/// leftover is swept.
+/// A temporary name a crashed process left (its pid reused) doesn't make
+/// `remember` refuse a request nobody recorded, and a stale leftover is
+/// swept.
 #[test]
 fn a_stale_temporary_never_reads_as_a_reused_request() {
     let repo = Repo::new();
@@ -2124,8 +2123,8 @@ fn a_stale_temporary_never_reads_as_a_reused_request() {
     assert!(!stale.exists(), "an hour-old leftover is swept");
 }
 
-/// Claude #10147: a prepared record whose commit isn't its pinned commit
-/// is refused and kept.
+/// A prepared record whose commit isn't its pinned commit is refused and
+/// kept.
 #[test]
 fn a_record_naming_another_commit_than_its_pin_is_refused() {
     let repo = Repo::new();
@@ -2142,9 +2141,9 @@ fn a_record_naming_another_commit_than_its_pin_is_refused() {
     assert_eq!(writer.pending().expect("pins").len(), 1, "pin kept");
 }
 
-/// Terra #10216: an intent naming its pinned commit as its own parent, with
-/// no paths, diffs to nothing; it's refused against the pin's real parent,
-/// so a marker-only cherry-pick never settles it.
+/// An intent naming its pinned commit as its own parent, with no paths,
+/// diffs to nothing; it's refused against the pin's real parent, so a
+/// marker-only cherry-pick never settles it.
 #[test]
 fn an_intent_naming_another_parent_than_its_pin_is_kept() {
     use crate::intent::Replayed;
@@ -2173,9 +2172,9 @@ fn an_intent_naming_another_parent_than_its_pin_is_kept() {
     assert_eq!(writer.pending().expect("pins").len(), 1, "pin kept");
 }
 
-/// GITIDENT: git resolves the committer identity; its name and email are
-/// kept with the config files the read depended on, from the second read
-/// in a process on, and read again from git after any of them changes.
+/// Git resolves the committer identity; its name and email are kept with
+/// the config files the read depended on, from the second read in a process
+/// on, and read again from git after any of them changes.
 #[test]
 fn the_commit_identity_is_read_again_only_after_its_config_changes() {
     if !identity_may_be_kept() {
@@ -2230,10 +2229,10 @@ fn identity_read(repo: &Path) -> (u64, mdkg_git::plumbing::Ident) {
     (mdkg_git::git_runs() - before, ident)
 }
 
-/// GITIDENT review 2, F8: an identity whose config no stamp sees costs
-/// main's one `git var` per read, never the dependencies' runs again: a
-/// linked repository config (stow, home-manager), which no run is spent
-/// on, and an include of `~user/`, which the second read's listing finds.
+/// An identity whose config no stamp sees costs main's one `git var` per
+/// read, never the dependencies' runs again: a linked repository config
+/// (stow, home-manager), which no run is spent on, and an include of
+/// `~user/`, which the second read's listing finds.
 #[test]
 fn an_identity_no_stamp_sees_is_one_git_var_per_read() {
     if !identity_may_be_kept() {
@@ -2268,9 +2267,9 @@ fn an_identity_no_stamp_sees_is_one_git_var_per_read() {
     }
 }
 
-/// GITIDENT review 2, F9: a kept identity holds only while its folder is
-/// the repository it was read in. A worktree of one repository, removed
-/// and added again at the same path from another, is read again.
+/// A kept identity holds only while its folder is the repository it was
+/// read in. A worktree of one repository, removed and added again at the
+/// same path from another, is read again.
 #[test]
 fn a_kept_identity_is_read_again_for_another_repository_at_its_path() {
     if !identity_may_be_kept() {

@@ -1,8 +1,7 @@
-//! Profile C's write paths (task-47): a store-folder node is leased by its
+//! Profile C's write paths: a store-folder node is leased by its
 //! id, so a rename keeps its lease and states; goals hand out and finish
 //! such nodes; and done and update stay consistent through a crash at each
-//! step or one failed write (Tier 1, edd-6's fault bar). Throwaway
-//! repositories only.
+//! step or one failed write. Throwaway repositories only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -238,9 +237,9 @@ fn a_claimed_store_node_is_in_progress_and_next_skips_it() {
     );
 }
 
-/// LEASEREQ-STORENODE R1 in a checkout: a lease request for a store node
-/// asks its holder, not refused as a role or a turn, and the holder's
-/// release lets the requester claim it.
+/// In a checkout, a lease request for a store node asks its holder, not
+/// refused as a role or a turn, and the holder's release lets the requester
+/// claim it.
 #[test]
 fn a_lease_request_for_a_store_node_asks_its_holder() {
     let (repo, id) = c_repo("request");
@@ -270,8 +269,8 @@ fn a_lease_request_for_a_store_node_asks_its_holder() {
 #[test]
 fn goals_hand_out_and_finish_store_nodes() {
     let (repo, _) = c_repo("goals");
-    // A committed goal names committed containers only (RC1 audit E1):
-    // here an epic, which the store task names.
+    // A committed goal names committed containers only: here an epic, which
+    // the store task names.
     let epic = ok(&repo.0, &["new", "epic", "Shipping"]);
     let epic_id = epic["data"]["node"]["id"].as_str().expect("id").to_string();
     let task = ok(&repo.0, &["new", "task", "Ship", "--epic", &epic_id]);
@@ -474,11 +473,10 @@ fn a_refused_local_done_is_not_a_completion_fact() {
     assert_ne!(file_status(&repo.0, &id), "done");
 }
 
-/// Terra's code review #10357, minor 1, for a local node: its gate ignores
-/// the node file, so a settle refused after the file is written is
-/// injected (debug builds, `MDKG_FAIL_AFTER=settle`). It records no
-/// completion and no settle, and leaves the lease held; a rerun settles
-/// and completes once, and a third run adds neither.
+/// A local node's gate ignores the node file, so a settle refused after the
+/// file is written is injected (debug builds, `MDKG_FAIL_AFTER=settle`). It
+/// records no completion and no settle, and leaves the lease held; a rerun
+/// settles and completes once, and a third run adds neither.
 #[test]
 fn a_local_settle_refused_after_the_write_recovers_on_a_rerun() {
     let (repo, id) = c_repo("settle-refused");
@@ -662,7 +660,7 @@ fn done_leaves_no_store_mark_so_the_file_can_reopen_it() {
 #[test]
 fn a_retyped_store_node_keeps_its_lease_and_state_by_its_uuid() {
     // The scope is the UUID, so a retype moves nothing: the lease and the
-    // state stay, and a crash in the middle can't split them (task-47 R1).
+    // state stay, and a crash in the middle can't split them.
     let (repo, id) = c_repo("retype");
     ok(&repo.0, &["claim", &id]);
     ok(&repo.0, &["update", &id, "--status", "blocked"]);
@@ -800,7 +798,7 @@ fn a_unicode_space_in_a_field_keeps_the_node_its_scope() {
 
 #[test]
 fn a_shared_task_waits_for_a_prerequisite_on_another_branch() {
-    // RC1 audit I3: branch A commits feat F; the shared (store) task T is
+    // Branch A commits feat F; the shared (store) task T is
     // blocked by F. From main's worktree, which lacks F, `next` and
     // `graph ready` don't offer T: its prerequisite isn't done anywhere
     // this worktree can see.
@@ -860,7 +858,7 @@ fn task_template(root: &Path, extra: &str) {
 
 #[test]
 fn new_takes_no_legacy_id_from_a_template() {
-    // RC1 audit I2: a local template copied from a migrated node keeps its
+    // A local template copied from a migrated node keeps its
     // legacy_id. `new` must not copy it: a second node with that
     // legacy_id would break every read of the shared graph.
     let (repo, id) = c_repo("template-legacy");
@@ -884,7 +882,7 @@ fn new_takes_no_legacy_id_from_a_template() {
 
 #[test]
 fn a_refused_store_node_leaves_the_graph_readable() {
-    // RC1 audit I2: what index::build refuses, `new` refuses before it
+    // What index::build refuses, `new` refuses before it
     // publishes the file; here, a template with v2 identity fields.
     let (repo, _) = c_repo("template-identity");
     let before = ok(&repo.0, &["list"]);
@@ -917,9 +915,9 @@ fn titles(root: &Path) -> Vec<String> {
 
 #[test]
 fn new_survives_a_crash_or_a_failed_write_at_each_step() {
-    // RC1 audit O1: the store node is synced before it gets its name and
-    // its folder after, and the graph stays readable at every step: a
-    // stop before the name leaves no node, one after leaves the whole one.
+    // The store node is synced before it gets its name and its folder after,
+    // and the graph stays readable at every step: a stop before the name
+    // leaves no node, one after leaves the whole one.
     for (hook, step) in [
         ("MDKG_CRASH_AFTER", "staged"),
         ("MDKG_CRASH_AFTER", "linked"),
@@ -983,10 +981,9 @@ fn a_request_id_makes_one_local_node_through_a_crash() {
 
 #[test]
 fn committed_nodes_never_name_a_private_work_node() {
-    // RC1 audit E1 (decided 2026-10-25: work refers to design, never the
-    // other way round): a committed node naming a store work node breaks
-    // every fresh clone, so `new` refuses it and `validate` reports it;
-    // the work node naming the design is fine.
+    // Work refers to design, never the other way round: a committed node
+    // naming a store work node breaks every fresh clone, so `new` refuses it
+    // and `validate` reports it; the work node naming the design is fine.
     let (repo, task) = c_repo("private-target");
     let (code, out) = run(
         &repo.0,
@@ -1037,11 +1034,10 @@ fn committed_nodes_never_name_a_private_work_node() {
 
 #[test]
 fn a_fresh_clone_reads_a_goal_whose_active_task_it_lacks() {
-    // RC1 audit E1 (orchestrator, 2026-10-25): a goal's active_node and
-    // last_active_node are runtime pointers, so naming a store task is
-    // allowed; a fresh clone, which has no store nodes, warns and reads
-    // on, never errors. Written as bare ids, or as this graph's mdkg://
-    // refs (Codex, 4fea836).
+    // A goal's active_node and last_active_node are runtime pointers, so
+    // naming a store task is allowed; a fresh clone, which has no store
+    // nodes, warns and reads on, never errors. Written as bare ids, or as
+    // this graph's mdkg:// refs (Codex, 4fea836).
     fresh_clone_reads(false);
     fresh_clone_reads(true);
 }

@@ -1,11 +1,10 @@
-//! The tier A write commands end to end (task-12): two worktrees create
+//! The tier A write commands end to end: two worktrees create
 //! nodes without id collisions, claim and update work, finish it with
 //! `done`, pick up work with `next`, and run goals, all through the binary.
 //!
 //! When `MDKG_ORACLE_NODE` and `MDKG_ORACLE_CLI` name a Node binary and the
 //! 0.6.0 CLI (`xtask check` sets both from its oracle settings), the test
-//! also checks that 0.6.0 still reads every file the commands wrote
-//! (dec-2 decision 12).
+//! also checks that 0.6.0 still reads every file the commands wrote.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -454,7 +453,7 @@ fn review_regressions_for_the_write_commands() {
     let status = ok(&wb, "b", 6, &["status"]);
     assert_eq!(work(&status).len(), 1, "{status}");
 
-    // A state whose node is gone is cleared by its file path (task-16).
+    // A state whose node is gone is cleared by its file path.
     let made = ok(&wa, "a", 6, &["new", "task", "Soon gone"]);
     let id = made["data"]["node"]["id"].as_str().expect("id").to_string();
     let gone = made["data"]["node"]["path"]
@@ -695,9 +694,8 @@ fn a_failed_done_puts_the_worktree_back_as_it_was() {
     assert!(!repo.with_file_name("hook-ran").exists(), "no hook ran");
 }
 
-/// Round 1 of 486f2ef: repository config can't fake or block a `done`
-/// commit: a textconv that makes every change look empty, and signing
-/// through a program that fails.
+/// Repository config can't fake or block a `done` commit: a textconv that
+/// makes every change look empty, and signing through a program that fails.
 #[test]
 fn repository_config_cant_fake_or_block_a_commit() {
     let (_dir, repo, wa, wb) = fixture();
@@ -707,7 +705,7 @@ fn repository_config_cant_fake_or_block_a_commit() {
     sh(&repo, &["config", "commit.gpgSign", "true"]);
     sh(&repo, &["config", "gpg.program", "false"]);
     sh(&repo, &["config", "merge.verifySignatures", "true"]);
-    // The repository's own attributes are read (task-28); a checkout's
+    // The repository's own attributes are read; a checkout's
     // aren't.
     fs::create_dir_all(repo.join(".git/info")).expect("info");
     fs::write(repo.join(".git/info/attributes"), "*.md diff=md\n").expect("attributes");
@@ -754,8 +752,8 @@ fn repository_config_cant_fake_or_block_a_commit() {
     );
 }
 
-/// Round 1 of b5bde24: each worktree reaches only its own git folder, git's
-/// own reading of `.git` decides, and the pin admits only real worktrees.
+/// Each worktree reaches only its own git folder, git's own reading of `.git`
+/// decides, and the pin admits only real worktrees.
 #[test]
 fn a_worktree_reaches_only_its_own_git_folder() {
     let (dir, repo, wa, wb) = fixture();
@@ -1070,8 +1068,8 @@ fn a_worktree_reaches_only_its_own_git_folder() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// Round 1 of b5bde24: a SHA-256 repository's checkout can't run its
-/// filters either (the empty tree is in the repository's own format).
+/// A SHA-256 repository's checkout can't run its filters either (the empty
+/// tree is in the repository's own format).
 #[test]
 fn a_sha256_checkout_cant_run_its_filters() {
     let dir = scratch();
@@ -1112,8 +1110,8 @@ fn a_sha256_checkout_cant_run_its_filters() {
     assert!(!marker.exists(), "the checkout's filter never ran");
 }
 
-/// Review of 8d0596c: a FIFO planted where git keeps a small file can't
-/// hang a command past git's own time limit.
+/// A FIFO planted where git keeps a small file can't hang a command past
+/// git's own time limit.
 #[test]
 fn a_fifo_in_the_git_folder_cant_hang_a_command() {
     let (_dir, repo, wa, _wb) = fixture();
@@ -1159,8 +1157,8 @@ fn a_fifo_in_the_git_folder_cant_hang_a_command() {
     }
 }
 
-/// Round 2 of 2595b4f: a git command cut short at the time limit gets TERM
-/// first, so it removes its index lock.
+/// A git command cut short at the time limit gets TERM first, so it removes
+/// its index lock.
 #[test]
 fn a_git_command_cut_short_leaves_no_lock() {
     let (_dir, repo, wa, _wb) = fixture();
@@ -1187,9 +1185,9 @@ fn a_git_command_cut_short_leaves_no_lock() {
     );
 }
 
-/// Round 1 of 486f2ef (orchestrator 1(a)): a filter a checkout names never
-/// runs, even when the repository's config defines it, and a worktree
-/// whose `.git` is redirected, or whose config moves its top, is refused.
+/// A filter a checkout names never runs, even when the repository's config
+/// defines it, and a worktree whose `.git` is redirected, or whose config
+/// moves its top, is refused.
 #[test]
 fn a_checkout_cant_make_the_coordinator_run_its_programs() {
     let (dir, repo, wa, _wb) = fixture();
@@ -1259,8 +1257,8 @@ fn a_checkout_cant_make_the_coordinator_run_its_programs() {
     assert_ne!(code, 0, "{out}");
 }
 
-/// Round 4 of the git chain (review of ade12dc): a FIFO planted in one
-/// worktree's git folder can't stall or fail another worktree's commands.
+/// Round 4 of the git chain: a FIFO planted in one worktree's git folder
+/// can't stall or fail another worktree's commands.
 #[test]
 fn one_worktree_cant_stall_another() {
     let (_dir, repo, wa, _wb) = fixture();
@@ -1300,9 +1298,9 @@ fn one_worktree_cant_stall_another() {
     }
 }
 
-/// Round 5 of the git chain (review of 48920a5): a reftable repository
-/// keeps every HEAD file as a stub, so whose branch is checked out where
-/// can't be read from them: mdkg doesn't write there yet.
+/// Round 5 of the git chain: a reftable repository keeps every HEAD file as a
+/// stub, so whose branch is checked out where can't be read from them: mdkg
+/// doesn't write there yet.
 #[test]
 fn a_reftable_repository_is_not_written_to() {
     let dir = scratch();
@@ -1351,10 +1349,10 @@ fn a_reftable_repository_is_not_written_to() {
     assert_eq!(sh(&repo, &["rev-parse", "a"]), before);
 }
 
-/// Review of 344ab92 (orchestrator, 2026-10-21): a branch git lists
-/// nowhere is refused, a branch with no commits yet included, because a
-/// look-alike name (APFS folds Unicode case and normalization) writes
-/// through to another branch. Each probe must stay refused.
+/// A branch git lists nowhere is refused, a branch with no commits yet
+/// included, because a look-alike name (APFS folds Unicode case and
+/// normalization) writes through to another branch. Each probe must stay
+/// refused.
 #[test]
 fn branch_look_alikes_never_write_through() {
     let (dir, repo, wa, _wb) = fixture();
@@ -1414,10 +1412,10 @@ fn branch_look_alikes_never_write_through() {
     fs::write(&head_file, head).expect("restore");
 }
 
-/// Review of 6b7c10a (orchestrator, 2026-10-21): a look-alike git does
-/// list (packed) is refused too, as is any non-ASCII branch on either side
-/// of a comparison, and a branch that differs from another only in letter
-/// case where the disk may fold it, whatever core.ignorecase says.
+/// A look-alike git does list (packed) is refused too, as is any non-ASCII
+/// branch on either side of a comparison, and a branch that differs from
+/// another only in letter case where the disk may fold it, whatever
+/// core.ignorecase says.
 #[test]
 fn packed_look_alikes_and_case_collisions_are_refused() {
     let (dir, repo, wa, _wb) = fixture();
@@ -1595,7 +1593,7 @@ fn commit_all(repo: &Path) {
 
 #[test]
 fn nothing_is_written_through_a_linked_graph_folder() {
-    // RC1 SEC3: a cloned repository can ship `.mdkg/work` as a link out of
+    // A cloned repository can ship `.mdkg/work` as a link out of
     // itself; `new` and `format --write` refuse to write through it.
     let (_dir, repo, outside) = linkable();
     fs::rename(repo.join(".mdkg/work"), outside.join("work")).expect("move");
@@ -1628,7 +1626,7 @@ fn nothing_is_written_through_a_linked_graph_folder() {
 
 #[test]
 fn a_new_v07_node_isnt_written_through_a_linked_folder() {
-    // RC1 SEC3, format 0.7: the same for create_v07.
+    // Format 0.7: the same for create_v07.
     let dir = scratch();
     let repo = dir.0.join("repo");
     let outside = dir.0.join("outside");
@@ -1655,7 +1653,7 @@ fn a_new_v07_node_isnt_written_through_a_linked_folder() {
 
 #[test]
 fn a_dangling_link_at_the_next_name_is_never_followed() {
-    // RC1 SEC8: in a 0.6 graph the next node's name is predictable; a link
+    // In a 0.6 graph the next node's name is predictable; a link
     // there (uncommitted: a committed name already raises the next alias)
     // pointing out of the repository must not be written through.
     let (_dir, repo, outside) = linkable();
@@ -1669,7 +1667,7 @@ fn a_dangling_link_at_the_next_name_is_never_followed() {
 
 #[test]
 fn a_path_that_also_names_a_06_node_still_warns() {
-    // RC1 F3 made this a note in a 0.7 graph; a 0.6 graph's short ids are
+    // A 0.7 graph makes this a note; a 0.6 graph's short ids are
     // easy to mistake, so it stays a warning there.
     let (_dir, repo, _) = linkable();
     fs::write(repo.join("basic"), "x\n").expect("file");
@@ -1688,7 +1686,7 @@ fn a_path_that_also_names_a_06_node_still_warns() {
 
 #[test]
 fn an_anchor_isnt_written_through_a_linked_folder() {
-    // RC1 SEC3: `.mdkg/anchors` as a link out of the repository.
+    // `.mdkg/anchors` as a link out of the repository.
     let dir = scratch();
     let repo = dir.0.join("repo");
     let outside = dir.0.join("outside");
@@ -1714,7 +1712,7 @@ fn an_anchor_isnt_written_through_a_linked_folder() {
 
 #[test]
 fn done_never_touches_a_node_through_a_linked_folder() {
-    // RC1 SEC3: discovery reads a node through a linked `.mdkg/work`;
+    // Discovery reads a node through a linked `.mdkg/work`;
     // `done` refuses it before writing, or even putting back, anything
     // there (its content alone would hide a write and an undo).
     let (_dir, repo, outside) = linkable();
@@ -1745,9 +1743,9 @@ fn done_never_touches_a_node_through_a_linked_folder() {
 
 #[test]
 fn a_refused_done_leaves_no_checkpoint() {
-    // Codex on 0810f2e: a node under a linked `.mdkg/design`, a real
-    // `.mdkg/work`. `done --checkpoint` is refused, and the checkpoint it
-    // made for the unrecorded work goes too.
+    // A node under a linked `.mdkg/design`, a real `.mdkg/work`.
+    // `done --checkpoint` is refused, and the checkpoint it made for the
+    // unrecorded work goes too.
     let dir = scratch();
     let repo = dir.0.join("repo");
     let outside = dir.0.join("outside");
@@ -1783,12 +1781,12 @@ fn a_refused_done_leaves_no_checkpoint() {
     assert_eq!(work_after, work_before, "no orphan checkpoint");
 }
 
-/// READSEAM F1 and F2: goal reads take each lane's goal from the
-/// launcher's read of the committed definitions. A committed config whose
-/// `agents` isn't an object refuses them beside a valid definition file
-/// (bare `goal next` fails; `goal current` warns and names no lane's
-/// goal), and a definition the launcher refuses is reported by agent,
-/// never by echoing the value it holds.
+/// Goal reads take each lane's goal from the launcher's read of the committed
+/// definitions. A committed config whose `agents` isn't an object refuses
+/// them beside a valid definition file (bare `goal next` fails;
+/// `goal current` warns and names no lane's goal), and a definition the
+/// launcher refuses is reported by agent, never by echoing the value it
+/// holds.
 #[test]
 fn goal_reads_refuse_a_bad_agents_config_and_never_echo_a_definitions_value() {
     let (_dir, repo, _wa, _wb) = fixture();

@@ -371,8 +371,10 @@ pub struct InboxArgs {
     all: bool,
     /// List without counting as shown or purging, for a reminder that
     /// shows headers only (a hook): an ack of mail you were never shown is
-    /// refused, so read it without this first. The store may still be
-    /// created or upgraded; --read-only never writes it.
+    /// refused, so read it without this first. Opens read-only without
+    /// creating or upgrading the store (plain `msg inbox` without this
+    /// writes shown marks and purges due bodies); with `--lease-requests`
+    /// a stale lease request may still open a writer to send its reminder.
     #[arg(long)]
     no_mark: bool,
     /// Record that exactly these messages reached you, each as
@@ -929,7 +931,7 @@ pub(crate) fn deliver_receipt(
     })
 }
 
-/// Sends one fault occurrence from `mdkg:supervisor` (A26)
+/// Sends one fault occurrence from `mdkg:supervisor`
 /// ([`launcher::deliver_fault`]).
 pub(crate) fn deliver_fault(
     mail: &mdkg_run::CliMail,
@@ -948,7 +950,7 @@ pub(crate) fn deliver_fault(
     })
 }
 
-/// Clears `agent`'s faults reporting `condition`, seen to end (A26).
+/// Clears `agent`'s faults reporting `condition`, seen to end.
 pub(crate) fn clear_faults(
     mail: &mdkg_run::CliMail,
     agent: &str,
@@ -960,7 +962,7 @@ pub(crate) fn clear_faults(
 }
 
 /// How many occurrences of `agent`'s `code` were cleared: a login fault's
-/// occurrence counter (A26).
+/// occurrence counter.
 pub(crate) fn fault_clears(
     mail: &mdkg_run::CliMail,
     agent: &str,
@@ -1193,7 +1195,7 @@ mod tests {
         for part in [
             json!({"kind": "text", "text": concat!("here:\nghp_", "abcdefghijklmnopqrstuvwxyz0123456789")}),
             json!({"kind": "data", "data": {"k": concat!("\tAKIA", "IOSFODNN7EXAMPLE")}}),
-            // A member's key with its value (Terra #18736).
+            // A member's key with its value.
             json!({"kind": "data", "data": {"token": concat!("a1b2c3d4e5", "f6g7h8i9j0k1")}}),
         ] {
             assert!(mdkg_api::credentials::value_looks_secret(&part), "{part}");

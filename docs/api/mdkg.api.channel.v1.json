@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.channel.v1",
-  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. A channel: a named group of mailboxes (A5).",
+  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. A channel: a named group of mailboxes.",
   "x-mdkg-status": "draft",
   "type": "object",
   "properties": {

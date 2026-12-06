@@ -1,5 +1,5 @@
-//! graph.ref config, authority reads and the graph-owned path set
-//! (edd-01a18867), on throwaway repositories.
+//! graph.ref config, authority reads and the graph-owned path set, on
+//! throwaway repositories.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -683,7 +683,7 @@ fn graph_identity_honours_the_system_config_opt_out() {
 /// `GIT_CONFIG_GLOBAL` naming a file is the user's global config (Nix,
 /// home-manager, CI), so its identity is used and the `--global` hint
 /// writes where mdkg reads. A `/dev/null` there is ignored: `$HOME`'s
-/// config applies, and with none the hint names that file (e2e B7).
+/// config applies, and with none the hint names that file.
 #[test]
 fn git_config_global_holds_the_identity_and_dev_null_is_ignored() {
     // A trust pin the child runs under, when one is set.
@@ -822,7 +822,7 @@ fn git_config_global_holds_the_identity_and_dev_null_is_ignored() {
     );
     // Run in another repository's subfolder while a pin names the one
     // mdkg writes: git reads the file from the folder's own worktree, so
-    // that one's Dave, not the pinned one's Bob (review of a5a90190).
+    // that one's Dave, not the pinned one's Bob.
     let (repo, home) = fresh();
     std::fs::write(
         repo.0.join("rel-gitconfig"),
@@ -854,8 +854,7 @@ fn git_config_global_holds_the_identity_and_dev_null_is_ignored() {
     std::fs::create_dir_all(&outside).expect("outside");
     std::fs::write(outside.join("rel-gitconfig"), carol).expect("outside's");
     // Only when the temp folder really is outside every worktree: git
-    // itself reads it from an enclosing worktree's top otherwise (review
-    // of a5a90190).
+    // itself reads it from an enclosing worktree's top otherwise.
     let enclosed = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&outside)
@@ -864,8 +863,7 @@ fn git_config_global_holds_the_identity_and_dev_null_is_ignored() {
         .output()
         .is_ok_and(|o| o.status.success());
     // The child runs only there: inside an enclosing worktree with no
-    // file at its top, it would find no identity at all (review of
-    // f02a3c6a).
+    // file at its top, it would find no identity at all.
     if !enclosed {
         let found = relative(&repo, &home, &outside);
         assert_eq!(found, "Carol <carol@example.invalid>");
@@ -1026,8 +1024,7 @@ fn checkout_mode_reads_the_checkout_holding_the_graph_or_refuses() {
 }
 
 /// A worktree on an unborn branch with nothing in it, built without `git
-/// worktree add --orphan` (git 2.42), so older git runs these tests too
-/// (Opus #7843).
+/// worktree add --orphan` (git 2.42), so older git runs these tests too.
 fn orphan_worktree(repo: &Repo, name: &str) {
     repo.git(&["worktree", "add", "-q", "--detach", name, GRAPH]);
     let dir = repo.0.join(name);
@@ -1057,7 +1054,7 @@ fn record_nested(repo: &Repo) {
 #[test]
 fn authority_reads_a_graph_under_a_subfolder() {
     let repo = Repo::new();
-    // Install records a nested graph before writing it (orchestrator #6947).
+    // Install records a nested graph before writing it.
     record_nested(&repo);
     let graph = graphref::resolve(&repo.0)
         .expect("resolve")
@@ -1306,7 +1303,7 @@ fn the_common_config_is_read_without_includes_or_extra_links() {
 #[test]
 fn strict_admission_checks_a_nested_graphs_definitions() {
     let repo = Repo::new();
-    // Install records a nested graph before writing it (orchestrator #6947).
+    // Install records a nested graph before writing it.
     record_nested(&repo);
     let graph = graphref::resolve(&repo.0)
         .expect("resolve")
@@ -1420,10 +1417,9 @@ fn only_an_unregistered_checkout_with_no_graph_is_authority_absent() {
     assert!(graphref::lookup_in(&registered.0, "").is_err());
 }
 
-/// Terra #15629: a config-only lookup never reads `agents/`, so an
-/// oversized, linked, folder or malformed definition refuses the whole
-/// read but not the config one, and it returns no definitions at all,
-/// inline ones included.
+/// A config-only lookup never reads `agents/`, so an oversized, linked,
+/// folder or malformed definition refuses the whole read but not the config
+/// one, and it returns no definitions at all, inline ones included.
 #[test]
 fn a_config_only_lookup_ignores_every_definition() {
     use graphref::Lookup;
@@ -1460,8 +1456,8 @@ fn a_config_only_lookup_ignores_every_definition() {
     }
 }
 
-/// Terra #15782: the folder a root's records name, as authority reads use
-/// it; disagreeing records are an error.
+/// The folder a root's records name, as authority reads use it; disagreeing
+/// records are an error.
 #[test]
 fn folder_follows_the_root_records() {
     let repo = Repo::new();
@@ -1508,8 +1504,8 @@ fn a_recorded_graph_moved_to_another_root_is_refused() {
         message: "moved".into(),
         trailers: vec![],
     };
-    // The writer refuses to publish A's id at B's root (orchestrator
-    // #6947), and nothing is published.
+    // The writer refuses to publish A's id at B's root, and nothing is
+    // published.
     let tip = writer.snapshot().expect("tip");
     let err = writer.write(&request).expect_err("A at B's root");
     assert_eq!(err.code(), "graph.identity_mismatch", "{err}");
@@ -1527,7 +1523,7 @@ fn a_recorded_graph_moved_to_another_root_is_refused() {
         .expect("ref mode");
     assert!(graph.check_identity(OTHER_ID).is_err());
     graph.check_identity(GRAPH_ID).expect("A at its root");
-    // Install's own check is bound to a root as well (Opus #6894 minor 3).
+    // Install's own check is bound to a root as well.
     graph
         .check_identity_or_unrecorded(OTHER_ID, "./sub")
         .expect("B adopted at its root");
@@ -1603,8 +1599,8 @@ fn an_unreadable_registered_checkout_refuses_instead_of_falling_through() {
     );
 }
 
-/// Opus #6894 major 1: a checkout recorded only for another root is no
-/// candidate, so graphs at two roots in two checkouts each resolve.
+/// A checkout recorded only for another root is no candidate, so graphs at
+/// two roots in two checkouts each resolve.
 #[test]
 fn checkouts_of_graphs_at_two_roots_each_resolve_their_own() {
     let repo = Repo::new();
@@ -1641,7 +1637,7 @@ fn checkouts_of_graphs_at_two_roots_each_resolve_their_own() {
     assert_eq!(nested.graph_id, OTHER_ID);
     assert!(nested.source.starts_with("checkout:worktrees/y/HEAD@"));
     // Legacy 0.7.0 records (no `.root`) bind the root their checkout holds
-    // their id at, in checkout mode (orchestrator #6947, G19).
+    // their id at, in checkout mode.
     repo.git(&["config", "--unset", &format!("mdkg.graph.{OTHER_ID}.root")]);
     assert_eq!(
         graphref::authority_in(&repo.0, "sub")
@@ -1685,8 +1681,8 @@ fn checkouts_of_graphs_at_two_roots_each_resolve_their_own() {
             .code,
         "graph.identity_mismatch"
     );
-    // It refuses only lookups at its own root (Opus #7736): the root graph,
-    // whose records are complete, still resolves.
+    // It refuses only lookups at its own root: the root graph, whose
+    // records are complete, still resolves.
     assert_eq!(
         graphref::authority(&repo.0)
             .expect("the root graph is unaffected")
@@ -1708,8 +1704,8 @@ fn checkouts_of_graphs_at_two_roots_each_resolve_their_own() {
     );
 }
 
-/// Terra #6917: two ids bound to one root (two records with no `.root`)
-/// are refused, so one can't replace the other.
+/// Two ids bound to one root (two records with no `.root`) are refused, so
+/// one can't replace the other.
 #[test]
 fn two_graphs_recorded_at_one_root_are_refused() {
     let repo = Repo::new();
@@ -1726,8 +1722,7 @@ fn two_graphs_recorded_at_one_root_are_refused() {
     graphref::authority(&repo.0).expect("each at its own root");
 }
 
-/// orchestrator #6947: a writer rechecks the other graphs' bindings at
-/// prepare and publish.
+/// A writer rechecks the other graphs' bindings at prepare and publish.
 #[test]
 fn a_writer_refuses_once_the_identity_records_change() {
     let repo = Repo::new();
@@ -1774,8 +1769,8 @@ fn a_checkout_with_relative_worktree_links_is_registered() {
         // may skip; any other failure fails the test.
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            // git's own diagnostic for an option it doesn't know (Terra
-            // #7983), not any usage text that mentions it.
+            // git's own diagnostic for an option it doesn't know, not any
+            // usage text that mentions it.
             stderr.contains("unknown option") && stderr.contains("relative-paths"),
             "worktree add failed: {stderr}"
         );
@@ -1793,7 +1788,7 @@ fn a_checkout_with_relative_worktree_links_is_registered() {
 #[test]
 fn a_registered_nested_graph_alone_gets_a_writer() {
     let repo = Repo::new();
-    // Install records a nested graph before writing it (orchestrator #6947).
+    // Install records a nested graph before writing it.
     record_nested(&repo);
     let graph = graphref::resolve(&repo.0)
         .expect("resolve")
@@ -1864,9 +1859,9 @@ fn a_poisoned_checkout_record_never_opens_a_file_outside_a_checkout() {
 }
 
 /// The identity records are written in-process under git's
-/// `config.lock` (GITCONFIGW): a lock another writer holds, or one a
-/// dead writer left, refuses the completion with the config and the
-/// creation intent unchanged, and it completes once the lock is gone.
+/// `config.lock`: a lock another writer holds, or one a dead writer left,
+/// refuses the completion with the config and the creation intent
+/// unchanged, and it completes once the lock is gone.
 #[test]
 fn a_held_config_lock_refuses_the_records_and_keeps_the_intent() {
     let repo = Repo::new();
@@ -1962,8 +1957,8 @@ fn a_crash_between_the_create_and_its_records_is_adopted() {
         .creator(&repo.0, LockMode::Local, OTHER_ID, "")
         .expect("creator");
     assert!(wrong.write(&request).is_err());
-    // One creation at a time (Opus #7225): its pending intent refuses a
-    // second creator rather than being replaced.
+    // One creation at a time: its pending intent refuses a second creator
+    // rather than being replaced.
     let err = graph
         .creator(&repo.0, LockMode::Local, GRAPH_ID, "")
         .expect_err("another creation is pending");
@@ -2007,7 +2002,7 @@ fn a_crash_between_the_create_and_its_records_is_adopted() {
 #[test]
 fn a_bound_writer_cannot_change_a_registered_nested_graphs_id() {
     let repo = Repo::new();
-    // Install records a nested graph before writing it (orchestrator #6947).
+    // Install records a nested graph before writing it.
     record_nested(&repo);
     let graph = graphref::resolve(&repo.0)
         .expect("resolve")
@@ -2084,8 +2079,8 @@ fn a_git_failure_is_an_error_never_authority_absent() {
     assert!(graphref::lookup_in(&repo.0, "").is_err());
 }
 
-/// Terra #6964: an unborn branch is proven, a broken HEAD is an error, and
-/// the root is read from the repository root wherever the call is made.
+/// An unborn branch is proven, a broken HEAD is an error, and the root is
+/// read from the repository root wherever the call is made.
 #[test]
 fn lookup_proves_unborn_and_reads_the_root_from_any_subdirectory() {
     use graphref::{Absent, Lookup};
@@ -2121,8 +2116,8 @@ fn lookup_proves_unborn_and_reads_the_root_from_any_subdirectory() {
     assert!(graphref::lookup_in(&x, "").is_err());
 }
 
-/// Terra #6994: links are read with line endings stripped, nothing else,
-/// so a checkout folder ending in a space is still registered.
+/// Links are read with line endings stripped, nothing else, so a checkout
+/// folder ending in a space is still registered.
 #[test]
 fn a_checkout_folder_ending_in_a_space_is_registered() {
     let repo = Repo::new();
@@ -2141,8 +2136,8 @@ fn a_checkout_folder_ending_in_a_space_is_registered() {
     );
 }
 
-/// orchestrator #7181: the upstream guard sees tracking config as ordinary
-/// git does, an inherited GIT_CONFIG_GLOBAL included.
+/// The upstream guard sees tracking config as ordinary git does, an
+/// inherited GIT_CONFIG_GLOBAL included.
 #[test]
 fn an_upstream_in_an_inherited_global_config_is_refused() {
     let repo = Repo::new();
@@ -2179,8 +2174,8 @@ fn inherited_upstream_child() {
     assert!(err.message.contains("upstream"), "{}", err.message);
 }
 
-/// Terra #7173: a nested writer's default scope is its own `.mdkg/`, not
-/// the root graph's.
+/// A nested writer's default scope is its own `.mdkg/`, not the root
+/// graph's.
 #[test]
 fn a_nested_writer_writes_its_own_folder_by_default() {
     let repo = Repo::new();
@@ -2224,8 +2219,7 @@ fn a_nested_writer_writes_its_own_folder_by_default() {
     assert!(write("nested-root", ".mdkg/design/n.md").is_err());
 }
 
-/// Terra #7173: another tool's non-UTF-8 config value doesn't block
-/// resolution.
+/// Another tool's non-UTF-8 config value doesn't block resolution.
 #[test]
 fn a_non_utf8_value_outside_mdkg_does_not_block_resolution() {
     use std::io::Write as _;
@@ -2244,7 +2238,7 @@ fn a_non_utf8_value_outside_mdkg_does_not_block_resolution() {
     graphref::authority(&repo.0).expect("authority");
 }
 
-/// Opus #7225: a nested creation records `.root` before `.ref`, so a crash
+/// A nested creation records `.root` before `.ref`, so a crash
 /// between the two never registers the id at the repository root.
 #[test]
 fn a_crash_between_a_nested_creations_records_never_binds_the_root() {
@@ -2288,8 +2282,8 @@ fn a_crash_between_a_nested_creations_records_never_binds_the_root() {
     assert!(!repo.0.join(".git/mdkg/graph/creating.json").exists());
 }
 
-/// orchestrator #7290 item 3: a new id must be absent from every record,
-/// whatever ref or checkout it names.
+/// A new id must be absent from every record, whatever ref or checkout it
+/// names.
 #[test]
 fn a_creator_refuses_an_id_recorded_for_anything_else() {
     let repo = Repo::new();
@@ -2310,9 +2304,8 @@ fn a_creator_refuses_an_id_recorded_for_anything_else() {
     assert_eq!(err.code, "graph.identity_mismatch");
 }
 
-/// orchestrator #7290 items 2 and 5: completion rechecks the current
-/// config under the lock and keeps the intent when the graph ref changed;
-/// an abandoned creation can be retired.
+/// Completion rechecks the current config under the lock and keeps the
+/// intent when the graph ref changed; an abandoned creation can be retired.
 #[test]
 fn completion_rechecks_the_config_and_abandoned_creations_retire() {
     let repo = Repo::new();
@@ -2368,8 +2361,7 @@ fn completion_rechecks_the_config_and_abandoned_creations_retire() {
         .expect("a new creation");
 }
 
-/// orchestrator #7290 item 8: a graph ref naming a missing object is an
-/// error, never a missing ref.
+/// A graph ref naming a missing object is an error, never a missing ref.
 #[test]
 fn a_graph_ref_naming_a_missing_object_is_an_error() {
     let repo = Repo::new();
@@ -2385,9 +2377,8 @@ fn a_graph_ref_naming_a_missing_object_is_an_error() {
     assert_ne!(err.code, "graph.ref_missing", "{}", err.message);
 }
 
-/// orchestrator #7376 and #7556: a 0.7.0-style clone (a nested graph
-/// recorded only by `.worktree`, no `.root`) keeps its nested graph in
-/// checkout mode and in ref mode.
+/// A 0.7.0-style clone (a nested graph recorded only by `.worktree`, no
+/// `.root`) keeps its nested graph in checkout mode and in ref mode.
 #[test]
 fn a_0_7_0_clone_keeps_its_nested_graph_in_both_modes() {
     let repo = Repo::new();
@@ -2440,9 +2431,9 @@ fn a_0_7_0_clone_keeps_its_nested_graph_in_both_modes() {
     );
 }
 
-/// orchestrator #7628: candidates are picked by graph id alone, so an
-/// unrelated malformed field in a candidate that doesn't match never blocks
-/// the right one; the match is still validated in full.
+/// Candidates are picked by graph id alone, so an unrelated malformed field
+/// in a candidate that doesn't match never blocks the right one; the match
+/// is still validated in full.
 #[test]
 fn an_unrelated_bad_field_in_another_candidate_never_blocks_the_match() {
     let repo = Repo::new();
@@ -2489,7 +2480,7 @@ fn an_unrelated_bad_field_in_another_candidate_never_blocks_the_match() {
     assert!(graphref::authority(&repo.0).is_err());
 }
 
-/// Terra #7776: four identity gaps.
+/// Four identity gaps.
 #[test]
 fn identity_gaps_from_terra_7776_are_closed() {
     use graphref::Lookup;
@@ -2577,9 +2568,8 @@ fn identity_gaps_from_terra_7776_are_closed() {
     );
 }
 
-/// Terra #7807 (routed by orchestrator #7846): conflicting duplicate
-/// records refuse, backslash roots refuse with a rename hint, and strict
-/// admission runs the consumer's definition check.
+/// Conflicting duplicate records refuse, backslash roots refuse with a
+/// rename hint, and strict admission runs the consumer's definition check.
 #[test]
 fn duplicate_records_backslash_roots_and_definition_checks_refuse() {
     use std::io::Write as _;
@@ -2629,10 +2619,10 @@ fn duplicate_records_backslash_roots_and_definition_checks_refuse() {
     assert!(err.to_string().contains("empty"), "{err}");
 }
 
-/// Opus #7843 and Terra #7885: unborn is proven exactly; a torn branch
-/// ref, a missing non-branch target, an absolute root and a committed link
-/// on the way to the graph folder are errors, never absence. A descendant
-/// ref doesn't stop an absent branch being unborn.
+/// Unborn is proven exactly; a torn branch ref, a missing non-branch
+/// target, an absolute root and a committed link on the way to the graph
+/// folder are errors, never absence. A descendant ref doesn't stop an
+/// absent branch being unborn.
 #[test]
 fn lookup_never_reads_a_broken_checkout_as_absent() {
     use graphref::{Absent, Lookup};
@@ -2684,8 +2674,8 @@ fn lookup_never_reads_a_broken_checkout_as_absent() {
     assert!(graphref::lookup_in(&code, "").is_err(), "committed link");
 }
 
-/// Opus #8729, Terra #8754 and #8516: in checkout mode a partial `.root`
-/// record refuses only lookups at its own root, also in `lookup_in`.
+/// In checkout mode a partial `.root` record refuses only lookups at its
+/// own root, also in `lookup_in`.
 #[test]
 fn lookup_scopes_a_partial_record_to_its_root() {
     use graphref::{Absent, Lookup};
@@ -2702,9 +2692,9 @@ fn lookup_scopes_a_partial_record_to_its_root() {
     assert!(graphref::lookup_in(&repo.0, "sub").is_err());
 }
 
-/// orchestrator #8573 and Terra #8551/#8754/#8686: an explicit binding
-/// always wins over the legacy fallback, a modern `.ref`-only record isn't
-/// legacy, and the HEAD fallback refuses an id bound elsewhere.
+/// An explicit binding always wins over the legacy fallback, a modern
+/// `.ref`-only record isn't legacy, and the HEAD fallback refuses an id
+/// bound elsewhere.
 #[test]
 fn explicit_bindings_win_over_the_legacy_fallback() {
     // Ref mode: C explicitly bound to `sub`, legacy B's config placed there.
@@ -2755,7 +2745,7 @@ fn explicit_bindings_win_over_the_legacy_fallback() {
     ]);
     repo.git(&["worktree", "add", "-q", "--detach", "h", GRAPH]);
     // With its `.ref` record, the clone used a graph ref and has no graph
-    // checkout: no HEAD is read at all (#16207).
+    // checkout: no HEAD is read at all.
     let err = graphref::authority(&repo.0.join("h")).expect_err("no checkout");
     assert_eq!(err.code, "graph.checkout_missing", "{}", err.message);
     // Without it, the HEAD fallback still refuses the id bound elsewhere.
@@ -2764,9 +2754,9 @@ fn explicit_bindings_win_over_the_legacy_fallback() {
     assert_eq!(err.code, "graph.identity_mismatch", "{}", err.message);
 }
 
-/// #16207: the checkout-mode guard fires only for a clone with graph
-/// identity records. A plain checkout-mode clone that never used ref mode
-/// (no `mdkg.graph.<id>.ref`, no `.worktree`) still reads the invoking
+/// The checkout-mode guard fires only for a clone with graph identity
+/// records. A plain checkout-mode clone that never used ref mode (no
+/// `mdkg.graph.<id>.ref`, no `.worktree`) still reads the invoking
 /// checkout's HEAD, as 0.7.0 did; the same clone with a `.ref` record
 /// refuses with graph.checkout_missing.
 #[test]
@@ -2792,7 +2782,7 @@ fn only_a_clone_that_used_a_graph_ref_refuses_the_head_fallback() {
     assert_eq!(err.code, "graph.checkout_missing", "{}", err.message);
 }
 
-/// orchestrator #8608: three cases for a candidate's graph id.
+/// Three cases for a candidate's graph id.
 #[test]
 fn candidate_ids_legacy_skip_malformed_refuse() {
     let repo = Repo::new();
@@ -2833,9 +2823,9 @@ fn candidate_ids_legacy_skip_malformed_refuse() {
     assert!(graphref::authority(&repo.0).is_err());
 }
 
-/// orchestrator #8573, Opus #8328, #8345, Terra #8377 and #8754: creation
-/// is fenced by its intent, completion fails closed, a failed creation can
-/// resume, a creator stays in its clone, and a bound root is refused.
+/// Creation is fenced by its intent, completion fails closed, a failed
+/// creation can resume, a creator stays in its clone, and a bound root is
+/// refused.
 #[test]
 fn creation_is_fenced_and_resumable() {
     let repo = Repo::new();
@@ -2898,8 +2888,8 @@ fn creation_is_fenced_and_resumable() {
     );
 }
 
-/// orchestrator #8234: the upstream guard sees inline config inherited
-/// through GIT_CONFIG_COUNT.
+/// The upstream guard sees inline config inherited through
+/// GIT_CONFIG_COUNT.
 #[test]
 fn an_upstream_set_inline_through_the_environment_is_refused() {
     let repo = Repo::new();
@@ -2918,8 +2908,8 @@ fn an_upstream_set_inline_through_the_environment_is_refused() {
     );
 }
 
-/// Terra #8551: a graph readable only through its 0.7.0 record is kept by
-/// writers: a root writer can't delete or replace its config.
+/// A graph readable only through its 0.7.0 record is kept by writers: a
+/// root writer can't delete or replace its config.
 #[test]
 fn writers_keep_a_0_7_0_nested_graph() {
     let repo = Repo::new();
@@ -2961,9 +2951,9 @@ fn writers_keep_a_0_7_0_nested_graph() {
     assert_eq!(err.code(), "graph.identity_mismatch", "{err}");
 }
 
-/// orchestrator #8321: a 0.7.0 workspace whose graph folder isn't `.mdkg`
-/// is found through `mdkg.graph.<id>.dir`, in ref mode and checkout mode,
-/// and a writer bound to it writes its own folder.
+/// A 0.7.0 workspace whose graph folder isn't `.mdkg` is found through
+/// `mdkg.graph.<id>.dir`, in ref mode and checkout mode, and a writer bound
+/// to it writes its own folder.
 #[test]
 fn a_custom_graph_folder_is_found_in_both_modes() {
     let repo = Repo::new();
@@ -3045,8 +3035,8 @@ fn a_custom_graph_folder_is_found_in_both_modes() {
     ));
 }
 
-/// Opus #9270: two graphs bound to one root with different `.dir` records
-/// refuse, naming both, rather than one winning by key order.
+/// Two graphs bound to one root with different `.dir` records refuse,
+/// naming both, rather than one winning by key order.
 #[test]
 fn conflicting_graph_folders_at_one_root_refuse() {
     let repo = Repo::new();
@@ -3066,7 +3056,7 @@ fn conflicting_graph_folders_at_one_root_refuse() {
     assert!(graphref::lookup_in(&repo.0, "sub").is_err());
 }
 
-/// Terra #9366: bindings, folders and creation identity.
+/// Bindings, folders and creation identity.
 #[test]
 fn terra_9366_bindings_folders_and_creation() {
     // A writer refuses once a `.dir` record changes after it opened.
@@ -3179,8 +3169,8 @@ fn node(n: u8, title: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Terra #9366: the committed reader and strict admission read a custom
-/// graph folder through their `_dir` variants.
+/// The committed reader and strict admission read a custom graph folder
+/// through their `_dir` variants.
 #[test]
 fn the_committed_reader_reads_a_custom_graph_folder() {
     let repo = Repo::new();
@@ -3217,7 +3207,7 @@ fn the_committed_reader_reads_a_custom_graph_folder() {
                     .as_bytes(),
                 ),
                 // Nodes in the graph's folder and in an unrelated `.mdkg`
-                // beside it (Terra #10216): only the first are read.
+                // beside it: only the first are read.
                 put(&format!("{root}/.knowledge/work/task-1.md"), &node(1, "Kept")),
                 put(&format!("{root}/.mdkg/work/task-2.md"), &node(2, "Unrelated")),
             ],
@@ -3259,9 +3249,9 @@ fn the_committed_reader_reads_a_custom_graph_folder() {
     .expect("strict admission");
 }
 
-/// orchestrator #9719 (Terra #9705, Opus #9671): a missing or empty `.dir`
-/// is `.mdkg` when folders are compared; a writer refuses while any root
-/// has conflicting folders; an unborn lookup sees the conflict too.
+/// A missing or empty `.dir` is `.mdkg` when folders are compared; a writer
+/// refuses while any root has conflicting folders; an unborn lookup sees
+/// the conflict too.
 #[test]
 fn effective_folders_conflict_everywhere_they_matter() {
     let third = "0192f3a0-0000-7000-8000-0000000000aa";
@@ -3317,9 +3307,9 @@ fn effective_folders_conflict_everywhere_they_matter() {
     );
 }
 
-/// Terra #10216: a creator whose intent was replaced by one for the same
-/// id, root and ref in another folder never publishes; a writer refuses
-/// once another id's partial `.root` record gives its root another folder.
+/// A creator whose intent was replaced by one for the same id, root and ref
+/// in another folder never publishes; a writer refuses once another id's
+/// partial `.root` record gives its root another folder.
 #[test]
 fn writers_are_fenced_by_folders_recorded_after_they_open() {
     let repo = Repo::new();

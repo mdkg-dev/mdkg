@@ -685,7 +685,7 @@ fn dirty_and_diverged_graphs_are_reported_and_preserved() {
 
 /// Doctor warns when a squash merge left the graph checkout diverged for
 /// good, and stays quiet while the graph branch only has work main lacks
-/// (e2e UX: only install said so).
+/// (once, only install said so).
 #[test]
 fn doctor_warns_about_a_graph_branch_main_squash_merged() {
     let graph_check = |root: &Path| {
@@ -797,7 +797,7 @@ fn configured_main_branch_is_used_and_a_missing_main_is_explicit() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("no main branch main"), "{text}");
     // `--enable` left the graph's config uncommitted: the move would lose
-    // it, so it isn't offered (#14187).
+    // it, so it isn't offered.
     assert!(!text.contains("install --setup local"), "{text}");
     assert!(r.0.join("AGENTS.md").exists());
     assert!(!r.0.join(".worktrees/graph").exists());
@@ -809,7 +809,7 @@ fn configured_main_branch_is_used_and_a_missing_main_is_explicit() {
     );
 }
 
-/// #13333: main got a graph change the kept checkout never saw, then went:
+/// Main got a graph change the kept checkout never saw, then went:
 /// the note says it may be behind and doesn't offer the move to the graph
 /// ref, which would start from it. With `MDKG_MAIN_REF` set, it says that
 /// names the branch.
@@ -848,7 +848,7 @@ fn a_kept_graph_checkout_with_main_gone_says_why_it_is_not_refreshed() {
     assert!(text.contains("`MDKG_MAIN_REF` names it"), "{text}");
 }
 
-/// #14187: the move to the graph ref is offered only when it keeps the
+/// The move to the graph ref is offered only when it keeps the
 /// checkout's graph, since setup takes an existing mdkg-graph branch as
 /// the graph ref: not for a branch missing the checkout's graph changes,
 /// nor after a refresh that failed; yes for a checkout only behind the
@@ -1243,7 +1243,7 @@ fn agents_up_start_syncs_before_loading_new_definitions() {
             "worker",
         ],
     );
-    // agents add commits the definition itself (bug-01a1807c).
+    // agents add commits the definition itself.
     let target = git(&r.0, &["rev-parse", "HEAD"]);
     assert!(!graph.join(".mdkg/agents/new-worker.json").exists());
     let out = mdkg(&graph, &["agents", "up", "new-worker", "--once"]);
@@ -1335,7 +1335,7 @@ fn identity_review_refuses_linked_common_config_before_record_use_or_publication
             let out = mdkg(&r.0, &args);
             assert!(!out.status.success(), "{symlink} {args:?}: {out:?}");
             let stdout = String::from_utf8_lossy(&out.stdout);
-            // Ref mode is decided first at main's gate (#10871, a'), so for
+            // Ref mode is decided first at main's gate, so for
             // `status` graphref refuses the linked config before install's
             // review can; install skips that probe and gives its own.
             let refused = stdout.contains("local Git config")
@@ -1380,7 +1380,7 @@ fn startup_dry_run_preserves_graph_and_reports_the_pending_update() {
             "worker",
         ],
     );
-    // agents add commits the definition itself (bug-01a1807c).
+    // agents add commits the definition itself.
     ok(&r.0, &["install"]);
     let graph = r.0.join(".worktrees/graph");
     let before = git(&graph, &["rev-parse", "HEAD"]);
@@ -1606,7 +1606,7 @@ fn agents_up_starts_after_reporting_a_diverged_graph() {
             "worker",
         ],
     );
-    // agents add commits the definition itself (bug-01a1807c).
+    // agents add commits the definition itself.
     ok(&r.0, &["install"]);
     let graph = r.0.join(".worktrees/graph");
     fs::write(graph.join("graph-only"), "graph work").expect("graph work");
@@ -1716,7 +1716,7 @@ fn install_without_committed_identity_explains_migration_before_reinstall() {
             &graph,
             &["status", "--porcelain=v1", "--untracked-files=all"],
         );
-        for binary in ["mdkg", "mdkg-next"] {
+        for binary in ["mdkg", "mdkg-beta"] {
             let out = isolated(
                 Command::new(env!("CARGO_BIN_EXE_mdkg"))
                     .arg0(binary)
@@ -1807,7 +1807,7 @@ fn install_declared_child_without_committed_identity_requires_child_repair() {
             &graph,
             &["status", "--porcelain=v1", "--untracked-files=all"],
         );
-        for binary in ["mdkg", "mdkg-next"] {
+        for binary in ["mdkg", "mdkg-beta"] {
             let out = isolated(
                 Command::new(env!("CARGO_BIN_EXE_mdkg"))
                     .arg0(binary)
@@ -1858,7 +1858,7 @@ fn repair_commands_use_the_invoked_binary_and_quote_checkout_paths() {
     let invoke = |root: &Path, args: &[&str]| {
         isolated(
             Command::new(env!("CARGO_BIN_EXE_mdkg"))
-                .arg0("mdkg-next")
+                .arg0("mdkg-beta")
                 .arg("--root")
                 .arg(root)
                 .args(args)
@@ -1869,7 +1869,7 @@ fn repair_commands_use_the_invoked_binary_and_quote_checkout_paths() {
     };
     let installed = invoke(&r.0, &["install"]);
     assert!(installed.status.success(), "{installed:?}");
-    assert!(String::from_utf8_lossy(&installed.stdout).contains("launch with mdkg-next --root"));
+    assert!(String::from_utf8_lossy(&installed.stdout).contains("launch with mdkg-beta --root"));
     let graph = r.0.join(".worktrees/graph");
     let child = r.0.join("child");
     fs::create_dir(&child).expect("child");
@@ -1884,7 +1884,7 @@ fn repair_commands_use_the_invoked_binary_and_quote_checkout_paths() {
     assert_eq!(
         body["diagnostics"][0]["hint"],
         format!(
-            "Register the committed graphs from the primary checkout: mdkg-next --root {word} install. Existing conflicting records are never overwritten."
+            "Register the committed graphs from the primary checkout: mdkg-beta --root {word} install. Existing conflicting records are never overwritten."
         )
     );
     assert!(invoke(&r.0, &["install"]).status.success());
@@ -1898,7 +1898,7 @@ fn repair_commands_use_the_invoked_binary_and_quote_checkout_paths() {
     assert_eq!(
         body["diagnostics"][0]["hint"],
         format!(
-            "After verifying this record is incorrect or its graph was removed, remove only this key: git -C {graph_word} config --local --unset-all {key}; then run mdkg-next --root {word} install. No checkout or record is reset automatically."
+            "After verifying this record is incorrect or its graph was removed, remove only this key: git -C {graph_word} config --local --unset-all {key}; then run mdkg-beta --root {word} install. No checkout or record is reset automatically."
         )
     );
 }

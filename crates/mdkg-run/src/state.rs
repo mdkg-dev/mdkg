@@ -480,7 +480,7 @@ pub const SHOWS_MAX: u32 = 3;
 /// The mail an agent's turns set aside in the last [`SET_ASIDE_KEPT_MS`]
 /// (friction 62): each set-aside raises one `run.mail_set_aside` fault
 /// naming all of it, since the store keeps only an agent's latest fault
-/// of a code open (a new one supersedes the last; orchestrator, #12818).
+/// of a code open (a new one supersedes the last).
 /// Kept per agent beside [`mdkg_session::state::Shows`], written whole
 /// under the turn lease.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

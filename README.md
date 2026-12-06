@@ -91,11 +91,13 @@ checkout-mode graph with `mdkg install --setup personal|professional|local`
 (a plain `mdkg install` keeps checkout mode). New graphs default to
 `refs/heads/mdkg-sync`; existing `refs/heads/mdkg-graph` repositories
 and explicit `mdkg.graph.ref` configurations remain supported
-indefinitely. In a fresh clone, `mdkg install --setup
-local|personal|professional` adopts either graph branch when it is the
-only one present (local branches, plus branches fetched from the graph
-remote for `personal` and `professional`; see
-[Git and the graph ref](docs/git-graph.md#installing-a-setup)).
+indefinitely; `mdkg graph migrate-ref` moves a graph from `mdkg-graph` to
+`mdkg-sync`. In a fresh clone, `mdkg install --setup
+local|personal|professional` adopts a local `mdkg-sync` first, otherwise
+the one graph branch present (local branches, plus branches fetched from
+the graph remote for `personal` and `professional`), and stops when a
+local `mdkg-graph` sits beside an `mdkg-sync`; see
+[Git and the graph ref](docs/git-graph.md#installing-a-setup).
 
 `--json` on a command with a schema prints one envelope with stable
 diagnostic codes (`mdkg schema` lists those commands); one that keeps

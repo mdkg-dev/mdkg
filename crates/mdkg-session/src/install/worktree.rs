@@ -60,7 +60,7 @@ fn existing_graph_branches(root: &Path) -> impl Iterator<Item = &'static str> {
 /// in checkout mode, a common `info/exclude` line in ref mode.
 pub const IGNORE: &str = "/.worktrees/";
 /// The common `info/exclude` line that keeps `node edit`'s copies in
-/// `.mdkg-edit/` out of every commit (edd-01a18867, R45).
+/// `.mdkg-edit/` out of every commit.
 pub const EDIT_IGNORE: &str = "/.mdkg-edit/";
 const CAP: u64 = 1 << 20;
 const MAX_DECLARATIONS: usize = 1024;
@@ -1001,7 +1001,7 @@ pub const CODE_NO_BASE: &str = "run.no_base";
 
 /// A dependency of the node a worker's new worktree is for, done at `at`
 /// (its settle record's code SHA, or another clone's `Mdkg-Settle`
-/// trailer): G21.
+/// trailer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dependency {
     pub node: String,
@@ -1010,8 +1010,8 @@ pub struct Dependency {
 
 /// What [`resolve_base`] chooses from, in this order: the committed
 /// definition's `base`; a done dependency's `at` that `main_ref` doesn't
-/// hold (G21); `main_ref` (the config value, or `$MDKG_MAIN_REF`); the
-/// main checkout's current branch.
+/// hold; `main_ref` (the config value, or `$MDKG_MAIN_REF`); the main
+/// checkout's current branch.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BaseInputs<'a> {
     pub definition: Option<&'a str>,
@@ -1035,8 +1035,8 @@ pub enum BaseSource {
 }
 
 /// The commit a worker's worktree was cut from, recorded as its
-/// `work_base`: for hand-edit detection, `changed_graph_paths` and G21.
-/// It plays no part in a-flow's anchoring.
+/// `work_base`: for hand-edit detection, `changed_graph_paths` and the
+/// dependency rule. It plays no part in mdkg flow's anchoring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct WorkBase {
     pub commit: String,
@@ -1065,8 +1065,7 @@ impl WorkBase {
     }
 }
 
-/// The base resolver (edd graph-ref-authority, "The base resolver";
-/// R32, R40): the one place a worker's new worktree gets its start.
+/// The base resolver: the one place a worker's new worktree gets its start.
 /// A named base that can't be read refuses; a `main_ref` that doesn't
 /// exist (not fetched yet, or a default `main` the repository lacks)
 /// falls through to the main checkout's branch, with a note, unless that
@@ -1126,8 +1125,7 @@ pub fn resolve_base(common: &Path, inputs: &BaseInputs) -> Result<WorkBase, RunE
         }
         // The one that contains every other, else none: `main_ref`, and
         // a note for each to merge. A dependency whose objects are missing
-        // can't be known to be contained, so `main_ref` too (edd, "The
-        // objects may be missing").
+        // can't be known to be contained, so `main_ref` too.
         let mut top = None;
         if !missing {
             for (d, a) in &open {
@@ -1191,7 +1189,7 @@ pub fn resolve_base(common: &Path, inputs: &BaseInputs) -> Result<WorkBase, RunE
         ));
     }
     // A main checkout on the graph ref holds the graph, not the code: no
-    // worker starts from it (Opus final of L5b).
+    // worker starts from it.
     let graph = graph_ref_setting(common)?;
     if graph.as_deref() == Some(branch.as_str()) {
         return Err(RunError::usage(
@@ -1272,10 +1270,9 @@ fn ancestor(repo: &Path, a: &str, b: &str) -> Result<bool, RunError> {
 /// The graph ref as a full name, `None` in checkout mode, read as the
 /// graph authority reads it (`graphref::resolve`), so the launcher can't
 /// disagree with it on spelling, case or a conflicting value. A setting it
-/// can't read refuses: it can't be taken for checkout mode (reviews of
-/// 06a74292 to 9c0e5000). It reads in the launcher's pinned worktree when
-/// there is one, which alone passes the pin check, else in the main one
-/// (review of ed66b104).
+/// can't read refuses: it can't be taken for checkout mode. It reads in the
+/// launcher's pinned worktree when there is one, which alone passes the pin
+/// check, else in the main one.
 pub fn graph_ref_setting(common: &Path) -> Result<Option<String>, RunError> {
     let top = match mdkg_git::WorktreeTrust::current()
         .worktree
@@ -1337,10 +1334,10 @@ pub fn agent_worktree_from(
 /// Where [`agent_worktree`] would put the agent's worktree, with every
 /// check it makes, but nothing made: a dry run's plan. An existing one is
 /// its folder as it is. A new one's branch gets the real turn's branch
-/// checks here, before a turn could return idle (`protect` is the agent's;
-/// reviews of b9bc3d0 and 92f3ef5). Its base isn't resolved: install plans
-/// the graph checkout with this before it knows whether to defer on an
-/// unborn main (wave E2), and its own creation checks the base then.
+/// checks here, before a turn could return idle (`protect` is the agent's).
+/// Its base isn't resolved: install plans the graph checkout with this
+/// before it knows whether to defer on an unborn main, and its own creation
+/// checks the base then.
 pub fn plan_agent_worktree(
     common: &Path,
     agent: &str,
@@ -1455,11 +1452,11 @@ fn worktree_for(
         return Err(outside(&path));
     }
     // Every registered worktree where it is or would be, a missing one too
-    // (its folder deleted, never pruned; review of c302af0).
+    // (its folder deleted, never pruned).
     let located: Vec<PathBuf> = tops.iter().map(|t| resolve_new(t)).collect();
     // Never inside another worktree but the main checkout (which holds
     // `.worktrees`), nor holding one: two agents' writable folders never
-    // overlap (review of 9915a6f).
+    // overlap.
     if let Some(t) = located
         .iter()
         .find(|t| (**t != main && path.starts_with(t)) || t.starts_with(&path))
@@ -1545,8 +1542,7 @@ fn worktree_for(
 /// A path as it will be: its existing part resolved, links included, and
 /// the rest, which doesn't exist yet and so holds no link, taken as
 /// written, `..` going up a level. A `..` that cancels every missing part
-/// is back in an existing folder, so resolving resumes there (reviews of
-/// 9915a6f and c302af0).
+/// is back in an existing folder, so resolving resumes there.
 fn resolve_new(path: &Path) -> PathBuf {
     let mut cur = PathBuf::new();
     // Parts pushed that don't exist yet.
@@ -1616,7 +1612,7 @@ pub struct GraphPlan {
     new_branch: Option<&'static str>,
     no_graph_commit: bool,
     /// Checkout mode with no main branch to make the graph checkout
-    /// from: deferred, never refused (row 16: install needs no main).
+    /// from: deferred, never refused (install needs no main).
     missing_main: bool,
 }
 
@@ -1755,8 +1751,8 @@ impl GraphPlan {
                 // both committed trees: a checkout refresh cannot change it.
                 // Compare object IDs, including additions and removals,
                 // and the entry's type: a regular file and a symlink with
-                // the same blob are read differently (#15041). Executable-
-                // mode changes alone are still ignored, not worktree bytes.
+                // the same blob are read differently. Executable-mode
+                // changes alone are still ignored, not worktree bytes.
                 let blobs = |revision| -> Result<BTreeMap<_, _>, RunError> {
                     let tree = tree_entries(&self.path, revision, &paths)?;
                     Ok(paths
@@ -1810,7 +1806,7 @@ impl GraphPlan {
                 ));
             }
             // The move to the graph ref, which needs no main, is offered
-            // by install only when it keeps the graph (#14187).
+            // by install only when it keeps the graph.
             return Ok(format!(
                 "graph worktree deferred: there's no main branch {} to make it from; {name_it}",
                 self.main_ref
@@ -2900,8 +2896,7 @@ impl RepairStatus {
     /// The guidance as one multi-line hint, the only way it's joined, for
     /// every caller: a line each, any newline left inside a line (data a
     /// line shows unquoted) escaped, so no path prints a line that reads
-    /// as a step. Quoted paths are `$'...'` already (e2e B8, orchestrator
-    /// #16197).
+    /// as a step. Quoted paths are `$'...'` already.
     pub fn hint(&self) -> String {
         self.guidance
             .iter()
@@ -2935,7 +2930,7 @@ pub fn repair_status(root: &Path) -> Result<Option<RepairStatus>, RunError> {
 
 /// [`repair_status`], with its restore guidance only when `guidance` is
 /// set ([`observe_checkout`]).
-fn repair_status_with(root: &Path, guidance: bool) -> Result<Option<RepairStatus>, RunError> {
+pub fn repair_status_with(root: &Path, guidance: bool) -> Result<Option<RepairStatus>, RunError> {
     // Validate the caller under its existing pins before deriving a sibling
     // checkout. Only that checked common directory may be inspected below.
     let common =
@@ -3503,8 +3498,7 @@ mod tests {
     }
 
     /// A quoted path's newline stays inside `$'...'`, and the hint keeps
-    /// one line per step, any newline left inside a line escaped (e2e B8,
-    /// orchestrator #16197).
+    /// one line per step, any newline left inside a line escaped.
     #[test]
     fn repair_guidance_keeps_a_path_s_newline_off_its_own_line() {
         let path = "/repo/a\nrun this forged step";
@@ -3658,9 +3652,9 @@ mod tests {
         });
     }
 
-    /// CHANGES-A review 1 F4: a refusal that isn't a layout's (a link in
-    /// the index's place) is a repair state of its own, and git is asked
-    /// nothing: no diff and no flags read.
+    /// A refusal that isn't a layout's (a link in the index's place) is a
+    /// repair state of its own, and git is asked nothing: no diff and no
+    /// flags read.
     #[test]
     fn repair_status_reports_a_refused_read_and_asks_git_nothing() {
         mdkg_git::with_worktree_trust(&Default::default(), || {
@@ -3824,8 +3818,8 @@ mod tests {
                 assert!(plan.would_refresh_ignores(&targets).expect("modification"));
                 plan.create(false).expect("refresh modification");
                 // A regular file turned into a symlink whose target text
-                // is the same bytes: one blob, but read differently
-                // (#15041). Back to a file the same way.
+                // is the same bytes: one blob, but read differently. Back
+                // to a file the same way.
                 let rule = fs::read(&file).expect("rule");
                 let text = String::from_utf8(rule).expect("UTF-8");
                 fs::remove_file(&file).expect("file");
@@ -4222,8 +4216,8 @@ mod tests {
     }
 
     /// The fast-forward preflight reads HEAD's branch and the ancestry
-    /// in-process (GITSPAWNS-SESSION): no git child for either, and a
-    /// target outside the graph branch's history is "diverged".
+    /// in-process: no git child for either, and a target outside the graph
+    /// branch's history is "diverged".
     #[test]
     fn the_fast_forward_preflight_reads_head_and_ancestry_in_process() {
         mdkg_git::with_worktree_trust(&Default::default(), || {
@@ -4245,8 +4239,8 @@ mod tests {
 
     /// HEAD naming the graph branch, itself a symbolic ref to another
     /// branch, is that other branch's, as `git symbolic-ref -q HEAD` says:
-    /// the preflight refuses, and the other branch never moves (review 1
-    /// F1; the chain is followed in mdkg_git::symbolic_ref).
+    /// the preflight refuses, and the other branch never moves (the
+    /// chain is followed in mdkg_git::symbolic_ref).
     #[test]
     fn a_chained_head_is_the_branch_at_its_end_and_never_fast_forwarded() {
         mdkg_git::with_worktree_trust(&Default::default(), || {
@@ -4275,8 +4269,8 @@ mod tests {
     }
 
     /// `cat-file -e <ref>:<path>` is whether the object the entry names
-    /// exists: a dangling gitlink is absent, as git says (review 1 F2),
-    /// answered in-process.
+    /// exists: a dangling gitlink is absent, as git says, answered
+    /// in-process.
     #[test]
     fn a_dangling_gitlink_is_no_committed_object() {
         mdkg_git::with_worktree_trust(&Default::default(), || {

@@ -24,7 +24,9 @@ use gix::objs::tree::EntryKind;
 use crate::{failure, objects, refs};
 
 mod strict;
-pub use strict::{TreeEntry, VerificationHistory, bounded_blob, first_parent_ranges, tree_entries};
+pub use strict::{
+    TreeEntry, VerificationHistory, blob_prefix, bounded_blob, first_parent_ranges, tree_entries,
+};
 
 /// What a git command printed on its standard output, and its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +68,9 @@ pub fn reads() -> u64 {
     READS.with(std::cell::Cell::get)
 }
 
-/// The one ancestry query, `git merge-base --is-ancestor` (KERNELFIRST
-/// P2HELPERS), for a caller whose own runner holds the repository context
-/// (a hook's environment, a pinned reader). [`read`] answers it in-process.
+/// The one ancestry query, `git merge-base --is-ancestor`, for a caller
+/// whose own runner holds the repository context (a hook's environment, a
+/// pinned reader). [`read`] answers it in-process.
 pub fn ancestor_args<'a>(ancestor: &'a str, head: &'a str) -> [&'a str; 5] {
     [
         "merge-base",
@@ -813,17 +815,15 @@ pub fn ref_advance(
 /// is clean when the other parent's entry there is the merge base's or
 /// the same, as git's trivial merge gives it; a merge that took one
 /// parent's entry where the other changed it dropped that change, which
-/// its remerge diff shows (GATEPATHS F4). Otherwise the parents and their
-/// one merge base must all have
-/// the path as a file of the same mode as the merge's, none of them
-/// binary (a NUL in the first 8000 bytes, as git judges it), and the
-/// built-in text merge (histogram, or failing that myers) must complete
+/// its remerge diff shows. Otherwise the parents and their one merge base
+/// must all have the path as a file of the same mode as the merge's, none
+/// of them binary (a NUL in the first 8000 bytes, as git judges it), and
+/// the built-in text merge (histogram, or failing that myers) must complete
 /// with no conflict and give the merge's own content. A merge with no
 /// single merge base (a criss-cross merge) is clean only at a path where
-/// the merge and both parents agree: its virtual base isn't modeled
-/// (GATEPATHS F7). `Some(false)` for anything else: not two parents, a
-/// rename, a conflict, or a hand edit. `None` as [`range_messages`] gives
-/// it.
+/// the merge and both parents agree: its virtual base isn't modeled.
+/// `Some(false)` for anything else: not two parents, a rename, a conflict,
+/// or a hand edit. `None` as [`range_messages`] gives it.
 pub fn clean_remerge(common: &Path, merge: &str, paths: &[String]) -> io::Result<Option<bool>> {
     let Some(repo) = crate::plumbing::repo(common)? else {
         return Ok(None);
@@ -848,8 +848,8 @@ fn clean_remerge_in(
     let bases = strict::remerge_bases(repo, ours, theirs)?;
     let [base] = bases[..] else {
         // No single merge base (a criss-cross merge, or none): no path the
-        // merge changed is clean (GATEPATHS F7). Only one whose entry is
-        // the merge's and both parents' is.
+        // merge changed is clean. Only one whose entry is the merge's and
+        // both parents' is.
         let trees = [
             tree_of(repo, id)?,
             tree_of(repo, ours)?,
@@ -1982,9 +1982,9 @@ mod tests {
 
     /// `reflog_moves`: each entry's old and new ids, newest first, and the
     /// old id still names where a move started after the entry before it
-    /// is deleted (GATELINEAR F1: a pruned rewind can't make an older tip
-    /// read as the one a head arrived on). A ref with no reflog, or an
-    /// absent one, is `None`.
+    /// is deleted (so a pruned rewind can't make an older tip read as the
+    /// one a head arrived on). A ref with no reflog, or an absent one, is
+    /// `None`.
     #[test]
     fn reflog_moves_keep_each_old_id_when_an_entry_is_deleted() {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -2219,8 +2219,8 @@ mod tests {
                 same(&f, &["merge-base", base, tip]);
                 same(&f, &["merge-base", "--end-of-options", base, tip]);
                 same(&f, &["merge-base", "--is-ancestor", base, tip]);
-                // The one ancestry query (P2HELPERS) reads in-process and
-                // answers as git does.
+                // The one ancestry query reads in-process and answers as
+                // git does.
                 same(&f, &ancestor_args(base, tip));
                 assert_eq!(
                     is_ancestor_in_common(&f.common, base, tip).unwrap(),
@@ -2510,7 +2510,7 @@ mod tests {
             false,
         );
         // Taking one parent's file where the other changed it drops that
-        // change: the remerge diff shows it (GATEPATHS F4).
+        // change: the remerge diff shows it.
         assert_eq!(
             clean_remerge(&f.common, &took_ours, &paths).unwrap(),
             Some(false)
@@ -2565,11 +2565,11 @@ mod tests {
             Some(false)
         );
         // A criss-cross merge: x and y merge each other, so the final merge
-        // has two merge bases. Its virtual base isn't modeled (GATEPATHS
-        // F7): no path it changed is clean, a merge git calls clean
-        // included, and a path the merge and both parents agree on is. With
-        // x renaming the file y edits, git carries the edit through the
-        // rename; a hand resolution there isn't clean either.
+        // has two merge bases. Its virtual base isn't modeled: no path it
+        // changed is clean, a merge git calls clean included, and a path
+        // the merge and both parents agree on is. With x renaming the file
+        // y edits, git carries the edit through the rename; a hand
+        // resolution there isn't clean either.
         let mut criss_cross = |rename: bool, edit: &dyn Fn()| -> String {
             let file = if rename { "c.txt" } else { "a.txt" };
             run(&["checkout", "--quiet", "-B", "cc-x", &base]);

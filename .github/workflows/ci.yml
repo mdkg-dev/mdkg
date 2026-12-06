@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Git 2.41.0 or later is required; private CI setup is in scripts/ci-remote.md.
+        # Git 2.41.0 or later is required.
         # Ubuntu only: macOS is verified by the local full check at each
         # release wave (docs/releasing.md), not here. The matrix keeps the
         # required check's name, `check (ubuntu-24.04)`.

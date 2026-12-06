@@ -1,4 +1,4 @@
-//! Scopes ignore case (dec-2), so a repository that tracks two files
+//! Scopes ignore case, so a repository that tracks two files
 //! differing only in case is refused rather than read as one file.
 
 #[path = "common/temp.rs"]
@@ -176,8 +176,8 @@ fn an_ignored_path_is_an_error_not_an_empty_commit() {
     assert!(err.to_string().contains("matches no file"), "{err}");
 }
 
-/// Orchestrator #14475: a workspace prefix is a path, never a pathspec,
-/// so one spelled like pathspec magic reads the folder so named.
+/// A workspace prefix is a path, never a pathspec, so one spelled like
+/// pathspec magic reads the folder so named.
 #[test]
 fn a_prefix_spelled_like_pathspec_magic_reads_that_folder() {
     let dir = Scratch(temp::dir("mdkg-literal"));

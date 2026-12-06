@@ -1,5 +1,5 @@
-//! Settlement through git (edd-1, dec-2): versions are sequenced by lease
-//! commits and settled by what main holds. Main always wins.
+//! Settlement through git: versions are sequenced by lease commits and
+//! settled by what main holds. Main always wins.
 
 use std::collections::BTreeMap;
 

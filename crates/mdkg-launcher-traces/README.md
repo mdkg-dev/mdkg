@@ -1,7 +1,7 @@
 # mdkg-launcher-traces
 
 Test support for the launcher migration. The trace corpus is a migration
-oracle approved in dec-01a1f4d7-fced.
+oracle: frozen, owned by one task, with an expiry.
 
 - **What it records:** the frozen launcher (mdkg-run, run as `mdkg agents
   up`) in eight scenarios, against `mdkg-fake-harness`: a worker turn, a
@@ -9,7 +9,7 @@ oracle approved in dec-01a1f4d7-fced.
   rate-limit retry by cause, the loop guard, a crash and restart, a drain,
   and a resume.
 - **Who must reproduce it:** the replacement launcher.
-- **Owner and expiry:** task-01a1f4db-f5b5, until 2027-03-01.
+- **Owner and expiry:** the task named in `oracle.owner`, until 2027-03-01.
   The replay test fails from that day on. The corpus is deleted with
   mdkg-run at the cutover, or at the expiry, whichever comes first.
 - **Pinned:** every trace names the commit its `mdkg` binary was built
@@ -58,7 +58,8 @@ checks that the replay reaches the recorded state.
 - `launcher_state`: the launcher's own run folder: agent state, loop
   guard, retries, progress, receipts and turn journals. This isn't kernel
   state, so the replay doesn't read it.
-- `gaps`: what the fake harness couldn't drive, each with its DECISION.
+- `gaps`: what the fake harness couldn't drive, each with its `DECISION:`
+  note.
 
 A trace names each kernel call and its result, never a CLI command line.
 The frozen launcher makes some of its reads as `mdkg` CLI children and

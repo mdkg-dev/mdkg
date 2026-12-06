@@ -1,4 +1,4 @@
-//! The commitment-based pairing code (S6, S41).
+//! The commitment-based pairing code.
 //!
 //! The new machine picks a random 32-byte `Nc` and sends its commitment,
 //! `SHA-256(Nc)`, before it sees the coordinator's random `Ns`. It reveals
@@ -9,28 +9,28 @@
 //! `Ns`, so it has nothing to grind: each try matches with probability
 //! 10^-8.
 //!
-//! **The encoding** (shared with serve-core and person-keys, decided
-//! 2026-10-29, #6732). The hash input is the label, then each field, in a
-//! fixed order, each of them (the label too) as its length (a `u32`,
-//! big-endian) followed by its bytes. Strings are UTF-8; fingerprints are
-//! their string form ([`crate::keys::fingerprint`]); `Ns` and `Nc` are
-//! their raw 32 bytes. Everything is length-prefixed, so no two different
-//! sets of inputs hash the same bytes, and the labels keep a machine's
-//! hash input apart from a person's. The eight-digit codes are not kept
-//! apart: inputs chosen to collide can give equal codes, of the same kind
-//! or not. What the comparison rests on is narrower: an attacker who
-//! committed before seeing `Ns` gets one independent try per pairing,
-//! which matches with probability about 10^-8. Two sides that saw the
-//! same values agree by construction.
-//! - **A machine** (S6), label `mdkg-pair-machine-v1`: `serve_fp`,
+//! **The encoding** (shared by machine enrolment and person keys). The hash
+//! input is the label, then each field, in a fixed order, each of them (the
+//! label too) as its length (a `u32`, big-endian) followed by its bytes.
+//! Strings are UTF-8; fingerprints are their string form
+//! ([`crate::keys::fingerprint`]); `Ns` and `Nc` are their raw 32 bytes.
+//! Everything is length-prefixed, so no two different sets of inputs hash
+//! the same bytes, and the labels keep a machine's hash input apart from a
+//! person's. The eight-digit codes are not kept apart: inputs chosen to
+//! collide can give equal codes, of the same kind or not. What the
+//! comparison rests on is narrower: an attacker who committed before seeing
+//! `Ns` gets one independent try per pairing, which matches with
+//! probability about 10^-8. Two sides that saw the same values agree by
+//! construction.
+//! - **A machine**, label `mdkg-pair-machine-v1`: `serve_fp`,
 //!   `machine_fp`, `graph_id`, `Ns`, `Nc`.
-//! - **A person key** (S41), label `mdkg-pair-person-v1`: `serve_fp`, the
-//!   machine id, `graph_id`, the `human:*` actor, the key's kind, its
-//!   fingerprint, its policy, `Ns`, `Nc`. These are every field of the
-//!   pending request approval compares, so a party holding the machine's
-//!   signing key can't swap in its own person key, or another person,
-//!   behind a code the person approved (Terra #6271). Kind and policy are
-//!   the exact strings serve-store stores ([`KINDS`], [`POLICIES`]).
+//! - **A person key**, label `mdkg-pair-person-v1`: `serve_fp`, the machine
+//!   id, `graph_id`, the `human:*` actor, the key's kind, its fingerprint,
+//!   its policy, `Ns`, `Nc`. These are every field of the pending request
+//!   approval compares, so a party holding the machine's signing key can't
+//!   swap in its own person key, or another person, behind a code the
+//!   person approved. Kind and policy are the exact strings the store
+//!   stores ([`KINDS`], [`POLICIES`]).
 //!
 //! The code shown is SHA-256 over that input: its first eight bytes, read
 //! as a big-endian `u64`, modulo 10^8, written as eight decimal digits
@@ -46,12 +46,11 @@ pub const MACHINE_LABEL: &str = "mdkg-pair-machine-v1";
 pub const PERSON_LABEL: &str = "mdkg-pair-person-v1";
 const DIGITS: u64 = 100_000_000;
 
-/// The person key kinds, as serve-store stores them.
+/// The person key kinds, as the store stores them.
 pub const KINDS: [&str; 3] = ["enclave", "fido2", "file"];
 
-/// The presence policies, as serve-store stores them: "user present",
-/// and "user verified", which implies user present (orchestrator,
-/// 2026-10-29).
+/// The presence policies, as the store stores them: "user present",
+/// and "user verified", which implies user present.
 pub const POLICIES: [&str; 2] = ["up", "uv"];
 
 /// A kind's stored name.
@@ -63,7 +62,7 @@ pub fn kind_name(kind: PersonKeyKind) -> &'static str {
     }
 }
 
-/// The new side's commitment to `nc`: `SHA-256(Nc)` (S6).
+/// The new side's commitment to `nc`: `SHA-256(Nc)`.
 pub fn commitment(nc: &Nonce) -> [u8; 32] {
     Sha256::digest(nc).into()
 }
@@ -98,7 +97,7 @@ pub fn code_of(input: &[u8]) -> String {
     format!("{:08}", u64::from_be_bytes(first) % DIGITS)
 }
 
-/// The values a machine pairing binds, as each side saw them (S6).
+/// The values a machine pairing binds, as each side saw them.
 #[derive(Debug, Clone, Copy)]
 pub struct Pairing<'a> {
     /// The coordinator's TLS key fingerprint: the one the worker pinned,
@@ -126,12 +125,12 @@ impl Pairing<'_> {
     }
 }
 
-/// A machine's pairing code (S6).
+/// A machine's pairing code.
 pub fn machine_code(p: &Pairing<'_>) -> String {
     code_of(&p.input())
 }
 
-/// The values a person-key pairing binds, as each side saw them (S41).
+/// The values a person-key pairing binds, as each side saw them.
 #[derive(Debug, Clone, Copy)]
 pub struct PersonPairing<'a> {
     /// The coordinator's TLS key fingerprint.
@@ -174,7 +173,7 @@ impl PersonPairing<'_> {
     }
 }
 
-/// A person key's pairing code (S41), or `None` for a kind or policy
+/// A person key's pairing code, or `None` for a kind or policy
 /// serve-store doesn't name.
 pub fn person_code(p: &PersonPairing<'_>) -> Option<String> {
     p.input().map(|i| code_of(&i))
@@ -223,7 +222,7 @@ pub mod vectors {
     pub const MACHINE_INPUT_HEX: &str = "000000146d646b672d706169722d6d616368696e652d76310000000d6d646b673a73657276652d66700000000f6d646b673a6d616368696e652d66700000002430316131383830302d303030302d373030302d383030302d30303030303030303030303100000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000020a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
     pub const MACHINE_CODE: &str = "25933147";
 
-    /// serve-core's S6 vector (`enroll::pairing_code`'s test):
+    /// The serve enrolment vector (`enroll::pairing_code`'s test):
     /// `serve_fp` "mdkg:serve", `machine_fp` "mdkg:machine", `graph_id`
     /// "graph-1", `Ns` 32 bytes of 1, `Nc` 32 bytes of 2.
     pub const S6_CODE: &str = "97560245";
@@ -271,7 +270,7 @@ mod tests {
         assert_eq!(machine_code(&MACHINE), MACHINE_CODE);
         assert_eq!(hex(&PERSON.input().unwrap()), PERSON_INPUT_HEX);
         assert_eq!(person_code(&PERSON).unwrap(), PERSON_CODE);
-        // The vector serve-core tests too, so the lanes can't drift.
+        // The vector mdkg-serve tests too, so the two crates can't drift.
         let s6 = Pairing {
             serve_fp: "mdkg:serve",
             machine_fp: "mdkg:machine",
@@ -426,7 +425,7 @@ mod tests {
 
     #[test]
     fn a_relay_that_grinds_its_tls_key_finds_no_match() {
-        // SC48: an attacker in the path presents its own TLS key to the
+        // An attacker in the path presents its own TLS key to the
         // worker. The worker's code uses that key's fingerprint; the
         // host's uses its own. Grinding fingerprints after Ns and Nc are
         // fixed matches only by chance, at 10^-8 a try.

@@ -25,10 +25,10 @@ use crate::store::store_error;
 use mdkg_format::time::rfc3339;
 
 /// The store's mail types, its decision actions and body digest, for a
-/// launcher that reads an agent's inbox in process (mdkg-run's turn wake
-/// and approvals). Defined once, in the store; this is the one place
-/// mdkg-api exposes them (RUNWAKE). The store's look at one mailbox is
-/// the launcher's own ([`launcher`]).
+/// launcher that reads an agent's inbox in process (mdkg-run's turn wake and
+/// approvals). Defined once, in the store; this is the one place mdkg-api
+/// exposes them. The store's look at one mailbox is the launcher's own
+/// ([`launcher`]).
 pub use mdkg_coord_sqlite::mail::{DECISION_ACTIONS, Inbox, InboxQuery, MailError, Outgoing};
 pub use mdkg_coord_sqlite::mail::{Retention, To, body_digest};
 
@@ -164,9 +164,9 @@ pub enum Part {
     },
 }
 
-/// The message kinds (schema only): an open set (API v1 A1, A12). The
-/// schema lists the known kinds as examples, never as an `enum`, so a
-/// standard validator accepts a kind a later build adds (A26).
+/// The message kinds (schema only): an open set (API v1 A1, A12). The schema
+/// lists the known kinds as examples, never as an `enum`, so a standard
+/// validator accepts a kind a later build adds.
 #[derive(Debug)]
 pub struct KindName;
 
@@ -443,8 +443,7 @@ pub struct RoundRecord {
     pub withdrew: Option<WithdrawnRecord>,
 }
 
-/// The round a review request withdrew as its own opened
-/// (`review.withdraw`, REVIEWWITHDRAW).
+/// The round a review request withdrew as its own opened (`review.withdraw`).
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WithdrawnRecord {
@@ -503,7 +502,10 @@ pub struct AckData {
     pub acked: Vec<AckRecord>,
     /// Messages whose bodies the ack purged.
     pub purged: Vec<String>,
-    /// What `--through` left unacked; empty for an ack by id.
+    /// What the ack left as it was, and why: with `--through`, mail it
+    /// didn't ack; with ids, and with `disposition: failed`, deliveries
+    /// their sender superseded first (`superseded`), which are never in
+    /// `acked` or `failed`.
     pub skipped: Vec<SkippedRecord>,
     /// With `disposition: failed`: the failure counted for each delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -528,9 +530,11 @@ pub struct SkippedRecord {
     pub seq: u64,
     pub mailbox: String,
     pub kind: String,
-    /// `findings`: findings are acked only when `--kind` names them.
-    /// `fault`: so are faults, which a bulk ack never clears (A26).
-    /// `not_shown`: never listed to that mailbox; read your inbox first.
+    /// `findings`: findings are acked only when `--kind` names them. `fault`:
+    /// so are faults, which a bulk ack never clears. `not_shown`: never
+    /// listed to that mailbox; read your inbox first. `superseded`: its
+    /// sender replaced it (`--supersedes` or `--slot`) before this ack, and
+    /// mdkg acked it then; nothing was acked or counted now.
     pub reason: String,
 }
 
@@ -914,10 +918,10 @@ pub fn check_kind(kind: &str) -> Result<(), GraphError> {
     }
 }
 
-/// A kind `sender` sends: `receipt` and `fault` only from an `mdkg:` actor
-/// (A26, R7). It protects a signal, not a role. `decisions` says whether
-/// this path takes decision mail at all (`msg send`, from the delegate
-/// outside a turn); forward and import never do.
+/// A kind `sender` sends: `receipt` and `fault` only from an `mdkg:` actor.
+/// It protects a signal, not a role. `decisions` says whether this path takes
+/// decision mail at all (`msg send`, from the delegate outside a turn);
+/// forward and import never do.
 pub fn check_sent_kind(kind: &str, sender: &str, decisions: bool) -> Result<(), GraphError> {
     let mdkg = has_prefix(sender, "mdkg:");
     if !mdkg_session::mail::KINDS.contains(&kind) {
@@ -952,7 +956,7 @@ pub fn check_sent_kind(kind: &str, sender: &str, decisions: bool) -> Result<(), 
 }
 
 /// A message id `sender` sends under: `fault.` ids only from an `mdkg:`
-/// actor, so ordinary mail can't preclaim a fault's copy (A26).
+/// actor, so ordinary mail can't preclaim a fault's copy.
 pub fn check_sent_id(id: &str, sender: &str) -> Result<(), GraphError> {
     check_message_id(id)?;
     if has_prefix(id, mail::FAULT_ID_PREFIX) && !has_prefix(sender, "mdkg:") {
@@ -1305,8 +1309,7 @@ pub fn retention(config: &Value) -> Result<Retention, GraphError> {
 
 /// How many days after sending a `purge_on_ack` body waits for a human
 /// recipient (once every other delivery is acked):
-/// `coordination.messages.human_hold_days` in the config, default 7
-/// (orchestrator, 2026-10-21, D2).
+/// `coordination.messages.human_hold_days` in the config, default 7.
 pub fn human_hold_days(config: &Value) -> Result<u32, GraphError> {
     match config.pointer("/coordination/messages/human_hold_days") {
         None => Ok(7),
@@ -1349,13 +1352,12 @@ pub fn ack_grace_days(config: &Value) -> Result<u32, GraphError> {
 }
 
 /// The mailboxes the graph designates for routing review requests:
-/// `coordination.reviews.routing_mailboxes` in the committed config, a
-/// list of agent mailbox names (never a person's or a role's), none by
-/// default (REVIEWWITHDRAW). A review request whose sole recipient is one
-/// of them opens a round its recipient, or the node's coordinator, may
-/// withdraw as a named reviewer's round opens in its place; the round
-/// records the designation when it opens, so a later change of this list
-/// changes no round already open.
+/// `coordination.reviews.routing_mailboxes` in the committed config, a list
+/// of agent mailbox names (never a person's or a role's), none by default. A
+/// review request whose sole recipient is one of them opens a round its
+/// recipient, or the node's coordinator, may withdraw as a named reviewer's
+/// round opens in its place; the round records the designation when it opens,
+/// so a later change of this list changes no round already open.
 pub fn routing_mailboxes(config: &Value) -> Result<Vec<String>, GraphError> {
     let bad = || {
         GraphError::failure(
@@ -1381,11 +1383,10 @@ pub fn routing_mailboxes(config: &Value) -> Result<Vec<String>, GraphError> {
 }
 
 /// The code review rounds a node takes before a person's override:
-/// `coordination.reviews.round_cap` in the committed config, a whole
-/// number from 1 to 100, default
-/// [`mdkg_coord_sqlite::entries::DEFAULT_ROUND_CAP`] (P2CAP). Read from
-/// trusted graph state when a round opens and by `review.rounds`, never
-/// from a message.
+/// `coordination.reviews.round_cap` in the committed config, a whole number
+/// from 1 to 100, default [`mdkg_coord_sqlite::entries::DEFAULT_ROUND_CAP`].
+/// Read from trusted graph state when a round opens and by `review.rounds`,
+/// never from a message.
 pub fn round_cap(config: &Value) -> Result<usize, GraphError> {
     match config.pointer("/coordination/reviews/round_cap") {
         None => Ok(mdkg_coord_sqlite::entries::DEFAULT_ROUND_CAP),
@@ -1601,8 +1602,8 @@ pub fn waiting_lease_requests(
 }
 
 /// Whether `actor` reads `mailbox` as someone else's: an agent reading a
-/// person's mailbox, which it may, but whose shown marks are that
-/// person's alone (#20942). A person reads only their own.
+/// person's mailbox, which it may, but whose shown marks are that person's
+/// alone. A person reads only their own.
 pub fn reads_for_another(actor: &str, mailbox: Option<&str>) -> bool {
     mailbox.is_some_and(|m| has_person_prefix(m) && m != actor)
 }
@@ -1726,8 +1727,8 @@ pub(crate) fn ack_data(acked: mail::Acked, skipped: Vec<mail::Skipped>) -> AckDa
             })
             .collect(),
         purged: acked.purged,
-        skipped: skipped
-            .into_iter()
+        // `--through`'s, then the deliveries their sender superseded.
+        skipped: (skipped.into_iter().chain(acked.skipped))
             .map(|s| SkippedRecord {
                 message_id: s.message_id,
                 seq: s.seq,
@@ -2266,23 +2267,23 @@ pub fn decisions(
 /// inbox page and the store it was read through, which the caller marks
 /// shown once it has delivered the page.
 ///
-/// A named watch also holds the watch's lease (TWOM-U1K) while it waits:
-/// another waiter on the same mailbox and watch, with any filter, is
-/// `msg.watch_busy`. The arm starts after the watch's filter-independent
-/// prefix too, and an arm with another filter than the last restarts
-/// from it ([`watching::arm_watch`]), so it never passes over an
-/// unresolved delivery. An arm that ends with a page or a timeout leaves
-/// the lease with this process between its arms (TWOM-U1K2), so another
-/// process is busy until this one completes the watch (`done`,
-/// [`watching::complete_watch`]) or is gone, and this process's next arm
-/// resumes it. A cancel seen as the arm ends, or a refusal after it
-/// armed, releases it: only the arm, by its id, or this process's `done`
-/// releases a lease, never a cleanup on another call's behalf. The watch's kept
-/// position carries its loop from one arm to the next. A page it returns carries the arm's `attempt` token, recorded for
-/// each message on it, which an ack or a failure report names. An arm
-/// whose lease lapsed, or that another took, delivers nothing
-/// (`msg.watch_fenced`) and releases nothing. Under `--read-only` a named
-/// watch is refused: it can't take the lease. One arm waits at most
+/// A named watch also holds the watch's lease while it waits: another waiter
+/// on the same mailbox and watch, with any filter, is `msg.watch_busy`. The
+/// arm starts after the watch's filter-independent prefix too, and an arm
+/// with another filter than the last restarts from it
+/// ([`watching::arm_watch`]), so it never passes over an unresolved delivery.
+/// An arm that ends with a page or a timeout leaves the lease with this
+/// process between its arms, so another process is busy until this one
+/// completes the watch (`done`, [`watching::complete_watch`]) or is gone, and
+/// this process's next arm resumes it. A cancel seen as the arm ends, or a
+/// refusal after it armed, releases it: only the arm, by its id, or this
+/// process's `done` releases a lease, never a cleanup on another call's
+/// behalf. The watch's kept position carries its loop from one arm to the
+/// next. A page it returns carries the arm's `attempt` token, recorded for
+/// each message on it, which an ack or a failure report names. An arm whose
+/// lease lapsed, or that another took, delivers nothing (`msg.watch_fenced`)
+/// and releases nothing. Under `--read-only` a named watch is refused: it
+/// can't take the lease. One arm waits at most
 /// [`watching::WATCH_ARM_MAX_SECS`].
 #[allow(clippy::too_many_arguments)]
 pub fn wait<'a>(

@@ -22,8 +22,8 @@ use mdkg_graph::{
 pub fn graph_error(code: &'static str, message: impl Into<String>) -> GraphError {
     let message = message.into();
     match Code::parse(code) {
-        // The graph moved under the write: a coordination conflict (exit
-        // 5, re-read and retry), not a failure (orchestrator on #17713).
+        // The graph moved under the write: a coordination conflict (exit 5,
+        // re-read and retry), not a failure.
         Some(c @ (Code::GraphWriteStale | Code::GraphWriteContended)) => {
             GraphError::conflict(c, message)
         }
@@ -224,9 +224,14 @@ impl RefMode {
 
     pub fn writer(&self) -> Result<RefWriter, GraphError> {
         if let Some(config) = NATIVE_WRITER_CONFIG.with_borrow(Clone::clone) {
+            let tracking = config.tracking.map_err(|why| {
+                from_write(refwrite::Error::Invalid(format!(
+                    "can't tell whether the graph branch has an upstream: {why}"
+                )))
+            })?;
             return self
                 .binder()?
-                .for_call_write(&config.tracking, &config.commit)
+                .for_call_write(&tracking, &config.commit)
                 .map_err(from_write);
         }
         self.graph
@@ -251,7 +256,9 @@ impl RefMode {
 
 #[derive(Clone)]
 struct NativeWriterConfig {
-    tracking: Vec<PathBuf>,
+    /// The caller's Git config files the graph branch's tracking is read
+    /// from, absolute; why they couldn't be named or resolved, otherwise.
+    tracking: Result<Vec<PathBuf>, String>,
     commit: mdkg_git::plumbing::ident::CommitConfig,
 }
 
@@ -271,15 +278,23 @@ pub(crate) fn with_native_writer<T>(inputs: &crate::CallInputs, f: impl FnOnce()
             NATIVE_WRITER_CONFIG.replace(self.0.take());
         }
     }
-    // Git accepts /dev/null as an explicitly empty global or system file.
-    let tracking = inputs
-        .git_config_files
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter(|p| p.as_path() != Path::new("/dev/null"))
-        .cloned()
-        .collect();
+    // The caller's files, each where git reads it from the caller's folder
+    // (a relative path from its worktree's top, not from the graph cache
+    // this writer runs in). Files the caller couldn't name, or a relative
+    // one that can't be resolved, fail the write closed: an upstream set
+    // in an unread file would go unseen. Git accepts /dev/null as an
+    // explicitly empty global or system file.
+    let cwd = inputs.git_commit_config.cwd.as_deref();
+    let tracking = match inputs.git_config_files.as_deref() {
+        None => Err("the caller's Git config files can't be named".to_owned()),
+        Some(files) => files
+            .iter()
+            .filter(|p| p.as_path() != Path::new("/dev/null"))
+            .map(|p| {
+                mdkg_git::plumbing::ident::caller_config_path(cwd, p).map_err(|e| e.to_string())
+            })
+            .collect(),
+    };
     let _restore = Restore(NATIVE_WRITER_CONFIG.replace(Some(NativeWriterConfig {
         tracking,
         commit: inputs.git_commit_config.clone(),
@@ -572,10 +587,7 @@ pub fn set_bound(mode: Arc<RefMode>) {
     BOUND.with(|b| *b.borrow_mut() = Some(mode));
 }
 
-/// One seam for graph-file git (edd-01a18867, `GraphGit`): the same
-/// questions the 0.7.0 write path asked `git::…(&repo.top, …)`, answered
-/// Where a hand edit was found (edd-01a18867, "Hand edits are only
-/// reported").
+/// Where a hand edit was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandEdit {
     /// `checkout` (the invoking checkout differs from its own HEAD),
@@ -635,11 +647,10 @@ pub fn rescued(common: &Path) -> Vec<(Rescue, PathBuf)> {
 
 /// The advice for one kind of rescue folder (or, with `HandEdit`, for a
 /// checkout or branch edit too). A node's change is published only by
-/// `node save`, so an edit goes only after it succeeds (Terra #15956);
-/// each source goes its own way, since deleting a tracked checkout file
-/// would be a new edit and a branch commit isn't a file (Terra #16136);
-/// an unfinished write is rerun, never saved by hand, so its own steps
-/// (`done`'s settlement) run (Terra #16139).
+/// `node save`, so an edit goes only after it succeeds; each source goes its
+/// own way, since deleting a tracked checkout file would be a new edit and a
+/// branch commit isn't a file; an unfinished write is rerun, never saved by
+/// hand, so its own steps (`done`'s settlement) run.
 pub fn edit_hint(folder: Option<&Path>, kind: Rescue) -> String {
     let bin = mdkg_format::program::BIN;
     let at = folder.map_or_else(String::new, |f| {

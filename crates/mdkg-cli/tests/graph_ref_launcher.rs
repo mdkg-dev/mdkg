@@ -1,6 +1,6 @@
-//! The launcher on the graph ref (edd-01a18867, lane L5b): definition
-//! writes published on the graph ref, never the checkout, and `agents up`
-//! with no main and no `.worktrees/graph`.
+//! The launcher on the graph ref: definition writes published on the graph
+//! ref, never the checkout, and `agents up` with no main and no
+//! `.worktrees/graph`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

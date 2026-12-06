@@ -124,7 +124,7 @@ pub fn emit<T: Serialize>(
     if json {
         let envelope = mdkg_api::envelope::envelope(command, report.into());
         // A routed write whose answer was lost: its outcome and request id,
-        // whatever the family's printer decoded (REACH1 R5).
+        // whatever the family's printer decoded.
         let lost = (envelope.data.is_none() && code == ErrorKind::Unavailable.exit_code())
             .then(crate::remote::lost_outcome)
             .flatten();
@@ -176,7 +176,7 @@ pub fn eprint_diagnostic(d: &Diagnostic) {
 
 /// A diagnostic's text lines, as [`eprint_diagnostic`] prints them: every
 /// text view of a diagnostic renders through this one function, so none
-/// prints a message unescaped (Terra #15588).
+/// prints a message unescaped.
 pub fn diagnostic_lines(d: &Diagnostic) -> Vec<String> {
     // As `Diagnostic` displays itself, with the location escaped: a path
     // can come from another actor's lease.

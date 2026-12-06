@@ -1,5 +1,5 @@
-//! Limits (S21, R45, R46): sizes, time limits, connection and stream caps,
-//! and token buckets per machine.
+//! Limits: sizes, time limits, connection and stream caps, and token
+//! buckets per machine.
 //!
 //! The codec (`mdkg-wire`) enforces the sizes while it reads, so nothing
 //! is read past a limit; [`Limits::check_head`] checks the parsed head
@@ -24,38 +24,37 @@ use crate::auth::Authenticated;
 use crate::http::{HeadExt, Length, RequestHead};
 use crate::refusal::Refusal;
 
-/// Sizes and caps (`serve.limits`, with S21's fixed values).
+/// Sizes and caps (`serve.limits`, with the serve design's fixed values).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
     pub request_line_bytes: usize,
     pub header_bytes: usize,
     pub header_count: usize,
     pub body_bytes: u64,
-    /// The enrolment endpoints' body cap (S6).
+    /// The enrolment endpoints' body cap.
     pub enroll_body_bytes: u64,
     /// The person enrolment routes' (`POST /persons:enroll`, `:prove`):
-    /// room for a 16 KiB attestation object (S21, Terra 3 #9112).
+    /// room for a 16 KiB attestation object.
     pub person_body_bytes: u64,
     pub header_read: Duration,
     /// The header deadline of a TCP connection that hasn't yet sent an
-    /// authenticated request (Decided, #6704).
+    /// authenticated request.
     pub preauth_header_read: Duration,
     /// The most a TCP connection may stay open before its first
     /// authenticated request, from accept, however many public requests
-    /// it sends (orchestrator #6822, Terra 4 #6786).
+    /// it sends.
     pub preauth_lifetime: Duration,
     pub body_read: Duration,
     /// A response's write: a peer that stops reading is cut at it, so it
-    /// can't pin a slot and a thread (Claude #9754).
+    /// can't pin a slot and a thread.
     pub write: Duration,
     pub idle: Duration,
     /// TCP connections in all.
     pub connections: usize,
     /// TCP connections that haven't authenticated yet, within
-    /// `connections` (Decided, #6704).
+    /// `connections`.
     pub tcp_preauth: usize,
-    /// Unix-socket connections: their own pool, which TCP can't use up
-    /// (Decided, #6704).
+    /// Unix-socket connections: their own pool, which TCP can't use up.
     pub unix_connections: usize,
     pub connections_per_machine: usize,
     pub streams_per_machine: usize,
@@ -112,8 +111,7 @@ impl Limits {
 
     /// The configured limits. `connections` must be at least 2: the
     /// pre-auth workers take at most half the pool (and at most 64), so
-    /// authenticated work always keeps the rest (orchestrator #9931,
-    /// Claude #10013).
+    /// authenticated work always keeps the rest.
     pub fn from_config(c: &LimitsConfig) -> Result<Self, String> {
         let mut l = Self::default();
         if let Some(n) = c.body_bytes {
@@ -262,7 +260,7 @@ impl Rate {
     }
 }
 
-/// Per-machine buckets, reads and writes apart (R46).
+/// Per-machine buckets, reads and writes apart.
 #[derive(Debug)]
 pub struct RateLimiter {
     rate: Rate,
@@ -325,8 +323,8 @@ pub enum Peer {
     /// A TCP peer's address; the port never counts.
     Tcp(IpAddr),
     /// An IPv6 peer with a scope (a link-local address, say), so two
-    /// peers on different interfaces stay apart (#7066). It counts as
-    /// its address does.
+    /// peers on different interfaces stay apart. It counts as its address
+    /// does.
     TcpScoped(Ipv6Addr, u32),
 }
 
@@ -358,14 +356,13 @@ impl Peer {
     /// The key enrolment counts against: the IPv4 address, or the IPv6
     /// /64 (one host's usual allocation), with v4-mapped addresses as v4.
     /// The one exception: a link-local address (`fe80::/10`) keeps its
-    /// scope, so the same link-local /64 on two interfaces is two sources
-    /// (orchestrator #7413, Terra 5 #8175).
+    /// scope, so the same link-local /64 on two interfaces is two sources.
     pub fn source(&self) -> String {
         match self {
             Peer::Unix => "unix".into(),
             // Link-local addresses repeat on every interface: their source
             // keeps the scope, so one interface's peers can't spend
-            // another's limits (orchestrator #7413).
+            // another's limits.
             Peer::TcpScoped(a, scope) if a.segments()[0] & 0xffc0 == 0xfe80 => {
                 format!("{}%{scope}", Peer::Tcp(IpAddr::V6(*a)).source())
             }
@@ -383,9 +380,9 @@ impl Peer {
 }
 
 /// A fixed one-minute window per source: at most `per_minute` new
-/// enrolments (S6), in a table of at most `capacity` sources. A new
-/// source when the table is full, after dropping ended windows, is
-/// refused; an active window is never evicted.
+/// enrolments, in a table of at most `capacity` sources. A new source when
+/// the table is full, after dropping ended windows, is refused; an active
+/// window is never evicted.
 #[derive(Debug)]
 pub struct EnrollLimiter {
     per_minute: u32,
@@ -429,7 +426,7 @@ impl EnrollLimiter {
 
     /// Whether `peer`'s window is spent, without charging it or adding
     /// it to the table: a request that is charged only later, once its
-    /// outcome is known, is refused here while the window lasts (#7056).
+    /// outcome is known, is refused here while the window lasts.
     pub fn peek(&self, peer: &Peer, mono_now: Duration) -> Result<(), Refusal> {
         self.step(peer, mono_now, false)
     }
@@ -441,8 +438,8 @@ impl EnrollLimiter {
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         let source = peer.source();
         // The Unix socket is one source with its own room: TCP sources
-        // filling the table never refuse it (Terra 4 #6786). The table
-        // holds at most `capacity` TCP sources and the socket.
+        // filling the table never refuse it. The table holds at most
+        // `capacity` TCP sources and the socket.
         let tcp_sources = windows.len() - usize::from(windows.contains_key("unix"));
         if *peer != Peer::Unix && !windows.contains_key(&source) && tcp_sources >= self.capacity {
             windows.retain(|_, (start, _)| mono_now.saturating_sub(*start) < Self::WINDOW);
@@ -459,7 +456,7 @@ impl EnrollLimiter {
         if mono_now.saturating_sub(*start) >= Self::WINDOW {
             if !charge {
                 // A peek never restarts an ended window, so it can't keep
-                // a source's entry alive without a charge (Terra 3 #7411).
+                // a source's entry alive without a charge.
                 return Ok(());
             }
             *start = mono_now;
@@ -644,14 +641,13 @@ impl Conn {
     /// Charges the connection to the approved machine its request
     /// authenticated as: only an [`Authenticated`] request releases the
     /// pre-auth slot, never a pending key's (enrolment, reveal, poll),
-    /// which keeps its slot and its 10 s lifetime (orchestrator #7129).
-    /// The first request takes the machine's slot and gives back the
-    /// pre-authentication one; a later request on the same connection
-    /// from another machine is refused, and the listener closes the
-    /// connection, so one machine's slots never carry another's requests
-    /// (Terra 3 #6700). Verification is a pre-auth step too: an
-    /// authentication finished after the pre-auth deadline is refused
-    /// (`preauth_expired`) and the connection stays pre-auth.
+    /// which keeps its slot and its 10 s lifetime. The first request takes
+    /// the machine's slot and gives back the pre-authentication one; a
+    /// later request on the same connection from another machine is
+    /// refused, and the listener closes the connection, so one machine's
+    /// slots never carry another's requests. Verification is a pre-auth
+    /// step too: an authentication finished after the pre-auth deadline is
+    /// refused (`preauth_expired`) and the connection stays pre-auth.
     ///
     /// The first request is charged after its body checked out
     /// ([`Gate::check_body`](crate::auth::Gate::check_body)), on either
@@ -668,9 +664,9 @@ impl Conn {
         }
         // A connection's first request is charged only once its body
         // matched its signed digest, so a TCP connection stays pre-auth
-        // through it (orchestrator #7678), and the socket's is held to the
-        // same rule (Opus #8420). Later requests are charged on their
-        // heads, before their bodies are read (Opus #8152).
+        // through it, and the socket's is held to the same rule. Later
+        // requests are charged on their heads, before their bodies are
+        // read.
         if self.machine.is_none() && !auth.body_checked() {
             return Err(Refusal::unauthenticated("body_unchecked"));
         }
@@ -697,15 +693,15 @@ impl Conn {
     /// sent an approved machine's authenticated request: 10 s from
     /// accept, on the monotonic clock given to [`Caps::connection`]. It
     /// covers the whole pre-auth connection: the TLS handshake, the head,
-    /// the body and verification (orchestrator #7129, Terra 2 #7123).
-    /// `None` once authenticated, and on the Unix socket.
+    /// the body and verification. `None` once authenticated, and on the
+    /// Unix socket.
     ///
-    /// The listener (L2's, in this crate) must apply it to every pre-auth
+    /// The listener (in this crate) must apply it to every pre-auth
     /// step, through
     /// [`Conn::deadline`], and close the connection once it has passed.
     /// It must enforce it independently of verification: a timer closes
     /// the connection and releases its slots when the deadline passes,
-    /// even while a verification is still running (orchestrator #7678).
+    /// even while a verification is still running.
     pub fn preauth_deadline(&self) -> Option<Duration> {
         self.preauth.as_ref().map(|_| self.preauth_until)
     }
@@ -721,8 +717,8 @@ impl Conn {
         }
     }
 
-    /// The next request's head: the short pre-auth read (Decided, #6704)
-    /// until authenticated, within the pre-auth deadline.
+    /// The next request's head: the short pre-auth read until
+    /// authenticated, within the pre-auth deadline.
     pub fn header_deadline(&self, limits: &Limits, now: Duration) -> Duration {
         let own = if self.preauth.is_some() {
             limits.preauth_header_read
@@ -734,7 +730,7 @@ impl Conn {
 
     /// The rest of a request's body: `body_read`, within the pre-auth
     /// deadline, so a pre-auth `POST /enroll` sent a byte at a time can't
-    /// hold its slots past 10 s (Opus #7109).
+    /// hold its slots past 10 s.
     pub fn body_deadline(&self, limits: &Limits, now: Duration) -> Duration {
         self.deadline(limits.body_read, now)
     }
@@ -742,7 +738,7 @@ impl Conn {
     /// Whether the connection may carry another request after this
     /// response. A TCP connection that hasn't authenticated is closed
     /// after each response, public or refused: no keep-alive before
-    /// authentication (orchestrator #6822, Terra 4 #6786).
+    /// authentication.
     pub fn keep_alive(&self) -> bool {
         self.preauth.is_none()
     }

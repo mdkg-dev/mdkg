@@ -1,5 +1,5 @@
 //! Git history reads from the repository's common directory. A [`GitEnv`]
-//! answers the git half of the entries [`Env`] (A27 rules 5 and 8); a
+//! answers the git half of the entries [`Env`]; a
 //! review round a send opens ([`SendRound`]) reads only that half.
 
 use std::collections::BTreeSet;
@@ -17,14 +17,13 @@ pub use mdkg_git::history::{CommitMessage, Output as HistoryOutput, TreeEntry};
 pub use mdkg_graph::graphref::CommittedGraphConfig;
 // The repository's reads made fresh at a request or turn boundary, so an
 // interface (`serve`'s listener) reaches git's read cache only through the
-// kernel (KERNELFIRST P2SERVE).
+// kernel.
 pub use mdkg_git::{fresh_reads, fresh_reads_count};
-// The kernel's named-path commit, for a host's scoped commit (KCOMMITCAS,
-// B0 §6): `commit_at` bound to an `ExpectedHead`, every named operation
-// through the host's check, three outcomes by type, and `settle` for a
-// commit that may have crashed. A host refuses `Stopped::Unsupported`
-// and never hands the commit to a git child. `CommitIdent` is the
-// committer a request names.
+// The kernel's named-path commit, for a host's scoped commit: `commit_at`
+// bound to an `ExpectedHead`, every named operation through the host's check,
+// three outcomes by type, and `settle` for a commit that may have crashed. A
+// host refuses `Stopped::Unsupported` and never hands the commit to a git
+// child. `CommitIdent` is the committer a request names.
 pub use mdkg_git::commit as named_commit;
 pub use mdkg_git::plumbing::Ident as CommitIdent;
 
@@ -70,16 +69,15 @@ pub fn task_trailers(message: &[u8]) -> BTreeSet<String> {
     mdkg_coord_sqlite::ledger::commit_lines(message).tasks
 }
 
-// Strict reads (STRICTGITREADS): each is read in this process through the
-// kernel's gix reads and never starts git. Where those reads can't answer
-// as git would (refs kept in a reftable; grafts or replace refs, for
-// ancestry; a folder that isn't a worktree's top, a git folder or a bare
-// repository), the read refuses with `history.unreadable` instead. `repo`
-// names a worktree's top (a linked worktree's included) or a git folder,
-// as for [`range_messages`], and refs are read in its context: a linked
-// worktree's own refs (`HEAD`, `refs/worktree/...`, `refs/bisect/...`,
-// `refs/rewritten/...`) are that worktree's, every other ref the common
-// folder's, as git reads them.
+// Strict reads: each is read in this process through the kernel's gix reads
+// and never starts git. Where those reads can't answer as git would (refs
+// kept in a reftable; grafts or replace refs, for ancestry; a folder that
+// isn't a worktree's top, a git folder or a bare repository), the read
+// refuses with `history.unreadable` instead. `repo` names a worktree's top (a
+// linked worktree's included) or a git folder, as for [`range_messages`], and
+// refs are read in its context: a linked worktree's own refs (`HEAD`,
+// `refs/worktree/...`, `refs/bisect/...`, `refs/rewritten/...`) are that
+// worktree's, every other ref the common folder's, as git reads them.
 
 /// The commits whose full ids start with `prefix` (4 to 64 hex digits, in
 /// either case), each a commit or a tag that peels to one, sorted, as `git
@@ -357,9 +355,8 @@ impl GitEnv {
     }
 
     /// The one commit whose id starts with `prefix`, as
-    /// [`GitEnv::commits_with_prefix`] finds it; `None` when the prefix
-    /// names no commit, or several (Terra's re-review of 070dc919..0bf4a12a,
-    /// finding 5: an ambiguous prefix is never guessed).
+    /// [`GitEnv::commits_with_prefix`] finds it; `None` when the prefix names
+    /// no commit, or several (an ambiguous prefix is never guessed).
     pub fn commit_with_prefix(&self, prefix: &str) -> Result<Option<String>, EntryError> {
         let mut found = self.commits_with_prefix(prefix)?;
         Ok(match found.len() {
@@ -517,9 +514,8 @@ impl Env for GitEnv {
         )
     }
 
-    /// One `rev-list` of `at`'s history, then one `merge-base
-    /// --independent` over the heads it holds (Terra's code review #9504,
-    /// major 5).
+    /// One `rev-list` of `at`'s history, then one `merge-base --independent`
+    /// over the heads it holds.
     fn latest_heads(&self, heads: &[String], at: &str) -> Result<Vec<String>, EntryError> {
         self.memo.heads.read(
             (full_ids(&[at]) && heads.iter().all(|h| full_ids(&[h])))
@@ -533,14 +529,13 @@ impl Env for GitEnv {
                 let at = object_at(&self.common, &format!("{at}^{{commit}}"))?
                     .ok_or_else(|| EntryError::UnknownCommit(at.into()))?;
                 // `at` itself a head: every other head in its history is its
-                // ancestor, so it alone is latest, with no history read (Terra's
-                // #10220, major 6).
+                // ancestor, so it alone is latest, with no history read.
                 if wanted.contains(&at) {
                     return Ok(vec![at]);
                 }
-                // Bounded like the walk (Opus #10156, 2): a head further back
-                // than that from `at` is in no history here, so it ends no walk,
-                // and the gate fails closed with the hint to review the gap.
+                // Bounded like the walk: a head further back than that from
+                // `at` is in no history here, so it ends no walk, and the
+                // gate fails closed with the hint to review the gap.
                 let limit = format!("--max-count={HISTORY_LIMIT}");
                 let listed =
                     git_read(&self.common, &["rev-list", &limit, "--end-of-options", &at])?
@@ -571,11 +566,10 @@ impl Env for GitEnv {
 
     /// The main ref is [`anchoring_main_ref`]'s, from config only; never
     /// `$MDKG_MAIN_REF`, which the launcher exports into every agent's
-    /// environment and which moves only `main_ref_base` (Opus's code
-    /// review #6482, finding 1; graph.ref C4b).
-    /// Whether a round's head is on a graph range (graph.ref, "Design
-    /// nodes live on the graph ref": `base..sha` in the graph ref's
-    /// history): in the pinned graph commit's history and in no main
+    /// environment and which moves only `main_ref_base`.
+    ///
+    /// Whether a round's head is on a graph range (`base..sha` in the graph
+    /// ref's history): in the pinned graph commit's history and in no main
     /// tip's. A commit main also holds is code history the graph shares,
     /// never a graph range. With no graph commit, nothing is; without
     /// [`GitEnv::with_graph`], this env can't say.
@@ -603,17 +597,16 @@ impl Env for GitEnv {
         let Some(full) = anchoring_main_ref(&self.common)? else {
             return Ok(None);
         };
-        // Only a proven absence is no main ref (the orchestrator on Terra's
-        // #6919, call 4): `show-ref --verify` on the validated name says
-        // absent; a ref that exists must then peel to a commit.
+        // Only a proven absence is no main ref: `show-ref --verify` on the
+        // validated name says absent; a ref that exists must then peel to a
+        // commit.
         let Some(tip) = existing_commit(&self.common, &full)? else {
             return Ok(None);
         };
         let mut tips = vec![tip];
         // Main's upstream from the repository's own config file only, never
-        // `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` or a worktree's config
-        // (the orchestrator on Terra's #6919, call 3).
-        // A remote-tracking main has no upstream of its own.
+        // `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` or a worktree's config. A
+        // remote-tracking main has no upstream of its own.
         if let Some(branch) = full.strip_prefix("refs/heads/")
             && let Some(upstream) = configured_upstream(&self.common, branch)?
             && let Some(up) = existing_commit(&self.common, &upstream)?
@@ -624,9 +617,9 @@ impl Env for GitEnv {
         Ok(Some(tips))
     }
 
-    /// The anchoring main ref's reflog moves, newest first, bounded like
-    /// the walk, read in-process only ([`mdkg_git::history::reflog_moves`]):
-    /// one it can't read is `None`, never a git run (GATELINEAR F1).
+    /// The anchoring main ref's reflog moves, newest first, bounded like the
+    /// walk, read in-process only ([`mdkg_git::history::reflog_moves`]): one
+    /// it can't read is `None`, never a git run.
     fn main_reflog(&self) -> Result<Option<entries::ReflogMoves>, EntryError> {
         let Some(full) = anchoring_main_ref(&self.common)? else {
             return Ok(None);
@@ -771,9 +764,8 @@ impl Env for GitEnv {
         self.memo
             .commit_paths
             .read(full_ids(&[c]).then(|| c.to_string()), || {
-                // Against its first parent only, as A27 rule 3 says: a merge's
-                // other parents bring in paths it didn't change (Opus's code review
-                // #6482, finding 2).
+                // Against its first parent only: a merge's other parents
+                // bring in paths it didn't change.
                 let parent = object_at(&self.common, &format!("{c}^1"))?;
                 let mut args = vec![
                     "diff-tree",
@@ -798,10 +790,9 @@ impl Env for GitEnv {
     }
 
     /// Read strictly in-process (`rev-parse --verify --quiet <c>^{tree}`,
-    /// [`read_in_process`]), never through the Git fallback: a commit
-    /// that names no tree, or a repository the in-process reads don't
-    /// support (shallow, grafted, reftable), is an error, and nothing is
-    /// started (review 1's F1 on ENTRYREPOINT).
+    /// [`read_in_process`]), never through the Git fallback: a commit that
+    /// names no tree, or a repository the in-process reads don't support
+    /// (shallow, grafted, reftable), is an error, and nothing is started.
     fn commit_tree(&self, c: &str) -> Result<String, EntryError> {
         self.memo
             .trees
@@ -876,15 +867,13 @@ impl Env for GitEnv {
 /// The git answers a [`GitEnv`] has read, keyed by inputs git answers the
 /// same whatever moves: full commit and object ids, and paths. `done`
 /// evaluates the gate once at the commit it settles before the settling
-/// transaction opens ([`Settling`]'s `warm`), and the evaluation inside
-/// the transaction, which holds the coordinator's write lock while every
-/// other writer waits on `BUSY_WAIT`, reads these answers instead of
-/// spawning git again (Terra's code review #10357, minor 2). Only entries
-/// read in the transaction can differ, so a miss there is rare. Refs (the
-/// main ref, the graph ref) and abbreviated ids are never kept; neither
-/// are errors.
-/// A landing's entry commit, its first parent and the parent that
-/// brought the commit in ([`Env::entry_merge`]).
+/// transaction opens ([`Settling`]'s `warm`), and the evaluation inside the
+/// transaction, which holds the coordinator's write lock while every other
+/// writer waits on `BUSY_WAIT`, reads these answers instead of spawning git
+/// again. Only entries read in the transaction can differ, so a miss there is
+/// rare. Refs (the main ref, the graph ref) and abbreviated ids are never
+/// kept; neither are errors. A landing's entry commit, its first parent and
+/// the parent that brought the commit in ([`Env::entry_merge`]).
 type EntryMerge = (String, String, String);
 
 /// Kept in the memo key so a subprocess answer cannot satisfy a verification.
@@ -956,26 +945,26 @@ pub fn unclassed(why: impl Into<String>) -> EntryError {
     EntryError::Unclassed(why.into())
 }
 
-/// The graph commit agent classes, node folders and lease keys are read at
-/// (A27 rule 4), pinned through g-core's authority (graph.ref edd row 29):
-/// in ref mode (`mdkg.graph.ref`) the graph ref's tip, and in checkout mode
-/// the HEAD of the registered graph checkout (`mdkg.graph.<id>.worktree`),
-/// with g-core's identity and root checks. Read as git objects from the
-/// common directory, never a working tree and never main. `Ok(None)` in
-/// checkout mode with no checkout record, where g-core would read the
-/// invoking checkout's HEAD: an agent could grant itself a class on its
-/// own branch, so classes and node folders fail closed instead
-/// and lease keys use the checkout's workspaces (the orchestrator on
-/// #10737, option 1). Any other failure is the error, as its message.
+/// The graph commit agent classes, node folders and lease keys are read at,
+/// pinned through the graph crate's authority: in ref mode (`mdkg.graph.ref`)
+/// the graph ref's tip, and in checkout mode the HEAD of the registered graph
+/// checkout (`mdkg.graph.<id>.worktree`), with the graph crate's identity and
+/// root checks. Read as git objects from the common directory, never a
+/// working tree and never main. `Ok(None)` in checkout mode with no checkout
+/// record, where the graph crate would read the invoking checkout's HEAD: an
+/// agent could grant itself a class on its own branch, so classes and node
+/// folders fail closed instead and lease keys use the checkout's workspaces.
+/// Any other failure is the error, as its message.
 pub fn graph_commit(top: &Path, prefix: &str) -> Result<Option<String>, String> {
-    // Neither a graph ref nor a checkout record: settled without g-core's
+    // Neither a graph ref nor a checkout record: settled without the graph's
     // lookup, which checks the worktree again through its own git.
     if !graph_recorded(top)? {
         return Ok(None);
     }
     let found = mdkg_graph::graphref::authority_in(top, prefix.trim_end_matches('/'))
         .map_err(|e| format!("the graph's authority can't be read: {e}"))?;
-    // g-core names the invoking HEAD this way only with no checkout record.
+    // The graph crate names the invoking HEAD this way only with no checkout
+    // record.
     if found.graph_ref.is_none() && found.source.starts_with("checkout:HEAD@") {
         return Ok(None);
     }
@@ -1118,9 +1107,8 @@ pub fn git_answer(common: &Path, args: &[&str]) -> Result<mdkg_git::history::Out
     })
 }
 
-/// A repository layout the kernel's in-process reads don't answer, met
-/// inside [`in_process_only`]: where, outside it, the kernel starts git
-/// (dec-01a211ab-5937: such a layout is unanswered, never git's answer).
+/// A repository layout the kernel's in-process reads don't answer, met inside
+/// [`in_process_only`]: where, outside it, the kernel starts git.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GitLayout {
@@ -1345,10 +1333,9 @@ fn history_layout(common: &Path) -> GitLayout {
     }
 }
 
-/// The object `rev` names, if any: `None` only when git says it names
-/// none (`rev-parse --verify --quiet` exits 1); git failing any other way
-/// (killed, a broken repository) is an error, never an absent object
-/// (Terra's code review #6278, finding 5).
+/// The object `rev` names, if any: `None` only when git says it names none
+/// (`rev-parse --verify --quiet` exits 1); git failing any other way (killed,
+/// a broken repository) is an error, never an absent object.
 fn object_at(common: &Path, rev: &str) -> Result<Option<String>, EntryError> {
     let out = git_answer(common, &["rev-parse", "--verify", "--quiet", rev])?;
     match Some(out.code) {
@@ -1389,9 +1376,8 @@ fn ref_commit_of(common: &Path, full: &str) -> Result<Option<String>, GraphError
 }
 
 /// A value from the repository's own config file only, parsed in-process
-/// ([`mdkg_git::own_config_value`]), so a read starts no git (NOWAVERCPT
-/// F1; STRICTGITREADS). A file that parse can't read refuses
-/// (`history.unreadable`): git isn't asked instead.
+/// ([`mdkg_git::own_config_value`]), so a read starts no git. A file that
+/// parse can't read refuses (`history.unreadable`): git isn't asked instead.
 fn own_config(common: &Path, key: &str) -> Result<Option<String>, GraphError> {
     mdkg_git::own_config_value(common, key)
         .map(|value| value.filter(|v| !v.is_empty()))
@@ -1403,10 +1389,9 @@ fn own_config(common: &Path, key: &str) -> Result<Option<String>, GraphError> {
 }
 
 /// `branch`'s upstream ref, as git maps it through the remote's fetch
-/// refspecs (`for-each-ref --format=%(upstream)`), from the repository's
-/// own config only, never a global or system file or an environment
-/// override (Terra's code review #7598, finding 2, with the orchestrator's
-/// call; #6919, call 3). `None` when it has none; read errors refuse.
+/// refspecs (`for-each-ref --format=%(upstream)`), from the repository's own
+/// config only, never a global or system file or an environment override.
+/// `None` when it has none; read errors refuse.
 fn configured_upstream(common: &Path, branch: &str) -> Result<Option<String>, EntryError> {
     if let Some(upstream) = plain_upstream(common, branch) {
         return Ok(upstream);
@@ -1442,12 +1427,11 @@ fn configured_upstream(common: &Path, branch: &str) -> Result<Option<String>, En
     Ok(Some(upstream))
 }
 
-/// [`configured_upstream`]'s answer read in-process from the repository's
-/// own config file, for the plain case (NOWAVERCPT F1: a gate read starts
-/// no git): no includes and no per-worktree config; a branch name with
-/// no capital (git reads one with a capital); one
-/// `branch.<branch>.merge`, a full ref; and the
-/// remote `.` (the merge ref itself) or one whose `fetch` refspecs, each
+/// [`configured_upstream`]'s answer read in-process from the repository's own
+/// config file, for the plain case (a gate read starts no git): no includes
+/// and no per-worktree config; a branch name with no capital (git reads one
+/// with a capital); one `branch.<branch>.merge`, a full ref; and the remote
+/// `.` (the merge ref itself) or one whose `fetch` refspecs, each
 /// `[+]<src>:<dst>` with no `*` or one trailing `*` on both sides and no
 /// negative one, map it exactly once. No `branch.<branch>.*` at all is no
 /// upstream. `None` for anything else, which git answers.
@@ -1505,41 +1489,37 @@ fn plain_upstream(common: &Path, branch: &str) -> Option<Option<String>> {
     literal_ref(&mapped).then_some(Some(mapped))
 }
 
-/// Whether `full` is a literal full ref name (`refs/...`): one `git
-/// check-ref-format` accepts, judged in-process by git's rules
-/// ([`mdkg_git::check_ref_format`]; NOWAVERCPT F1, STRICTGITREADS), so
-/// it holds no `@{…}` or other revision syntax to expand (Terra's code
-/// review #7598, finding 3). No git is started.
+/// Whether `full` is a literal full ref name (`refs/...`): one
+/// `git check-ref-format` accepts, judged in-process by git's rules
+/// ([`mdkg_git::check_ref_format`]), so it holds no `@{…}` or other revision
+/// syntax to expand. No git is started.
 fn literal_ref(full: &str) -> bool {
     full.starts_with("refs/") && mdkg_git::check_ref_format(full)
 }
 
-/// [`code_base_ref`] for the anchoring reads (A27 rule 8), as an entry
-/// error.
+/// [`code_base_ref`] for the anchoring reads, as an entry error.
 fn anchoring_main_ref(common: &Path) -> Result<Option<String>, EntryError> {
     code_base_in(common).map_err(|e| git_error(e.to_string()))
 }
 
-/// The repository's code base ref, as a full ref name: the main ref
-/// anchoring reads use (A27 rule 8), per graph.ref's amendment to that
-/// rule (the orchestrator on #10737). Both modes read the repository's
-/// own `mdkg.mainRef` (its common config file, never a worktree's or the
-/// environment's: `$MDKG_MAIN_REF` moves only a launcher's base). In ref
-/// mode (`mdkg.graph.ref` set) that value only, as g-core's
-/// `resolve().main_ref` takes it, `None` when it's unset (no code base),
-/// and never the graph ref itself; in checkout mode that value, else
-/// `main`. Each is normalized as g-core does: a full name as is; a bare
-/// name a local branch when one exists, else a remote-tracking ref when
-/// that does (a short remote-only name such as `origin/trunk`), else the
-/// local branch. A value that isn't a local branch or a remote-tracking
-/// ref is a bad config (`graph.config_invalid`), never an absent main ref
-/// (the orchestrator on Terra's #6548 and #7598, finding 3).
+/// The repository's code base ref, as a full ref name: the main ref anchoring
+/// reads use. Both modes read the repository's own `mdkg.mainRef` (its common
+/// config file, never a worktree's or the environment's: `$MDKG_MAIN_REF`
+/// moves only a launcher's base). In ref mode (`mdkg.graph.ref` set) that
+/// value only, as the graph crate's `resolve().main_ref` takes it, `None`
+/// when it's unset (no code base), and never the graph ref itself; in
+/// checkout mode that value, else `main`. Each is normalized as the graph
+/// crate does: a full name as is; a bare name a local branch when one exists,
+/// else a remote-tracking ref when that does (a short remote-only name such
+/// as `origin/trunk`), else the local branch. A value that isn't a local
+/// branch or a remote-tracking ref is a bad config (`graph.config_invalid`),
+/// never an absent main ref.
 ///
 /// `repo` names a worktree's top or a git folder, as for
-/// [`commits_with_prefix`]. Strict (STRICTGITREADS): read in-process,
-/// with no discovery beyond the folder named and no git started; a folder
-/// that's no repository, refs kept in a reftable, or a config file the
-/// in-process parse can't read, refuse (`history.unreadable`).
+/// [`commits_with_prefix`]. Strict: read in-process, with no discovery beyond
+/// the folder named and no git started; a folder that's no repository, refs
+/// kept in a reftable, or a config file the in-process parse can't read,
+/// refuse (`history.unreadable`).
 pub fn code_base_ref(repo: &Path) -> Result<Option<String>, GraphError> {
     code_base_in(strict_repo(repo)?.common_dir())
 }
@@ -1597,7 +1577,7 @@ fn code_base_in(common: &Path) -> Result<Option<String>, GraphError> {
 fn nul_paths(out: Option<Vec<u8>>) -> Result<std::collections::BTreeSet<String>, EntryError> {
     let out = out.ok_or_else(|| git_error("can't list the changed paths"))?;
     // A path that isn't UTF-8 is refused, never compared under another
-    // spelling (Terra's code review #6548).
+    // spelling.
     out.split(|b| *b == 0)
         .filter(|p| !p.is_empty())
         .map(|p| {
@@ -1607,11 +1587,11 @@ fn nul_paths(out: Option<Vec<u8>>) -> Result<std::collections::BTreeSet<String>,
         .collect()
 }
 
-/// The review round a `msg send --kind review_request --node <node>
-/// --range <base>..<sha>` opens (A27 rule 8), inside the send's own
-/// transaction, so the request and its round commit together (Terra's
-/// #6548). Its range is resolved to full commit ids before anything is
-/// sent (`entry.unknown_commit` otherwise), since a round stores only
+/// The review round a
+/// `msg send --kind review_request --node <node> --range <base>..<sha>`
+/// opens, inside the send's own transaction, so the request and its round
+/// commit together. Its range is resolved to full commit ids before anything
+/// is sent (`entry.unknown_commit` otherwise), since a round stores only
 /// those.
 #[derive(Debug)]
 pub struct SendRound {
@@ -1625,9 +1605,8 @@ pub struct SendRound {
     /// round ([`SendRound::verifying`]).
     kind: entries::rounds::RoundKind,
     title: String,
-    /// The routing request's round this request withdraws as its own
-    /// opens (`--withdraw-round`, REVIEWWITHDRAW): its id, the request that
-    /// opened it, and why.
+    /// The routing request's round this request withdraws as its own opens
+    /// (`--withdraw-round`): its id, the request that opened it, and why.
     withdraw: Option<(String, String, Option<String>)>,
     refused: Option<GraphError>,
     opened: Option<OpenedRound>,
@@ -1639,7 +1618,7 @@ pub struct SendRound {
 pub struct OpenedRound {
     /// `<node-id>#V<n>`.
     pub entry: String,
-    /// `main`, `first`, or none (A27 rule 8's anchoring).
+    /// `main`, `first`, or none.
     pub anchored: Option<String>,
     /// The withdrawn round, `<node-id>#V<n>`, and the request that opened
     /// it.
@@ -1728,9 +1707,9 @@ impl SendRound {
         self
     }
 
-    /// The round, as a verify round (`--verify`, VELOCITY1119): judged as
-    /// it opens to review only the commits after the node's newest closed
-    /// round, and not counted toward the cap. A graph range is refused
+    /// The round, as a verify round (`--verify`): judged as it opens to
+    /// review only the commits after the node's newest closed round, and not
+    /// counted toward the cap. A graph range is refused
     /// (`entry.verify_refused`): no cap counts its rounds.
     pub fn verifying(mut self) -> Result<Self, GraphError> {
         if self.kind == entries::rounds::RoundKind::Graph {
@@ -1811,14 +1790,13 @@ impl SendRound {
         let in_range = |commit: &str| -> Result<bool, GraphError> {
             Ok(!reachable_from_any(&repo, commit, base_tip)?)
         };
-        // The task's commit, as range_wrong_task reads it: a non-merge
-        // commit (both walks list only those) naming this task and no
-        // other, outside the base. A range holding none (main..main, a
-        // worker's merge of main, others' landed commits) has nothing of
-        // the task to review and opens no round (EMPTYRANGE), judged
-        // before range_wrong_task so the caller hears why. The task's own
-        // commits main already holds still count: only when no commit off
-        // main is the task's is the whole range read.
+        // The task's commit, as range_wrong_task reads it: a non-merge commit
+        // (both walks list only those) naming this task and no other, outside
+        // the base. A range holding none (main..main, a worker's merge of
+        // main, others' landed commits) has nothing of the task to review and
+        // opens no round, judged before range_wrong_task so the caller hears
+        // why. The task's own commits main already holds still count: only
+        // when no commit off main is the task's is the whole range read.
         let mut attributed = false;
         for (commit, message) in &own.commits {
             if self.names_only_task(message) && in_range(commit)? {
@@ -1957,8 +1935,8 @@ impl SendRound {
         ))
     }
 
-    /// The range, resolved: part of the send's request, so a retry with
-    /// the same id and another range is `msg.id_reused` (Terra's #11150).
+    /// The range, resolved: part of the send's request, so a retry with the
+    /// same id and another range is `msg.id_reused`.
     pub fn range(&self) -> (String, String) {
         (self.base.clone(), self.head.clone())
     }
@@ -1980,10 +1958,10 @@ impl SendRound {
 mod tests {
     use super::*;
 
-    /// GATEWALK review 1's F4: the gate-time starts' ancestry read is
-    /// in-process only. It answers in a plain repository, and says it
-    /// can't (`None`) for a tip that names no commit here or a layout git
-    /// reads otherwise (grafts), where [`GitEnv::contains`] would run git.
+    /// The gate-time starts' ancestry read is in-process only. It answers in
+    /// a plain repository, and says it can't (`None`) for a tip that names no
+    /// commit here or a layout git reads otherwise (grafts), where
+    /// [`GitEnv::contains`] would run git.
     #[test]
     fn contains_in_process_never_falls_back_to_git() {
         let dir = std::env::temp_dir().join(format!("mdkg-inproc-{}", mdkg_format::Uuid7::now()));
@@ -2068,10 +2046,10 @@ mod tests {
             ]);
             git(&["rev-parse", "HEAD"])
         };
-        let base = commit("base\n\nTask: task-01a1878e-3e6f-710b-9d01-68d002aed3e3\n");
+        let base = commit("base\n\nTask: task-0192f3a4-0000-7000-8000-00000000c104\n");
         let first = "first\n\nA message without a task trailer.\n";
         let first_id = commit(first);
-        let task = "01a1f066-0cbe-774a-a8db-7c91d0a97198";
+        let task = "0192f3a4-0000-7000-8000-000000000c05";
         let second = format!("second\n\nTask: task-{task}\nTask: task-{task}\nTask: invalid\n");
         let head = commit(&second);
         let linked = dir.join("linked");
@@ -2639,10 +2617,10 @@ mod tests {
         assert_eq!(tally(), before);
     }
 
-    /// Review 1's F1 on ENTRYREPOINT: a commit's tree is read in-process
-    /// only. `side` was made from `base`'s tree, so the two share it and
-    /// `first` has another; in a shallow repository, which the in-process
-    /// reads don't support, the read refuses rather than start git.
+    /// A commit's tree is read in-process only. `side` was made from `base`'s
+    /// tree, so the two share it and `first` has another; in a shallow
+    /// repository, which the in-process reads don't support, the read refuses
+    /// rather than start git.
     #[test]
     fn a_commit_tree_is_read_in_process_and_never_starts_git() {
         let f = StrictFixture::new();
@@ -2796,11 +2774,10 @@ mod tests {
         );
     }
 
-    /// NOSPAWNEXPORT R1 and N1: inside [`in_process_only`], a read
-    /// `git_answer` would hand to git is refused as [`Unanswered`] naming
-    /// its layout and read, with no git run; a refusal a lower layer
-    /// swallows still fails the scope, and a nested scope passes it out.
-    /// R3: outside the scope, git answers the same read.
+    /// Inside [`in_process_only`], a read `git_answer` would hand to git is
+    /// refused as [`Unanswered`] naming its layout and read, with no git run;
+    /// a refusal a lower layer swallows still fails the scope, and a nested
+    /// scope passes it out. R3: outside the scope, git answers the same read.
     #[test]
     fn in_process_only_refuses_a_fallback_naming_its_layout() {
         let f = StrictFixture::new();
@@ -2843,10 +2820,9 @@ mod tests {
         assert!(tally().0 > before.0, "outside the scope, git answers");
     }
 
-    /// NOSPAWNEXPORT R1: each layout the history reader leaves to git is
-    /// named, and a fallback inside the kernel's own git crate, which no
-    /// mdkg-api site names, is refused as [`GitLayout::Other`]; neither
-    /// starts a child (N1).
+    /// Each layout the history reader leaves to git is named, and a fallback
+    /// inside the kernel's own git crate, which no mdkg-api site names, is
+    /// refused as [`GitLayout::Other`]; neither starts a child.
     #[test]
     fn in_process_only_names_each_history_layout_and_refuses_any_other_child() {
         for (file, layout) in [
@@ -2903,11 +2879,10 @@ mod tests {
         fixture_git(dir, &["merge-base", "--is-ancestor", a, b]).0
     }
 
-    /// STRICTGITREADS R1: abbreviated SHA resolution, literal ref lookup,
-    /// ancestry and the code base ref, each read in-process with a spawn
-    /// tally of zero, for an ordinary branch, an attached `@` ref, brace
-    /// refs, an all-hex branch name and a shallow clone; each answer is
-    /// git's own.
+    /// Abbreviated SHA resolution, literal ref lookup, ancestry and the code
+    /// base ref, each read in-process with a spawn tally of zero, for an
+    /// ordinary branch, an attached `@` ref, brace refs, an all-hex branch
+    /// name and a shallow clone; each answer is git's own.
     fn strict_reads_start_no_git(format: &str) {
         let scratch =
             std::env::temp_dir().join(format!("mdkg-strict-{}", mdkg_format::Uuid7::now()));
@@ -3028,8 +3003,8 @@ mod tests {
             code_base_ref(&dir).unwrap().as_deref(),
             Some("refs/remotes/origin/trunk")
         );
-        // A launcher's base ($MDKG_MAIN_REF, or a request's) never moves
-        // or breaks the configured code base, however malformed (F3).
+        // A launcher's base ($MDKG_MAIN_REF, or a request's) never moves or
+        // breaks the configured code base, however malformed.
         git(&["config", "mdkg.mainRef", "main"]);
         for launcher in [Some("bad..ref@{1}"), Some("origin/trunk"), None] {
             assert_eq!(
@@ -3192,7 +3167,7 @@ mod tests {
         strict_reads_start_no_git("sha256");
     }
 
-    /// F2: refs are read in the named worktree's context, per-worktree refs
+    /// Refs are read in the named worktree's context, per-worktree refs
     /// (`refs/worktree/...`, `refs/bisect/...`) that worktree's and shared
     /// refs the common folder's, as git reads them. F1: a checkout whose
     /// `core.worktree` names its own top, with an include, is read with no
@@ -3411,9 +3386,8 @@ mod tests {
     }
 
     /// Anchoring's main ref is the common config's `mdkg.mainRef`, else
-    /// `main` (Opus's #6482, finding 1; the orchestrator on Terra's #6548,
-    /// calls 2 and 3): it takes no environment, and a name git can't take
-    /// as a branch is an error, never an absent main ref.
+    /// `main`: it takes no environment, and a name git can't take as a branch
+    /// is an error, never an absent main ref.
     #[test]
     fn anchoring_reads_only_the_configured_main_ref() {
         let dir = std::env::temp_dir().join(format!("mdkg-mainref-{}", mdkg_format::Uuid7::now()));
@@ -3441,17 +3415,15 @@ mod tests {
             main_ref().expect("configured").as_deref(),
             Some("refs/heads/trunk")
         );
-        // A remote-tracking main is allowed now graph.ref separates the
-        // refs (the orchestrator on #10737), in full or, when no local
-        // branch has the name, as a bare name.
+        // A remote-tracking main is allowed now graph.ref separates the refs,
+        // in full or, when no local branch has the name, as a bare name.
         git(&["config", "mdkg.mainRef", "refs/remotes/o/main"]);
         assert_eq!(
             main_ref().expect("remote").as_deref(),
             Some("refs/remotes/o/main")
         );
-        // A bad name, revision syntax or a ref that's neither a local
-        // branch nor a remote-tracking ref fails closed (Terra's #7598,
-        // finding 3).
+        // A bad name, revision syntax or a ref that's neither a local branch
+        // nor a remote-tracking ref fails closed.
         for bad in ["bad..name", "@{-1}", "main@{u}", "refs/tags/x", "-x"] {
             git(&["config", "mdkg.mainRef", bad]);
             assert!(main_ref().is_err(), "{bad} fails closed");
@@ -3462,8 +3434,8 @@ mod tests {
             object_at(&common, "refs/heads/trunk^{commit}").expect("read"),
             None
         );
-        // The upstream follows the remote's fetch refspec (Terra's #7598,
-        // finding 2), and none configured is none.
+        // The upstream follows the remote's fetch refspec, and none
+        // configured is none.
         git(&[
             "-c",
             "user.name=t",
@@ -3476,7 +3448,7 @@ mod tests {
             "x",
         ]);
         assert_eq!(configured_upstream(&common, "main").expect("none"), None);
-        // Read in-process, with no git (NOWAVERCPT F1).
+        // Read in-process, with no git.
         assert_eq!(plain_upstream(&common, "main"), Some(None));
         git(&["remote", "add", "origin", "https://example.invalid/x.git"]);
         git(&[
@@ -3512,7 +3484,7 @@ mod tests {
             "+refs/heads/main:refs/remotes/origin/only-main",
         ]);
         assert_eq!(plain_upstream(&common, "main"), None);
-        // NOSPAWNEXPORT R1: in the no-spawn scope, that's unanswered.
+        // In the no-spawn scope, that's unanswered.
         let before = tally();
         assert_eq!(
             in_process_only(|| configured_upstream(&common, "main")).unwrap_err(),
@@ -3561,10 +3533,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Terra's code review #10357, minor 2: once read, an env's git answers
-    /// for full ids are kept, so the settle's evaluation inside the
-    /// transaction spawns no git for what `warm` read; an abbreviated id
-    /// or a ref is read again every time.
+    /// Once read, an env's git answers for full ids are kept, so the settle's
+    /// evaluation inside the transaction spawns no git for what `warm` read;
+    /// an abbreviated id or a ref is read again every time.
     #[test]
     fn an_envs_git_answers_for_full_ids_are_read_once() {
         let dir = std::env::temp_dir().join(format!("mdkg-gitmemo-{}", mdkg_format::Uuid7::now()));

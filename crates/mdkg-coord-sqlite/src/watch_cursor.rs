@@ -32,8 +32,8 @@
 //!   new event watch keeps the head it starts from, so an event that
 //!   lands before its first kept position is still read after a restart.
 //!
-//! Watch leases (TWOM-U1K): one waiter at a time holds a mailbox's named
-//! watch, whatever its filter.
+//! Watch leases: one waiter at a time holds a mailbox's named watch,
+//! whatever its filter.
 //!
 //! - A lease is keyed by mailbox and watch name only, so a second waiter
 //!   on the same mailbox and watch is busy in any process, with any
@@ -46,19 +46,18 @@
 //!   arm, or one whose lease lapsed, delivers nothing and releases
 //!   nothing, and a cleanup never releases another arm's lease.
 //! - The lease names its holder's process (pid and start time, read in
-//!   place), and each lease has one owner at a time (TWOM-U1K2): the arm
-//!   that holds it while it waits, then, once that arm ends with a page
-//!   or a timeout, its holder process between arms (the row's arm becomes
-//!   `kept:<arm id>`, its expiry stays the arm's deadline). Only the arm,
-//!   by its own id, or the holder's explicit completion
-//!   ([`Store::complete_watch_lease`]) releases it; a cancelled or
-//!   refused arm releases its own lease as it ends. A kept lease is busy
-//!   for every other waiter while its holder is proved alive, and the
-//!   holder's next arm resumes it; once the holder is proved gone (no
-//!   process, another process on its pid, or an exited one not yet
-//!   reaped), the next arm takes it at once. A holder that can't be
-//!   proved either way (its start unreadable then or now) keeps it only
-//!   to the arm's deadline, as an arm still waiting lapses there.
+//!   place), and each lease has one owner at a time: the arm that holds it
+//!   while it waits, then, once that arm ends with a page or a timeout, its
+//!   holder process between arms (the row's arm becomes `kept:<arm id>`,
+//!   its expiry stays the arm's deadline). Only the arm, by its own id, or
+//!   the holder's explicit completion ([`Store::complete_watch_lease`])
+//!   releases it; a cancelled or refused arm releases its own lease as it
+//!   ends. A kept lease is busy for every other waiter while its holder is
+//!   proved alive, and the holder's next arm resumes it; once the holder is
+//!   proved gone (no process, another process on its pid, or an exited one
+//!   not yet reaped), the next arm takes it at once. A holder that can't be
+//!   proved either way (its start unreadable then or now) keeps it only to
+//!   the arm's deadline, as an arm still waiting lapses there.
 //! - A delivery is recorded as an attempt of each message it carries
 //!   (`watch_attempts`), named `<watch>/<arm id>`: an ack or failure report
 //!   names one, and only the attempt that delivered a message counts for
@@ -1316,11 +1315,11 @@ mod tests {
         }
     }
 
-    /// R1, N1, N2, F2, A2: one waiter per mailbox and watch name while it
-    /// waits, whatever else differs; each arm has its own id; the lease is
-    /// released when the wait ends; a lapsed arm's delivery and release
-    /// write nothing, and neither do a displaced one's, so a cleanup never
-    /// releases another arm's lease.
+    /// One waiter per mailbox and watch name while it waits, whatever else
+    /// differs; each arm has its own id; the lease is released when the
+    /// wait ends; a lapsed arm's delivery and release write nothing, and
+    /// neither do a displaced one's, so a cleanup never releases another
+    /// arm's lease.
     #[test]
     fn a_watch_lease_has_one_waiter_and_fences_a_lapsed_or_displaced_arm() {
         let scratch = Scratch::new();
@@ -1461,13 +1460,12 @@ mod tests {
         }
     }
 
-    /// TWOM-U1K2 R1-R4, N2: an arm that ends with a page or a timeout
-    /// leaves the lease with its live holder: another process trying
-    /// between two of its arms is busy, however late, and the holder's
-    /// next arm resumes it as the lease's one owner. While an arm waits,
-    /// only its own end releases it, so the holder's completion is busy
-    /// then; between arms the completion releases it, and the holder's
-    /// next arm starts a fresh lease.
+    /// An arm that ends with a page or a timeout leaves the lease with its
+    /// live holder: another process trying between two of its arms is busy,
+    /// however late, and the holder's next arm resumes it as the lease's
+    /// one owner. While an arm waits, only its own end releases it, so the
+    /// holder's completion is busy then; between arms the completion
+    /// releases it, and the holder's next arm starts a fresh lease.
     #[test]
     fn a_live_holder_keeps_its_lease_between_arms_until_it_completes() {
         let scratch = Scratch::new();
@@ -1513,7 +1511,7 @@ mod tests {
         held(arm_as(&mut store, 2, &me(), 10_000_001).unwrap());
         let (id, _, expires, _) = store.watch_lease("b", "w").unwrap().unwrap();
         assert_eq!((id, expires), (arm(2), 10_001_001 + G));
-        // While it waits, another arm of its own is busy (F2), and so is
+        // While it waits, another arm of its own is busy, and so is
         // another process; the holder's completion releases nothing: the
         // arm owns it.
         for holder in [me(), other()] {
@@ -1557,17 +1555,16 @@ mod tests {
                 .end_watch_lease("b", "w", &arm(3), &[], false, || 10_000_008)
                 .unwrap()
         );
-        // N2: after a completion the holder's next arm starts a fresh lease.
+        // After a completion the holder's next arm starts a fresh lease.
         held(arm_as(&mut store, 4, &me(), 10_000_009).unwrap());
         let (id, pid, ..) = store.watch_lease("b", "w").unwrap().unwrap();
         assert_eq!((id, pid), (arm(4), std::process::id()));
     }
 
-    /// TWOM-U1K2 R2, R4 (review 2 F7, A6): a kept lease goes at once to the
-    /// next arm once its holder is gone; a cancelled arm releases it as it
-    /// ends; and a holder that can't be proved alive or gone keeps it
-    /// between its arms only to the arm's deadline, resuming it until
-    /// then.
+    /// A kept lease goes at once to the next arm once its holder is gone; a
+    /// cancelled arm releases it as it ends; and a holder that can't be
+    /// proved alive or gone keeps it between its arms only to the arm's
+    /// deadline, resuming it until then.
     #[test]
     fn a_kept_lease_ends_with_its_holder_a_cancel_or_an_unproved_deadline() {
         let scratch = Scratch::new();
@@ -1619,7 +1616,7 @@ mod tests {
         held(arm_as(&mut store, "c", 6, &other(), 1_018 + G).unwrap());
     }
 
-    /// F6, A5: a live lease whose holder process is gone (a killed CLI, a
+    /// A live lease whose holder process is gone (a killed CLI, a
     /// crashed server) is taken by the next arm at once; one whose holder
     /// lives stays busy until it ends or lapses.
     #[test]
@@ -1687,10 +1684,10 @@ mod tests {
         }
     }
 
-    /// R3, N3: the prefix moves only through acked or parked deliveries,
-    /// from the deliveries themselves at each arm, and stops before the
-    /// earliest unresolved one; an ack whose position update never ran
-    /// is caught up at the next arm.
+    /// The prefix moves only through acked or parked deliveries, from the
+    /// deliveries themselves at each arm, and stops before the earliest
+    /// unresolved one; an ack whose position update never ran is caught up
+    /// at the next arm.
     #[test]
     fn a_watch_prefix_stops_before_the_earliest_unresolved_delivery() {
         let scratch = Scratch::new();
@@ -1747,9 +1744,9 @@ mod tests {
         assert_eq!(store.watch_lease("a", "w").unwrap().unwrap().3, three);
     }
 
-    /// A3, F4: once a watch is armed with a second selection it stays
-    /// mixed, whatever selection later arms use, so a cursor carried over
-    /// from another filter is never trusted again.
+    /// Once a watch is armed with a second selection it stays mixed,
+    /// whatever selection later arms use, so a cursor carried over from
+    /// another filter is never trusted again.
     #[test]
     fn a_watch_armed_with_two_selections_stays_mixed() {
         let scratch = Scratch::new();
@@ -1808,7 +1805,7 @@ mod tests {
         attempt_token("w", &id)
     }
 
-    /// R4, N2: a failure counts only under the attempt that delivered the
+    /// A failure counts only under the attempt that delivered the
     /// message, once per mailbox, message and attempt; the one that
     /// reaches N parks the delivery outside waits and sends one notice; a
     /// parked delivery counts as resolved for the prefix; an attempt that
@@ -1867,7 +1864,7 @@ mod tests {
             waiting(&mut store, Default::default()),
             vec!["poison", "later"]
         );
-        // A7: a conversation already named like the notice's first id: the
+        // A conversation already named like the notice's first id: the
         // notice takes the next one instead of failing the park.
         let taken = format!("mdkg.park.{poison}.0");
         store
@@ -1957,7 +1954,7 @@ mod tests {
         assert_eq!(acked.acked, vec![("poison".to_owned(), "a".to_owned())]);
     }
 
-    /// A8: a role's delivery parked after failures sends its one notice to
+    /// A role's delivery parked after failures sends its one notice to
     /// the reporting actor's own mailbox, not back to the role.
     #[test]
     fn a_parked_role_delivery_notifies_the_actor_holding_the_role() {

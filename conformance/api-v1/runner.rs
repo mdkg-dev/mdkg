@@ -648,8 +648,8 @@ pub trait Transport {
 }
 
 /// The same operations give the same envelope on every transport the case
-/// names (dec-01a18dd9: serve and MCP answer what the CLI prints), and
-/// each transport its own outcome for it.
+/// names (serve and MCP answer what the CLI prints), and each transport its
+/// own outcome for it.
 pub fn same_envelope(case: &Value, transports: &[&dyn Transport]) {
     let names: Vec<&str> = transports.iter().map(|t| t.name()).collect();
     let named: Vec<&str> = case["transports"]

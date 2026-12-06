@@ -1,6 +1,6 @@
-//! The public export's path rules, in process (EXPORTPROJECT,
-//! dec-01a2118b-24be: this repository's export policy lives here), and
-//! what they change in the tree export-public.sh writes.
+//! The public export's path rules, in process (this repository's export
+//! policy lives here), and what they change in the tree export-public.sh
+//! writes.
 //!
 //! [`shipped`] (`xtask export-paths`) reads a commit's
 //! `scripts/export-public.policy` and tree from the object store (no git
@@ -20,14 +20,13 @@
 //! shipped, so the public tree's guard finds no stale rows, and
 //! `conformance/passing.txt` loses the lines of each dropped case.
 //!
-//! Filesystem traversal (the hazard class, dec-01a2118b-2b5a): the only
-//! files read or written are in the export folder the caller names, and
-//! that folder came from the revision, which may hold links. The folder is
-//! opened without following a link, `guard.toml` is read through the
-//! guard's own no-link reader, and each file is opened one folder at a
-//! time with no link followed, as a regular file with one link, then
-//! rewritten through the same descriptor, so a link in the revision can't
-//! carry the write outside the export.
+//! Filesystem traversal (the hazard class): the only files read or written
+//! are in the export folder the caller names, and that folder came from the
+//! revision, which may hold links. The folder is opened without following a
+//! link, `guard.toml` is read through the guard's own no-link reader, and
+//! each file is opened one folder at a time with no link followed, as a
+//! regular file with one link, then rewritten through the same descriptor,
+//! so a link in the revision can't carry the write outside the export.
 
 use std::collections::BTreeSet;
 use std::fs::File;

@@ -75,7 +75,7 @@ pub(crate) fn git_dir_of(root: &Path) -> Option<PathBuf> {
         }),
         Ok(m) if m.is_dir() => Some(dot),
         // A `.git` link to a git folder, or to a gitfile: layouts git
-        // accepts (#14194, #14309).
+        // accepts.
         Ok(m) if m.file_type().is_symlink() => match fs::metadata(&dot) {
             Ok(t) if t.is_dir() => Some(dot),
             Ok(t) if t.is_file() => fs::read_to_string(&dot).ok().and_then(|t| {
@@ -92,12 +92,11 @@ pub(crate) fn git_dir_of(root: &Path) -> Option<PathBuf> {
 }
 
 /// Which checkout `root` is, so a record is never applied to another one
-/// later made at the same path (orchestrator #13845): a random id kept in
-/// its git folder ([`CHECKOUT_ID`]), never an inode a filesystem may hand
-/// out again (#13961). Empty when it has none yet.
-/// The id is read only from a plain file (never through a link), and
-/// only when it is one (a UUID): anything else is no id, so nothing else
-/// a link could lead to is ever copied into a record (#14194).
+/// later made at the same path: a random id kept in its git folder
+/// ([`CHECKOUT_ID`]), never an inode a filesystem may hand out again. Empty
+/// when it has none yet. The id is read only from a plain file (never
+/// through a link), and only when it is one (a UUID): anything else is no
+/// id, so nothing else a link could lead to is ever copied into a record.
 pub(crate) fn checkout_stamp(root: &Path) -> String {
     git_dir_of(root)
         .and_then(|d| read_plain(&d.join(CHECKOUT_ID)))
@@ -146,10 +145,10 @@ pub(crate) fn refuse_stale(root: &Path, path: &Path, stamp: &str) -> Result<(), 
 /// Before install records anything: an undo folder holding an earlier
 /// checkout's records (one removed, and another made at the same path)
 /// is set aside, renamed `<id>.stale-<time>` and never deleted, and
-/// install starts afresh (orchestrator #13845). A note says where it went.
-/// Whether `undo_dir` holds an earlier checkout's records at this path,
-/// which [`set_aside_stale`] would set aside: told from the records'
-/// stamps, never from an error's wording (#14349).
+/// install starts afresh. A note says where it went. Whether `undo_dir`
+/// holds an earlier checkout's records at this path, which
+/// [`set_aside_stale`] would set aside: told from the records' stamps,
+/// never from an error's wording.
 pub fn records_stale(root: &Path, undo_dir: &Path) -> bool {
     let stamp_of = |name: &str| -> Option<String> {
         let bytes = fs::read(undo_dir.join(name)).ok()?;
@@ -170,7 +169,7 @@ pub fn set_aside_stale(root: &Path, undo_dir: &Path) -> Result<Option<String>, R
     // The successor record is made beside the folder first, and moved in
     // once the folder is set aside: one an interruption left there is
     // moved in now, so ownership of the exclude lines is never lost
-    // between the two (#14194).
+    // between the two.
     let next = undo_dir.with_file_name(format!("{name}{NEXT}"));
     if !undo_dir.exists() && next.is_dir() {
         fs::rename(&next, undo_dir)
@@ -186,9 +185,8 @@ pub fn set_aside_stale(root: &Path, undo_dir: &Path) -> Result<Option<String>, R
     // The lines the earlier checkout added to the clone's common exclude
     // file outlive it, and the scan skips the set-aside folder: this
     // checkout owns them now, so its undo (or the last one relying on
-    // them) takes them out (#13961).
-    // The .gitignore record too: one that can't be read or understood
-    // refuses the set-aside, naming it (#14461).
+    // them) takes them out. The .gitignore record too: one that can't be
+    // read or understood refuses the set-aside, naming it.
     let ignore_path = undo_dir.join(IGNORE_RECORD);
     match fs::read(&ignore_path) {
         Ok(b) => {
@@ -204,7 +202,7 @@ pub fn set_aside_stale(root: &Path, undo_dir: &Path) -> Result<Option<String>, R
         Err(e) => return Err(file_error(CODE_READ, root, &ignore_path, "read", e)),
     }
     // One that can't be read or understood refuses the set-aside: its
-    // lines would lose their owner (#14309).
+    // lines would lose their owner.
     let record_path = undo_dir.join(EXCLUDE_RECORD);
     let carried = match fs::read(&record_path) {
         Ok(b) => Some(serde_json::from_slice::<ExcludeRecord>(&b).map_err(|_| {
@@ -254,16 +252,15 @@ pub fn set_aside_stale(root: &Path, undo_dir: &Path) -> Result<Option<String>, R
 /// Reads every record in `undo_dir` (the manifest, and install's
 /// `.gitignore` and `info/exclude` lines) before install writes anything:
 /// one it can't use (another project's, or unreadable) refuses the
-/// install up front, never after other files were written (#13686).
+/// install up front, never after other files were written.
 pub fn check_records(root: &Path, undo_dir: &Path) -> Result<(), RunError> {
-    // Each copy undo would put back must be there and intact (#13910),
-    // unless the file holds those bytes again now: then
-    // [`repair_records`] stores the copy anew, since a sync that leaves
-    // the file as it is never stores it (a mode-only change, #14149).
-    // Read-only here: a dry run, a refused turn and the rollback write
-    // nothing (#14282). The file is read only then, and only as a plain
-    // file of bounded size: a FIFO or a link to a device can't hang or
-    // exhaust install (#14149).
+    // Each copy undo would put back must be there and intact, unless the
+    // file holds those bytes again now: then [`repair_records`] stores the
+    // copy anew, since a sync that leaves the file as it is never stores it
+    // (a mode-only change). Read-only here: a dry run, a refused turn and
+    // the rollback write nothing. The file is read only then, and only as a
+    // plain file of bounded size: a FIFO or a link to a device can't hang
+    // or exhaust install.
     for_each_lost_copy(root, undo_dir, &mut |_| Ok(()))?;
     load_ignore_record(root, undo_dir)?;
     load_exclude_record(root, undo_dir)?;
@@ -272,7 +269,7 @@ pub fn check_records(root: &Path, undo_dir: &Path) -> Result<(), RunError> {
 
 /// Stores anew each copy undo would put back that's missing or damaged
 /// while its file holds those bytes again ([`check_records`]): only for an
-/// install that holds the turns and isn't a dry run (#14282).
+/// install that holds the turns and isn't a dry run.
 pub fn repair_records(root: &Path, undo_dir: &Path) -> Result<(), RunError> {
     for_each_lost_copy(root, undo_dir, &mut |bytes| {
         store_object(root, undo_dir, bytes).map(drop)
@@ -296,7 +293,7 @@ pub(crate) fn for_each_lost_copy(
             }
             // Read as install and undo read it: in-project links resolved
             // (AGENTS.md -> CLAUDE.md), only a regular file, never through
-            // a FIFO or device (#14282).
+            // a FIFO or device.
             let path = root.join(&r.path);
             let again = locate(root, &path, true)
                 .and_then(|at| read_at(root, &path, &at))
@@ -374,7 +371,7 @@ pub(crate) fn read_plain(path: &Path) -> Option<Vec<u8>> {
 
 /// What install changed in one project, so `install --undo` can put it
 /// back: kept in the launcher's folder in the common dir, which no
-/// launched agent can write (orchestrator, 2026-10-21).
+/// launched agent can write.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Manifest {
     pub(crate) version: u32,
@@ -884,7 +881,7 @@ pub fn undo_files(
         });
     }
     // Install's lines in .gitignore, not the file: a later edit there
-    // never makes undo refuse (dec-01a18ee0 item 12).
+    // never makes undo refuse.
     if let Some(record) = &ignored
         && let Some(p) = ignore_undo(root, record)?
     {
@@ -1039,8 +1036,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_checkout_id_is_read_only_from_a_plain_file_holding_one() {
-        // #14194: a link at the id's place, or text that's no id, is no
-        // id, so nothing it leads to is copied into a record.
+        // A link at the id's place, or text that's no id, is no id, so
+        // nothing it leads to is copied into a record.
         let r = root("idplain");
         fs::create_dir_all(r.join(".git")).expect("git dir");
         let secret = r.join("secret");
@@ -1059,8 +1056,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_git_folder_reached_through_a_link_has_its_own_id() {
-        // #14194: `.git` a link to a git folder, which git accepts: a
-        // record from the checkout before, at the same path, is stale.
+        // `.git` a link to a git folder, which git accepts: a record from
+        // the checkout before, at the same path, is stale.
         let r = root("gitlink");
         let first = root("gitlink-first");
         std::os::unix::fs::symlink(&first, r.join(".git")).expect("ln");
@@ -1081,7 +1078,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_git_link_to_a_gitfile_names_its_git_folder() {
-        // #14309: `.git` a link to a gitfile, which git accepts.
+        // `.git` a link to a gitfile, which git accepts.
         let r = root("gitfilelink");
         let gitdir = root("gitfilelink-dir");
         let gitfile = root("gitfilelink-file").join("gitfile");
@@ -1099,7 +1096,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unreadable_exclude_record_refuses_the_set_aside() {
-        // #14309: its lines would lose their owner.
+        // Its lines would lose their owner.
         use std::os::unix::fs::PermissionsExt as _;
         let r = root("unreadable-aside");
         fs::create_dir_all(r.join(".git")).expect("git dir");
@@ -1122,7 +1119,7 @@ mod tests {
             assert!(result.is_err(), "refused");
             assert!(dir.join(EXCLUDE_RECORD).is_file(), "left in place");
         }
-        // A .gitignore record that isn't one refuses it too (#14461).
+        // A .gitignore record that isn't one refuses it too.
         fs::write(dir.join(IGNORE_RECORD), "not json").expect("w");
         let e = set_aside_stale(&r, &dir).expect_err("refused");
         assert!(e.message.contains(".gitignore lines"), "{e:?}");

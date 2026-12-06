@@ -568,7 +568,7 @@ fn leaves_with_cache(
     read_only: bool,
 ) -> io::Result<BTreeMap<Scope, String>> {
     // A prefix is a path, never a pathspec: `:(top)team` or `a*` is the
-    // folder so named (orchestrator #14475).
+    // folder so named.
     let mut paths: Vec<(String, String)> = Vec::new();
     let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
     // Listed in-process where it can be (no `git` started), as `ls-tree`

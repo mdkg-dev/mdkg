@@ -67,7 +67,7 @@ pub fn outside_turn(
 /// The turn mark, each live turn's actor and the launcher ancestry still
 /// refuse. A person's unsigned mail uses it, so an agent working in the
 /// same checkout (or in the one `mdkg serve` runs its calls from) doesn't
-/// block the person's own mail (DECISION 39, 2026-11-04).
+/// block the person's own mail.
 pub fn outside_turn_by_ancestry(
     common: &Path,
     actor: &str,
@@ -137,13 +137,12 @@ fn read_turn(file: std::fs::File) -> Result<RecordedTurn, String> {
 /// caller serves, so that refuses as well. Like the rest of this module,
 /// it is an advisory same-user observation, not authentication.
 ///
-/// Before that (option C, PREPINTURN): the caller's nearest ancestor that
-/// is a live turn's harness, by its live-turn record's verified pid and
-/// start time, binds it to that turn and no other. The record's actor and
-/// marker must match the caller's turn mark, which only confirms the
-/// nearest harness and never selects one; a mismatch refuses, with no
-/// fallback. Only when no verified harness is on the path at all does the
-/// launcher rule above apply.
+/// Before that: the caller's nearest ancestor that is a live turn's
+/// harness, by its live-turn record's verified pid and start time, binds it
+/// to that turn and no other. The record's actor and marker must match the
+/// caller's turn mark, which only confirms the nearest harness and never
+/// selects one; a mismatch refuses, with no fallback. Only when no verified
+/// harness is on the path at all does the launcher rule above apply.
 pub fn within_turn(
     common: &Path,
     mark: &str,
@@ -210,12 +209,12 @@ fn within_turn_in(
 /// place in the process table: no environment, no folder.
 ///
 /// The turn is the one whose harness is `start_pid`'s nearest verified
-/// harness ancestor (option C, PREPINTURN); with none on its path, the one
-/// whose live launcher is its ancestor. Either is then proved as
-/// [`within_turn`] proves a turn mark, so the answer is the turn that
-/// check would accept and no other. Ancestors of two turns, a launcher
-/// running two, or a table that can't be read are errors, never `None`.
-/// Like [`within_turn`], an advisory same-user observation.
+/// harness ancestor; with none on its path, the one whose live launcher is
+/// its ancestor. Either is then proved as [`within_turn`] proves a turn
+/// mark, so the answer is the turn that check would accept and no other.
+/// Ancestors of two turns, a launcher running two, or a table that can't be
+/// read are errors, never `None`. Like [`within_turn`], an advisory
+/// same-user observation.
 pub fn turn_of(
     common: &Path,
     start_pid: u32,
@@ -592,7 +591,7 @@ pub struct Delegations {
     pub warnings: Vec<String>,
     /// Actors the user settings file grants but the machine-local file
     /// withholds, with why (a revocation there, or that file unreadable),
-    /// so a refusal can say so rather than "no delegation" (e2e).
+    /// so a refusal can say so rather than "no delegation".
     pub withheld: BTreeMap<String, String>,
     /// The graph whose launcher loaded these grants. Never inferred from mail.
     graph: Option<mdkg_format::Uuid7>,
@@ -608,9 +607,8 @@ impl Delegations {
     /// Read the grants from the user settings file alone. Merging project
     /// leaves with trusted leaves would manufacture a grant no operator
     /// actually wrote. `<common>/mdkg/config.local.json` is writable by the
-    /// workers the grants constrain, so it may only tighten (dec-01a18ee0
-    /// items 1 and 7): a revocation there applies, a grant is ignored with
-    /// a warning.
+    /// workers the grants constrain, so it may only tighten: a revocation
+    /// there applies, a grant is ignored with a warning.
     pub fn load(root: &Path, environment: Environment<'_>) -> Result<Self, String> {
         let paths = Paths::discover(root, environment).map_err(|e| e.to_string())?;
         let project = Input::read(Layer::Project, &paths.project).map_err(|e| e.to_string())?;
@@ -656,8 +654,8 @@ impl Delegations {
         }
         // After the user grants, so a local revocation can only remove one.
         // A local file that's there but can't be read or parsed may hold a
-        // revocation, so it fails closed: no grant applies until it's fixed
-        // (review of 55fd024a), never the user grants it might revoke.
+        // revocation, so it fails closed: no grant applies until it's
+        // fixed, never the user grants it might revoke.
         if let Some(local) = paths.local.as_deref() {
             match Input::read(Layer::Local, local) {
                 Ok(Some(input)) => out.narrow(&input, local),
@@ -993,7 +991,7 @@ mod tests {
     }
 
     /// The scan goes on past a record that vanished: a live turn listed
-    /// after it still refuses (Terra #18139).
+    /// after it still refuses.
     #[test]
     fn a_record_vanishing_mid_scan_does_not_hide_a_live_turn_after_it() {
         let dir = std::env::temp_dir().join(format!("mdkg-scan-{}", uuid::Uuid::now_v7()));
@@ -1030,7 +1028,7 @@ mod tests {
 
     /// A turn record removed between the listing and the open is an ended
     /// turn, never "cannot inspect"; one that can't be opened otherwise is
-    /// refused, naming it (orchestrator, 2026-11-03).
+    /// refused, naming it.
     #[test]
     fn a_vanished_turn_record_is_an_ended_turn_and_other_failures_name_it() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1261,7 +1259,7 @@ mod tests {
 
     #[test]
     fn delegates_never_name_a_role_a_turn_or_another_graph() {
-        // Every name `check_actor` reserves, in any case (KERNELFIRST M1).
+        // Every name `check_actor` reserves, in any case.
         for actor in [
             "role:x",
             "run:x",
@@ -1283,8 +1281,8 @@ mod tests {
         }
     }
 
-    /// A delegate acts for a person, the ledger's `human:<name>` (KERNELFIRST
-    /// M1): any other spelling is refused.
+    /// A delegate acts for a person, the ledger's `human:<name>`: any other
+    /// spelling is refused.
     #[test]
     fn delegates_act_only_for_a_person() {
         for person in ["human:Ada", "HUMAN:ada", "human:a@b", "human:", "ada"] {
@@ -1344,9 +1342,9 @@ mod tests {
         for capability in ["push", "*"] {
             assert!(grants.apply(&input(Layer::User, json!({"orchestrator": {"for": "human:peer", "may": ["decision", capability]}})), "/user/config.json".into()).is_err());
         }
-        // The machine-local file never grants (dec-01a18ee0 item 7), but it
-        // may tighten (item 1): a grant there is ignored with a warning, a
-        // revocation removes the user's grant.
+        // The machine-local file never grants, but it may tighten: a grant
+        // there is ignored with a warning, a revocation removes the user's
+        // grant.
         assert!(
             grants
                 .apply(
@@ -1402,8 +1400,7 @@ mod tests {
 
     /// A committed node is read in-process, with no git child: a regular
     /// file's bytes at the commit, and a refusal for a link, a folder, a
-    /// missing path or commit, and a file over the 1 MiB bound
-    /// (GITSPAWNS-SESSION).
+    /// missing path or commit, and a file over the 1 MiB bound.
     #[test]
     fn committed_node_reads_in_process_and_refuses_what_is_no_regular_file() {
         let dir = std::env::temp_dir().join(format!("mdkg-committed-{}", uuid::Uuid::now_v7()));
@@ -1425,7 +1422,7 @@ mod tests {
         };
         crate::test_git::init(&dir, "main");
         std::fs::write(dir.join("d/node.md"), "node\n").expect("node");
-        // A literal backslash is a plain byte of a part (review 1 F4).
+        // A literal backslash is a plain byte of a part.
         std::fs::write(dir.join("d/a\\b.md"), "slash\n").expect("backslash node");
         std::fs::write(dir.join("big"), vec![b'x'; (1 << 20) + 1]).expect("big");
         std::os::unix::fs::symlink("d/node.md", dir.join("link")).expect("link");

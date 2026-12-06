@@ -1,6 +1,6 @@
 //! Reading an SSE stream (WHATWG HTML's `text/event-stream`), the client
 //! half of [`codec::sse_event`](crate::codec::sse_event): `GET /v1/events`,
-//! a turn's output and `msg wait` (A15).
+//! a turn's output and `msg wait`.
 //!
 //! **Parsing** follows WHATWG's rules: lines end in LF, CRLF or a lone CR;
 //! a leading BOM is skipped; `field: value` loses one space after the
@@ -9,7 +9,7 @@
 //! carries on to later events; `event` names the
 //! type (`message` when absent); a blank line dispatches an event that has
 //! data. Comment lines, `serve`'s keep-alives, are read and dropped, so
-//! they never reach the caller (#7910); so are `retry` and unknown fields.
+//! they never reach the caller; so are `retry` and unknown fields.
 //!
 //! **Bounds.** A line longer than `max_line`, or an event's data longer
 //! than `max_event`, is refused (`InvalidData`), so a host can't make the
@@ -22,8 +22,8 @@
 //! event is `UnexpectedEof`, never taken for a normal close; WHATWG would
 //! drop the partial event silently. Either way an `id` read for an event
 //! that never ended isn't the last event id, so resuming from
-//! [`SseReader::last_id`] never skips it (Terra 2 #10460). Read timeouts
-//! are the caller's, on its stream: heartbeats come every 15 s.
+//! [`SseReader::last_id`] never skips it. Read timeouts are the caller's,
+//! on its stream: heartbeats come every 15 s.
 //!
 //! **Cost.** Each byte is scanned for a line ending once, and unread
 //! bytes move down only once more than half the buffer is consumed, so a
@@ -214,7 +214,7 @@ impl<R: Read> SseReader<R> {
 
     fn fill(&mut self) -> io::Result<()> {
         // Moves the unread bytes down only once most of the buffer is
-        // read, so a long line isn't moved once per read (Terra 2 #10460).
+        // read, so a long line isn't moved once per read.
         if self.pos > self.buf.len() / 2 {
             self.buf.drain(..self.pos);
             self.pos = 0;

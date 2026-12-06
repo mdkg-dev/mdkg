@@ -55,7 +55,7 @@
           }
         },
         "agents_md": {
-          "description": "AGENTS.md's block (`updated` or `unchanged`); null when\nunconfigured.",
+          "description": "AGENTS.md's block (`updated`, `unchanged`, or `skipped` in a graph\ncheckout); null when unconfigured.",
           "anyOf": [
             {
               "$ref": "#/$defs/AgentsMd"
@@ -110,7 +110,7 @@
       ]
     },
     "Pin": {
-      "description": "One pin, as the config holds it.",
+      "description": "One pin, as the config holds it. Legacy unscoped normal pins serialize\nbyte-identically because default `scopes` (`[\"global\"]`) and `priority`\n(`normal`) are omitted.",
       "type": "object",
       "properties": {
         "id": {
@@ -135,6 +135,17 @@
         "permanent": {
           "description": "In force until it's unpinned.",
           "type": "boolean"
+        },
+        "scopes": {
+          "description": "Visibility scopes (`global`, `orchestrator`, `repo:<name>`,\n`tag:<tag>`, `task:<id>`); omitted on disk when `[\"global\"]`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priority": {
+          "description": "Render priority (`safety` before `normal`); omitted on disk when\n`normal`.",
+          "$ref": "#/$defs/Priority"
         }
       },
       "additionalProperties": false,
@@ -142,6 +153,14 @@
         "id",
         "by",
         "since"
+      ]
+    },
+    "Priority": {
+      "description": "Pin render priority (`safety` renders ahead of `normal`).\nAssigning `Safety` is restricted to human rulings (`by: human:<name>`\nrecorded by a coordinator outside turns with `--ruling`).",
+      "type": "string",
+      "enum": [
+        "safety",
+        "normal"
       ]
     },
     "State": {
@@ -293,6 +312,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -655,6 +675,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

@@ -1,11 +1,11 @@
 //! Ed25519 key files: a machine's identity, and the coordinator host's TLS
-//! key (S5).
+//! key.
 //!
 //! - A machine's key: `<state>/mdkg/machine/key.ed25519`, its id beside it
 //!   in `id` (a UUIDv7);
 //! - the host's TLS key: `<state>/mdkg/serve/tls/key.ed25519`, in a folder
 //!   of its own, so `<state>/mdkg/serve` can hold `access.log` and serve's
-//!   other files (orchestrator's call on Terra #8091);
+//!   other files;
 //!
 //! where `<state>` is `$XDG_STATE_HOME`, else `$HOME/.local/state`. A key
 //! file holds the 32-byte seed and nothing else, mode 0600, in a 0700
@@ -15,7 +15,7 @@
 //! person should look. Any other file in a key folder is refused too,
 //! naming it, a `.DS_Store` that Finder leaves included: delete it. The
 //! exceptions are the folder's own `.mint.lock` and a minting's
-//! `.key.tmp-*` staging files, each a regular file of ours (#8494).
+//! `.key.tmp-*` staging files, each a regular file of ours.
 //!
 //! The key folder's path is resolved by realpath first, and every step
 //! after works on the real path, so no link on the way is followed twice.
@@ -25,42 +25,39 @@
 //! without following links and must be the one checked, by device and
 //! inode, and its files are listed and read through that handle.
 //!
-//! **Minting** (orchestrator's call on Terra #8369) runs under one lock
-//! per key folder, `.mint.lock` inside it: a regular file of ours, opened
-//! without following links or blocking, flocked exclusively for the whole
-//! minting (and shared while a load reads). Under it, a folder already
-//! holding its files is simply loaded. Otherwise any `.key.tmp-*` staging
-//! file in it is a dead minting's and is removed, and each missing file is
-//! written to a fresh staging file (`create_new`, 0600), synced and
-//! renamed into place: a machine's id first, then its key, so an
-//! interrupted minting leaves at most an id, which the next one completes.
-//! A key without its id is damage, refused with how to recover, never
-//! given a new id (Terra #6769). The key folder, and the parent of every
-//! folder a minting makes, are synced through read-only handles; any
-//! failure fails the minting. Before any caller uses a key folder, it, the
-//! user's folders above it and the first folder above those are synced.
-//! The private key never appears in `Debug` output, an error or a log.
+//! **Minting** runs under one lock per key folder, `.mint.lock` inside it:
+//! a regular file of ours, opened without following links or blocking,
+//! flocked exclusively for the whole minting (and shared while a load
+//! reads). Under it, a folder already holding its files is simply loaded.
+//! Otherwise any `.key.tmp-*` staging file in it is a dead minting's and is
+//! removed, and each missing file is written to a fresh staging file
+//! (`create_new`, 0600), synced and renamed into place: a machine's id
+//! first, then its key, so an interrupted minting leaves at most an id,
+//! which the next one completes. A key without its id is damage, refused
+//! with how to recover, never given a new id. The key folder, and the
+//! parent of every folder a minting makes, are synced through read-only
+//! handles; any failure fails the minting. Before any caller uses a key
+//! folder, it, the user's folders above it and the first folder above those
+//! are synced. The private key never appears in `Debug` output, an error or
+//! a log.
 //!
 //! **Residual: access control lists.** The checks read owners and mode
 //! bits, not ACLs. On macOS an ACL entry can grant another user access to
 //! a 0700 folder or a 0600 file, set directly or inherited from a parent
 //! folder's inheritable entries. Only the owner, root, or someone the
 //! owner granted `writesecurity` can add one, so this trusts the user's
-//! own account and root, and whoever they delegated to (orchestrator,
-//! #6769 #3; Terra #8091).
+//! own account and root, and whoever they delegated to.
 //!
-//! **Residuals under the stop rule** (orchestrator, #8330, #8369, #8614):
+//! **Residuals under the stop rule**:
 //! - Key material: every buffer this module holds a seed in is zeroized
-//!   on drop and on every failure, with `zeroize` (approved, #10001):
-//!   `read_private`'s buffer, sized so it never reallocates; `read_key`'s
-//!   seed; a minting's staged bytes, generated in place; the copy
-//!   `ServeKey::seed` gives the TLS signer; and the seed passed by value
-//!   to `MachineKey::from_parts` or `ServeKey::from_seed`, whose caller
-//!   keeps their own copy. ed25519-dalek zeroizes a `SigningKey` on drop.
-//!   What zeroize can't reach: copies the compiler makes when it moves an
-//!   array on the stack, and what ed25519-dalek and ring keep inside
-//!   while a key is in use (orchestrator's call on Terra 1 #9945; Terra 7
-//!   #10073; Terra 3 #10212, Terra 4 #10218).
+//!   on drop and on every failure, with `zeroize`: `read_private`'s buffer,
+//!   sized so it never reallocates; `read_key`'s seed; a minting's staged
+//!   bytes, generated in place; the copy `ServeKey::seed` gives the TLS
+//!   signer; and the seed passed by value to `MachineKey::from_parts` or
+//!   `ServeKey::from_seed`, whose caller keeps their own copy.
+//!   ed25519-dalek zeroizes a `SigningKey` on drop. What zeroize can't
+//!   reach: copies the compiler makes when it moves an array on the stack,
+//!   and what ed25519-dalek and ring keep inside while a key is in use.
 //! - A machine folder whose key was deleted under an existing id looks
 //!   like an interrupted first minting, and a fresh key is minted under
 //!   that id; wire sees no enrolment record to tell them apart. An
@@ -68,13 +65,13 @@
 //!   move the folder aside and enrol again with a new identity.
 //! - An entry whose name isn't valid UTF-8 is read lossily, so a name like
 //!   `.key.tmp-\xff` isn't checked or removed as staging and passes the
-//!   keys-only check; every name mdkg makes is ASCII (#8636).
+//!   keys-only check; every name mdkg makes is ASCII.
 //! - On macOS every folder sync is `F_FULLFSYNC`, with no fallback; on a
 //!   volume without it (some network or FAT volumes) every key folder
-//!   open fails, closed (#8638).
+//!   open fails, closed.
 //! - Key-folder state from unreleased builds is unsupported: a
 //!   `.minting.lock` they left is refused with a hint to move the folder
-//!   aside (#8646).
+//!   aside.
 //! - Folders are made with mode 0700 through the umask. Under an umask
 //!   such as 0777 a new key folder is mode 000, and opening it fails: it
 //!   fails closed.
@@ -115,7 +112,7 @@ fn fill_random(buf: &mut [u8]) -> io::Result<()> {
 }
 
 /// A key's fingerprint: `mdkg:` and the base64url (no padding) SHA-256 of
-/// its public key bytes, for every key (S5, S41): an Ed25519 key's raw 32
+/// its public key bytes, for every key: an Ed25519 key's raw 32
 /// bytes, a P-256 key's SEC1 uncompressed point (65 bytes).
 pub fn fingerprint(public_key: &[u8]) -> String {
     format!("mdkg:{}", b64::encode_url(&Sha256::digest(public_key)))
@@ -184,10 +181,10 @@ fn check_private_dir(dir: &Path) -> io::Result<fs::Metadata> {
 }
 
 /// One existing folder on a key folder's real path: ours or root's, and
-/// nobody else can write it, so nobody else can swap what lies below it
-/// (Terra #6769, #8091). A sticky folder (`/tmp`) may be open: there, only
-/// an entry's owner can rename or remove it. The real path has no links,
-/// so one found here is a swap, refused.
+/// nobody else can write it, so nobody else can swap what lies below it. A
+/// sticky folder (`/tmp`) may be open: there, only an entry's owner can
+/// rename or remove it. The real path has no links, so one found here is a
+/// swap, refused.
 fn check_ancestor(path: &Path) -> io::Result<fs::Metadata> {
     let m = fs::symlink_metadata(path)?;
     let uid = m.uid();
@@ -210,12 +207,12 @@ fn check_ancestor(path: &Path) -> io::Result<fs::Metadata> {
     Ok(m)
 }
 
-/// Where a key folder really is (Terra #8091, orchestrator's call): `dir`
-/// made absolute against the working directory, its deepest existing
-/// ancestor resolved by realpath, and the missing rest appended as plain
-/// names. Every later step works on this path, so no link on the way,
-/// wherever it lives and whoever can repoint it, is followed again. Also
-/// returns how many trailing components don't exist yet.
+/// Where a key folder really is: `dir` made absolute against the working
+/// directory, its deepest existing ancestor resolved by realpath, and the
+/// missing rest appended as plain names. Every later step works on this
+/// path, so no link on the way, wherever it lives and whoever can repoint
+/// it, is followed again. Also returns how many trailing components don't
+/// exist yet.
 fn resolve(dir: &Path) -> io::Result<(PathBuf, usize)> {
     let abs = if dir.is_absolute() {
         dir.to_path_buf()
@@ -266,7 +263,7 @@ fn note_sync(_dir: &Path) {
 
 /// Syncs the open folder `f` at `dir` to stable storage: `sync_all`,
 /// which is `F_FULLFSYNC` on macOS, where plain `fsync` leaves the drive's
-/// cache unflushed (Terra #8494). A failure names the folder (#8500).
+/// cache unflushed. A failure names the folder.
 fn full_sync(f: &File, dir: &Path) -> io::Result<()> {
     mdkg_format::fs::sync_open_dir(f).map_err(|e| {
         refuse(
@@ -280,9 +277,9 @@ fn full_sync(f: &File, dir: &Path) -> io::Result<()> {
 
 /// Syncs a staged file's contents to stable storage before it is
 /// published, and notes it in the test record only once the sync
-/// succeeded, so a failed sync is never recorded (Terra 3 #9650). The
-/// ordering test checks the order of syncs and publications; it doesn't
-/// check that this function calls `sync_all` (#9699, #9707).
+/// succeeded, so a failed sync is never recorded. The ordering test checks
+/// the order of syncs and publications; it doesn't check that this function
+/// calls `sync_all`.
 fn sync_file(f: &File, path: &Path) -> io::Result<()> {
     f.sync_all()?;
     note_sync(path);
@@ -301,18 +298,17 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// The barrier every caller passes before it accepts a key folder, not
-/// only the one that minted it (Terra #8091): the folder and each
-/// ancestor of ours above it are synced, so a minting whose own sync
-/// failed, or that another process is still finishing, is durable before
-/// its key is used. The first folder above that isn't ours is synced too,
-/// since it holds the entry for our highest folder (Terra #8252: `/tmp`
-/// holding `/tmp/state`), and a failure there fails the open. A clean
-/// folder syncs at once. A folder the barrier can't open or sync (a home
-/// folder at 0311, say) fails the open too: durability that can't be
-/// established is not assumed (Terra #8330, orchestrator's call).
+/// only the one that minted it: the folder and each ancestor of ours above
+/// it are synced, so a minting whose own sync failed, or that another
+/// process is still finishing, is durable before its key is used. The first
+/// folder above that isn't ours is synced too, since it holds the entry for
+/// our highest folder, and a failure there fails the open. A clean folder
+/// syncs at once. A folder the barrier can't open or sync (a home folder at
+/// 0311, say) fails the open too: durability that can't be established is
+/// not assumed.
 fn publish_barrier(kd: &KeyDir) -> io::Result<()> {
     // The key folder itself through its pinned handle, so the folder
-    // synced is the one whose keys are read (Claude 5 #8306).
+    // synced is the one whose keys are read.
     full_sync(&kd.fd, &kd.real)?;
     let real = kd.real.as_path();
     for a in real.ancestors().skip(1) {
@@ -333,7 +329,7 @@ fn publish_barrier(kd: &KeyDir) -> io::Result<()> {
 
 /// A checked key folder: its real path, for messages, and the handle
 /// pinned to it, through which its files are listed and read, so the pin
-/// covers every read (Claude 4 #8244).
+/// covers every read.
 #[derive(Debug)]
 struct KeyDir {
     real: PathBuf,
@@ -348,9 +344,8 @@ impl KeyDir {
     }
 
     /// Whether `name` is a regular file of ours, empty if `empty`: the
-    /// lock file, or a staging file, and not a link or a folder (#8330).
-    /// An entry that vanished since it was listed is gone, not refused
-    /// (#8487, #8500).
+    /// lock file, or a staging file, and not a link or a folder. An entry
+    /// that vanished since it was listed is gone, not refused.
     fn is_plain_file(&self, name: &str, empty: bool) -> io::Result<bool> {
         let st = match rustix::fs::statat(&self.fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => st,
@@ -387,7 +382,7 @@ impl KeyDir {
 }
 
 /// Opens the folder `dir` without following a link and checks it is the
-/// one `seen` described, by device and inode (Terra #8091).
+/// one `seen` described, by device and inode.
 fn pin(dir: &Path, seen: &fs::Metadata) -> io::Result<File> {
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::DIRECTORY;
     let f = OpenOptions::new()
@@ -522,10 +517,10 @@ fn damaged(real: &Path, lacking: &str) -> io::Error {
     )
 }
 
-/// Mints what the folder lacks, under its exclusive lock (orchestrator's
-/// call on Terra #8369). `order` is the order files are written in; the
-/// ones present must be a prefix of it, the trace of an interrupted
-/// minting, and the rest are written. Anything else is damage.
+/// Mints what the folder lacks, under its exclusive lock. `order` is the
+/// order files are written in; the ones present must be a prefix of it, the
+/// trace of an interrupted minting, and the rest are written. Anything else
+/// is damage.
 fn mint_into(
     kd: &KeyDir,
     order: &[&str],
@@ -559,7 +554,7 @@ fn mint_into(
         }
     }
     // What an earlier, interrupted minting published must be durable
-    // before anything is published after it (Terra #8646).
+    // before anything is published after it.
     if have > 0 {
         full_sync(&kd.fd, &kd.real)?;
     }
@@ -588,7 +583,7 @@ fn mint_into(
         rustix::fs::renameat(&kd.fd, tmp.as_str(), &kd.fd, *name).map_err(io::Error::from)?;
         note_sync(&kd.path(name));
         // Each file durable before the next, so a crash never keeps a
-        // key whose id was lost (#8646).
+        // key whose id was lost.
         full_sync(&kd.fd, &kd.real)?;
     }
     Ok(())
@@ -597,9 +592,9 @@ fn mint_into(
 /// Opens the key folder `dir` and returns it pinned, with its lock held:
 /// exclusively while `mint` fills in what it lacks, shared for a plain
 /// load. Missing folders, the key folder included, are made 0700 only
-/// when minting, each checked as it appears and synced into its parent
-/// (#8091). `order` lists the folder's files in the order they are
-/// written; any other entry is refused (keys only, #8244).
+/// when minting, each checked as it appears and synced into its parent.
+/// `order` lists the folder's files in the order they are written; any
+/// other entry is refused (keys only).
 fn open_key_dir(
     dir: &Path,
     order: &[&str],
@@ -651,7 +646,7 @@ fn open_key_dir(
             || (n == LOCK_FILE && kd.is_plain_file(&n, true)?)
             || (n.starts_with(STAGING) && kd.is_plain_file(&n, false)?);
         if n == ".minting.lock" {
-            // A pre-release build's lock file (orchestrator, #8646).
+            // A pre-release build's lock file.
             return Err(refuse(
                 &real,
                 if order.contains(&ID_FILE) {
@@ -722,7 +717,7 @@ fn read_key(dir: &KeyDir) -> io::Result<SigningKey> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-/// A machine's identity: its id and Ed25519 key (S5). Signs requests as
+/// A machine's identity: its id and Ed25519 key. Signs requests as
 /// RFC 9421's `keyid`.
 pub struct MachineKey {
     id: String,
@@ -816,7 +811,7 @@ impl Signer for MachineKey {
     }
 }
 
-/// The coordinator host's TLS key (S5): one per host, shared by every
+/// The coordinator host's TLS key: one per host, shared by every
 /// `serve` on it.
 pub struct ServeKey {
     key: SigningKey,
@@ -942,8 +937,8 @@ mod tests {
 
     #[test]
     fn a_linked_key_folder_is_used_by_its_real_path() {
-        // Orchestrator's call on #8091: realpath first, then every step on
-        // the real path; the real folder is held to the key-folder rules.
+        // Realpath first, then every step on the real path; the real folder
+        // is held to the key-folder rules.
         let t = TempDir::new();
         let real = t.path().join("real");
         fs::DirBuilder::new().mode(0o700).create(&real).unwrap();
@@ -966,8 +961,8 @@ mod tests {
 
     #[test]
     fn a_key_without_its_id_is_refused_never_given_a_new_one() {
-        // Terra #6769 #4: a new id for an existing key would be a new
-        // identity for an old key.
+        // A new id for an existing key would be a new identity for an old
+        // key.
         let t = TempDir::new();
         let dir = machine_dir(t.path());
         let a = MachineKey::load_or_mint(&dir).unwrap();
@@ -1041,7 +1036,7 @@ mod tests {
 
     #[test]
     fn a_crash_after_a_staged_write_is_cleaned_up() {
-        // #8369: a minting died after writing a staging file.
+        // A minting died after writing a staging file.
         let t = TempDir::new();
         let dir = key_folder(&t);
         put(&dir, ".key.tmp-999-0", &[1u8; 32]);
@@ -1053,8 +1048,8 @@ mod tests {
 
     #[test]
     fn each_minted_file_is_durable_before_the_next() {
-        // Terra #8646: the folder is synced after the id and again after
-        // the key, and before completing an interrupted minting.
+        // The folder is synced after the id and again after the key, and
+        // before completing an interrupted minting.
         let t = TempDir::new();
         let dir = key_folder(&t);
         let count = |v: &[PathBuf]| v.iter().filter(|s| s.as_path() == dir).count();
@@ -1069,9 +1064,9 @@ mod tests {
         MachineKey::load_or_mint(&dir).unwrap();
         let resumed = SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()));
         assert!(count(&resumed) >= 3, "{resumed:?}");
-        // The order the fix rests on (#8708, #8731): each publication is
-        // followed by a sync of the folder before anything else is
-        // published, and the resumed minting syncs before it publishes.
+        // The order the fix rests on: each publication is followed by a
+        // sync of the folder before anything else is published, and the
+        // resumed minting syncs before it publishes.
         let synced_between = |v: &[PathBuf], from: usize, to: usize| {
             v[from + 1..to].iter().any(|s| s.as_path() == dir)
         };
@@ -1082,8 +1077,7 @@ mod tests {
             fresh[k + 1..].iter().any(|s| s.as_path() == dir),
             "{fresh:?}"
         );
-        // Each file's staging copy is synced before it is published
-        // (Terra 1 #9497).
+        // Each file's staging copy is synced before it is published.
         let staged_before = |v: &[PathBuf], from: usize, to: usize| {
             v[from..to].iter().any(|s| {
                 s.parent() == Some(dir.as_path())
@@ -1117,7 +1111,7 @@ mod tests {
         assert!(err.contains("unreleased build"), "{err}");
         assert!(err.contains("move this folder"), "{err}");
         assert!(err.contains("machine identity"), "{err}");
-        // A TLS key folder's hint is about pins, not enrolment (#8731).
+        // A TLS key folder's hint is about pins, not enrolment.
         let tls = tls_dir(t.path());
         ServeKey::load_or_mint(&tls).unwrap();
         put(&tls, ".minting.lock", b"");
@@ -1128,7 +1122,7 @@ mod tests {
 
     #[test]
     fn a_crash_between_the_id_and_the_key_is_finished() {
-        // #8369: the id is written first, so an interrupted minting leaves
+        // The id is written first, so an interrupted minting leaves
         // an id without a key, and the next one completes it under that
         // id. (A key without its id is damage: see
         // a_key_without_its_id_is_refused_never_given_a_new_one.)
@@ -1146,7 +1140,7 @@ mod tests {
 
     #[test]
     fn a_second_minter_waits_for_the_lock_then_loads() {
-        // #8369: while one minting holds the lock, another blocks, then
+        // While one minting holds the lock, another blocks, then
         // loads what the first wrote instead of minting its own.
         let t = TempDir::new();
         let dir = key_folder(&t);
@@ -1179,8 +1173,8 @@ mod tests {
 
     #[test]
     fn an_ancestor_others_can_write_is_refused() {
-        // #6769 #2: someone who can write an ancestor could swap the key
-        // folder for a link into a place they read.
+        // Someone who can write an ancestor could swap the key folder for a
+        // link into a place they read.
         let t = TempDir::new();
         let state = t.path().join("state");
         fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
@@ -1194,7 +1188,7 @@ mod tests {
             assert!(err.to_string().contains("chmod go-w"), "{err}");
             assert_eq!(names(&state).len(), 0, "nothing created under it");
         }
-        // A sticky folder, ours or root's, may be open (#8091's call).
+        // A sticky folder, ours or root's, may be open.
         fs::set_permissions(&state, fs::Permissions::from_mode(0o1777)).unwrap();
         MachineKey::load_or_mint(&machine_dir(&state)).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1224,10 +1218,10 @@ mod tests {
 
     #[test]
     fn a_link_through_a_folder_others_can_write_is_used_by_its_real_path() {
-        // Terra #8091: our link `state` runs through `open/repoint`, a
-        // link in a folder others can write, to a private folder. Every
-        // step after resolving uses the real path, so repointing
-        // `repoint` mid-call can't redirect it.
+        // Our link `state` runs through `open/repoint`, a link in a folder
+        // others can write, to a private folder. Every step after resolving
+        // uses the real path, so repointing `repoint` mid-call can't
+        // redirect it.
         let t = TempDir::new();
         let real = t.path().join("real");
         fs::DirBuilder::new().mode(0o700).create(&real).unwrap();
@@ -1276,7 +1270,7 @@ mod tests {
 
     #[test]
     fn a_relative_path_is_anchored_to_the_working_directory() {
-        // Terra #8091 minor: relative paths resolve, nothing is made.
+        // Relative paths resolve, nothing is made.
         let name = format!(
             "mdkg-wire-no-such-{}",
             b64::encode_url(&random::<6>().unwrap())
@@ -1293,7 +1287,7 @@ mod tests {
 
     #[test]
     fn reads_go_through_the_pinned_folder() {
-        // Claude 4 #8244: a folder swapped after the pin is not read.
+        // A folder swapped after the pin is not read.
         let t = TempDir::new();
         let dir = machine_dir(t.path());
         let a = MachineKey::load_or_mint(&dir).unwrap();
@@ -1308,8 +1302,8 @@ mod tests {
 
     #[test]
     fn the_barrier_syncs_the_pinned_folder_not_the_path() {
-        // Claude 5 #8306: with the folder moved away after the pin, the
-        // barrier still syncs the pinned one; by path it would fail.
+        // With the folder moved away after the pin, the barrier still syncs
+        // the pinned one; by path it would fail.
         let t = TempDir::new();
         let dir = machine_dir(t.path());
         MachineKey::load_or_mint(&dir).unwrap();
@@ -1324,7 +1318,7 @@ mod tests {
 
     #[test]
     fn a_key_folder_holds_only_keys() {
-        // #8244: serve's files go beside the TLS key folder, not in it.
+        // Serve's files go beside the TLS key folder, not in it.
         let t = TempDir::new();
         let dir = tls_dir(t.path());
         ServeKey::load_or_mint(&dir).unwrap();
@@ -1333,8 +1327,8 @@ mod tests {
         assert!(err.to_string().contains("holds access.log"), "{err}");
         fs::remove_file(dir.join("access.log")).unwrap();
         // The lock file must be a regular, empty file of ours: not a
-        // link, a folder or a file with content (#8330), nor a FIFO
-        // (#8369), which the non-blocking open refuses rather than hangs on.
+        // link, a folder or a file with content, nor a FIFO, which the
+        // non-blocking open refuses rather than hangs on.
         fs::remove_file(dir.join(LOCK_FILE)).unwrap();
         std::os::unix::fs::symlink(dir.join(KEY_FILE), dir.join(LOCK_FILE)).unwrap();
         assert!(ServeKey::load_or_mint(&dir).is_err());
@@ -1358,9 +1352,9 @@ mod tests {
 
     #[test]
     fn every_open_passes_the_publish_barrier() {
-        // #8091 items 2 and 3, #8244: the folders made on first use are
-        // synced into their parents, and every later open, load included,
-        // syncs the key folder and its parent before using the key.
+        // The folders made on first use are synced into their parents, and
+        // every later open, load included, syncs the key folder and its
+        // parent before using the key.
         let t = TempDir::new();
         let state = t.path().join("state");
         let dir = machine_dir(&state);
@@ -1381,13 +1375,13 @@ mod tests {
             assert!(again.iter().any(|s| s == &dir), "{again:?}");
             assert!(again.iter().any(|s| s == &state.join("mdkg")), "{again:?}");
         }
-        // #8252: the first folder above ours is synced too.
+        // The first folder above ours is synced too.
         MachineKey::load(&dir).unwrap();
         let first_not_ours = dir
             .ancestors()
             .find(|a| fs::symlink_metadata(a).unwrap().uid() != euid());
         // Run as root, every ancestor is ours and this has nothing to
-        // check (Claude 5 #8371).
+        // check.
         if first_not_ours.is_none() {
             eprintln!("every ancestor is ours (root?): first-not-ours sync unchecked");
         }
@@ -1397,8 +1391,8 @@ mod tests {
             let higher = top.parent().unwrap_or(top);
             assert!(higher == top || !got.iter().any(|s| s == higher));
         }
-        // An ancestor the barrier can't open fails the open (#8330).
-        // Root bypasses the mode, so the check holds only for others.
+        // An ancestor the barrier can't open fails the open. Root bypasses
+        // the mode, so the check holds only for others.
         fs::set_permissions(&state, fs::Permissions::from_mode(0o311)).unwrap();
         let loaded = MachineKey::load(&dir);
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1410,7 +1404,7 @@ mod tests {
 
     #[test]
     fn the_serve_key_is_minted_whole_too() {
-        // #8091: in its own folder, beside serve's access.log.
+        // In its own folder, beside serve's access.log.
         let t = TempDir::new();
         fs::create_dir_all(serve_dir(t.path())).unwrap();
         fs::set_permissions(serve_dir(t.path()), fs::Permissions::from_mode(0o700)).unwrap();
@@ -1460,8 +1454,8 @@ mod tests {
 
     #[test]
     fn every_copy_of_a_key_is_zeroized_on_drop() {
-        // The zeroize approval (#10001): the long-lived keys and every
-        // transient copy keys.rs makes are zeroized when dropped.
+        // The zeroize rule: the long-lived keys and every transient copy
+        // keys.rs makes are zeroized when dropped.
         fn zeroized_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
         let t = TempDir::new();
         let dir = tls_dir(t.path());

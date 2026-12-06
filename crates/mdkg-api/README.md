@@ -5,11 +5,11 @@ program calls the same operation registry as the CLI, MCP, and `mdkg serve`.
 
 ## Add the dependency
 
-Add this to your application's `Cargo.toml` to use the 0.7.6 API shown here.
+Add this to your application's `Cargo.toml` to use the 0.7.7 API shown here.
 
 ```toml
 [dependencies]
-mdkg-api = "=0.7.6"
+mdkg-api = "=0.7.7"
 ```
 
 `mdkg-api` is published on crates.io. Its Rust API has no stability guarantee

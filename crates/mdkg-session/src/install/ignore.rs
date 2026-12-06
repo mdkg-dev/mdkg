@@ -21,12 +21,12 @@ pub fn excludes(file: &Path, line: &str) -> bool {
     fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l.trim_end_matches('\r') == line))
 }
 
-/// G24: `/<target>` for each of `targets` that `root`'s own `.gitignore`
-/// doesn't hold (as that line or as the bare target), written as install
-/// writes any file, checked first. Install owns the lines it adds, not
-/// the file (dec-01a18ee0 item 12): they're recorded in `undo_dir`'s
-/// [`IGNORE_RECORD`], so `install --undo` takes out just them, whatever
-/// else was edited since. The targets it added.
+/// `/<target>` for each of `targets` that `root`'s own `.gitignore` doesn't
+/// hold (as that line or as the bare target), written as install writes any
+/// file, checked first. Install owns the lines it adds, not the file:
+/// they're recorded in `undo_dir`'s [`IGNORE_RECORD`], so `install --undo`
+/// takes out just them, whatever else was edited since. The targets it
+/// added.
 pub fn ignore_files(
     root: &Path,
     targets: &[&str],
@@ -224,7 +224,7 @@ pub(crate) fn exclude_text(root: &Path, file: &Path) -> Result<String, RunError>
 /// with the characters git would read as a pattern (`\\`, `*`, `?`, `[`,
 /// and trailing spaces) escaped, so `report[1].md` names itself and not
 /// `report1.md`. `None` for a name with a control character (a line break
-/// would start another rule): it has no line (#13895).
+/// would start another rule): it has no line.
 pub fn exclude_pattern(path: &str) -> Option<String> {
     if path.is_empty() || path.chars().any(char::is_control) {
         return None;
@@ -245,7 +245,7 @@ pub fn exclude_pattern(path: &str) -> Option<String> {
 
 /// The clone's common `info/exclude`, for the undo folder `dir`
 /// (`<common>/mdkg/install/<id>`): the only file an exclude record may
-/// name, whatever it says (#13895).
+/// name, whatever it says.
 pub(crate) fn exclude_file_of(dir: &Path) -> Option<PathBuf> {
     let common = dir.parent()?.parent()?.parent()?;
     Some(common.join("info").join("exclude"))
@@ -253,10 +253,10 @@ pub(crate) fn exclude_file_of(dir: &Path) -> Option<PathBuf> {
 
 /// Adds each of `lines` that `file` (the clone's common `info/exclude`)
 /// doesn't hold. Install owns the lines it adds, not the file, as with
-/// `.gitignore` (dec-01a18ee0 item 12): they're recorded in `undo_dir`'s
-/// [`EXCLUDE_RECORD`] before the file is written, so `install --undo`
-/// takes them out again, and so does [`unexclude_lines`] when the write
-/// they were added for fails. The lines it added.
+/// `.gitignore`: they're recorded in `undo_dir`'s [`EXCLUDE_RECORD`] before
+/// the file is written, so `install --undo` takes them out again, and so
+/// does [`unexclude_lines`] when the write they were added for fails. The
+/// lines it added.
 pub fn exclude_lines(
     root: &Path,
     file: &Path,
@@ -306,7 +306,7 @@ pub fn exclude_lines(
         text.push('\n');
     }
     if let Err(e) = write_atomically(root, file, text.as_bytes()) {
-        // Not added after all: no record of owning them (#13895).
+        // Not added after all: no record of owning them.
         if let Some(dir) = undo_dir
             && let Ok(Some(mut record)) = load_exclude_record(root, dir)
         {
@@ -383,7 +383,7 @@ pub(crate) fn exclude_undo(
             )
         })?;
     // Another checkout's record that can't be read may rely on any line:
-    // then every line stays (#13895).
+    // then every line stays.
     let mut unreadable = false;
     let mut others: Vec<(PathBuf, ExcludeRecord)> = Vec::new();
     match dir.parent().map(fs::read_dir) {
@@ -395,7 +395,7 @@ pub(crate) fn exclude_undo(
                 };
                 let p = entry.path();
                 // The folder's own name, not the path: a clone under
-                // `app.stale-branch/` isn't set aside (#13961).
+                // `app.stale-branch/` isn't set aside.
                 if p == dir || entry.file_name().to_string_lossy().contains(STALE) {
                     continue;
                 }
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn exclude_lines_name_exactly_their_path() {
-        // #13895: pattern characters are escaped; a line break has no line.
+        // Pattern characters are escaped; a line break has no line.
         assert_eq!(exclude_pattern(".mcp.json").as_deref(), Some("/.mcp.json"));
         assert_eq!(
             exclude_pattern("skills/report[1]*?.md").as_deref(),

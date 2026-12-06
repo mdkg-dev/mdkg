@@ -1,8 +1,8 @@
-//! `end` (the edd's turn.end): closes a turn in the kernel's order, A7's:
-//! the shows a launcher-side failure takes back, `turn.ended` in the
-//! journal, durable progress, the receipt, the index's end line, then the
-//! run lease and the agent's clean path leases. A failed write never undoes
-//! an earlier one, and never changes the turn's result.
+//! `end` (`turn.end`): closes a turn in the kernel's order: the shows a
+//! launcher-side failure takes back, `turn.ended` in the journal, durable
+//! progress, the receipt, the index's end line, then the run lease and the
+//! agent's clean path leases. A failed write never undoes an earlier one,
+//! and never changes the turn's result.
 
 use std::fs;
 use std::path::Path;
@@ -19,7 +19,7 @@ use mdkg_session::journal;
 /// in today's order.
 pub(crate) struct Closed {
     pub(crate) report: Result<TurnReport, RunError>,
-    /// Durable progress's completion (D6).
+    /// Durable progress's completion.
     pub(crate) completed: Result<(), RunError>,
     /// The run lease's release.
     pub(crate) released: Result<(), RunError>,
@@ -78,13 +78,12 @@ pub(crate) fn end(
     // A show stands only when the turn failed because of what it ran; a
     // launcher-side failure (the turn lease lost, run.mail_failed, journal
     // or receipt I/O, a timeout) takes it back, so load alone never sets
-    // mail aside (dec-01a18ee0 item 8). Still under the turn lease. A
-    // failed write of the take-back is accepted, like the window a
-    // launcher crash leaves: the show stays counted, so it takes that
-    // failure on top of two earlier counted shows to set the mail aside.
-    // A set-aside acks only once its fault to `reports_to` is recorded:
-    // sent, or kept as a local pending file with a warning when the send
-    // fails (orchestrator #19789).
+    // mail aside. Still under the turn lease. A failed write of the
+    // take-back is accepted, like the window a launcher crash leaves: the
+    // show stays counted, so it takes that failure on top of two earlier
+    // counted shows to set the mail aside. A set-aside acks only once its
+    // fault to `reports_to` is recorded: sent, or kept as a local pending
+    // file with a warning when the send fails.
     if result.is_err() && !lifecycle.own_failure && !lifecycle.counted.is_empty() {
         let mut shows = mdkg_session::state::Shows::load(dir, &agent.spec.name);
         shows.unshown(&lifecycle.counted);
@@ -95,9 +94,10 @@ pub(crate) fn end(
             );
         }
     }
-    // A7's order after the harness: `turn.ended` to the journal, the
-    // receipt, D6 completion, then the index's end line. A failed write
-    // never undoes an earlier one, and never changes the turn's result.
+    // The order after the harness: `turn.ended` to the journal, the
+    // receipt, durable progress's completion, then the index's end line. A
+    // failed write never undoes an earlier one, and never changes the
+    // turn's result.
     let outcome = indexed_outcome(
         &result,
         lifecycle.journal.as_ref(),
@@ -128,8 +128,9 @@ pub(crate) fn end(
     if let Some(admission) = lifecycle.receipt.take() {
         let status = admission.finish(mail, dir, agent, &result, &lifecycle.process_exits);
         // Only a durable full receipt may replace the fallback output. Keep
-        // protection if retention or D6 completion failed. A failed harness
-        // retains its logs until the next success, as before.
+        // protection if retention or durable progress's completion failed.
+        // A failed harness retains its logs until the next success, as
+        // before.
         if status.path.is_some()
             && completed.is_ok()
             && let Some((turns, keep)) = lifecycle.cleanup.take()
@@ -176,13 +177,12 @@ pub(crate) fn end(
         );
     }
     let released = release_turn(mail, dir, &agent.spec.name);
-    // Then the agent's clean path leases go, as the agent in its worktree
-    // (step 5; orchestrator, #12639): a file lease protects uncommitted
-    // edits only, so one on a file the turn committed doesn't wait out its
-    // term. After the turn lease, whatever the turn's end. A failed
-    // release warns and is recorded, so the supervisor tries it again
-    // between turns (friction 148): a busy store that failed the turn's
-    // end mustn't leave its path leases held until they expire.
+    // Then the agent's clean path leases go, as the agent in its worktree:
+    // a file lease protects uncommitted edits only, so one on a file the
+    // turn committed doesn't wait out its term. After the turn lease,
+    // whatever the turn's end. A failed release warns and is recorded, so
+    // the supervisor tries it again between turns: a busy store that failed
+    // the turn's end mustn't leave its path leases held until they expire.
     if lifecycle.claimed {
         match mdkg_git::toplevel(&agent.spec.cwd) {
             Err(e) => eprintln!(

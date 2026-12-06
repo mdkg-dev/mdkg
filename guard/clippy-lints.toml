@@ -1,4 +1,4 @@
-# `mdkg guard`'s clippy-lints check (KERNELFIRST G0C): report-only. It
+# `mdkg guard`'s clippy-lints check: report-only. It
 # counts these lints' warnings across the workspace and reports them,
 # never failing on a count. No gate denies them yet: every gate runs
 # clippy with -D warnings, so they aren't workspace lints. Their counts

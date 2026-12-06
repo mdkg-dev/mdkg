@@ -1,8 +1,7 @@
-//! `msg list` end to end (edd-01a1a1f1): a person reads mail across
-//! mailboxes by kind, outside agent turns, and the store doesn't change.
-//! Also the lead read an agent's turn takes from its own mailbox: a
-//! no-mark sender-filtered read, then `--mark-shown` of exactly what it
-//! delivers (dec-01a18ee0 items 14 and 26).
+//! `msg list` end to end: a person reads mail across mailboxes by kind,
+//! outside agent turns, and the store doesn't change. Also the lead read an
+//! agent's turn takes from its own mailbox: a no-mark sender-filtered read,
+//! then `--mark-shown` of exactly what it delivers.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -269,9 +268,9 @@ fn only_a_person_outside_an_agent_turn_lists() {
     assert_eq!((code, code_of(&out).as_str()), (1, "run.turn_active"));
     assert!(out["data"].is_null());
     assert_eq!(store_files(&repo), before);
-    // A person under a live launcher turn with no mark (edd test plan
-    // item 9): the rule a person's `msg send` uses, the turn's actor and
-    // the launcher ancestry, never the checkout the turn works in.
+    // A person under a live launcher turn with no mark: the rule a person's
+    // `msg send` uses, the turn's actor and the launcher ancestry, never the
+    // checkout the turn works in.
     let refused = |cwd: &Path, why: &str| {
         let (code, out) = run_in(cwd, &repo, "human:peer", &[], &["msg", "list"]);
         assert_eq!(
@@ -616,10 +615,9 @@ fn a_lead_read_marks_only_what_it_delivers() {
 }
 
 /// A person's client that shows mail it read itself (`msg list` marks
-/// nothing) records what it showed with `msg inbox --mark-shown`, then
-/// acks by id. Ack never skips the shown check (#20613's ruling): before
-/// the mark, or with a mark that doesn't match the message, the ack is
-/// refused and nothing is acked.
+/// nothing) records what it showed with `msg inbox --mark-shown`, then acks
+/// by id. Ack never skips the shown check: before the mark, or with a mark
+/// that doesn't match the message, the ack is refused and nothing is acked.
 #[test]
 fn a_person_marks_what_their_client_showed_then_acks_by_id() {
     let (_dir, repo) = repo();
@@ -1235,7 +1233,7 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
         ],
     );
     assert_eq!(ids(&waited), ["q2"]);
-    // A forward from it by role acks the source as the holder (review 1).
+    // A forward from it by role acks the source as the holder.
     let forwarded = ok(
         &repo,
         "host",

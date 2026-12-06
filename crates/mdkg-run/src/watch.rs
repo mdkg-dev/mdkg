@@ -315,10 +315,9 @@ pub fn gate_program() -> Result<Option<PathBuf>, GraphError> {
 
 /// The turn's main ref. Ref mode: the code base as configured, a full ref
 /// that may be `refs/remotes/origin/main`, from the config value only,
-/// never `$MDKG_MAIN_REF`, since the turn's protected list reads it too
-/// (R4, C4b); without one, none: mdkg never requires main (row 16,
-/// orchestrator #14254). Checkout mode reads it as 0.7.0 does. Config
-/// that can't be read refuses the turn.
+/// never `$MDKG_MAIN_REF`, since the turn's protected list reads it too;
+/// without one, none: mdkg never requires main. Checkout mode reads it as
+/// 0.7.0 does. Config that can't be read refuses the turn.
 fn turn_main_ref(top: &Path) -> Result<Option<String>, GraphError> {
     match mdkg_graph::graphref::resolve(top) {
         Ok(Some(g)) => Ok(g.main_ref),
@@ -330,7 +329,7 @@ fn turn_main_ref(top: &Path) -> Result<Option<String>, GraphError> {
 /// git for the launcher's own checks of its checkout (`symbolic-ref`, a
 /// `config --file` read, which run no hooks): found on the absolute entries
 /// of $PATH only, with no GIT_* variable, and every hook event switched off
-/// besides (audit, 2026-10-22).
+/// besides.
 fn launcher_git() -> std::process::Command {
     let (program, path) = git::git_program();
     let mut c = std::process::Command::new(program);
@@ -354,12 +353,12 @@ fn launcher_git() -> std::process::Command {
 /// through a reviewed merge, and under the launcher's pins mdkg commits
 /// nothing onto it. Its root is a worktree on its own branch
 /// (`.worktrees/graph` on a graph branch), which reaches main through a pull
-/// request (orchestrator, 2026-10-22). Read as a full ref, so a tag named
-/// main can't hide it, and in any case where the disk ignores case.
+/// request. Read as a full ref, so a tag named main can't hide it, and in
+/// any case where the disk ignores case.
 ///
 /// Checkout mode only. In ref mode the launcher writes no checkout: graph
 /// writes go to the graph ref, so it runs from any checkout, main's
-/// included (edd-01a18867, row 15; R18).
+/// included.
 fn refuse_main_root(repo: &Repo) -> Result<(), GraphError> {
     // The launcher keeps its checkout as its root, so ref mode is read from
     // the clone's config. One that can't be read keeps the refusal.
@@ -445,7 +444,7 @@ fn cli_mail(
 /// The program every MCP config and agent command names: `--binary` as
 /// given, else this binary. Refused unless it's UTF-8: every config
 /// states it as text, which would replace a stray byte and name another
-/// program (review of 5582000).
+/// program.
 pub fn server_program(flag: Option<&Path>) -> Result<PathBuf, GraphError> {
     let program = flag.map_or_else(crate::program::this_binary, Path::to_path_buf);
     if program.to_str().is_none() {
@@ -463,7 +462,7 @@ pub fn server_program(flag: Option<&Path>) -> Result<PathBuf, GraphError> {
 
 /// `--limit`'s and `--worktree`'s own argument rules, before anything else.
 fn check_worktree_args(a: &AgentArgs) -> Result<(), GraphError> {
-    // The same code as every other limit (D2), not clap's own refusal.
+    // The same code as every other limit, not clap's own refusal.
     if a.limit < 1 {
         return Err(
             GraphError::usage(Code::UsageBadLimit, "--limit must be a positive integer")
@@ -805,11 +804,10 @@ fn worktrees(top: &Path) -> Result<Vec<PathBuf>, GraphError> {
 }
 
 /// An agent's folder must be inside one of the repository's worktrees, so a
-/// reviewer started from $HOME isn't confined to $HOME (orchestrator,
-/// 2026-10-21); a worker's may not be the worktree the launcher runs from
-/// (the graph worktree, where `--cwd` defaults to), checked before the
-/// agent is saved rather than at its first mail (orchestrator, 2026-10-22).
-/// A reviewer, which can't write, may run there.
+/// reviewer started from $HOME isn't confined to $HOME; a worker's may not
+/// be the worktree the launcher runs from (the graph worktree, where
+/// `--cwd` defaults to), checked before the agent is saved rather than at
+/// its first mail. A reviewer, which can't write, may run there.
 fn check_cwd(repo: &Repo, agent: &crate::AgentState) -> Result<(), GraphError> {
     let cwd = &agent.spec.cwd;
     // From the common dir and file checks alone, never git run through the
@@ -855,7 +853,7 @@ mod tests {
     use super::*;
 
     /// Row 15: checkout mode refuses a launcher on main; ref mode, which
-    /// writes no checkout, doesn't (R18).
+    /// writes no checkout, doesn't.
     #[test]
     fn only_checkout_mode_refuses_a_launcher_on_main() {
         let dir = std::env::temp_dir().join(format!("mdkg-main-root-{}", uuid::Uuid::now_v7()));
@@ -883,8 +881,8 @@ mod tests {
         assert_eq!(refused.diagnostic.code.as_str(), "run.branch_refused");
         git(&["config", "mdkg.graph.ref", "refs/heads/mdkg-graph"]);
         refuse_main_root(&repo).expect("ref mode runs from main");
-        // The turn's main ref in ref mode: the config value, else none
-        // (#14254), never the environment's (R4), checked in a child process with
+        // The turn's main ref in ref mode: the config value, else none,
+        // never the environment's, checked in a child process with
         // $MDKG_MAIN_REF set, so no other test shares that environment.
         let with_env = |want: &str| {
             let out = std::process::Command::new(std::env::current_exe().expect("exe"))

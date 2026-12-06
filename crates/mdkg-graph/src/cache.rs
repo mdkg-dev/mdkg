@@ -1,7 +1,7 @@
 //! The graph cache: an mdkg-private, read-only copy of the graph tip's
 //! graph folders at `<common>/mdkg/graph/cache/`, with a manifest beside it
 //! (`cache.json`: the commit, and per path the oid, mode, size, mtime,
-//! ctime and inode). edd-01a18867, "The graph cache".
+//! ctime and inode).
 //!
 //! - **Derived.** Nothing in it is ever the only copy of anything. Outside
 //!   a write session, a file that differs from the manifest is a hand edit:
@@ -17,7 +17,7 @@
 //!   [`Session::write`] and [`Session::delete`] check the target's
 //!   preimage, then replace it by rename. Anything the record doesn't
 //!   account for is never guessed at: it's kept, non-importable, as
-//!   *unclassified* (orchestrator, on Terra #6375), and restored.
+//!   *unclassified*, and restored.
 //! - **Refused or failed ops** restore their own writes with no rescue
 //!   ([`Session::abort`]). After a crash, the next refresh keeps the
 //!   session's differing files under `rescued/<request-id>/`, marked
@@ -98,7 +98,7 @@ pub struct Refreshed {
     /// Hand edits, rescued (`graph.cache_edit`), when there were any.
     pub rescued: Option<PathBuf>,
     /// Incomplete rescues a crash left whose files aren't all proven
-    /// redundant, kept as visible `orphan-…` folders (orchestrator #8066).
+    /// redundant, kept as visible `orphan-…` folders.
     pub orphaned: Vec<PathBuf>,
     /// Files written or removed to reach the commit.
     pub updated: usize,
@@ -553,7 +553,7 @@ impl Cache {
     /// into place; every folder on the way is created as a real folder,
     /// never through a link; everything is synced before it returns.
     /// `note` gets the folder's final path before anything is written, so
-    /// a session records it first (Opus #8195).
+    /// a session records it first.
     fn copy_out(
         &self,
         label: &str,
@@ -585,8 +585,7 @@ impl Cache {
                 Ok(m) if m.file_type().is_symlink() => {
                     // A link is recorded as data, never followed.
                     // A target that isn't UTF-8 can't be recorded exactly:
-                    // refused before anything is removed (orchestrator
-                    // #7290, on Terra #7173 and #7266).
+                    // refused before anything is removed.
                     let target = fs::read_link(&file)?;
                     let Some(target) = target.to_str() else {
                         return Err(invalid(format!(
@@ -625,7 +624,7 @@ impl Cache {
         let folder = base.join(&name);
         note(&folder)?;
         // 0700 whatever the umask, so a later recovery can always read
-        // and judge it (Terra #8060).
+        // and judge it.
         for dir in [&partial, &partial.join("files")] {
             fs::create_dir(dir)?;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
@@ -697,7 +696,7 @@ impl Cache {
         let wanted = self.listing(commit, &paths)?;
         let mut out = Refreshed {
             // Incomplete rescues first: removed only when proven
-            // redundant, else kept visible (orchestrator #8066).
+            // redundant, else kept visible.
             orphaned: self.sweep_partials()?,
             drift: self.diff(&manifest_or_empty)?,
             ..Refreshed::default()
@@ -709,10 +708,10 @@ impl Cache {
             Some(record) => {
                 // The record as read may not be durable yet (its folder
                 // sync can have failed): made durable before anything is
-                // replaced (Terra #8228).
+                // replaced.
                 self.write_record(record)?;
                 // Every folder an earlier attempt recorded is made durable
-                // before it's relied on as already kept (Terra #9366).
+                // before it's relied on as already kept.
                 for folder in record.kept.iter().chain(&record.unclassified) {
                     let folder = Path::new(folder);
                     if fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
@@ -762,7 +761,7 @@ impl Cache {
                     }
                 }
                 // Each folder is in the record before anything is written
-                // into it (Opus #8195).
+                // into it.
                 self.keep(record, KeptKind::Unfinished, &differing, &mut |folder| {
                     progress.kept.push(folder.to_string_lossy().into_owned());
                     self.write_record(&progress)
@@ -779,7 +778,7 @@ impl Cache {
                     },
                 )?;
                 // Only folders that exist: a name recorded before a crash
-                // that came ahead of its build isn't reported (Terra #9366).
+                // that came ahead of its build isn't reported.
                 let present = |f: &String| {
                     let p = PathBuf::from(f);
                     fs::symlink_metadata(&p)
@@ -935,8 +934,8 @@ impl Cache {
     /// Whether a recorded temporary file holds one of the session's
     /// recorded outputs, so it's provably the session's own.
     fn holds_recorded_output(&self, record: &SessionRecord, path: &str) -> Result<bool> {
-        // Only the output recorded for the temp's own target (Terra
-        // #7173): `<dir>/.mdkg-session-<name>-<rand>.tmp` is `<dir>/<name>`'s.
+        // Only the output recorded for the temp's own target:
+        // `<dir>/.mdkg-session-<name>-<rand>.tmp` is `<dir>/<name>`'s.
         let Some(target) = temp_target(path) else {
             return Ok(false);
         };
@@ -951,13 +950,13 @@ impl Cache {
     /// Whether a folder in the record already holds `path` byte for byte.
     fn already_kept(&self, record: &SessionRecord, path: &str) -> Result<bool> {
         // A link or anything else that isn't a regular file is simply not
-        // already kept: it goes on to be recorded as data (Terra #8228).
+        // already kept: it goes on to be recorded as data.
         let Ok(Some((now, meta))) = read_in(&self.root, path) else {
             return Ok(false);
         };
         let mode = git_mode(&meta);
-        // Only a real folder directly in `rescued/` (Terra #10216): a
-        // recorded name that is now a link is never relied on.
+        // Only a real folder directly in `rescued/`: a recorded name that
+        // is now a link is never relied on.
         let base = self.graph()?.join("rescued");
         for folder in record.kept.iter().chain(&record.unclassified) {
             let folder = Path::new(folder);
@@ -971,10 +970,10 @@ impl Cache {
     }
 
     /// Settles incomplete rescues a crash left in `rescued/`. Only names
-    /// in this module's generated form are touched (orchestrator #8573):
-    /// one whose every file is proven redundant (byte- and mode-identical
-    /// to the cache file now, or to a completed rescue's copy) is removed;
-    /// any other is renamed to a visible `orphan-<name>` and returned.
+    /// in this module's generated form are touched: one whose every file is
+    /// proven redundant (byte- and mode-identical to the cache file now, or
+    /// to a completed rescue's copy) is removed; any other is renamed to a
+    /// visible `orphan-<name>` and returned.
     fn sweep_partials(&self) -> Result<Vec<PathBuf>> {
         let base = self.graph()?.join("rescued");
         let entries = match fs::read_dir(&base) {
@@ -1003,8 +1002,8 @@ impl Cache {
             mdkg_format::fs::sync_dir(&base)?;
         }
         // Every orphan still present is reported, so one renamed by a
-        // refresh that then failed is never lost from the report (Terra
-        // #9366); it stays until someone settles it.
+        // refresh that then failed is never lost from the report; it stays
+        // until someone settles it.
         for entry in fs::read_dir(&base)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -1023,8 +1022,8 @@ impl Cache {
     fn partial_redundant(&self, base: &Path, partial: &Path, inner: &str) -> bool {
         let files = partial.join("files");
         // A copy kept elsewhere counts only in a rescue of the same kind
-        // and session, marker and all (Terra #10216): an unfinished
-        // session's partial is never settled by a hand rescue.
+        // and session, marker and all: an unfinished session's partial is
+        // never settled by a hand rescue.
         let label = rescue_label(inner);
         let marked = fs::symlink_metadata(partial.join(MARKER)).is_ok();
         let mut stack = vec![String::new()];
@@ -1069,7 +1068,7 @@ impl Cache {
                     Ok(Some((now, m))) if now == bytes && git_mode(&m) == mode
                 );
                 // Only a distinct, real completed rescue counts: never the
-                // partial itself through a link (Terra #9366).
+                // partial itself through a link.
                 let in_rescue = !in_cache
                     && fs::read_dir(base).is_ok_and(|rescues| {
                         rescues.flatten().any(|r| {
@@ -1091,14 +1090,13 @@ impl Cache {
         }
         // The drift list's entries without a copy are metadata (a link's
         // target, a deletion): each must still hold in the cache, or the
-        // partial is its only record (Terra #9366).
+        // partial is its only record.
         let list = partial.join("DRIFT.json");
         if fs::symlink_metadata(&list).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
             // No list yet: written before any copy, so nothing was kept.
             return fs::read_dir(&files).map_or(true, |mut e| e.next().is_none());
         }
-        // A list that isn't a regular file (a link) proves nothing (Terra
-        // #10216).
+        // A list that isn't a regular file (a link) proves nothing.
         let Some(bytes) = read_real(&list) else {
             return false;
         };
@@ -1112,10 +1110,9 @@ impl Cache {
             let Some(path) = e.get("path").and_then(Value::as_str) else {
                 return false;
             };
-            // Each entry needs a positive proof of its own kind (Terra
-            // #10216): a deletion holds only while the cache path is
-            // provably absent, never because a copied file's folder has
-            // its name or a read failed.
+            // Each entry needs a positive proof of its own kind: a deletion
+            // holds only while the cache path is provably absent, never
+            // because a copied file's folder has its name or a read failed.
             let here = self.root.join(path);
             if e.get("kind").and_then(Value::as_str) == Some("deleted") {
                 return fs::symlink_metadata(&here)
@@ -1508,13 +1505,13 @@ impl Session<'_> {
     }
 
     /// Declares a path the op writes by other means, after checking its
-    /// preimage. Trust is per path (a stated residual, orchestrator on
-    /// #6791): the cache is single-writer by contract, so whatever bytes
-    /// the declared path holds when [`Session::changes`] runs are the op's,
-    /// and a concurrent edit to it by the same user is that user's own. Prefer [`Session::write`]: a writer's own temporary
-    /// files aren't in the record, so after a crash they're kept as
-    /// unclassified, and the output isn't recorded, so it can't be
-    /// checked.
+    /// preimage. Trust is per path (a stated residual): the cache is
+    /// single-writer by contract, so whatever bytes the declared path holds
+    /// when [`Session::changes`] runs are the op's, and a concurrent edit to it
+    /// by the same user is that user's own. Prefer [`Session::write`]: a
+    /// writer's own temporary files aren't in the record, so after a crash
+    /// they're kept as unclassified, and the output isn't recorded, so it can't
+    /// be checked.
     pub fn will_write(&mut self, path: &str) -> Result<()> {
         self.in_graph(path)?;
         if !self.record.paths.iter().any(|p| p == path) {
@@ -1602,10 +1599,10 @@ impl Session<'_> {
                 }
             }
         }
-        // Every requested path is a preimage, unchanged ones included
-        // (orchestrator #8013, #6819 item 16): an unchanged one goes in as
-        // the no-op it is, so a rebuild still checks it, and an all-no-op
-        // session publishes nothing (`graph.write_noop`).
+        // Every requested path is a preimage, unchanged ones included: an
+        // unchanged one goes in as the no-op it is, so a rebuild still
+        // checks it, and an all-no-op session publishes nothing
+        // (`graph.write_noop`).
         let mut unchanged: Vec<&String> = self
             .record
             .paths
@@ -1657,7 +1654,7 @@ impl Session<'_> {
             remove_entry(&self.cache.root, &t)?;
         }
         // Where they go is in the record before anything is written there
-        // or restored (Opus #8195).
+        // or restored.
         let cache = self.cache;
         let record = self.record.clone();
         let kept = cache.keep(&record, KeptKind::Unclassified, &aside, &mut |folder| {
@@ -1735,7 +1732,7 @@ impl Session<'_> {
         if !differing.is_empty() {
             // Keep before anything is removed.
             // Recorded before the rewrite, so a crash after it leaves the
-            // folder reported (Terra #7173).
+            // folder reported.
             let cache = self.cache;
             let record = self.record.clone();
             if let Some(folder) =
@@ -2029,7 +2026,7 @@ fn drift_mode(folder: &Path, path: &str) -> Option<String> {
 /// Whether a rescue folder holds `path` with these bytes and this mode.
 fn kept_copy_matches(folder: &Path, path: &str, bytes: &[u8], mode: &str) -> bool {
     // Every folder on the way is a real folder, never a link, the rescue
-    // itself included (Terra #10216).
+    // itself included.
     if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
         return false;
     }
@@ -2063,7 +2060,7 @@ pub(crate) fn ensure_dir(dir: &Path) -> Result<()> {
                 Ok(()) => Ok(()),
                 // Created meanwhile: it must still be a real folder, never
                 // a link. A swap after this check is a stated same-user
-                // residual (orchestrator, on #6791).
+                // residual.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     if fs::symlink_metadata(dir)?.is_dir() {
                         Ok(())
@@ -2121,8 +2118,8 @@ pub(crate) fn place(
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(&temp)?;
         created = true;
-        // Ownership is this very creation (orchestrator #7290): the
-        // caller records the temporary file only now.
+        // Ownership is this very creation: the caller records the temporary
+        // file only now.
         step(Placed::Created).map_err(io::Error::other)?;
         f.write_all(bytes)?;
         f.sync_all()?;

@@ -47,8 +47,7 @@ fn opencode_output(
 
 /// `claude auth status --json`: a claude.ai account, by its OAuth login or
 /// a long-lived subscription token on Anthropic's own API, is the
-/// subscription; Claude's own `apiKeyHelper` or console key isn't (review
-/// of 2f2320e).
+/// subscription; Claude's own `apiKeyHelper` or console key isn't.
 ///
 /// `None` when it can't tell: the check didn't run or finish, or didn't
 /// answer with a `loggedIn` true or false.
@@ -147,10 +146,9 @@ fn claude_usage_limit(line: &str) -> bool {
 /// events in order: the final `result` is an error that either says the
 /// limit wording or follows a rejected `rate_limit_event` (whatever its
 /// own text, since Claude may end a limited turn with a result that names
-/// no limit; review of 94ff686f). A 429 with no rejection may be
-/// request-rate throttling, so it isn't one (review of 0f0a8dcb). A stream
-/// with no result counts when its last event is a rejected
-/// `rate_limit_event`.
+/// no limit). A 429 with no rejection may be request-rate throttling, so it
+/// isn't one. A stream with no result counts when its last event is a
+/// rejected `rate_limit_event`.
 fn claude_limit_in(events: &[String]) -> bool {
     let parse = |l: &String| serde_json::from_str::<serde_json::Value>(l.trim()).ok();
     let Some(at) = events.iter().rposition(|l| {
@@ -180,8 +178,7 @@ fn claude_limit_in(events: &[String]) -> bool {
 /// Whether Claude's turn ended on provider throttling: its final `result`
 /// is an error with `api_error_status` 429 that isn't its usage limit (no
 /// limit wording, no rejected `rate_limit_event` before it). Transient: it
-/// never sets mail aside and offers no key (orchestrator, under
-/// dec-01a18ee0 item 8; review of d009bf16).
+/// never sets mail aside and offers no key.
 fn claude_throttled_in(events: &[String]) -> bool {
     let Some(result) = events.iter().rev().find_map(|l| {
         serde_json::from_str::<serde_json::Value>(l.trim())
@@ -347,9 +344,8 @@ fn always_resumable(_: &str, _: bool, _: &Path, _: &TurnOptions, _: Option<&Path
 }
 /// An OpenCode session from v0.1, started in the launcher's private data
 /// folder (`<turns>/home`, which only v0.1 made), isn't where the user's
-/// OpenCode looks to resume it: start a new one (review of 10915d4). One
-/// the state doesn't mark either way is judged by that folder (review of
-/// 99f5402).
+/// OpenCode looks to resume it: start a new one. One the state doesn't mark
+/// either way is judged by that folder.
 fn opencode_resumable(
     _: &str,
     user_session: bool,
@@ -360,7 +356,7 @@ fn opencode_resumable(
     user_session || std::fs::symlink_metadata(turns.join("home")).is_err()
 }
 /// A Codex session is judged by whether the user's CODEX_HOME holds it,
-/// whatever else is left (review of 1a38a2c).
+/// whatever else is left.
 fn codex_resumable(id: &str, _: bool, _: &Path, opts: &TurnOptions, home: Option<&Path>) -> bool {
     opts.user_codex_home
         .clone()
@@ -762,7 +758,7 @@ adapter!(
     // On a key turn, with no `-o` file, its stdout is the reply.
     true,
     // Run without `--json`: its output is text, and a JSON line in it may
-    // be quoted (orchestrator, 2026-10-29, on #6209).
+    // be quoted.
     false
 );
 adapter!(

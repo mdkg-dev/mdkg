@@ -1,13 +1,14 @@
 //! Session context (`context.show`, `context.pin`, `context.unpin`,
-//! `context.render`): the rulings and working practices in force, as an
-//! explicit, ordered list of pinned committed nodes in the project config's
-//! `context.session`, never a selection by status, person or tag, and never
-//! the local ledger
-//! (dec-01a20f4f-ec3f-7417-9b29-3dfd6d5e4f3d).
+//! `context.prune`, `context.render`): the rulings and working practices in
+//! force, as an explicit, ordered list of pinned committed nodes in the
+//! project config's `context.session`, never a selection by status, person or
+//! tag, and never the local ledger.
 //!
 //! ```json
 //! "context": {"session": {
 //!   "max_bytes": 8192,
+//!   "agents_md_max_bytes": 20480,
+//!   "warn_bytes": 16384,
 //!   "command": "mdkg",
 //!   "pins": [
 //!     {"id": "dec-…", "by": "human:alice", "since": "2026-11-24", "permanent": true},
@@ -16,27 +17,25 @@
 //!   ]}}
 //! ```
 //!
-//! - Each pin carries who pinned it, the day it did, and a required
-//!   lifetime: an `until` day (UTC, in force through that day) or
-//!   `permanent`. There's no default lifetime.
-//! - The render has two headings: Rulings (pins `by` a `human:*`) and
-//!   Working practices (the rest), one line per pin in force: since, node
-//!   id, lifetime, title. An expired pin isn't rendered. A pin whose node
-//!   is missing, a decision not accepted, or superseded renders as a
-//!   stale-pin warning line, and `doctor` fails on it.
-//! - `max_bytes` (default [`DEFAULT_MAX_BYTES`]) bounds the render: a pin
-//!   that would go over it is refused, and a read over it leaves whole
-//!   pins out and names them, never cutting a line.
-//! - `pin` and `unpin` change the config through `config set`'s one writer
-//!   ([`crate::config::set`]), and rewrite AGENTS.md's session-context
-//!   block in the same operation, when the AGENTS.md projection is on.
-//! - `render` writes that block on demand, only between the markers
-//!   AGENTS.md already has, and `render --check` only compares.
-//!
-//! A config with no `context.session` renders nothing and leaves AGENTS.md
-//! alone. Pins resolve only against the graph's own committed nodes: the
-//! project config is the only layer read, and a node of another graph, or
-//! one only this clone has, can't be pinned.
+//! - Each pin carries who pinned it, the day it did, a required lifetime
+//!   (`until` day UTC, in force through that day, or `permanent`), optional
+//!   `scopes` (default `["global"]`, omitted when default), and optional
+//!   `priority` (`safety` or `normal`, omitted when `normal`).
+//! - `max_bytes` (default [`DEFAULT_MAX_BYTES`] = 8192) bounds the rendered
+//!   session-context block so `context.show` stays `in_process()`-pure.
+//!   `agents_md_max_bytes` (default [`DEFAULT_AGENTS_MD_MAX_BYTES`] = 20480)
+//!   bounds the complete encoded `AGENTS.md` (including CRLF and outside user
+//!   prose), and `warn_bytes` (default `min(16384, agents_md_max_bytes * 4/5)`)
+//!   emits a `context.near_limit` warning. Only `pin` refuses oversize (when
+//!   `projections.agents_md` is active); `render`/`unpin`/`prune` warn without
+//!   underflow.
+//! - `pin`, `unpin`, and `prune` commit `.mdkg/config.json` and any generated
+//!   `.mdkg/context/*.md` files atomically in one expected-base commit through
+//!   [`crate::config::set`], then project `AGENTS.md` locally when active.
+//! - `render --check` stays strictly `in_process()` (zero store/lease writes).
+//!   `render` repairs `.mdkg/context/*.md` (including inside a graph checkout,
+//!   where `AGENTS.md` returns `skipped`) and rewrites `AGENTS.md` between
+//!   existing markers in regular checkouts.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -44,28 +43,48 @@ use std::path::{Path, PathBuf};
 
 use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic};
+use mdkg_graph::resolve::qualified_legacy;
 use mdkg_graph::{GraphError, Index, IndexNode};
 use mdkg_session::projection::{Projections, block_span};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::config::set::projection::Edit;
 use crate::config::set::{At, Change, Computed, SetData};
 use crate::doctor::{Check, Status, check};
 use crate::{Call, Report};
 
+mod render;
+mod scoped;
+
+pub use render::{RenderData, RenderRequest};
+use render::{agents_block, render, render_of, render_selected, warn_total, warnings};
+pub(crate) use render::{doctor_check, render_op};
+pub(crate) use scoped::is_generated_doc;
+pub use scoped::{GENERATED_MARKER, PruneRequest};
+
 /// The config key.
 pub const KEY: &str = "context";
 
-/// The render's size limit when the config names none: room for about
-/// forty lines.
+/// The rendered session-context block's size limit when the config names none:
+/// room for about forty lines. Kept strictly as the block cap so
+/// `context.show` stays `in_process()`-pure and legacy configs keep their
+/// exact semantics.
 pub const DEFAULT_MAX_BYTES: u64 = 8192;
 
-/// The largest `max_bytes` a config may set.
+/// Default cap on the complete encoded `AGENTS.md` file (including CRLF and
+/// user-authored prose outside markers).
+pub const DEFAULT_AGENTS_MD_MAX_BYTES: u64 = 20 * 1024;
+
+/// Default whole-file `AGENTS.md` warning threshold ceiling (16 KiB).
+pub const DEFAULT_WARN_BYTES: u64 = 16 * 1024;
+
+/// The largest byte limit a config may set.
 const MAX_LIMIT: u64 = 1 << 20;
 
-/// The smallest: room for the header and the line that counts the lines
-/// left out, whatever the command's name.
+/// The smallest: room for the header, command hint, and the line that counts
+/// the lines left out, whatever the command's name.
 const MIN_LIMIT: u64 = 1024;
 
 /// The markers of AGENTS.md's session-context block.
@@ -77,7 +96,78 @@ const NEW_AGENTS_HEADING: &str = "# Agent guide";
 
 const DAY_MS: u64 = 86_400_000;
 
-/// One pin, as the config holds it.
+fn global() -> Vec<String> {
+    vec!["global".into()]
+}
+
+fn is_default_scopes(scopes: &[String]) -> bool {
+    scopes.len() == 1 && scopes[0] == "global"
+}
+
+fn is_normal_priority(priority: &Priority) -> bool {
+    *priority == Priority::Normal
+}
+
+/// Pin render priority (`safety` renders ahead of `normal`).
+/// Assigning `Safety` is restricted to human rulings (`by: human:<name>`
+/// recorded by a coordinator outside turns with `--ruling`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Safety,
+    #[default]
+    Normal,
+}
+
+fn valid_scope_segment(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && !name.ends_with('.')
+        && name.len() <= 200
+        && !name.contains("..")
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        })
+}
+
+pub(crate) fn valid_scope(scope: &str) -> bool {
+    if matches!(scope, "global" | "orchestrator") {
+        return true;
+    }
+    let Some((kind, name)) = scope.split_once(':') else {
+        return false;
+    };
+    match kind {
+        "repo" => valid_scope_segment(name),
+        "tag" => name.len() <= 200 && name.split(':').all(valid_scope_segment),
+        "task" => valid_scope_segment(name) && node_id(name),
+        _ => false,
+    }
+}
+
+fn check_scopes(scopes: &[String]) -> Result<(), GraphError> {
+    if scopes.is_empty() || scopes.iter().any(|s| !valid_scope(s)) {
+        return Err(refused(
+            Code::UsageBadValue,
+            "expected global, orchestrator, repo:<name>, tag:<tag>, or task:<id>",
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_scopes(scopes: &[String]) -> Vec<String> {
+    scopes
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// One pin, as the config holds it. Legacy unscoped normal pins serialize
+/// byte-identically because default `scopes` (`["global"]`) and `priority`
+/// (`normal`) are omitted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
@@ -94,15 +184,35 @@ pub struct Pin {
     /// In force until it's unpinned.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permanent: bool,
+    /// Visibility scopes (`global`, `orchestrator`, `repo:<name>`,
+    /// `tag:<tag>`, `task:<id>`); omitted on disk when `["global"]`.
+    #[serde(default = "global", skip_serializing_if = "is_default_scopes")]
+    pub scopes: Vec<String>,
+    /// Render priority (`safety` before `normal`); omitted on disk when
+    /// `normal`.
+    #[serde(default, skip_serializing_if = "is_normal_priority")]
+    pub priority: Priority,
 }
 
 /// `context.session`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
-    /// The render's size limit in bytes (default [`DEFAULT_MAX_BYTES`]).
+    /// The rendered block's size limit in bytes (default [`DEFAULT_MAX_BYTES`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+    /// The complete encoded `AGENTS.md` size limit in bytes, including user
+    /// prose and line endings (default [`DEFAULT_AGENTS_MD_MAX_BYTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_md_max_bytes: Option<u64>,
+    /// Warn (`context.near_limit`) when complete `AGENTS.md` exceeds this many
+    /// bytes (default `min(16384, agents_md_max_bytes * 4 / 5)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_bytes: Option<u64>,
+    /// Optional committed repository identifier for `repo:<name>` scope
+    /// matching (never derived from clone directory basename).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     /// The program the render's commands name (default `mdkg`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -114,6 +224,17 @@ pub struct Session {
 impl Session {
     fn max_bytes(&self) -> u64 {
         self.max_bytes.unwrap_or(DEFAULT_MAX_BYTES)
+    }
+
+    fn agents_md_max_bytes(&self) -> u64 {
+        self.agents_md_max_bytes
+            .unwrap_or(DEFAULT_AGENTS_MD_MAX_BYTES)
+    }
+
+    fn effective_warn_bytes(&self) -> u64 {
+        let cap = self.agents_md_max_bytes();
+        self.warn_bytes
+            .unwrap_or_else(|| DEFAULT_WARN_BYTES.min(cap * 4 / 5))
     }
 
     fn command(&self) -> &str {
@@ -136,7 +257,8 @@ fn invalid(message: impl Into<String>) -> GraphError {
 
 /// Whether a `config set` or `unset` of the key `parts` reaches the pins:
 /// `context`, `context.session`, or anything in `context.session.pins`.
-/// `max_bytes` and `command` stay settable.
+/// `max_bytes`, `agents_md_max_bytes`, `warn_bytes`, `repo`, and `command`
+/// stay settable.
 pub(crate) fn reaches_pins(parts: &[String]) -> bool {
     parts.first().is_some_and(|p| p == KEY)
         && match parts.get(1).map(String::as_str) {
@@ -151,11 +273,14 @@ pub(crate) fn pins_by_command() -> GraphError {
     GraphError::usage(
         Code::ContextPinsByCommand,
         format!(
-            "the session context's pins change only through `{BIN} context pin` and `{BIN} \
-             context unpin`, which check each one; nothing was written"
+            "the session context's pins change only through `{BIN} context pin`, `{BIN} \
+             context unpin`, and `{BIN} context prune`, which check each one; nothing was written"
         ),
     )
-    .with_hint("context.session.max_bytes and context.session.command stay settable here")
+    .with_hint(
+        "context.session.max_bytes, agents_md_max_bytes, warn_bytes, repo, and command stay \
+         settable here",
+    )
 }
 
 /// The config's `context.session`, checked: `None` when it has none. The
@@ -178,6 +303,30 @@ pub(crate) fn session(config: &Value) -> Result<Option<Session>, GraphError> {
             "context.session.max_bytes must be from {MIN_LIMIT} to {MAX_LIMIT}"
         )));
     }
+    if let Some(max) = session.agents_md_max_bytes
+        && !(MIN_LIMIT..=MAX_LIMIT).contains(&max)
+    {
+        return Err(invalid(format!(
+            "context.session.agents_md_max_bytes must be from {MIN_LIMIT} to {MAX_LIMIT}"
+        )));
+    }
+    let agents_cap = session.agents_md_max_bytes();
+    if let Some(warn) = session.warn_bytes
+        && (warn == 0 || warn > agents_cap)
+    {
+        return Err(invalid(format!(
+            "context.session.warn_bytes must be from 1 to {agents_cap} \
+             (context.session.agents_md_max_bytes)"
+        )));
+    }
+    if let Some(repo) = &session.repo
+        && !valid_scope(&format!("repo:{repo}"))
+    {
+        return Err(invalid(
+            "context.session.repo must be a valid repo scope name (lowercase ASCII, digits, \
+             `-`, `_`, `.`, no `..`)",
+        ));
+    }
     if let Some(command) = &session.command
         && !program_name(command)
     {
@@ -188,6 +337,7 @@ pub(crate) fn session(config: &Value) -> Result<Option<Session>, GraphError> {
     let mut seen = std::collections::HashSet::new();
     for (i, pin) in session.pins.iter().enumerate() {
         let at = |what: &str| invalid(format!("context.session.pins[{i}]: {what}"));
+        check_scopes(&pin.scopes).map_err(|e| at(&e.diagnostic.message))?;
         if !node_id(&pin.id) {
             return Err(at("id must be a node id of this graph"));
         }
@@ -196,6 +346,11 @@ pub(crate) fn session(config: &Value) -> Result<Option<Session>, GraphError> {
         }
         if !by_name(&pin.by) {
             return Err(at("by must be `human:<name>` or an agent's name"));
+        }
+        if pin.priority == Priority::Safety && !mdkg_format::actor::has_person_prefix(&pin.by) {
+            return Err(at(
+                "priority `safety` is restricted to human rulings (`by: human:<name>`)",
+            ));
         }
         if day(&pin.since).is_none() {
             return Err(at("since must be a date, YYYY-MM-DD"));
@@ -260,7 +415,7 @@ fn date(day: i64) -> String {
 }
 
 /// Whether `pin` is in force on `today`: permanent, or through its
-/// `until` day.
+/// `until` day (inclusive UTC).
 fn in_force(pin: &Pin, today: i64) -> bool {
     pin.permanent
         || pin
@@ -301,9 +456,13 @@ pub struct Judged {
 /// The render of a session.
 #[derive(Debug, Clone)]
 struct Render {
+    size_warning: Option<Diagnostic>,
+    agents_md_max_bytes: u64,
+    warn_bytes: u64,
     text: String,
     pins: Vec<Judged>,
     max_bytes: u64,
+    left_out: Vec<String>,
 }
 
 impl Render {
@@ -312,11 +471,32 @@ impl Render {
     }
 }
 
+fn empty_render() -> Render {
+    Render {
+        size_warning: None,
+        agents_md_max_bytes: DEFAULT_AGENTS_MD_MAX_BYTES,
+        warn_bytes: DEFAULT_WARN_BYTES,
+        text: String::new(),
+        pins: Vec::new(),
+        max_bytes: DEFAULT_MAX_BYTES,
+        left_out: Vec::new(),
+    }
+}
+
 /// The committed graph a read or a change starts from: the config and the
 /// nodes at one commit, read from git's objects alone. No file is read and
 /// no link followed, so no other graph's files and no uncommitted edit come
 /// in; neither does the work only this clone keeps.
 struct Snapshot {
+    top: PathBuf,
+    /// In checkout mode, the checkout owning the committed graph (the
+    /// registered graph worktree when one is registered, else `top`).
+    graph_checkout: PathBuf,
+    /// Present only in checkout mode when a registered graph worktree owns the
+    /// committed graph (pinned by planning-time directory identities).
+    registered_graph: Option<scoped::RegisteredCheckout>,
+    graph_ref: Option<String>,
+    commit: String,
     config: Value,
     index: Index,
     /// The names committed agent definitions give as their `reports_to`:
@@ -327,10 +507,38 @@ struct Snapshot {
     graph_root: String,
 }
 
+/// The committed coordinator set (`reports_to`) at `at.commit`, read in
+/// process at the exact commit a locked mutation mutates.
+fn coordinators_at(at: &At<'_>) -> Result<BTreeSet<String>, GraphError> {
+    mdkg_graph::graphref::config_agents_at_dir(
+        at.top,
+        at.commit,
+        at.graph_root,
+        mdkg_graph::committed::DEFAULT_DIR,
+    )
+    .map(|a| a.agents.reports_to)
+    .map_err(|e| crate::leases::graph::graph_error(e.code, e.message))
+}
+
 /// The nodes of the graph at `graph_root` in `top`'s repository, at
 /// `commit`.
 fn index_at(top: &Path, commit: &str, graph_root: &str, dir: &str) -> Result<Index, GraphError> {
     Ok(mdkg_graph::committed::load_at_dir(top, commit, graph_root, dir)?.index)
+}
+
+fn tip_config(top: &Path, commit: &str) -> Result<Option<Value>, GraphError> {
+    use mdkg_graph::committed::{DEFAULT_DIR, config_file_if_present_dir};
+    config_file_if_present_dir(top, commit, "", DEFAULT_DIR)?
+        .map(|file| {
+            serde_json::from_slice(&file.bytes).map_err(|e| {
+                GraphError::failure(
+                    Code::ConfigUnreadable,
+                    format!("config is not valid JSON: {e}"),
+                )
+                .at(crate::config::set::CONFIG, None)
+            })
+        })
+        .transpose()
 }
 
 /// The call's committed graph: at the tip a tip-bound call reads, else at
@@ -340,18 +548,15 @@ fn snapshot(call: &Call) -> Result<Option<Snapshot>, GraphError> {
     if let Some(tip) = call.tip() {
         let (top, commit) = (tip.top(), tip.commit());
         let dir = mdkg_graph::committed::DEFAULT_DIR;
-        let Some(file) = mdkg_graph::committed::config_file_if_present_dir(top, commit, "", dir)?
-        else {
+        let Some(config) = tip_config(top, commit)? else {
             return Ok(None);
         };
-        let config = serde_json::from_slice(&file.bytes).map_err(|e| {
-            GraphError::failure(
-                Code::ConfigUnreadable,
-                format!("config is not valid JSON: {e}"),
-            )
-            .at(crate::config::set::CONFIG, None)
-        })?;
         return Ok(Some(Snapshot {
+            top: top.into(),
+            graph_checkout: top.into(),
+            registered_graph: None,
+            graph_ref: None,
+            commit: commit.into(),
             config,
             index: index_at(top, commit, "", dir)?,
             coordinators: BTreeSet::new(),
@@ -373,6 +578,11 @@ fn snapshot_at(folder: &Path) -> Result<Option<Snapshot>, GraphError> {
     let Some(found) = found else {
         return Ok(None);
     };
+    let registered_graph =
+        scoped::registered_checkout_for_source(&found.top, &found.authority.source)?;
+    let graph_checkout = registered_graph
+        .as_ref()
+        .map_or_else(|| found.top.clone(), |reg| reg.top.clone());
     let index = index_at(
         &found.top,
         &found.authority.commit,
@@ -380,6 +590,11 @@ fn snapshot_at(folder: &Path) -> Result<Option<Snapshot>, GraphError> {
         &found.dir,
     )?;
     Ok(Some(Snapshot {
+        top: found.top,
+        graph_checkout,
+        registered_graph,
+        graph_ref: found.authority.graph_ref,
+        commit: found.authority.commit,
         config: found.authority.config,
         index,
         coordinators: found.authority.agents.reports_to,
@@ -410,10 +625,8 @@ fn stale(index: &Index, id: &str) -> Option<&'static str> {
     let Some(node) = node(index, id) else {
         return Some("missing");
     };
-    match node.status.as_deref() {
-        Some("superseded") => return Some("superseded"),
-        Some(s) if node.node_type == "dec" && s != "accepted" => return Some("not accepted"),
-        _ => {}
+    if node.status.as_deref() == Some("superseded") {
+        return Some("superseded");
     }
     let named = |n: &IndexNode| {
         n.attributes
@@ -422,218 +635,23 @@ fn stale(index: &Index, id: &str) -> Option<&'static str> {
             .is_some_and(|s| s == node.id || node.legacy_id.as_deref() == Some(s))
             && matches!(n.status.as_deref(), Some("accepted" | "superseded"))
     };
-    index.nodes.iter().any(named).then_some("superseded")
-}
-
-/// A title as one line of the block: no line breaks or control
-/// characters, and no comment marker that could close the block.
-fn one_line(title: &str) -> String {
-    title
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .replace("<!--", "<\\!--")
-        .replace("-->", "--\\>")
-}
-
-fn lifetime(pin: &Pin) -> String {
-    match &pin.until {
-        Some(until) if !pin.permanent => format!("until {until}"),
-        _ => "permanent".to_owned(),
+    if index.nodes.iter().any(named) {
+        Some("superseded")
+    } else if node.node_type == "dec" && node.status.as_deref().is_some_and(|s| s != "accepted") {
+        Some("not accepted")
+    } else {
+        None
     }
 }
 
-/// The text of `pins` (judged), with those in force and `shown` drawn.
-fn text(session: &Session, pins: &[Judged], shown: &[bool]) -> String {
-    let cmd = session.command();
-    let mut out = format!(
-        "## Session context\n\nThe rulings and working practices in force, one line each: since · \
-         node id · until or permanent · title. Pinned with `{cmd} context pin`; live read: \
-         `{cmd} context show`; a line's node: `{cmd} show <node id>`.\n"
-    );
-    let drawn: Vec<&Judged> = pins
-        .iter()
-        .zip(shown)
-        .filter(|(j, s)| **s && j.state == State::InForce)
-        .map(|(j, _)| j)
-        .collect();
-    for (heading, key) in [
-        ("Rulings", "rulings"),
-        ("Working practices", "working_practices"),
-    ] {
-        let lines: Vec<&&Judged> = drawn.iter().filter(|j| j.heading == key).collect();
-        if lines.is_empty() {
-            continue;
-        }
-        out.push_str(&format!("\n### {heading}\n\n"));
-        for j in lines {
-            out.push_str(&format!(
-                "- {} · {} · {} · {}\n",
-                j.pin.since,
-                j.pin.id,
-                lifetime(&j.pin),
-                one_line(j.title.as_deref().unwrap_or_default())
-            ));
-        }
-    }
-    let stale: Vec<&Judged> = pins
-        .iter()
-        .zip(shown)
-        .filter(|(j, s)| **s && j.state == State::Stale)
-        .map(|(j, _)| j)
-        .collect();
-    if !stale.is_empty() {
-        out.push_str(&format!(
-            "\n### Stale pins\n\nNot in force; `{cmd} doctor` fails until each is unpinned.\n\n"
-        ));
-        for j in &stale {
-            out.push_str(&format!(
-                "- {} · {} · {}: `{cmd} context unpin {}`\n",
-                j.pin.since,
-                j.pin.id,
-                j.stale.as_deref().unwrap_or_default(),
-                j.pin.id
-            ));
-        }
-    }
-    if drawn.is_empty() && stale.is_empty() {
-        out.push_str("\nNo pins are in force.\n");
-    }
-    out
-}
-
-/// The line that says `left` lines were left out of a render.
-fn left_out(session: &Session, left: usize) -> String {
-    if left == 0 {
-        return String::new();
-    }
-    format!(
-        "\n{left} line(s) left out to stay within {} bytes; `{} context show --json` lists every \
-         pin.\n",
-        session.max_bytes(),
-        session.command()
-    )
-}
-
-/// The session's render on `today`: each pin judged, and the lines (pins
-/// in force, then stale pins) drawn in order while the text stays within
-/// the limit, the line saying how many were left out included; the rest
-/// are left out whole. An expired pin isn't drawn, stale or not.
-fn render(index: &Index, session: &Session, today: i64) -> Render {
-    let mut pins: Vec<Judged> = session
-        .pins
-        .iter()
-        .map(|pin| {
-            let found = node(index, &pin.id);
-            let why = stale(index, &pin.id);
-            Judged {
-                pin: pin.clone(),
-                state: if !in_force(pin, today) {
-                    State::Expired
-                } else if why.is_some() {
-                    State::Stale
-                } else {
-                    State::InForce
-                },
-                heading: if pin.by.starts_with("human:") {
-                    "rulings"
-                } else {
-                    "working_practices"
-                }
-                .to_owned(),
-                title: found.map(|n| n.title.clone()),
-                stale: why.map(str::to_owned),
-            }
-        })
-        .collect();
-    let max = session.max_bytes();
-    let drawn = |j: &Judged| matches!(j.state, State::InForce | State::Stale);
-    let mut shown: Vec<bool> = pins.iter().map(drawn).collect();
-    let fits = |text: &str, left: usize| (text.len() + left_out(session, left).len()) as u64 <= max;
-    if !fits(&text(session, &pins, &shown), 0) {
-        // Room for the line that names how many were left out, at most
-        // all of them; a limit is never below the header and that line.
-        let room = pins.len();
-        shown = vec![false; pins.len()];
-        for i in 0..pins.len() {
-            if !drawn(&pins[i]) {
-                continue;
-            }
-            shown[i] = true;
-            if !fits(&text(session, &pins, &shown), room) {
-                shown[i] = false;
-            }
-        }
-        for (j, s) in pins.iter_mut().zip(&shown) {
-            if !s && j.state == State::InForce {
-                j.state = State::LeftOut;
-            }
-        }
-    }
-    let left = pins
-        .iter()
-        .zip(&shown)
-        .filter(|(j, s)| !**s && matches!(j.state, State::Stale | State::LeftOut))
-        .count();
-    let mut out = text(session, &pins, &shown);
-    out.push_str(&left_out(session, left));
-    Render {
-        text: out,
-        pins,
-        max_bytes: max,
-    }
-}
-
-/// The render of a committed graph on the day of `now_ms`: `None` when
-/// its config has no `context.session`.
-fn render_of(snapshot: &Snapshot, now_ms: u64) -> Result<Option<Render>, GraphError> {
-    let Some(session) = session(&snapshot.config)? else {
-        return Ok(None);
-    };
-    Ok(Some(render(&snapshot.index, &session, today(now_ms))))
-}
-
-/// A render's warnings: each stale pin, and the pins left out.
-fn warnings(render: &Render) -> Vec<Diagnostic> {
-    let mut out: Vec<Diagnostic> = render
-        .with(State::Stale)
-        .map(|j| {
-            Diagnostic::warning(
-                Code::ContextStalePin,
-                format!(
-                    "the pin of {} is stale: its node is {}",
-                    j.pin.id,
-                    j.stale.as_deref().unwrap_or_default()
-                ),
-            )
-            .with_hint(format!("`{BIN} context unpin {}` removes it", j.pin.id))
-        })
-        .collect();
-    let left: Vec<&str> = render
-        .with(State::LeftOut)
-        .map(|j| j.pin.id.as_str())
-        .collect();
-    if !left.is_empty() {
-        out.push(
-            Diagnostic::warning(
-                Code::ContextLeftOut,
-                format!(
-                    "{} pin(s) left out to stay within {} bytes: {}",
-                    left.len(),
-                    render.max_bytes,
-                    left.join(", ")
-                ),
-            )
-            .with_hint("unpin something, or raise context.session.max_bytes"),
-        );
-    }
-    out
-}
-
-/// `context show`'s request: nothing.
+/// `context show`'s request: optional repeatable/comma-separated scopes to
+/// include alongside `global`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ShowRequest {}
+pub struct ShowRequest {
+    #[serde(default, deserialize_with = "crate::records::comma_list")]
+    pub scope: Vec<String>,
+}
 
 /// The session context.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -641,22 +659,46 @@ pub struct ShowData {
     /// Whether the config has `context.session`; without it there is no
     /// render.
     pub configured: bool,
-    /// The render, exactly as AGENTS.md's session-context block holds it;
-    /// empty when unconfigured.
+    /// The render, exactly as AGENTS.md's session-context block holds it
+    /// (or the scoped selection when `--scope` is given); empty when
+    /// unconfigured.
     pub text: String,
-    /// The size limit, in bytes.
+    /// The block size limit (`max_bytes`), in bytes.
     pub max_bytes: u64,
-    /// Every configured pin, in order, as judged today.
+    /// Configured (or matching) pins, in order, as judged today.
     pub pins: Vec<Judged>,
 }
 
 /// `context.show`: the session context of the call's graph, read from its
 /// committed objects in-process; it opens no store, writes nothing and
 /// starts nothing.
-pub(crate) fn show(call: &Call, _req: &ShowRequest) -> Report<ShowData> {
-    let shown = in_process(|| match snapshot(call)? {
-        Some(snapshot) => render_of(&snapshot, call.clock().now_ms),
-        None => Ok(None),
+pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<ShowData> {
+    let shown = in_process(|| {
+        if !req.scope.is_empty() {
+            check_scopes(&req.scope)?;
+        }
+        let Some(snapshot) = snapshot(call)? else {
+            return Ok(None);
+        };
+        if req.scope.is_empty() {
+            return render_of(&snapshot, call.clock().now_ms);
+        }
+        let Some(session) = session(&snapshot.config)? else {
+            return Ok(None);
+        };
+        let mut scopes = canonical_scopes(&req.scope);
+        if !scopes.iter().any(|s| s == "global") {
+            scopes.push("global".into());
+        }
+        let mut result = render_selected(
+            &snapshot.index,
+            &session,
+            today(call.clock().now_ms),
+            &scopes,
+            None,
+        );
+        result.pins.retain(|j| j.state != State::Expired);
+        Ok(Some(result))
     });
     match shown {
         Ok(None) => Report::ok(ShowData {
@@ -679,10 +721,112 @@ pub(crate) fn show(call: &Call, _req: &ShowRequest) -> Report<ShowData> {
     }
 }
 
+/// Derive canonical scope set for a node pack from committed graph/workspace
+/// metadata only (NEVER from clone directory basename and NEVER from
+/// uncommitted working-tree edits): `global`, `repo:<session.repo>`,
+/// `repo:<graph_id>`, plus (when the seed exists in the committed graph)
+/// `task:<seed.id>`, optional `task:<seed.legacy_id>`, `repo:<seed.ws>`, and
+/// every `tag:<tag>` on the committed `seed`.
+pub(crate) fn pack_scopes(
+    seed: Option<&IndexNode>,
+    session: &Session,
+    config: &Value,
+) -> Vec<String> {
+    let mut scopes = BTreeSet::new();
+    scopes.insert("global".to_owned());
+    if let Some(repo) = &session.repo {
+        let candidate = format!("repo:{}", repo.to_ascii_lowercase());
+        if valid_scope(&candidate) {
+            scopes.insert(candidate);
+        }
+    }
+    if let Some(graph_id) = config.get("graph_id").and_then(Value::as_str) {
+        let candidate = format!("repo:{}", graph_id.to_ascii_lowercase());
+        if valid_scope(&candidate) {
+            scopes.insert(candidate);
+        }
+    }
+    if let Some(seed) = seed {
+        scopes.insert(format!("task:{}", seed.id));
+        if let Some(legacy) = &seed.legacy_id {
+            let candidate = format!("task:{}", legacy.to_ascii_lowercase());
+            if valid_scope(&candidate) {
+                scopes.insert(candidate);
+            }
+        }
+        let ws = format!("repo:{}", seed.ws.to_ascii_lowercase());
+        if valid_scope(&ws) {
+            scopes.insert(ws);
+        }
+        for tag in &seed.tags {
+            let candidate = format!("tag:{}", tag.to_ascii_lowercase());
+            if valid_scope(&candidate) {
+                scopes.insert(candidate);
+            }
+        }
+    }
+    scopes.into_iter().collect()
+}
+
+/// Matching deduplicated non-expired session context pins for a node-scoped
+/// pack, read strictly in-process from the committed graph authority (both
+/// config and seed metadata) before pack token budgeting.
+pub(crate) fn for_pack(call: &Call, seed: &IndexNode) -> Result<Option<String>, GraphError> {
+    in_process(|| {
+        // A standalone graph has no committed pins. Node packs still work there.
+        if call.graph()?.store.is_none() {
+            return Ok(None);
+        }
+        let folder = crate::leases::graph::for_root(call.folder())
+            .map_or_else(|| call.folder().to_owned(), |m| m.checkout.clone());
+        let Some(found) = mdkg_session::orchestration::authority_graph_checked(&folder)
+            .map_err(mdkg_session::RunError::into_graph_error)?
+        else {
+            return Ok(None);
+        };
+        let Some(session) = session(&found.authority.config)? else {
+            return Ok(None);
+        };
+        let now = today(call.clock().now_ms);
+        if !session.pins.iter().any(|p| in_force(p, now)) {
+            return Ok(None);
+        }
+        let index = index_at(
+            &found.top,
+            &found.authority.commit,
+            &found.graph_root,
+            &found.dir,
+        )?;
+        let committed_seed = index
+            .nodes
+            .iter()
+            .find(|n| n.qid == seed.qid)
+            .or_else(|| index.nodes.iter().find(|n| n.id == seed.id));
+        let scopes = pack_scopes(committed_seed, &session, &found.authority.config);
+        if !session
+            .pins
+            .iter()
+            .any(|p| in_force(p, now) && p.scopes.iter().any(|s| scopes.contains(s)))
+        {
+            return Ok(None);
+        }
+        Ok(Some(
+            render_selected(&index, &session, now, &scopes, None).text,
+        ))
+    })
+}
+
 /// `context pin`'s request.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PinRequest {
+    /// Visibility scopes (repeatable or comma-separated); defaults to `["global"]`.
+    #[serde(default = "global", deserialize_with = "crate::records::comma_list")]
+    pub scope: Vec<String>,
+    /// Render priority (`safety` or `normal`); `safety` requires human/ruled
+    /// authority.
+    #[serde(default)]
+    pub priority: Priority,
     /// The node to pin: its id (or a unique id prefix) in this graph.
     pub id: String,
     /// Who pins it: a person (`human:<name>`) or an agent.
@@ -698,6 +842,20 @@ pub struct PinRequest {
     /// in the commit's message.
     #[serde(default)]
     pub ruling: Option<String>,
+}
+
+impl Default for PinRequest {
+    fn default() -> Self {
+        Self {
+            scope: global(),
+            priority: Priority::default(),
+            id: String::new(),
+            by: String::new(),
+            until: None,
+            permanent: false,
+            ruling: None,
+        }
+    }
 }
 
 /// `context unpin`'s request.
@@ -725,14 +883,14 @@ pub struct AgentsMd {
     pub reason: Option<String>,
 }
 
-/// A pin or an unpin.
+/// A pin, unpin, or prune result.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ChangeData {
     /// The pin as the config now holds it (pin), or as it held it (unpin);
-    /// null for an unpin no pin answers to.
+    /// null for a prune or an unpin no pin answers to.
     pub pin: Option<Pin>,
-    /// The config change, as `config set` reports it; null when the
-    /// committed config already was the change, and nothing was committed.
+    /// The config change, as `config set` reports it; null when nothing was
+    /// committed.
     pub config: Option<SetData>,
     /// The render after the change, at the newest committed config.
     pub text: String,
@@ -755,11 +913,18 @@ fn refused(code: Code, message: impl Into<String>) -> GraphError {
     GraphError::usage(code, format!("{}; nothing was written", message.into()))
 }
 
-/// The pin a request asks for, checked before anything is read: one
-/// lifetime, an `until` not past, a node of this graph named by id.
+/// The pin a request asks for, checked before anything is read: valid scopes,
+/// one lifetime, an `until` not past, a node of this graph named by id.
 fn requested(req: &PinRequest, today: i64) -> Result<(), GraphError> {
+    check_scopes(&req.scope)?;
     let id = req.id.trim();
-    if id.is_empty() || id.contains([':', '/', '\\']) || id.chars().any(char::is_whitespace) {
+    // A `:` only as a workspace-qualified legacy id's (`aux:task-1`).
+    let qualified = qualified_legacy(&id.to_lowercase()).is_some();
+    if id.is_empty()
+        || (id.contains(':') && !qualified)
+        || id.contains(['/', '\\'])
+        || id.chars().any(char::is_whitespace)
+    {
         return Err(refused(
             Code::ContextForeignPin,
             "a pin names a node of this graph by its id",
@@ -771,6 +936,16 @@ fn requested(req: &PinRequest, today: i64) -> Result<(), GraphError> {
             Code::UsageBadValue,
             "--by must be `human:<name>` or an agent's name (lowercase); nothing was written",
         ));
+    }
+    if req.priority == Priority::Safety && !mdkg_format::actor::has_person_prefix(&req.by) {
+        return Err(refused(
+            Code::ContextNotRuled,
+            "safety priority is reserved for human rulings (--by human:<name>)",
+        )
+        .with_hint(format!(
+            "a coordinator pins a safety ruling outside turns with `{BIN} context pin <id> \
+             --by human:<name> --priority safety --ruling \"<their words>\" ...`"
+        )));
     }
     match (&req.until, req.permanent) {
         (Some(_), true) | (None, false) => Err(refused(
@@ -812,7 +987,16 @@ fn resolve<'a>(index: &'a Index, handle: &str) -> Result<&'a IndexNode, GraphErr
     match resolve_handle(index, &handle, None) {
         Resolution::Ok(qid) => {
             let node = index.get(&qid).ok_or_else(foreign)?;
-            if node.id.starts_with(&handle) || node.legacy_id.as_deref() == Some(handle.as_str()) {
+            let legacy = node.legacy_id.as_deref().map(str::to_lowercase);
+            // By id, prefix or legacy id (in its workspace, when qualified),
+            // never by title.
+            let by_legacy = match qualified_legacy(&handle) {
+                Some((ws, id)) => {
+                    node.ws == ws && (legacy.as_deref() == Some(id) || node.qid == handle)
+                }
+                None => legacy.as_deref() == Some(handle.as_str()),
+            };
+            if node.id.starts_with(&handle) || by_legacy {
                 Ok(node)
             } else {
                 Err(foreign())
@@ -830,6 +1014,7 @@ fn pinned(
     config: &Value,
     req: &PinRequest,
     today: i64,
+    agents_folder: Option<&Path>,
 ) -> Result<Worked, GraphError> {
     let before = session(config)?.unwrap_or_default();
     let mut session = before.clone();
@@ -846,12 +1031,20 @@ fn pinned(
         since: date(today),
         until: req.until.clone().filter(|_| !req.permanent),
         permanent: req.permanent,
+        scopes: canonical_scopes(&req.scope),
+        priority: req.priority,
     };
-    // The same pin again keeps its day; any other change is a new pin, in
-    // the old one's place.
+    // The same pin again (comparing canonical scopes and priority as well as
+    // by/until/permanent) keeps its day; any other change replaces it in place.
     let mut replaced = None;
     let pin = match session.pins.iter_mut().find(|p| p.id == pin.id) {
-        Some(p) if p.by == pin.by && p.until == pin.until && p.permanent == pin.permanent => {
+        Some(p)
+            if canonical_scopes(&p.scopes) == pin.scopes
+                && p.priority == pin.priority
+                && p.by == pin.by
+                && p.until == pin.until
+                && p.permanent == pin.permanent =>
+        {
             p.clone()
         }
         Some(p) => {
@@ -864,7 +1057,7 @@ fn pinned(
         }
     };
     let render = render(index, &session, today);
-    if render.with(State::LeftOut).next().is_some() {
+    if !render.left_out.is_empty() {
         return Err(refused(
             Code::ContextOverLimit,
             format!(
@@ -872,7 +1065,25 @@ fn pinned(
                 render.max_bytes
             ),
         )
-        .with_hint("unpin something first, or raise context.session.max_bytes"));
+        .with_hint("unpin something first, scope pins, or raise context.session.max_bytes"));
+    }
+    if let Some(folder) = agents_folder {
+        let old = agents_text(folder)?;
+        let new = agents_block(old.as_deref(), &render.text, false)?;
+        if new.len() as u64 > render.agents_md_max_bytes {
+            return Err(refused(
+                Code::ContextOverLimit,
+                format!(
+                    "{AGENTS_MD} would be {} bytes, exceeding agents_md_max_bytes ({})",
+                    new.len(),
+                    render.agents_md_max_bytes
+                ),
+            )
+            .with_hint(
+                "scope non-global pins, trim user prose, or raise \
+                 context.session.agents_md_max_bytes",
+            ));
+        }
     }
     Ok(Worked {
         changed: session != before || config.pointer("/context/session").is_none(),
@@ -973,29 +1184,60 @@ fn ruled(
             "the actor coordinates no agent the graph commits",
         ));
     }
-    if ruling.is_none_or(|w| w.trim().is_empty()) {
+    if normalize_ruling(ruling).is_none() {
         return Err(not_ruled("it needs their words (--ruling)"));
     }
     crate::mail::actor::outside_turns(call, actor)
         .map_err(|_| not_ruled("it's changed only outside every agent's turn"))
 }
 
-/// A commit message, with a person's words on one line when given.
-fn with_ruling(mut message: String, ruling: Option<&str>) -> String {
-    if let Some(words) = ruling.map(str::trim).filter(|w| !w.is_empty()) {
-        let words: String = words
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        message.push_str(&format!("\n\nRuling: {words}"));
-    }
-    message
+/// Normalize a person's ruling to one non-empty line (mapping control chars
+/// and Unicode line/paragraph separators to spaces, then trimming). Returns
+/// `None` if absent or blank after normalization, so control-only inputs can
+/// never satisfy `ruled()` or emit blank `Ruling` trailers.
+fn normalize_ruling(ruling: Option<&str>) -> Option<String> {
+    let raw = ruling?;
+    let sanitized: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// A `Ruling` commit trailer when a person's normalized words are non-empty.
+fn ruling_trailers(ruling: Option<&str>) -> Vec<(String, String)> {
+    normalize_ruling(ruling)
+        .into_iter()
+        .map(|words| ("Ruling".to_owned(), words))
+        .collect()
+}
+
+/// Sanitize an untrusted token for inclusion in a single-line commit subject.
+fn single_line_token(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// `context.pin`: pins a committed node of this graph with one lifetime,
-/// through `config set`'s writer, and rewrites AGENTS.md's block. Every
-/// check runs on the committed graph before anything is opened, so a
-/// refusal writes nothing, the coordinator store included.
+/// atomically commits `.mdkg/config.json` + `.mdkg/context/*.md` through
+/// `config set`'s writer, and rewrites AGENTS.md's block. Every check runs
+/// on the committed graph before anything is opened, so a refusal writes
+/// nothing, the coordinator store included.
 pub(crate) fn pin(call: &Call, req: &PinRequest) -> Report<ChangeData> {
     let today = today(call.clock().now_ms);
     let checked = (|| {
@@ -1017,33 +1259,35 @@ pub(crate) fn pin(call: &Call, req: &PinRequest) -> Report<ChangeData> {
         Err(e) => return crate::op::failed(e),
     };
     // A person's pin is replaced only as it would be unpinned: checked on
-    // the committed graph first, and again under the config's lease.
-    let work = |index: &Index, config: &Value| {
-        let worked = pinned(index, config, req, today)?;
-        if let Some(old) = &worked.replaced {
-            ruled(
-                call,
-                &actor,
-                &old.by,
-                req.ruling.as_deref(),
-                &snapshot.coordinators,
-            )?;
-        }
-        Ok(worked)
-    };
+    // the committed graph first, and again under the config's lease at the
+    // locked tip's coordinator set.
+    let work =
+        |index: &Index, config: &Value, coordinators: &BTreeSet<String>, folder: Option<&Path>| {
+            ruled(call, &actor, &req.by, req.ruling.as_deref(), coordinators)?;
+            let worked = pinned(index, config, req, today, folder)?;
+            if let Some(old) = &worked.replaced {
+                ruled(call, &actor, &old.by, req.ruling.as_deref(), coordinators)?;
+            }
+            Ok(worked)
+        };
     let message = format!("context pin {} --by {}", req.id.trim(), req.by);
     changed(
         call,
         &snapshot,
-        with_ruling(message, req.ruling.as_deref()),
-        &work,
+        message,
+        ruling_trailers(req.ruling.as_deref()),
+        today,
+        work,
     )
 }
 
-/// `context.unpin`: removes a pin, through `config set`'s writer, and
-/// rewrites AGENTS.md's block. A pin already gone is a warning, and the
-/// block is still rewritten; a refusal writes nothing.
+/// `context.unpin`: removes a pin, commits `.mdkg/config.json` +
+/// `.mdkg/context/*.md` atomically through `config set`'s writer, and
+/// rewrites AGENTS.md's block (warning without refusing if oversize). A pin
+/// already gone is a warning, and the block is still rewritten; a refusal
+/// writes nothing.
 pub(crate) fn unpin(call: &Call, req: &UnpinRequest) -> Report<ChangeData> {
+    let today = today(call.clock().now_ms);
     let checked = (|| {
         let actor = actor_of(call)?;
         crate::actor::check_actor(&actor)?;
@@ -1054,26 +1298,27 @@ pub(crate) fn unpin(call: &Call, req: &UnpinRequest) -> Report<ChangeData> {
         Err(e) => return crate::op::failed(e),
     };
     // A person's pin is removed as it was pinned: checked on the committed
-    // graph first, and again under the config's lease.
-    let work = |_: &Index, config: &Value| {
-        let worked = unpinned(config, req)?;
-        if let Some(pin) = &worked.pin {
-            ruled(
-                call,
-                &actor,
-                &pin.by,
-                req.ruling.as_deref(),
-                &snapshot.coordinators,
-            )?;
-        }
-        Ok(worked)
-    };
-    let message = format!("context unpin {}", req.id.trim());
+    // graph first, and again under the config's lease at the locked tip's
+    // coordinator set.
+    let work =
+        |_: &Index, config: &Value, coordinators: &BTreeSet<String>, folder: Option<&Path>| {
+            let worked = unpinned(config, req)?;
+            if let Some(pin) = &worked.pin {
+                ruled(call, &actor, &pin.by, req.ruling.as_deref(), coordinators)?;
+            }
+            if let Some(folder) = folder {
+                agents_block(agents_text(folder)?.as_deref(), "", false)?;
+            }
+            Ok(worked)
+        };
+    let message = format!("context unpin {}", single_line_token(&req.id));
     let mut report = changed(
         call,
         &snapshot,
-        with_ruling(message, req.ruling.as_deref()),
-        &work,
+        message,
+        ruling_trailers(req.ruling.as_deref()),
+        today,
+        work,
     );
     if report.data.as_ref().is_some_and(|d| d.pin.is_none()) {
         report.diagnostics.push(
@@ -1085,6 +1330,15 @@ pub(crate) fn unpin(call: &Call, req: &UnpinRequest) -> Report<ChangeData> {
         );
     }
     report
+}
+
+/// `context.prune`: removes expired, accepted-superseded, and missing pins
+/// while honoring `ruled()` on `human:*` pins.
+pub(crate) fn prune_op(call: &Call, req: &PruneRequest) -> Report<ChangeData> {
+    match scoped::prune(call, req) {
+        Ok(report) => report,
+        Err(e) => crate::op::failed(e),
+    }
 }
 
 /// The committed graph of a change's folder; refused when there's none.
@@ -1099,27 +1353,77 @@ fn committed_graph(call: &Call) -> Result<Snapshot, GraphError> {
 }
 
 /// The change `work` worked out on the committed graph `snapshot`, every
-/// refusal (the AGENTS.md block's included) before anything is written;
-/// then committed through `config set`'s writer, which works it out again
-/// under the config's lease; then AGENTS.md's block, from the newest
-/// committed config.
+/// refusal (the AGENTS.md block's and scoped docs' included) before anything
+/// is opened; then `.mdkg/config.json` + `.mdkg/context/*.md` committed
+/// atomically through `config set`'s writer; then AGENTS.md's block,
+/// projected separately under `block_lock`.
 fn changed(
     call: &Call,
     snapshot: &Snapshot,
     message: String,
-    work: &dyn Fn(&Index, &Value) -> Result<Worked, GraphError>,
+    trailers: Vec<(String, String)>,
+    now: i64,
+    work: impl Fn(&Index, &Value, &BTreeSet<String>, Option<&Path>) -> Result<Worked, GraphError>,
 ) -> Report<ChangeData> {
-    let target = match work(&snapshot.index, &snapshot.config)
-        .and_then(|worked| Ok((worked, block_target(call, &snapshot.config)?)))
-    {
-        Ok(checked) => checked,
+    let checked = |index: &Index,
+                   config: &Value,
+                   coordinators: &BTreeSet<String>,
+                   graph_root: &str|
+     -> Result<(Worked, Option<Target>), GraphError> {
+        let target = block_target(call, config, graph_root)?;
+        let folder = target
+            .as_ref()
+            .filter(|t| t.skipped.is_none())
+            .map(|t| t.folder.as_path());
+        Ok((work(index, config, coordinators, folder)?, target))
+    };
+    let preview = (|| {
+        let (worked, target) = checked(
+            &snapshot.index,
+            &snapshot.config,
+            &snapshot.coordinators,
+            &snapshot.graph_root,
+        )?;
+        let mut preview_cfg = snapshot.config.clone();
+        if let Some(obj) = preview_cfg.as_object_mut() {
+            if worked.value.is_null() {
+                obj.remove(KEY);
+            } else {
+                obj.insert(KEY.to_owned(), worked.value.clone());
+            }
+        }
+        let preview_session = session(&preview_cfg)?;
+        let at = At {
+            top: &snapshot.top,
+            commit: &snapshot.commit,
+            graph_root: &snapshot.graph_root,
+        };
+        let working = if snapshot.graph_ref.is_none() {
+            Some(agents_folder(
+                &snapshot.graph_checkout,
+                &snapshot.graph_root,
+            )?)
+        } else {
+            None
+        };
+        let doc_edits = scoped::edits(
+            &at,
+            working.as_deref(),
+            &snapshot.index,
+            preview_session.as_ref(),
+            now,
+            false,
+        )?;
+        Ok((worked, target, doc_edits))
+    })();
+    let (worked, mut target, preview_docs) = match preview {
+        Ok(preview) => preview,
         Err(e) => return crate::op::failed(e),
     };
-    let (worked, target) = target;
     let mut diagnostics = Vec::new();
     let mut pin = worked.pin;
     let mut config = None;
-    if worked.changed {
+    if worked.changed || preview_docs.iter().any(|e| e.commit) {
         let cell = RefCell::new(None);
         let value = |at: &At<'_>, config: &Value| {
             let index = index_at(
@@ -1128,15 +1432,33 @@ fn changed(
                 at.graph_root,
                 mdkg_graph::committed::DEFAULT_DIR,
             )?;
-            let worked = work(&index, config)?;
-            *cell.borrow_mut() = Some(worked.pin);
+            let coordinators = coordinators_at(at)?;
+            let (worked, target) = checked(&index, config, &coordinators, at.graph_root)?;
+            *cell.borrow_mut() = Some((worked.pin, target));
             Ok(worked.value)
+        };
+        let files = |at: &At<'_>, repo: &crate::leases::repo::Repo, config: &Value| {
+            let session = session(config)?;
+            let index = index_at(
+                at.top,
+                at.commit,
+                at.graph_root,
+                mdkg_graph::committed::DEFAULT_DIR,
+            )?;
+            let working = repo.mode.is_none().then_some(repo.root.as_path());
+            scoped::edits(at, working, &index, session.as_ref(), now, false)
         };
         let computed = Computed {
             message,
-            value: &value,
+            trailers,
+            meta: None,
+            exact_parent: false,
+            value: Some(&value),
+            files: Some(&files),
         };
-        let set = crate::config::set::run(call, KEY, &Change::Compute(&computed), false);
+        let set = crate::leases::graph::with_native_writer(&call.inputs, || {
+            crate::config::set::run(call, KEY, &Change::Compute(&computed), false)
+        });
         diagnostics = set.diagnostics;
         let (Some(data), None) = (set.data, set.failure) else {
             return Report {
@@ -1146,14 +1468,17 @@ fn changed(
                 busy: set.busy,
             };
         };
-        pin = cell.into_inner().flatten();
-        config = Some(data);
+        if let Some((computed_pin, computed_target)) = cell.into_inner() {
+            pin = computed_pin;
+            target = computed_target;
+        }
+        config = data.commit.is_some().then_some(data);
     }
     let projected =
         project(call, target).map_err(|e| match config.as_ref().and_then(|c| c.commit.as_ref()) {
             Some(commit) => e.with_hint(format!(
                 "the config change is committed ({commit}); `{BIN} context show` reads it, and \
-             pinning or unpinning again rewrites the block"
+                 `{BIN} context render` rewrites {AGENTS_MD}"
             )),
             None => e,
         });
@@ -1250,44 +1575,70 @@ fn bad_block(path: &str) -> GraphError {
 
 /// Where a change's block goes: AGENTS.md in [`agents_top`]'s checkout.
 struct Target {
+    /// Checkout root (for `block_lock`).
     top: PathBuf,
+    /// Graph folder inside the checkout (`top.join(graph_root)`).
+    folder: PathBuf,
+    /// Path relative to the checkout top (`AGENTS.md` or `<graph_root>/AGENTS.md`).
+    path: String,
     /// Why it isn't written, when it isn't.
     skipped: Option<String>,
 }
 
 const AGENTS_MD: &str = "AGENTS.md";
 
-/// A change's [`Target`], checked before anything is written: AGENTS.md
-/// must be a regular file (or absent) whose block, if any, is whole.
+/// Where to validate and project the block for a config change.
 /// `None` when the config's AGENTS.md projection is off. The shared graph
 /// checkout is left alone: only graph files change there.
-fn block_target(call: &Call, config: &Value) -> Result<Option<Target>, GraphError> {
+fn block_target(
+    call: &Call,
+    config: &Value,
+    graph_root: &str,
+) -> Result<Option<Target>, GraphError> {
     if !projections(config).agents_md() {
         return Ok(None);
     }
     let top = agents_top(call)?;
-    let skipped = match mdkg_session::install::worktree::is_graph_checkout(&top) {
+    let skipped = skip_graph_checkout(&top);
+    let folder = agents_folder(&top, graph_root)?;
+    let path = Path::new(graph_root)
+        .join(AGENTS_MD)
+        .to_string_lossy()
+        .into_owned();
+    Ok(Some(Target {
+        top,
+        folder,
+        path,
+        skipped,
+    }))
+}
+
+fn skip_graph_checkout(top: &Path) -> Option<String> {
+    match mdkg_session::install::worktree::is_graph_checkout(top) {
         Ok(false) => None,
         Ok(true) => Some(format!(
-            "this is the graph checkout; pin from your own checkout (with --root) to rewrite \
+            "this is the graph checkout; run from your own checkout (with --root) to rewrite \
              its AGENTS.md, or read `{BIN} context show`"
         )),
         Err(e) => Some(format!(
             "can't tell whether this is the graph checkout, so its AGENTS.md is left alone: {}",
             e.message
         )),
-    };
-    if skipped.is_none() {
-        let old = agents_text(&top)?;
-        with_block(old.as_deref(), "").map_err(|()| bad_block(AGENTS_MD))?;
     }
-    Ok(Some(Target { top, skipped }))
 }
 
-/// AGENTS.md's text at `top`: `None` when there's none; refused when it
+fn agents_folder(top: &Path, graph_root: &str) -> Result<PathBuf, GraphError> {
+    crate::record::edits::refuse_linked_folders(
+        top,
+        &Path::new(graph_root).join(AGENTS_MD).to_string_lossy(),
+    )?;
+    Ok(top.join(graph_root))
+}
+
+/// AGENTS.md's text at `folder`: `None` when there's none; refused when it
 /// isn't a regular file.
-fn agents_text(top: &Path) -> Result<Option<String>, GraphError> {
-    let path = top.join(AGENTS_MD);
+fn agents_text(folder: &Path) -> Result<Option<String>, GraphError> {
+    let path = folder.join(AGENTS_MD);
     match std::fs::symlink_metadata(&path) {
         Ok(m) if m.is_file() => std::fs::read_to_string(&path).map(Some).map_err(|e| {
             GraphError::failure(Code::IoWriteFailed, format!("can't read {AGENTS_MD}: {e}"))
@@ -1333,360 +1684,46 @@ fn block_lock(top: &Path) -> Result<std::fs::File, GraphError> {
 /// in place, uncommitted, as `install` writes its own block.
 fn project(call: &Call, target: Option<Target>) -> Result<(Render, Option<AgentsMd>), GraphError> {
     let _lock = match &target {
-        Some(Target { top, skipped: None }) => Some(block_lock(top)?),
+        Some(Target {
+            top, skipped: None, ..
+        }) => Some(block_lock(top)?),
         _ => None,
     };
     let snapshot = committed_graph(call)?;
-    let Some(render) = render_of(&snapshot, call.clock().now_ms)? else {
-        // No session at all (an unpin with nothing pinned): no block.
-        let none = Render {
-            text: String::new(),
-            pins: Vec::new(),
-            max_bytes: DEFAULT_MAX_BYTES,
-        };
-        return Ok((none, None));
+    let Some(mut render) = render_of(&snapshot, call.clock().now_ms)? else {
+        return Ok((empty_render(), None));
     };
     let Some(target) = target else {
         return Ok((render, None));
     };
     if let Some(reason) = target.skipped {
         let skipped = AgentsMd {
-            path: AGENTS_MD.into(),
+            path: target.path,
             action: "skipped".into(),
             reason: Some(reason),
         };
         return Ok((render, Some(skipped)));
     }
-    let old = agents_text(&target.top)?;
-    let new = with_block(old.as_deref(), &render.text).map_err(|()| bad_block(AGENTS_MD))?;
+    let old = agents_text(&target.folder)?;
+    let new = agents_block(old.as_deref(), &render.text, false)?;
+    warn_total(&mut render, new.len());
     let action = match &old {
         Some(o) if *o == new => "unchanged",
         Some(_) => "updated",
         None => "created",
     };
     if action != "unchanged" {
-        crate::record::edits::atomic_write(&target.top.join(AGENTS_MD), new.as_bytes()).map_err(
-            |e| GraphError::failure(Code::IoWriteFailed, format!("can't write {AGENTS_MD}: {e}")),
-        )?;
+        crate::record::edits::atomic_write(&target.folder.join(AGENTS_MD), new.as_bytes())
+            .map_err(|e| {
+                GraphError::failure(Code::IoWriteFailed, format!("can't write {AGENTS_MD}: {e}"))
+            })?;
     }
     let written = AgentsMd {
-        path: AGENTS_MD.into(),
+        path: target.path,
         action: action.into(),
         reason: None,
     };
     Ok((render, Some(written)))
-}
-
-/// `context render`'s request.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RenderRequest {
-    /// Compare only: fail when AGENTS.md's block isn't the render, and
-    /// write nothing.
-    #[serde(default, deserialize_with = "crate::op::flag")]
-    pub check: bool,
-}
-
-/// AGENTS.md's session-context block, rendered.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct RenderData {
-    /// Whether the config has `context.session`; without it nothing is
-    /// rendered and AGENTS.md is left alone.
-    pub configured: bool,
-    /// The render, exactly as the block now holds it (or, with `check`,
-    /// would hold it); empty when unconfigured.
-    pub text: String,
-    /// Every configured pin, in order, as judged today: an expired one is
-    /// `expired`, and isn't rendered.
-    pub pins: Vec<Judged>,
-    /// AGENTS.md's block (`updated` or `unchanged`); null when
-    /// unconfigured.
-    pub agents_md: Option<AgentsMd>,
-}
-
-/// The text before AGENTS.md's start marker and after its end marker:
-/// `Ok(None)` with no block, `Err` for a broken or doubled one.
-fn outside(text: &str) -> Result<Option<(&str, &str)>, ()> {
-    Ok(block_span(text, BLOCK_START, BLOCK_END)?.map(|(s, _)| {
-        let e = text
-            .find(BLOCK_END)
-            .map_or(text.len(), |e| e + BLOCK_END.len());
-        (&text[..s], &text[e..])
-    }))
-}
-
-/// AGENTS.md's text with the block between its markers holding `inner`,
-/// for `context render`: refused when the file has no block (the render
-/// writes only between markers it already has), a broken or doubled one,
-/// or when the rewrite would change a byte outside the markers.
-fn rendered_agents(old: Option<&str>, inner: &str) -> Result<String, GraphError> {
-    let old = old.unwrap_or_default();
-    let Some(before) = outside(old).map_err(|()| bad_block(AGENTS_MD))? else {
-        return Err(GraphError::conflict(
-            Code::ContextNoBlock,
-            format!("{AGENTS_MD} has no mdkg:context block; nothing was written"),
-        )
-        .with_hint(format!(
-            "put `{BLOCK_START}` and `{BLOCK_END}`, each on its own line, where the session \
-             context goes, then render again"
-        )));
-    };
-    let new = with_block(Some(old), inner).map_err(|()| bad_block(AGENTS_MD))?;
-    if outside(&new).ok().flatten() != Some(before) {
-        return Err(GraphError::conflict(
-            Code::ContextBadBlock,
-            format!(
-                "rewriting {AGENTS_MD}'s mdkg:context block would change text outside its \
-                 markers; nothing was written"
-            ),
-        )
-        .with_hint("end the end marker's line with a line break, and keep other text off it"));
-    }
-    Ok(new)
-}
-
-/// The checkout `context render` writes in ([`agents_top`]): the AGENTS.md
-/// in its graph's folder. Refused in the shared graph checkout, where only
-/// graph files change.
-fn render_top(call: &Call) -> Result<PathBuf, GraphError> {
-    let top = agents_top(call)?;
-    let refuse = |why: String| {
-        GraphError::usage(
-            Code::UsageInvalidArguments,
-            format!("{why}; nothing was written"),
-        )
-        .with_hint(format!(
-            "render from your own checkout (with --root), or read `{BIN} context show`"
-        ))
-    };
-    match mdkg_session::install::worktree::is_graph_checkout(&top) {
-        Ok(false) => Ok(top),
-        Ok(true) => Err(refuse(format!(
-            "this is the graph checkout, so its {AGENTS_MD} is left alone"
-        ))),
-        Err(e) => Err(refuse(format!(
-            "can't tell whether this is the graph checkout, so its {AGENTS_MD} is left alone: {}",
-            e.message
-        ))),
-    }
-}
-
-/// What `context render` would write, every refusal decided.
-struct Planned {
-    /// The render; `None` when the config has no `context.session`.
-    render: Option<Render>,
-    /// The graph's own AGENTS.md: in its folder, as a path from the
-    /// checkout's top.
-    path: String,
-    /// Its text, and the text the render gives it (the same when
-    /// unconfigured).
-    old: String,
-    new: String,
-}
-
-/// [`Planned`], read from the committed graph and the graph's own
-/// AGENTS.md in the checkout `top`; writes nothing. A pin whose id no
-/// longer resolves is refused, and AGENTS.md's markers are checked even
-/// with no `context.session`.
-fn planned(call: &Call, top: &Path) -> Result<Planned, GraphError> {
-    let snapshot = committed_graph(call)?;
-    let render = render_of(&snapshot, call.clock().now_ms)?;
-    let missing: Vec<&str> = render
-        .iter()
-        .flat_map(|r| &r.pins)
-        .filter(|j| j.stale.as_deref() == Some("missing"))
-        .map(|j| j.pin.id.as_str())
-        .collect();
-    if !missing.is_empty() {
-        return Err(GraphError::not_found(
-            Code::ContextStalePin,
-            format!(
-                "pinned id(s) no longer resolve to a committed node of this graph: {}; nothing \
-                 was written",
-                missing.join(", ")
-            ),
-        )
-        .with_hint(format!("`{BIN} context unpin <id>` removes each")));
-    }
-    let folder = top.join(&snapshot.graph_root);
-    let old = agents_text(&folder)?;
-    let new = rendered_agents(old.as_deref(), render.as_ref().map_or("", |r| &r.text))?;
-    let old = old.unwrap_or_default();
-    let path = Path::new(&snapshot.graph_root).join(AGENTS_MD);
-    Ok(Planned {
-        new: if render.is_some() { new } else { old.clone() },
-        render,
-        path: path.to_string_lossy().into_owned(),
-        old,
-    })
-}
-
-/// `context.render`: writes the graph's own AGENTS.md session-context
-/// block (in the graph's folder), between the markers the file already
-/// has, from the committed graph's pins, in process. An expired pin is
-/// left out and reported; a pin whose id no longer resolves, a missing or
-/// broken block, or a rewrite that would change text outside the markers
-/// is refused, and nothing is written. With `check` it only compares, and
-/// fails when the block differs. The lock is taken only to write.
-pub(crate) fn render_op(call: &Call, req: &RenderRequest) -> Report<RenderData> {
-    let rendered = in_process(|| -> Result<_, GraphError> {
-        let top = render_top(call)?;
-        let plan = planned(call, &top)?;
-        if plan.render.is_none() || plan.old == plan.new {
-            return Ok((plan, "unchanged"));
-        }
-        if req.check {
-            return Err(GraphError::new(
-                mdkg_graph::ErrorKind::Validation,
-                Diagnostic::error(
-                    Code::ContextBlockDiffers,
-                    format!("{}'s mdkg:context block isn't the render", plan.path),
-                ),
-            )
-            .with_hint(format!("`{BIN} context render` rewrites it")));
-        }
-        // Read again under the lock a pin holds from reading the
-        // committed config to the write, so the block ends at the later
-        // change's config.
-        let _lock = block_lock(&top)?;
-        let plan = planned(call, &top)?;
-        if plan.render.is_none() || plan.old == plan.new {
-            return Ok((plan, "unchanged"));
-        }
-        crate::record::edits::atomic_write(&top.join(&plan.path), plan.new.as_bytes()).map_err(
-            |e| {
-                GraphError::failure(
-                    Code::IoWriteFailed,
-                    format!("can't write {}: {e}", plan.path),
-                )
-            },
-        )?;
-        Ok((plan, "updated"))
-    });
-    let (plan, action) = match rendered {
-        Ok(rendered) => rendered,
-        Err(e) => return crate::op::failed(e),
-    };
-    let Some(render) = plan.render else {
-        return Report::ok(RenderData {
-            configured: false,
-            text: String::new(),
-            pins: Vec::new(),
-            agents_md: None,
-        });
-    };
-    let mut diagnostics: Vec<Diagnostic> = render
-        .with(State::Expired)
-        .map(|j| {
-            Diagnostic::warning(
-                Code::ContextExpiredPin,
-                format!(
-                    "the pin of {} expired after {}, so it isn't rendered",
-                    j.pin.id,
-                    j.pin.until.as_deref().unwrap_or_default()
-                ),
-            )
-            .with_hint(format!("`{BIN} context unpin {}` removes it", j.pin.id))
-        })
-        .collect();
-    diagnostics.extend(warnings(&render));
-    let mut report = Report::ok(RenderData {
-        configured: true,
-        text: render.text,
-        pins: render.pins,
-        agents_md: Some(AgentsMd {
-            path: plan.path,
-            action: action.into(),
-            reason: None,
-        }),
-    });
-    report.diagnostics = diagnostics;
-    report
-}
-
-/// `doctor`'s `context` check, on the committed graph of the checkout
-/// `folder` is in, in either mode: fails on a pin whose node is stale
-/// (expired or not); warns about an expired pin, lines left out, and an
-/// AGENTS.md block that isn't the render (edited by hand, or a pin expired
-/// since it was written). Skipped with no `context.session`.
-pub(crate) fn doctor_check(folder: &Path, projections: &Projections, now_ms: u64) -> Check {
-    let render = match snapshot_at(folder).and_then(|s| match s {
-        Some(snapshot) => render_of(&snapshot, now_ms),
-        None => Ok(None),
-    }) {
-        Ok(Some(render)) => render,
-        Ok(None) => {
-            return check(
-                KEY,
-                Status::Skip,
-                "no context.session in the committed config",
-            );
-        }
-        // A config that can't be read fails the config check.
-        Err(e) if e.code() == Code::ConfigInvalid => {
-            return check(
-                KEY,
-                Status::Skip,
-                "the config check reports context.session",
-            );
-        }
-        Err(e) => {
-            return check(
-                KEY,
-                Status::Warning,
-                format!("can't read the committed graph: {}", e.diagnostic.message),
-            );
-        }
-    };
-    let ids = |keep: &dyn Fn(&Judged) -> bool| {
-        render
-            .pins
-            .iter()
-            .filter(|j| keep(j))
-            .map(|j| j.pin.id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let stale = ids(&|j| j.stale.is_some());
-    if !stale.is_empty() {
-        return check(KEY, Status::Error, format!("stale pins: {stale}"))
-            .hint(format!("`{BIN} context unpin <id>` removes each"));
-    }
-    let mut warn = Vec::new();
-    let expired = ids(&|j| j.state == State::Expired);
-    if !expired.is_empty() {
-        warn.push(format!("expired pins: {expired}"));
-    }
-    let left = ids(&|j| j.state == State::LeftOut);
-    if !left.is_empty() {
-        warn.push(format!(
-            "left out to stay within {} bytes: {left}",
-            render.max_bytes
-        ));
-    }
-    if projections.agents_md() {
-        let top =
-            mdkg_git::checked_worktree(folder).map_or_else(|_| folder.to_path_buf(), |c| c.top);
-        let text = std::fs::read_to_string(top.join(AGENTS_MD)).unwrap_or_default();
-        match block_in(&text) {
-            Err(()) => warn.push("AGENTS.md's context block is broken or doubled".into()),
-            Ok(None) => warn.push("AGENTS.md has no context block".into()),
-            Ok(Some(block)) if block != render.text => warn.push(
-                "AGENTS.md's context block isn't the render (edited by hand, or a pin expired \
-                 since it was written)"
-                    .into(),
-            ),
-            Ok(Some(_)) => {}
-        }
-    }
-    let in_force = render.with(State::InForce).count();
-    if warn.is_empty() {
-        return check(KEY, Status::Ok, format!("{in_force} pin(s) in force"));
-    }
-    check(KEY, Status::Warning, warn.join("; ")).hint(format!(
-        "`{BIN} context unpin <id>` drops an expired pin and rewrites the block; pinning a pin \
-         again rewrites it too"
-    ))
 }
 
 #[cfg(test)]

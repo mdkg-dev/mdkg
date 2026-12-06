@@ -11,7 +11,7 @@ use crate::ledger::NodeLink;
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 
-/// What a node's settle checks and records (A29 step 4, A31).
+/// What a node's settle checks and records.
 #[derive(Debug, Clone, Copy)]
 pub struct Settle<'a> {
     pub node: &'a NodeLink,
@@ -63,9 +63,9 @@ impl std::fmt::Display for SettleError {
 /// `settle.at`, and when it passes appends the `ledger.settle` record
 /// `{node, upto, mail_upto, at, revision, range, changeset, entries,
 /// requirements, landings, residue}`, `reason` when supplied, and `waived` when a walk residual
-/// accepted paths of `range` (A29 step 4; A31; GATELAND R5). When it fails it writes nothing and
-/// the caller rolls its transaction back. The g-writers lanes call this,
-/// and nothing else stands in for it (the orchestrator's bar, 2026-10-29).
+/// accepted paths of `range`. When it fails it writes nothing and the caller
+/// rolls its transaction back. Every graph writer calls this, and nothing
+/// else stands in for it.
 pub fn settle_in(
     tx: &Connection,
     actor: &str,
@@ -145,8 +145,8 @@ pub fn settle_in(
     if !gate.waived.is_empty() {
         body.insert("waived".into(), json!(gate.waived));
     }
-    // GATELAND R5: the record keeps the task's landings and the residue a
-    // walk residual accepted, each listed even when empty.
+    // The record keeps the task's landings and the residue a walk residual
+    // accepted, each listed even when empty.
     body.insert("landings".into(), json!(gate.landings));
     body.insert("residue".into(), json!(gate.residue));
     if !gate.attested.is_empty() {
@@ -197,15 +197,15 @@ pub(super) fn visit_settle_records(
     Ok(())
 }
 
-/// FINDINGSIMPORT R1: the findings an imported non-clean reply (verdict
-/// `stated`, text `text`) lists, recorded on round `e`'s node as its
-/// reviewer, and then the reviewer's completion of `e` at `head` with
-/// verdict `findings`, by the launcher as a clean import's is. One
-/// finding per `F<n>` line ([`reply::findings`]), opened by the reviewer
-/// (a repeat of an open finding seconds it, as the reviewer's own `add`
-/// would, with the same provenance appended to its `seconds`) and marked
-/// `recorded: {via: import, message, ...}`; the round's import record
-/// maps each `F<n>` to its entry.
+/// The findings an imported non-clean reply (verdict `stated`, text `text`)
+/// lists, recorded on round `e`'s node as its reviewer, and then the
+/// reviewer's completion of `e` at `head` with verdict `findings`, by the
+/// launcher as a clean import's is. One finding per `F<n>` line
+/// ([`reply::findings`]), opened by the reviewer (a repeat of an open finding
+/// seconds it, as the reviewer's own `add` would, with the same provenance
+/// appended to its `seconds`) and marked
+/// `recorded: {via: import, message, ...}`; the round's import record maps
+/// each `F<n>` to its entry.
 ///
 /// All or nothing: a finding the ledger refuses rolls every finding and
 /// the completion back, and the import record names it (`findings.refused`)
@@ -322,6 +322,16 @@ fn record_findings(
         "at": proof.now_ms,
         "message": proof.message,
     });
-    complete_round(tx, e, proof.reviewer, record, head, c, env).map_err(|err| (None, err))?;
+    complete_round(
+        tx,
+        e,
+        proof.reviewer,
+        record,
+        head,
+        &Default::default(),
+        c,
+        env,
+    )
+    .map_err(|err| (None, err))?;
     Ok(())
 }

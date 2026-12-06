@@ -1,7 +1,6 @@
-//! The binary names itself as it was invoked (the orchestrator,
-//! 2026-10-25): installed beside another mdkg under its own name (the
-//! dogfood `mdkg-next`), its version, help, examples and hints name that
-//! one, never the `mdkg` that PATH would run instead.
+//! The binary names itself as it was invoked: installed beside another mdkg
+//! under its own name (the dogfood `mdkg-beta`), its version, help, examples
+//! and hints name that one, never the `mdkg` that PATH would run instead.
 
 #![cfg(unix)]
 
@@ -81,8 +80,8 @@ fn under_its_own_name_the_binary_says_mdkg() {
     assert_eq!(v["diagnostics"][0]["hint"], "run `mdkg --help`", "{out}");
 }
 
-/// Tier 2 review of 2132e17: an argv[0] holding odd text names nothing; it
-/// falls back to `mdkg`, in clap's usage lines too.
+/// An argv[0] holding odd text names nothing; it falls back to `mdkg`, in
+/// clap's usage lines too.
 #[test]
 fn a_hostile_argv0_reaches_no_output() {
     use std::os::unix::process::CommandExt;
@@ -96,8 +95,8 @@ fn a_hostile_argv0_reaches_no_output() {
     assert!(text.contains("Usage: mdkg "), "{text}");
 }
 
-/// Tier 2 review of 2132e17: names are inserted where this binary writes
-/// a command, so a 0.6.0 command in a hint keeps 0.6.0's name.
+/// Names are inserted where this binary writes a command, so a 0.6.0 command
+/// in a hint keeps 0.6.0's name.
 #[test]
 fn a_0_6_0_command_in_a_hint_keeps_its_name() {
     let (dir, rc) = installed_as_rc();
@@ -123,8 +122,8 @@ fn a_0_6_0_command_in_a_hint_keeps_its_name() {
     assert!(hint.contains("(`mdkg graph migrate --apply`"), "{out}");
 }
 
-/// Tier 2 round 2 of 4e995cd: a lease-conflict hint names both of its
-/// commands (release, then claim) as the binary was invoked.
+/// A lease-conflict hint names both of its commands (release, then claim) as
+/// the binary was invoked.
 #[test]
 fn a_lease_conflict_hint_names_both_commands() {
     let (dir, rc) = installed_as_rc();
@@ -166,10 +165,10 @@ fn a_lease_conflict_hint_names_both_commands() {
     assert!(!hint.contains("`mdkg "), "{out}");
 }
 
-/// Terra #15584: a served call's child names itself as the server was
-/// invoked. The server runs its own program by real path (Linux's
-/// `/proc/self/exe`, else the canonical path, here the link's target
-/// `mdkg`), so without its own argv[0] the child's hints named that.
+/// A served call's child names itself as the server was invoked. The server
+/// runs its own program by real path (Linux's `/proc/self/exe`, else the
+/// canonical path, here the link's target `mdkg`), so without its own argv[0]
+/// the child's hints named that.
 #[test]
 fn an_mcp_call_s_hint_names_the_binary_as_invoked() {
     let (dir, rc) = installed_as_rc();
@@ -213,8 +212,8 @@ fn an_mcp_call_s_hint_names_the_binary_as_invoked() {
     assert!(!hint.contains("`mdkg "), "{text}");
 }
 
-/// e2e B16: a hint that writes a command names it as this binary runs
-/// (`BIN`), never a literal `mdkg`, so mdkg-next's hints never mix the
+/// A hint that writes a command names it as this binary runs
+/// (`BIN`), never a literal `mdkg`, so mdkg-beta's hints never mix the
 /// two. Scans every non-test line of the CLI's sources for a string that
 /// writes `mdkg <command>`. A 0.6.0 command keeps its name (a line naming
 /// 0.6), and text persisted as history is listed with why.
@@ -285,12 +284,11 @@ fn no_hint_writes_a_literal_mdkg_command() {
             "written by `mdkg install` from .mdkg/hooks/",
         ),
         ("mdkg-run/src/hooks.rs", "console.warn(`mdkg hook ${event}"),
-        // MCP tool descriptions written down from the CLI (P2CLI-HOST):
+        // MCP tool descriptions written down from the CLI:
         // mcp/tools.rs lists each through program::localize.
         ("mdkg-api/src/registry/tools.rs", "`, as an MCP tool: "),
     ];
-    // Every crate's shipped source, the libraries' hints included (review
-    // of 591a4913).
+    // Every crate's shipped source, the libraries' hints included.
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates")
@@ -325,7 +323,7 @@ fn no_hint_writes_a_literal_mdkg_command() {
         for (i, line) in lines.iter().enumerate() {
             let t = line.trim();
             // An inline test module ends what ships; `mod tests;` doesn't,
-            // the file's code goes on after it (review of 591a4913).
+            // the file's code goes on after it.
             if t == "#[cfg(test)]"
                 && lines
                     .get(i + 1)
@@ -358,8 +356,7 @@ fn no_hint_writes_a_literal_mdkg_command() {
     assert!(hits.is_empty(), "hints with a literal mdkg: {hits:#?}");
 }
 
-/// A migration's "apply with" line names the binary as invoked (e2e B16;
-/// review of 591a4913).
+/// A migration's "apply with" line names the binary as invoked.
 #[test]
 fn a_migration_plan_s_apply_line_names_the_binary_as_invoked() {
     let (dir, rc) = installed_as_rc();
@@ -377,7 +374,7 @@ fn a_migration_plan_s_apply_line_names_the_binary_as_invoked() {
     common::test_git::init(&graph, "main");
     for args in [&["add", "-A"][..], &["commit", "-qm", "init"]] {
         // No inherited repository or index redirect reaches the fixture's
-        // git (review of f02a3c6a).
+        // git.
         let ok = Command::new("git")
             .arg("-C")
             .arg(&graph)

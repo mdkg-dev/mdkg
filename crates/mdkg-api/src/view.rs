@@ -75,7 +75,7 @@ pub struct View {
     place: Place,
     state: Coordinator,
     now: u64,
-    /// The ledger's presence and settle records, for settled reads (A29);
+    /// The ledger's presence and settle records, for settled reads;
     /// none when they can't be read.
     ledger: Option<LedgerReads>,
     /// The leases that may hold a node at `now`, in recorded order
@@ -105,8 +105,7 @@ impl View {
         }
     }
 
-    /// Settled reads (A29, "A done file that didn't settle reads as
-    /// unsettled"): a node whose effective status is `done` and that has a
+    /// A node whose effective status is `done` and that has a
     /// ledger reads `done (unsettled)` unless it settled, so everything
     /// derived from done (dependency readiness, `next`, goal progress)
     /// counts it as not done; `done (unknown)` when that can't be told.
@@ -375,7 +374,7 @@ fn store_place(
 /// ([`crate::Call::now_ms`]).
 pub fn open(
     call: &crate::Call,
-    notices: &mut Vec<mdkg_format::Diagnostic>,
+    _notices: &mut Vec<mdkg_format::Diagnostic>,
 ) -> Result<Option<View>, mdkg_graph::GraphError> {
     let graph = call.graph()?;
     let at = Opening {
@@ -389,13 +388,13 @@ pub fn open(
             let Some(place) = store_place(call.files()?, at)? else {
                 return Ok(None);
             };
-            let Some(store) = graph.open_store_for_read(notices)? else {
+            let Some(store) = call.open_store_for_read()? else {
                 return Ok(None);
             };
             (place, store)
         }
         crate::kernel::Mode::Ref => {
-            let Some(store) = graph.open_store_for_read(notices)? else {
+            let Some(store) = call.open_store_for_read()? else {
                 return Ok(None);
             };
             (ref_place(call)?, store)
@@ -448,7 +447,7 @@ pub fn effective_or_warn(
             (view, Vec::new())
         }
         Err(e) => {
-            // Only the store can say a done node settled (A29).
+            // Only the store can say a done node settled.
             crate::records::mark_unknown(nodes);
             let mut d = *e.diagnostic;
             d.severity = mdkg_format::Severity::Warning;

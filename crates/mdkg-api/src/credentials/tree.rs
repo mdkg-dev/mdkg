@@ -1,9 +1,8 @@
-//! Scan files under a root for credentials. The repository checker and
-//! other callers use the same detector ([`super::find`]) and exception
-//! list ([`super::exceptions`]).
-//! The answer is all or nothing: any refusal voids every problem found.
-//! Designed against mistakes, not a hostile writer racing the scan
-//! (dec-01a2118b-1d00).
+//! Scan files under a root for credentials. The repository checker and other
+//! callers use the same detector ([`super::find`]) and exception list
+//! ([`super::exceptions`]). The answer is all or nothing: any refusal voids
+//! every problem found. Designed against mistakes, not a hostile writer
+//! racing the scan.
 //!
 //! **One trust point.** The caller names the root and its (device,
 //! inode). The root is opened once, by mdkg-git's rule for a whole-tree
@@ -89,7 +88,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The defaults (xcheck.md §4.1): 16 MiB a file, as the commit scan's
+    /// The defaults: 16 MiB a file, as the commit scan's
     /// [`super::scan::BLOB_MAX`]; 1 GiB in all; and the walker's depth and
     /// entries, with room for an export's names.
     pub const DEFAULT: Limits = Limits {
@@ -192,7 +191,7 @@ fn refuse(at: &str, why: impl std::fmt::Display) -> Refused {
     Refused(format!("{at}: {why}"))
 }
 
-/// mdkg-git's refusal as this read words it (xcheck.md §4.1's table).
+/// mdkg-git's refusal as this read words it.
 fn refused(r: Refusal, root: &Path) -> Refused {
     let shown = |p: &Path| {
         if p.as_os_str().is_empty() {

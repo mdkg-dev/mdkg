@@ -69,10 +69,46 @@ fn given(op: &OpSpec, matches: &ArgMatches) -> bool {
         .is_some_and(|value| value == OsStr::new(when.value))
 }
 
+pub(crate) fn is_early_folder_op(command: &Command, root: &Path) -> bool {
+    matches!(
+        command,
+        Command::Config(_)
+            | Command::Context(
+                context::ContextCommand::Pin { .. }
+                    | context::ContextCommand::Unpin { .. }
+                    | context::ContextCommand::Prune { .. }
+                    | context::ContextCommand::Render { .. }
+            )
+            | Command::Agents(agents::AgentsCommand::List { .. })
+            | Command::Doctor(_)
+            | Command::Graph(crate::graph::GraphCommand::MigrateRef { .. })
+            | Command::Guard(_)
+            | Command::Init(_)
+            | Command::Store(
+                crate::backup::StoreCommand::Snapshot { .. }
+                    | crate::backup::StoreCommand::Verify { .. }
+            )
+            | Command::Verify {
+                bundle: Some(_),
+                ..
+            }
+    ) || matches!(command, Command::Install(a) if a.installs_ref_mode(root))
+}
+
+pub(crate) fn skips_ref_probe(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Install { .. }
+            | Command::Migrate(_)
+            | Command::Graph(crate::graph::GraphCommand::MigrateRef { .. })
+    )
+}
+
 pub(crate) fn strict_preview_or_read(command: &Command) -> bool {
     matches!(
         command,
         Command::Main(code_main::MainCommand::Wave { dry_run: true, .. })
+            | Command::Graph(crate::graph::GraphCommand::MigrateRef { dry_run: true, .. })
     )
 }
 
@@ -104,6 +140,7 @@ pub(crate) fn skips_binding(command: &Command) -> bool {
             | Command::Version { .. }
             | Command::Schema { .. }
             | Command::Refs(_)
+            | Command::Graph(crate::graph::GraphCommand::MigrateRef { .. })
     ) || skips_graph_cache_preparation(command)
 }
 
@@ -200,7 +237,7 @@ pub(crate) struct Global<'a> {
 /// `$MDKG_ACTOR` with), and why that default couldn't be had (the
 /// repository at `root` didn't open). An unnamed MCP server (`mcp`)
 /// resolves graph identity itself, never the folder name, so a folder like
-/// `role:ops` doesn't stop it (#7875).
+/// `role:ops` doesn't stop it.
 pub(crate) fn actor(
     named: &Option<String>,
     mcp: bool,
@@ -1089,6 +1126,22 @@ fn on_call_with_inputs(
     if on.transport == Transport::Mcp {
         inputs.trust = mdkg_git::WorktreeTrust::current();
     }
+    // Every graph commit made in process (a context pin, unpin, prune or
+    // render, `config set`'s projection, a handover's checkpoint) takes its
+    // identity from the caller's Git config files, as `git` reads them
+    // ([`crate::coord::commit_config`]: a `/dev/null` global names none),
+    // and checks the graph branch's tracking in ref mode against the
+    // caller's config files too, so an upstream set only in the global
+    // file is seen. The CLI and the MCP server run as their caller (the
+    // MCP server as the launcher that started it), so both fill them.
+    // serve leaves them empty, keeping the daemon's own files out of a
+    // request: it never routes those writes, and the ones it does commit
+    // (a served `new` or `done`) go through `git`, as the daemon's own Git
+    // configuration has its identity.
+    if matches!(on.transport, Transport::Cli | Transport::Mcp) {
+        inputs.git_commit_config = crate::coord::commit_config(&inputs.env);
+        inputs.git_config_files = crate::coord::git_config_files();
+    }
     if on.transport == Transport::Cli {
         crate::write::fault_inputs(&mut inputs);
         if op.cli == ["migrate"] {
@@ -1096,10 +1149,6 @@ fn on_call_with_inputs(
         }
         inputs.trust = mdkg_git::WorktreeTrust::current();
         inputs.main_ref = std::env::var(mdkg_git::MAIN_REF_ENV).ok();
-        inputs.git_config_files = crate::coord::git_config_files();
-        if op.cli == ["handover"] {
-            inputs.git_commit_config = crate::coord::commit_config(&inputs.env);
-        }
         inputs.git_discovery_overridden = mdkg_git::process_discovery_overridden();
         inputs.config_unread = crate::graph_repair::config_unread().map(str::to_owned);
         inputs.no_actor_hint = NO_ACTOR_HINT.get().cloned();

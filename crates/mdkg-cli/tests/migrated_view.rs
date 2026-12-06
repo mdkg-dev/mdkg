@@ -1,4 +1,4 @@
-//! What a migrated graph shows (the dogfood pass, task-45): a node's 0.6.0
+//! What a migrated graph shows (the dogfood pass): a node's 0.6.0
 //! id stays visible beside its full id, in text and JSON, and `list`'s
 //! text leaves the path to `show`.
 
@@ -127,9 +127,9 @@ fn a_legacy_id_shows_beside_the_full_id_and_list_drops_the_path() {
     }
 }
 
-/// The Codex round on ef66d3a: graph's cards and pack's sections show the
-/// legacy id too; an ambiguous handle lists its matches with their legacy
-/// ids, and says a legacy id works.
+/// Graph's cards and pack's sections show the legacy id too; an ambiguous
+/// handle lists its matches with their legacy ids, and says a legacy id
+/// works.
 #[test]
 fn graph_pack_and_ambiguity_hints_show_legacy_ids() {
     let (g, id) = graph();

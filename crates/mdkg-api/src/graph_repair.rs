@@ -33,6 +33,173 @@ pub fn require_writable(root: &Path, config_files: Option<&[PathBuf]>) -> Result
     crate::leases::repo::require_writable(&repo.top, ref_mode(&repo.top, config_files))
 }
 
+/// Write-gate mode selected by the CLI before parsing config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteGate {
+    /// Standard freeze gate for graph-mutating commands.
+    Standard,
+    /// `agents up`: allows a writer mid-commit freeze to wait once config is read.
+    MidCommit,
+    /// `context render` (without `--check`): allows unstaged edits/deletions of
+    /// tracked generated `.mdkg/context/*.md` files so render can repair them.
+    ContextRender,
+}
+
+/// Run the selected graph checkout write gate.
+pub fn require_writable_gate(
+    root: &Path,
+    config_files: Option<&[PathBuf]>,
+    gate: WriteGate,
+) -> Result<(), GraphError> {
+    match gate {
+        WriteGate::Standard => require_writable(root, config_files),
+        WriteGate::MidCommit => require_writable_or_mid_commit(root, config_files),
+        WriteGate::ContextRender => {
+            let Some(repo) = checkout_topology(root, config_files)? else {
+                return Ok(());
+            };
+            require_writable_for_context_render_top(&repo.top, ref_mode(&repo.top, config_files))
+        }
+    }
+}
+
+/// [`crate::leases::repo::require_writable`] for `context render`: permits ONLY
+/// unstaged edits or deletions of tracked generated `.mdkg/context/*.md` files
+/// (stamped with [`crate::context::GENERATED_MARKER`] at `HEAD`) so
+/// `context render` can repair them in the registered graph checkout without
+/// unfreezing any other tracked, staged, flagged, lock, or hand-written damage.
+pub(crate) fn require_writable_for_context_render_top(
+    top: &Path,
+    ref_mode: bool,
+) -> Result<(), GraphError> {
+    if ref_mode {
+        return Ok(());
+    }
+    match worktree::ensure_graph_writable(top) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if unstaged_generated_context_doc_paths(top).is_some() {
+                Ok(())
+            } else {
+                Err(err.into_graph_error())
+            }
+        }
+    }
+}
+
+/// [`lock_writer`] paired with [`WriteGate`]: for `WriteGate::ContextRender`,
+/// allows acquiring the graph writer lock when the only freeze is unstaged
+/// edits/deletions of tracked generated `.mdkg/context/*.md` files.
+pub fn lock_writer_gate(
+    root: &Path,
+    config_files: Option<&[PathBuf]>,
+    gate: WriteGate,
+) -> Result<Option<worktree::GraphWriteGuard>, GraphError> {
+    let Some(repo) = checkout_topology(root, config_files)? else {
+        return Ok(None);
+    };
+    if ref_mode(&repo.top, config_files) {
+        return Ok(None);
+    }
+    match gate {
+        WriteGate::ContextRender => lock_writer_for_context_render_top(&repo.top),
+        WriteGate::Standard | WriteGate::MidCommit => {
+            worktree::lock_graph_writer(&repo.top).map_err(RunError::into_graph_error)
+        }
+    }
+}
+
+pub(crate) fn lock_writer_unless_held_for_context_render(
+    top: &Path,
+) -> Result<Option<worktree::GraphWriteGuard>, GraphError> {
+    if !worktree::is_graph_checkout(top).map_err(RunError::into_graph_error)? {
+        return Ok(None);
+    }
+    let common = mdkg_git::common_dir(top).map_err(git_error)?;
+    let lock_path = common.join("mdkg/graph-worktree.lock");
+    if let Ok(meta) = std::fs::symlink_metadata(&lock_path)
+        && worktree::holds_graph_writer(&meta)
+    {
+        require_writable_for_context_render_top(top, false)?;
+        return Ok(None);
+    }
+    lock_writer_for_context_render_top(top)
+}
+
+fn lock_writer_for_context_render_top(
+    top: &Path,
+) -> Result<Option<worktree::GraphWriteGuard>, GraphError> {
+    match worktree::lock_graph_writer(top) {
+        Ok(guard) => Ok(guard),
+        Err(err) => match unstaged_generated_context_doc_paths(top) {
+            Some(paths) => worktree::lock_graph_for_commit(top, &paths)
+                .map(Some)
+                .map_err(RunError::into_graph_error),
+            None => Err(err.into_graph_error()),
+        },
+    }
+}
+
+fn is_context_doc_path(path: &Path) -> bool {
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        let std::path::Component::Normal(s) = comp else {
+            return false;
+        };
+        let Some(s) = s.to_str() else {
+            return false;
+        };
+        parts.push(s);
+    }
+    let len = parts.len();
+    len >= 3
+        && parts[len - 3] == ".mdkg"
+        && parts[len - 2] == "context"
+        && parts[len - 1].ends_with(".md")
+        && !parts[..len - 3].contains(&".mdkg")
+}
+
+fn unstaged_generated_context_doc_paths(top: &Path) -> Option<Vec<PathBuf>> {
+    let status = worktree::repair_status_with(top, false).ok()??;
+    if status.states.len() != 1
+        || status.states[0] != "tracked files or index do not match HEAD"
+        || status.paths.is_empty()
+        || !status.paths.iter().all(|p| is_context_doc_path(p))
+    {
+        return None;
+    }
+    let checkout = mdkg_git::checked_worktree(&status.checkout).ok()?;
+    let tracked = mdkg_git::tracked(
+        &checkout,
+        mdkg_git::Conversion::Changed,
+        &mdkg_git::Budget::DEFAULT,
+    )
+    .ok()?;
+    if !tracked.staged.is_empty() || !tracked.flagged.is_empty() {
+        return None;
+    }
+    let (head, _) = mdkg_git::head(&status.checkout).ok()?;
+    let prefix_len = crate::context::GENERATED_MARKER.len() + 1;
+    let mut dirs: std::collections::BTreeMap<&Path, Vec<&str>> = std::collections::BTreeMap::new();
+    for p in &status.paths {
+        let (parent, rel) = (p.parent()?, p.to_str()?);
+        dirs.entry(parent).or_default().push(rel);
+    }
+    for (dir, rels) in dirs {
+        let dir_str = dir.to_str()?;
+        let blobs = mdkg_git::history::blobs_under(&status.checkout, &head, dir_str).ok()??;
+        for rel in rels {
+            let blob = blobs.iter().find(|b| b.path == rel.as_bytes())?;
+            let prefix =
+                mdkg_git::history::blob_prefix(&checkout.common, &blob.oid, prefix_len).ok()?;
+            if !crate::context::is_generated_doc(&prefix) {
+                return None;
+            }
+        }
+    }
+    Some(status.paths)
+}
+
 /// [`require_writable`] for a command that waits for a graph writer
 /// mid-commit once its config gives the bound (`agents up`): a freeze such
 /// a writer leaves passes here ([`worktree::ensure_graph_writable_or_mid_commit`]),
@@ -104,11 +271,11 @@ pub(crate) fn lock_for_migration(
 
 /// Ref mode: `migrate` writes and commits the checkout it runs in, so it
 /// refuses in a graph view: its commit would land on the view's detached
-/// HEAD, never the graph ref, and be lost at the next refresh. A view is
-/// told by git alone (orchestrator #15983): a linked worktree whose HEAD
-/// is detached, wherever it lives and whatever state its owner is in. A
-/// primary checkout always passes. A view whose mode can't be read is
-/// refused too: ref mode may be configured there.
+/// HEAD, never the graph ref, and be lost at the next refresh. A view is told
+/// by git alone: a linked worktree whose HEAD is detached, wherever it lives
+/// and whatever state its owner is in. A primary checkout always passes. A
+/// view whose mode can't be read is refused too: ref mode may be configured
+/// there.
 fn refuse_view(top: &Path, mode: RefProbe) -> Result<(), GraphError> {
     if !is_view(top)? {
         return Ok(());
@@ -120,8 +287,8 @@ fn refuse_view(top: &Path, mode: RefProbe) -> Result<(), GraphError> {
             format!("and the mode can't be read: {}", e.diagnostic.message)
         }
     };
-    // The rule is git's (#15977): a detached linked worktree, which is
-    // what a graph view is, though a code checkout can be one too.
+    // The rule is git's: a detached linked worktree, which is what a graph
+    // view is, though a code checkout can be one too.
     Err(GraphError::failure(
         Code::GraphView,
         format!(
@@ -133,8 +300,8 @@ fn refuse_view(top: &Path, mode: RefProbe) -> Result<(), GraphError> {
     .with_hint(VIEW_HINT))
 }
 
-/// The view gate's way out: never "attach a branch" for the graph view,
-/// whose refresh needs it detached (Terra #16191, #16437).
+/// The view gate's way out: never "attach a branch" for the graph view, whose
+/// refresh needs it detached.
 const VIEW_HINT: &str = "run migrate from the primary checkout or another code checkout on a \
      branch; in the graph view (.worktrees/graph) leave it detached, since `install --view` \
      refreshes only a detached view, and only a detached code worktree should `git switch \
@@ -169,8 +336,8 @@ fn is_view(top: &Path) -> Result<bool, GraphError> {
 
 #[cfg(test)]
 mod view_hint_tests {
-    /// Review #16437: the hint keeps the view detached and offers `git
-    /// switch` only to a detached code worktree.
+    /// The hint keeps the view detached and offers `git switch` only to a
+    /// detached code worktree.
     #[test]
     fn the_view_hint_keeps_the_graph_view_detached() {
         let hint = super::VIEW_HINT;

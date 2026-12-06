@@ -1,4 +1,4 @@
-//! The fresh-agent recovery test (task-8), a release gate.
+//! The fresh-agent recovery test, a release gate.
 //!
 //! On a throwaway clone of this repository, an agent finishes one task on
 //! its branch without merging, then dies mid-way through another. Once its

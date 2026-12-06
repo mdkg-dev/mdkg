@@ -4,8 +4,8 @@ The rulings and working practices in force, one line each: since · node id · u
 
 ### Rulings
 
-- 2026-11-24 · dec-01a20f4d-0000-7000-8000-0000000000a1 · permanent · Rule one
+- 2026-11-24 · dec-01920f4d-0000-7000-8000-0000000000a1 · permanent · Rule one
 
 ### Working practices
 
-- 2026-11-24 · dec-01a20f4d-0000-7000-8000-0000000000a2 · until 2026-11-25 · Tonight's budget
+- 2026-11-24 · dec-01920f4d-0000-7000-8000-0000000000a2 · until 2026-11-25 · Tonight's budget

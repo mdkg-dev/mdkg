@@ -1,4 +1,4 @@
-//! The boot id and the clocks (S7).
+//! The boot id and the clocks.
 //!
 //! Every signature covers the boot id (`mdkg-boot`), so a request signed
 //! before a restart is refused after it, whatever its `created` says. A
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::random;
 
-/// How far the wall clock may step back before the boot id rotates (S7).
+/// How far the wall clock may step back before the boot id rotates.
 pub const BACKWARD_STEP_MS: i128 = 1_000;
 
 /// The two clocks `serve` reads. A trait so tests can step them.
@@ -107,7 +107,7 @@ impl Boot {
     /// retention, pruning) uses an observation, never a clock of its own:
     /// a forward jump seen by a prune then raises the mark here, so its
     /// correction rotates the boot id before a nonce the jump let expire
-    /// could be replayed (Terra 6 #6612).
+    /// could be replayed.
     pub fn observe(&self, clocks: &dyn Clocks) -> io::Result<Observed> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let wall_ms = clocks.wall_ms();

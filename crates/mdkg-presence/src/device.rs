@@ -1,13 +1,13 @@
 //! Where a person's keys live on their device, and their ids.
 //!
 //! Each person's folder is `${XDG_STATE_HOME:-$HOME/.local/state}/mdkg/
-//! person/<name>/` (0700), beside the machine key's folder (S5). It holds
-//! the file key (`key.ed25519`, 0600, only with the opt-in), a FIDO2
-//! credential handle per graph (`fido2-<graph_id>.json`, none of it
-//! secret). An enclave key lives in the keychain, under
-//! [`enclave_label`], and its creation record beside the person-key lock
-//! (per OS user, as the label is; #9869 D2, [`PersonDir::lock_folder`]). No key is ever in a repository, a node, the store, a
-//! log or an environment variable.
+//! person/<name>/` (0700), beside the machine key's folder. It holds the
+//! file key (`key.ed25519`, 0600, only with the opt-in), a FIDO2 credential
+//! handle per graph (`fido2-<graph_id>.json`, none of it secret). An
+//! enclave key lives in the keychain, under [`enclave_label`], and its
+//! creation record beside the person-key lock (per OS user, as the label
+//! is; [`PersonDir::lock_folder`]). No key is ever in a repository, a node,
+//! the store, a log or an environment variable.
 
 use std::fs;
 use std::io::Write;
@@ -20,8 +20,8 @@ use crate::lock::{Held, UserLock};
 
 /// A key's id, sent as `Mdkg-Person` and stored as `persons.key_id`:
 /// `mdkg:` and the base64url SHA-256 of the raw public key (65 bytes for
-/// P-256, 32 for Ed25519), the form S5 gives machine keys: wire's
-/// [`mdkg_wire::keys::fingerprint`].
+/// P-256, 32 for Ed25519), the form the signing profile gives machine keys:
+/// wire's [`mdkg_wire::keys::fingerprint`].
 pub fn fingerprint(key: &PublicKey) -> String {
     mdkg_wire::keys::fingerprint(key.as_bytes())
 }
@@ -76,10 +76,10 @@ fn unsafe_dir(path: &Path, why: &str) -> Box<Diagnostic> {
     )
 }
 
-/// A person's key folder, checked (Terra #8056 5, #8294, #8765). Every
-/// use holds the person-key lock ([`crate::lock::UserLock`]): opening,
-/// publishing and reading take a [`Held`] lock, so no two mdkg processes
-/// of this user ever work on a key at once.
+/// A person's key folder, checked. Every use holds the person-key lock
+/// ([`crate::lock::UserLock`]): opening, publishing and reading take a
+/// [`Held`] lock, so no two mdkg processes of this user ever work on a key
+/// at once.
 /// - The state folder is resolved once, to a path with no links, and
 ///   every later use goes through that path.
 /// - Every folder above it is root's or this user's, and one that others
@@ -184,10 +184,10 @@ impl PersonDir {
 
     /// The person-key lock's own folder, for the records whose scope is
     /// the OS user's, as the lock's is: the enclave key's creation record
-    /// and its intent (#9869 D2). [`UserLock::hold`] checked it (this
-    /// user's, 0700, reached without a link); this syncs it and the path
-    /// to it as [`PersonDir::open`] does. It holds no secret, so unlike a
-    /// state folder it may sit in a git work tree (a home kept in git).
+    /// and its intent. [`UserLock::hold`] checked it (this user's, 0700,
+    /// reached without a link); this syncs it and the path to it as
+    /// [`PersonDir::open`] does. It holds no secret, so unlike a state
+    /// folder it may sit in a git work tree (a home kept in git).
     pub fn lock_folder(lock: &UserLock, _held: &Held) -> Result<Self, Box<Diagnostic>> {
         let path = lock.dir();
         sync_owned_path(&path)?;
@@ -210,12 +210,12 @@ impl PersonDir {
     }
 
     /// Publishes `file` in this folder, 0600, refusing to replace one that
-    /// exists, under the held lock (#8674): it is written under a
-    /// temporary name, synced, renamed to its name, and the folder is
-    /// synced. A crash at any step leaves no key, with at most a temporary
-    /// that the next create or read under the lock removes, or the whole
-    /// key. On an error, only this call's own temporary is removed, never
-    /// a published key.
+    /// exists, under the held lock: it is written under a temporary name,
+    /// synced, renamed to its name, and the folder is synced. A crash at
+    /// any step leaves no key, with at most a temporary that the next
+    /// create or read under the lock removes, or the whole key. On an
+    /// error, only this call's own temporary is removed, never a published
+    /// key.
     pub fn write_new(&self, _held: &Held, file: &str, bytes: &[u8]) -> Result<(), Box<Diagnostic>> {
         self.clear_temporaries(file);
         let path = self.path.join(file);
@@ -267,7 +267,7 @@ impl PersonDir {
 
     /// Removes `file` under the held lock, then syncs the folder. A file
     /// already gone is fine, and the folder is synced then too, so a
-    /// retry after a failed sync repairs the barrier (Terra #9855 5).
+    /// retry after a failed sync repairs the barrier.
     pub fn remove(&self, _held: &Held, file: &str) -> Result<(), Box<Diagnostic>> {
         let path = self.path.join(file);
         match fs::remove_file(&path) {
@@ -312,11 +312,10 @@ impl PersonDir {
         use std::io::Read;
         // A barrier before every read, whichever handle or process wrote
         // the key, so a key whose publication's folder sync failed is
-        // never returned before its name is durable (Terra #9305, #9466).
-        // Its cost: on macOS, File::sync_all is F_FULLFSYNC, a drive cache
-        // flush of a few milliseconds to tens of milliseconds, paid once
-        // per key read (Claude #9586); keys are read once per command or
-        // request, not per signature.
+        // never returned before its name is durable. Its cost: on macOS,
+        // File::sync_all is F_FULLFSYNC, a drive cache flush of a few
+        // milliseconds to tens of milliseconds, paid once per key read;
+        // keys are read once per command or request, not per signature.
         sync_dir(&self.path)?;
         self.clear_temporaries(file);
         let path = self.path.join(file);
@@ -361,18 +360,16 @@ impl PersonDir {
 
 /// Syncs the folders on the resolved `dir` that this user owns, from
 /// `dir` up to the first one they don't, and that one too, since it holds
-/// the entry for the highest of theirs (Claude #9303): root-most first, so
-/// a folder another process made, or whose sync failed before, is durable
-/// after this. That first folder is skipped only if it can't be opened for
+/// the entry for the highest of theirs: root-most first, so a folder
+/// another process made, or whose sync failed before, is durable after
+/// this. That first folder is skipped only if it can't be opened for
 /// reading (a 0711 /home, or a root-owned 01733 sticky folder), where the
-/// entry is taken to predate this user: the one residual, accepted on
-/// Opus #9303 option A (#9326, #9645). Folders above it existed before
-/// this user could make anything under them.
+/// entry is taken to predate this user: the one accepted residual. Folders
+/// above it existed before this user could make anything under them.
 fn sync_owned_path(dir: &Path) -> Result<(), Box<Diagnostic>> {
     let mut owned: Vec<&Path> = Vec::new();
     for d in dir.ancestors() {
-        // An error reading ownership is an error, never a boundary
-        // (Terra #9347).
+        // An error reading ownership is an error, never a boundary.
         if !owned_by_me(d)? {
             break;
         }
@@ -382,7 +379,7 @@ fn sync_owned_path(dir: &Path) -> Result<(), Box<Diagnostic>> {
     owned.reverse();
     if let Some(d) = first_other {
         // Only a folder that can't be opened for reading is skipped; one
-        // that opens and then fails to sync is an error (Terra #9466).
+        // that opens and then fails to sync is an error.
         match open_dir(d) {
             Ok(f) => sync_open_dir(&f, d)
                 .map_err(|e| io_error(Code::IoWriteFailed, "can't sync", d, &e))?,
@@ -456,7 +453,7 @@ fn check_ancestors(state: &Path) -> Result<(), Box<Diagnostic>> {
 
 /// A state folder inside a git work tree would put keys in a repository.
 /// Refuses `dir` if it holds `.git`, failing closed: an error other than
-/// "not found" refuses too (Terra #8624).
+/// "not found" refuses too.
 fn refuse_repository(dir: &Path, state: &Path) -> Result<(), Box<Diagnostic>> {
     let git = dir.join(".git");
     let found = match fs::symlink_metadata(&git) {
@@ -580,8 +577,7 @@ fn sync_open_dir(f: &Option<fs::File>, dir: &Path) -> std::io::Result<()> {
     {
         if FAIL_SYNC.with(|x| x.borrow().as_deref() == Some(dir)) {
             // PermissionDenied: the kind an open is skipped for, so a sync
-            // error of that kind being skipped too fails a test (Terra
-            // #9628).
+            // error of that kind being skipped too fails a test.
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         }
         SYNCED.with(|s| s.borrow_mut().push(dir.to_path_buf()));
@@ -612,7 +608,7 @@ mod tests {
         assert_eq!(person_name("human:peer"), Some("peer"));
         assert_eq!(person_name("human:a.b-c_1"), Some("a.b-c_1"));
         // Persons by the shared grammar whose names a key can't have: a
-        // `:` or more than 64 bytes, as before it (KERNELFIRST M1, F3).
+        // `:` or more than 64 bytes, as before it.
         let longest = format!("human:{}", "a".repeat(64));
         assert_eq!(person_name(&longest), Some(&longest[6..]));
         let too_long = format!("human:{}", "a".repeat(65));
@@ -850,7 +846,7 @@ mod tests {
         }
         // Under the lock no creator is live, so a temporary of the key,
         // however new, is a crash's: a refused create removes it, and so
-        // does a read (Terra #8765).
+        // does a read.
         fs::write(&temp, b"key material").expect("write");
         fs::write(dir.path().join("k"), b"existing").expect("write");
         assert!(dir.write_new(&held, "k", b"x").is_err());
@@ -919,8 +915,7 @@ mod tests {
     }
 
     /// An ancestor's sync fails: the open fails, and the next opener syncs
-    /// the whole owned path and the first folder above it (Terra #9305,
-    /// Claude #9303).
+    /// the whole owned path and the first folder above it.
     #[test]
     fn a_failed_ancestor_sync_is_redone_by_the_next_opener() {
         let tmp = crate::testutil::TempDir::new("barrier");
@@ -984,8 +979,7 @@ mod tests {
     }
 
     /// Removing a file that's already gone still syncs the folder, so a
-    /// retry after a failed sync repairs the barrier (Terra #9855 5,
-    /// #10099).
+    /// retry after a failed sync repairs the barrier.
     #[test]
     fn a_removal_retry_syncs_the_folder() {
         let tmp = crate::testutil::TempDir::new("remove-retry");
@@ -1001,7 +995,7 @@ mod tests {
     }
 
     /// The first folder above opens but fails to sync: that's an error,
-    /// not a skipped unreadable folder (Terra #9466).
+    /// not a skipped unreadable folder.
     #[test]
     fn a_failed_sync_of_the_first_folder_above_is_an_error() {
         let tmp = crate::testutil::TempDir::new("above");
@@ -1015,7 +1009,7 @@ mod tests {
             return; // run as root: nothing above to test
         };
         if fs::File::open(first_other).is_err() {
-            return; // an unreadable folder above (a 0711 /home) is skipped, by design (Terra #9628)
+            return; // an unreadable folder above (a 0711 /home) is skipped, by design
         }
         FAIL_SYNC.with(|f| *f.borrow_mut() = Some(first_other.to_path_buf()));
         let err = PersonDir::open(tmp.path(), "peer", true, &held).expect_err("refused");

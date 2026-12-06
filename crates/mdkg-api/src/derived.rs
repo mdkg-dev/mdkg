@@ -40,11 +40,11 @@ pub fn index_path(root: &Path) -> Option<PathBuf> {
 }
 
 /// `<common>/mdkg`, the clone's state folder, made 0700 when missing,
-/// whatever the umask (Opus #16893); an existing one keeps its mode, as
-/// the store leaves it. The search index and `work localize` come
-/// through here, and the store and the graph-ref writer make it 0700 too.
-/// Other creators (install's `mdkg/graph`, the hooks' `waiting` folder,
-/// some dry runs) still use the umask's mode; see RELEASE_NOTES.
+/// whatever the umask; an existing one keeps its mode, as the store leaves
+/// it. The search index and `work localize` come through here, and the store
+/// and the graph-ref writer make it 0700 too. Other creators (install's
+/// `mdkg/graph`, the hooks' `waiting` folder, some dry runs) still use the
+/// umask's mode; see RELEASE_NOTES.
 pub fn state_dir(common: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     let dir = common.join("mdkg");

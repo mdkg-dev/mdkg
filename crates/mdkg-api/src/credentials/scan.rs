@@ -1,15 +1,15 @@
 //! `secret.scan`: refuses a commit whose staged changes add a
-//! credential-shaped string, and a push whose outgoing commits add one
-//! (the hooks edd's rules table; serve S34 on the receiving side). The
-//! only detector is [`crate::credentials::looks_secret`], the one the
-//! mail filter uses: there's no second pattern list. A finding names the
-//! commit and path, never what matched. A scan that can't run is an
-//! error, which the callers refuse (orchestrator, 2026-10-30).
+//! credential-shaped string, and a push whose outgoing commits add one (and
+//! `serve` does the same on the receiving side). The only
+//! detector is [`crate::credentials::looks_secret`], the one the mail filter
+//! uses: there's no second pattern list. A finding names the commit and path,
+//! never what matched. A scan that can't run is an error, which the callers
+//! refuse.
 //!
 //! Every blob is read as text, whatever git or its attributes call it
 //! (`--text`), so a key in a binary file or a `-diff` one is found. A blob
-//! larger than [`BLOB_MAX`] isn't read: the scan names it as unscanned,
-//! which the callers turn into a warning (orchestrator #11600).
+//! larger than [`BLOB_MAX`] isn't read: the scan names it as unscanned, which
+//! the callers turn into a warning.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt as _;
@@ -394,11 +394,11 @@ pub fn outgoing_from(
     ))
 }
 
-/// What `commits` add, each against its parents (a merge only what it
-/// adds beyond them, as `--cc` shows it), read with the `git` binary given
-/// in the repository whose git folder is `git_dir`. The first finding, in
-/// the order given. This is git-serve's `Scanner::scan` shape (S34), so
-/// its receiving hook runs the same scan.
+/// What `commits` add, each against its parents (a merge only what it adds
+/// beyond them, as `--cc` shows it), read with the `git` binary given in the
+/// repository whose git folder is `git_dir`. The first finding, in the order
+/// given. This is git-serve's `Scanner::scan` shape, so its receiving hook
+/// runs the same scan.
 pub fn scan(git: &Path, git_dir: &Path, commits: &[String]) -> Result<Scanned, ScanError> {
     if commits
         .iter()
@@ -1029,9 +1029,9 @@ mod tests {
         assert_eq!(found(&only(&[":/"]), &top), Some("sub/new.txt".into()));
     }
 
-    /// #11600: every blob is read as text, whatever git or its attributes
-    /// call it, and one over the 16 MiB cap is named as unscanned, not
-    /// read, so it passes with a warning.
+    /// Every blob is read as text, whatever git or its attributes call it,
+    /// and one over the 16 MiB cap is named as unscanned, not read, so it
+    /// passes with a warning.
     #[test]
     fn binary_and_diff_off_blobs_are_read_and_oversized_ones_are_named() {
         let dir = std::env::temp_dir().join(format!("mdkg-secret-text-{}", uuid::Uuid::now_v7()));

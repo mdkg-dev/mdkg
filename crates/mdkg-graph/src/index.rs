@@ -440,7 +440,7 @@ pub fn relative_label(root: &Path, label: &str) -> String {
 
 /// The options the indexer parses every document with, for `config` and
 /// its template schemas: one set of node rules for the index and for a
-/// lookup in git objects (Terra's code review #9504, blocker 2).
+/// lookup in git objects.
 pub fn parse_options<'a>(
     config: &'a Config,
     templates: &'a HashMap<String, mdkg_format::TemplateSchema>,

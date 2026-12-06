@@ -1,6 +1,6 @@
-//! A turn's live output (API v1 A11): each harness's native output, line
-//! by line, normalized to turn output events as the launcher reads it,
-//! beside the post-turn reading in [`crate::parse`].
+//! A turn's live output: each harness's native output, line by line,
+//! normalized to turn output events as the launcher reads it, beside the
+//! post-turn reading in [`crate::parse`].
 //!
 //! - Claude: its `stream-json` lines: `assistant` text and `tool_use`,
 //!   `user` `tool_result`, and the final `result` with its usage.
@@ -48,8 +48,8 @@ pub enum Stream {
     Stderr,
 }
 
-/// What each harness's live output can carry (A17, A20): a type it can't
-/// produce is named here, never left out silently.
+/// What each harness's live output can carry: a type it can't produce is
+/// named here, never left out silently.
 pub fn capabilities(harness: Harness) -> &'static [&'static str] {
     match harness {
         Harness::Claude => &["output.text", "output.tools", "output.usage"],
@@ -58,7 +58,8 @@ pub fn capabilities(harness: Harness) -> &'static [&'static str] {
     }
 }
 
-/// edd-01a183ef's tool classes, from a tool's name.
+/// A tool's class (`mcp`, `shell`, `edit`, `read` or `other`), from its
+/// name.
 pub fn tool_class(harness: Harness, name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with("mcp__") || (harness == Harness::OpenCode && lower.contains("mdkg_")) {
@@ -1126,9 +1127,9 @@ mod tests {
         }
     }
 
-    /// A22 case 9: each harness's native output in the conformance case
-    /// replays to its normalized events, type and data, and the case's
-    /// capabilities are the harness's and cover every event it gives.
+    /// Each harness's native output in the conformance case replays to its
+    /// normalized events, type and data, and the case's capabilities are
+    /// the harness's and cover every event it gives.
     #[test]
     fn conformance_09_native_output_replays_to_the_normalized_events() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

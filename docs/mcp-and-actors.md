@@ -7,7 +7,7 @@ instructions. Restart the server after changing its actor settings.
 Starting in 0.7.6, `mdkg install --mcp-actor` writes `MDKG_ACTOR` into
 generated MCP configs, and `mdkg mcp` returns `mcp.no_actor` in place of
 the older `mcp.cli_failed` when a repository opens but no actor maps to
-the checkout. Both 0.7.5 and 0.7.6 support `--as` and `MDKG_ACTOR`.
+the checkout. 0.7.5 and later support `--as` and `MDKG_ACTOR`.
 
 ## How the server picks its actor
 

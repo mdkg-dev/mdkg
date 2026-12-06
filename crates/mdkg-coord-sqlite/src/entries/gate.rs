@@ -80,7 +80,7 @@ impl Filter {
     }
 }
 
-/// A node's open entries, counted (A27's `entries_open`).
+/// Counts a node's open entries for `entries_open`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenCounts {
     pub finding: u64,
@@ -89,7 +89,7 @@ pub struct OpenCounts {
     pub req: u64,
 }
 
-/// A node's decisions in force (A27, rule 6): its accepted decisions, the
+/// A node's decisions in force: its accepted decisions, the
 /// latest per slot; one with no slot is its own slot.
 pub fn decisions_in_force(entries: &[Entry]) -> Vec<&Entry> {
     let mut out: Vec<&Entry> = Vec::new();
@@ -111,7 +111,7 @@ pub fn decisions_in_force(entries: &[Entry]) -> Vec<&Entry> {
     out
 }
 
-/// A node's open blocking questions (A27, rule 7): it is input required
+/// A node's open blocking questions: it is input required
 /// while there is one.
 pub fn input_required(entries: &[Entry]) -> Vec<&Entry> {
     entries
@@ -120,7 +120,7 @@ pub fn input_required(entries: &[Entry]) -> Vec<&Entry> {
         .collect()
 }
 
-/// One condition of the gate that fails (A29).
+/// One condition of the gate that fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateFailure {
     /// The condition's number, 1 to 5.
@@ -152,7 +152,7 @@ impl GateFailure {
     }
 }
 
-/// The gate's verdict for conditions 1 to 4 (A29). Condition 5 reads
+/// The gate's verdict for conditions 1 to 4. Condition 5 reads
 /// design-node content in git, so the caller adds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gate {
@@ -163,24 +163,24 @@ pub struct Gate {
     pub warnings: Vec<GateFailure>,
     /// The walk `(B, F)` from a work base to the final round by ancestry
     /// at `at`, the deepest, whether or not condition 2 needed it; none
-    /// without one (A29 step 4, the settle record's `range`).
+    /// without one.
     pub range: Option<(String, String)>,
     /// The paths of the uncovered commits outside every landing that a
-    /// walk residual accepted (GATELAND R4; the settle record's
-    /// `waived`).
+    /// walk residual accepted (the landing check's `main_unattributed`;
+    /// the settle record's `waived`).
     pub waived: Vec<String>,
     /// The uncovered commits that walk residual accepted, each `{commit,
     /// why, paths}` (the settle record's `residue`).
     pub residue: Vec<Value>,
     /// The task's landings, each `{merge, first, side}`: the merge that
-    /// brought a closed round's head into `at` (GATELAND R1). The settle
-    /// record keeps them, and a settled read checks that the done
-    /// revision arrived where they're in history.
+    /// brought a closed round's head into `at`. The settle record keeps them,
+    /// and a settled read checks that the done revision arrived where they're
+    /// in history.
     pub landings: Vec<Value>,
     /// The fixed findings whose attestation, with each fix commit in a
-    /// main tip, satisfied `fixes_unverified` (K6), then the unmet
-    /// requirements whose attestation satisfied `requirements_open`
-    /// (K6c): `{entry, by, sha, commits}` ([`Containment::attested`]).
+    /// main tip, satisfied `fixes_unverified`, then the unmet
+    /// requirements whose attestation satisfied `requirements_open`:
+    /// `{entry, by, sha, commits}` ([`Containment::attested`]).
     /// They stay `fixed` or `unmet`, so a reader tells them from verified
     /// findings and met requirements; the settle record keeps them.
     pub attested: Vec<Value>,
@@ -238,8 +238,8 @@ fn review_evidence(
 }
 
 /// Whether an attestation can settle entry `e`'s gate condition: a
-/// `fixed` finding's `fixes_unverified` (K6), an `unmet` requirement's
-/// `requirements_open` (K6c). Other states are settled, or open, without it.
+/// `fixed` finding's `fixes_unverified`, an `unmet` requirement's
+/// `requirements_open`. Other states are settled, or open, without it.
 fn attestable(e: &Entry) -> bool {
     matches!(
         (e.kind, e.state.as_str()),
@@ -268,27 +268,48 @@ fn verifying_round(e: &Entry) -> Option<&str> {
     e.data.get("verified")?.get("review")?.as_str()
 }
 
-fn verified_fix_paths(e: &Entry) -> BTreeSet<String> {
-    e.data
-        .get("verified")
-        .and_then(|v| v.get("fix_paths"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
+/// The paths re-verify watches for verified finding `e`: its fix
+/// commits' `fix_paths` (the evidence), with any path its verifier's
+/// confirmed scope adds (`watch_paths`). `None` when its
+/// verification recorded no `fix_paths`, as one recorded before they
+/// were kept.
+fn verified_fix_paths(e: &Entry) -> Option<BTreeSet<String>> {
+    let v = e.data.get("verified")?;
+    let strs = |k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    v.get("fix_paths").and_then(Value::as_array)?;
+    Some(
+        strs("fix_paths")
+            .into_iter()
+            .chain(strs("watch_paths"))
+            .collect(),
+    )
 }
 
-/// Rebuild the fix paths when an older verification did not record them.
-fn resolved_fix_paths(env: &dyn Env, e: &Entry) -> Result<BTreeSet<String>, EntryError> {
-    let mut paths = verified_fix_paths(e);
-    if paths.is_empty() {
-        for c in verified_fixes(e) {
-            paths.extend(env.commit_paths(c)?.0);
+/// Rebuild the fix paths when an older verification did not record them:
+/// every path its fix commits changed. A commit whose history can't be
+/// read returns `Ok(None)` so the caller fails closed per-finding as
+/// `needs_reverify` (`unread`), never aborting the whole node gate.
+fn resolved_fix_paths(env: &dyn Env, e: &Entry) -> Result<Option<BTreeSet<String>>, EntryError> {
+    if let Some(paths) = verified_fix_paths(e) {
+        return Ok(Some(paths));
+    }
+    let mut paths = BTreeSet::new();
+    for c in verified_fixes(e) {
+        match env.commit_paths(c) {
+            Ok((changed, _)) => paths.extend(changed),
+            Err(EntryError::Git(_) | EntryError::UnknownCommit(_)) => return Ok(None),
+            Err(err) => return Err(err),
         }
     }
-    Ok(paths)
+    Ok(Some(paths))
 }
 
 /// Compare entries in the two trees directly, including mode changes
@@ -316,29 +337,27 @@ fn inside(env: &dyn Env, sha: &str, base: &str, head: &str) -> Result<bool, Entr
 }
 
 /// Whether `e` is a finding its fixer recorded by attesting that no
-/// person or coordinator has confirmed (ATTESTUNREC; root's ruling on
-/// V1 F1): its attestation settles nothing and covers nothing until a
-/// `confirm`.
+/// person or coordinator has confirmed: its attestation settles nothing
+/// and covers nothing until a `confirm`.
 pub(super) fn unconfirmed(e: &Entry) -> bool {
     e.data
         .get("recorded")
         .is_some_and(|r| r.get("via") == Some(&json!("attest")) && r.get("confirmed").is_none())
 }
 
-/// Condition 2's containment check (A29, "Containment, and the squash
-/// bridge"; not the bridge itself, P6's), with its git reads memoized
+/// Condition 2's containment check with its Git reads memoized
 /// across the node's findings: each finding's walk and re-verify, and the
-/// task's landing check ([`landing::landing_residue`], GATELAND).
+/// task's landing check ([`landing::landing_residue`]).
 pub(super) struct Containment<'a> {
     at: &'a str,
     env: &'a dyn Env,
     entries: &'a [Entry],
     /// The node's closed rounds as stored ([`rounds_in`], [`present_rounds`]): the landing
-    /// judge's bound as before GATEWALK reads them (review 1's F2).
+    /// judge's bound as it was before gate-time starts reads them.
     stored: Vec<Round>,
     /// Whether gate-time starts are taken.
     starts: Starts,
-    /// The node's closed rounds, with GATEWALK's gate-time starts
+    /// The node's closed rounds, with the gate-time starts
     /// ([`rounds_now`]) under [`Starts::AtGate`].
     rounds: Vec<Round>,
     /// Each promoted round's witness, by round id.
@@ -349,7 +368,7 @@ pub(super) struct Containment<'a> {
     last: Option<Round>,
     /// The final round's own range when no walk from a stored start
     /// reached it: the binding a landing `waives_walk` residual had then,
-    /// which still binds (the design note's §2.2).
+    /// which still binds.
     legacy_bounds: Option<(String, String)>,
     /// The round ids used by the checks outside the landing judge.
     used_rounds: BTreeSet<String>,
@@ -470,8 +489,7 @@ impl<'a> Containment<'a> {
             .collect()
     }
 
-    /// The landing check (GATELAND R1-R4), read once; `None` without a
-    /// final round.
+    /// The landing check, read once; `None` without a final round.
     pub(super) fn landed(&mut self) -> Result<Option<landing::LandingResidue>, EntryError> {
         if self.last.is_none() {
             return Ok(None);
@@ -581,8 +599,8 @@ impl<'a> Containment<'a> {
     }
 
     /// Whether fixed finding `e`'s attestation satisfies condition 2's
-    /// `fixes_unverified` (K6), or unmet requirement `e`'s condition 4's
-    /// `requirements_open` (K6c): it has one, and each of its fix commits
+    /// `fixes_unverified`, or unmet requirement `e`'s condition 4's
+    /// `requirements_open`: it has one, and each of its fix commits
     /// (a finding's every one declared and not superseded, [`fix_record`];
     /// a requirement's those its attestation names) is in the attested
     /// head's history, in `at`'s, and in a main tip's, where a wave's
@@ -642,11 +660,11 @@ impl<'a> Containment<'a> {
     }
 
     /// Each fix commit of this node's `fixed` findings, or `unmet`
-    /// requirements (K6c), whose attestation [`Self::attested`] accepts,
-    /// so a main tip holds it, a finished wave's receipt (K6b; root's
-    /// ruling (a) on K6's review 2): it covers itself in a landing's
-    /// residue, so a final fix made after review 2 settles with no third
-    /// round. `{commit, by: "attested_fix", entry, tip}`, read once.
+    /// requirements, whose attestation [`Self::attested`] accepts, so a main
+    /// tip holds it, a finished wave's receipt: it covers itself in a
+    /// landing's residue, so a final fix made after a second review settles
+    /// with no third round. `{commit, by: "attested_fix", entry, tip}`, read
+    /// once.
     fn attested_fixes(&mut self) -> Result<Vec<Value>, EntryError> {
         if self.attested_fixes.is_none() {
             let mut found = Vec::new();
@@ -818,7 +836,6 @@ impl<'a> Containment<'a> {
     /// ([`Self::landed`]), never per finding.
     fn check(&mut self, e: &Entry) -> Result<Option<GateFailure>, EntryError> {
         let v = e.verified_sha().unwrap_or_default().to_string();
-        let fix_paths = verified_fix_paths(e);
         let f = self.last.as_ref().map(|l| l.head.clone());
         let fail = |reason: &'static str, residual: bool, hint: String, data: Value| GateFailure {
             condition: 2,
@@ -832,6 +849,8 @@ impl<'a> Containment<'a> {
             return Ok(self.unreviewed(e));
         }
         let f = f.unwrap_or_default();
+        let recorded = verified_fix_paths(e);
+        let mut resolved: Option<Option<BTreeSet<String>>> = None;
         let mut reverify = None;
         let mut unread = false;
         for i in 0..self.walks.len() {
@@ -848,23 +867,37 @@ impl<'a> Containment<'a> {
                 earlier_rounds,
             } = self.fix_coverage(e, &covered, !verification_carried)?;
             let carried = verification_carried || !earlier_rounds.is_empty();
-            let carried_paths;
-            let fix_paths = if carried && fix_paths.is_empty() {
-                carried_paths = resolved_fix_paths(self.env, e)?;
-                &carried_paths
-            } else {
-                &fix_paths
+            if !carried && v == f && outside.is_empty() {
+                self.used_rounds.extend(walk.iter().map(|r| r.id.clone()));
+                self.used_rounds
+                    .extend(covered.iter().map(|r| r.id.clone()));
+                self.used_rounds.extend(earlier_rounds);
+                return Ok(None);
+            }
+            // Resolve missing legacy `fix_paths` lazily only when an
+            // applicable walk needs them; unreadable commit history marks
+            // this finding `unread` instead of aborting the node gate.
+            let fix_paths = match &recorded {
+                Some(paths) => Some(paths),
+                None => {
+                    if resolved.is_none() {
+                        resolved = Some(resolved_fix_paths(self.env, e)?);
+                    }
+                    resolved.as_ref().and_then(Option::as_ref)
+                }
             };
-            let mut touched = if v == f {
-                Some(BTreeSet::new())
-            } else {
-                self.own_after(&v, &f, fix_paths)?
+            let mut touched = match fix_paths {
+                None if carried || v != f => None,
+                None => Some(BTreeSet::new()),
+                Some(_) if v == f => Some(BTreeSet::new()),
+                Some(paths) => self.own_after(&v, &f, paths)?,
             };
             if let Some(touched) = &mut touched
                 && carried
+                && let Some(paths) = fix_paths
             {
-                touched.extend(changed_fix_paths(self.env, &v, &f, fix_paths)?);
-                touched.extend(changed_fix_paths(self.env, &v, self.at, fix_paths)?);
+                touched.extend(changed_fix_paths(self.env, &v, &f, paths)?);
+                touched.extend(changed_fix_paths(self.env, &v, self.at, paths)?);
             }
             let accepted = if outside.is_empty() && touched.as_ref().is_some_and(BTreeSet::is_empty)
             {
@@ -882,7 +915,7 @@ impl<'a> Containment<'a> {
             unread |= touched.is_none() || accepted.is_none();
             // The walk whose range `outside` was judged against: the one
             // carrying the verification, which a re-pointed fix must lie
-            // in (review 1's F2 on ENTRYREPOINT).
+            // in.
             reverify.get_or_insert_with(|| {
                 let reviewed = (
                     covered[0].base.clone(),
@@ -927,14 +960,13 @@ impl<'a> Containment<'a> {
         )))
     }
 
-    /// ENTRYREPOINT R2: names the re-point in finding `e`'s
-    /// `needs_reverify` `failure` when a fix commit in `outside` has the
-    /// tree of a commit on the first-parent line of `base..head`, the walk
-    /// carrying the verification (the newest such commit), as an amend
-    /// that changed only a commit's identity leaves it: its hint gives the
-    /// `entry fix --repoint` that moves the fix there, with no reopen and
-    /// no new round, and its data's `repoint` lists each `{from, to,
-    /// tree}`. Read only on this failure, and only in-process
+    /// Names the re-point in finding `e`'s `needs_reverify` `failure` when a
+    /// fix commit in `outside` has the tree of a commit on the first-parent
+    /// line of `base..head`, the walk carrying the verification (the newest
+    /// such commit), as an amend that changed only a commit's identity leaves
+    /// it: its hint gives the `entry fix --repoint` that moves the fix there,
+    /// with no reopen and no new round, and its data's `repoint` lists each
+    /// `{from, to, tree}`. Read only on this failure, and only in-process
     /// ([`Env::commit_tree`], [`Env::verification_range`]), so it never
     /// starts git; a range or tree this env can't read names none.
     fn name_repoint(
@@ -945,8 +977,11 @@ impl<'a> Containment<'a> {
         base: &str,
         head: &str,
     ) {
+        // A scoped finding's re-point is judged by the op alone, which
+        // may read git: this hint never does, so names none.
         let wanted: Vec<(&str, String)> = outside
             .iter()
+            .filter(|fix| !super::fixes::scoped(e, fix))
             .filter_map(|fix| Some((*fix, self.env.commit_tree(fix).ok()?)))
             .collect();
         if wanted.is_empty() {
@@ -982,7 +1017,7 @@ impl<'a> Containment<'a> {
     /// Condition 2's `not_covered` for finding `e` when no closed review
     /// round's head is in `at`'s history, so no walk covers it: `None`
     /// when one is. A verified finding and an attested one fail it alike
-    /// (K6: an attestation settles only `fixes_unverified`).
+    /// (an attestation settles only `fixes_unverified`).
     fn unreviewed(&self, e: &Entry) -> Option<GateFailure> {
         if self.last.is_some() {
             return None;
@@ -1003,15 +1038,14 @@ impl<'a> Containment<'a> {
     /// A residual issue naming the finding and bound to its verification
     /// `v` and the walk it accepted, by its work base `b`, whose head `h`
     /// is `f` or in its history with none of the task's own commits after
-    /// it touching the fix's paths (A29, "Re-verify"; GATELAND R6). A
-    /// residual recorded without its base binds nothing (Terra's #9504,
-    /// major 3).
+    /// it touching the fix's paths, as re-verify requires. A residual
+    /// recorded without its base binds nothing.
     fn residual_holds(
         &mut self,
         e: &Entry,
         v: &str,
         walk: &[Round],
-        fix_paths: &BTreeSet<String>,
+        fix_paths: Option<&BTreeSet<String>>,
         carried: bool,
     ) -> Result<Option<bool>, EntryError> {
         let b = &walk[0].base;
@@ -1040,18 +1074,30 @@ impl<'a> Containment<'a> {
                 let Some(accepted_at) = accepted_at else {
                     continue;
                 };
-                if !self.env.contains(&accepted_at, self.at)?
-                    || !changed_fix_paths(self.env, &accepted_at, self.at, fix_paths)?.is_empty()
-                    || !changed_fix_paths(self.env, &h, f, fix_paths)?.is_empty()
-                {
+                if !self.env.contains(&accepted_at, self.at)? {
                     continue;
+                }
+                if accepted_at != self.at || &h != f {
+                    let Some(paths) = fix_paths else {
+                        result = None;
+                        continue;
+                    };
+                    if !changed_fix_paths(self.env, &accepted_at, self.at, paths)?.is_empty()
+                        || !changed_fix_paths(self.env, &h, f, paths)?.is_empty()
+                    {
+                        continue;
+                    }
                 }
             }
             if &h == f {
                 return Ok(Some(true));
             }
             if self.env.contains(&h, f)? {
-                match self.own_after(&h, f, fix_paths)? {
+                let Some(paths) = fix_paths else {
+                    result = None;
+                    continue;
+                };
+                match self.own_after(&h, f, paths)? {
                     Some(paths) if paths.is_empty() => return Ok(Some(true)),
                     Some(_) => (),
                     None => result = None,
@@ -1077,12 +1123,11 @@ pub(super) fn round_verdict(e: &Entry) -> Option<Verdict> {
     }
 }
 
-/// The walks GATEWALK adds at the final head F (the design note's §2.2),
-/// over `rounds` with gate-time starts: to the final round `last`, then
-/// to each other closed round at F (`at_f`) by number, stored starts
-/// before promoted ones, within `budget` steps in all. Past the budget
-/// the extras stop with what was found, never an error, so today's
-/// walks stand.
+/// The walks gate-time starts add at the final head F, over `rounds` with
+/// gate-time starts: to the final round `last`, then to each other closed
+/// round at F (`at_f`) by number, stored starts before promoted ones, within
+/// `budget` steps in all. Past the budget the extras stop with what was
+/// found, never an error, so today's walks stand.
 fn extra_walks(
     rounds: &[Round],
     at_f: &[&Round],
@@ -1122,9 +1167,8 @@ pub(super) fn clean_closed_rounds(
     Ok(rounds_in(&entries, true))
 }
 
-/// The landing check's failure hint (GATELAND, GATELINEAR R3): each
-/// uncovered commit with its reason, what each reason needs, and whether
-/// `done --residual` may accept them.
+/// The landing check's failure hint: each uncovered commit with its reason,
+/// what each reason needs, and whether `done --residual` may accept them.
 fn landing_hint(at: &str, landed: &landing::LandingResidue) -> String {
     use landing::Why;
     let named: Vec<String> = landed
@@ -1193,7 +1237,7 @@ fn landing_hint(at: &str, landed: &landing::LandingResidue) -> String {
     )
 }
 
-/// Evaluates conditions 1 to 4 of A29's gate over a node's entries.
+/// Evaluates the first four settlement conditions over a node's entries.
 /// `requirements` are the `R<n>` ids of the node's `# Requirements`;
 /// `at` is a full SHA.
 #[allow(clippy::too_many_arguments)]
@@ -1233,7 +1277,7 @@ pub fn evaluate_gate(
         });
     }
     // 2. Fixes are verified, at a SHA `at` holds, or, for a fixed one,
-    // attested by one who may fix it and landed in a main tip (K6).
+    // attested by one who may fix it and landed in a main tip.
     let mut c2 = Containment::new(entries, at, env, ledger, starts)?;
     let mut unverified = (Vec::new(), Vec::new());
     let mut uncontained = (Vec::new(), Vec::new());
@@ -1288,8 +1332,8 @@ pub fn evaluate_gate(
         reason: "not_contained",
         items,
         residual: false,
-        // ENTRYREBIND R3: a SHA on no ref, as a branch rewrite leaves
-        // it, no fetch brings into `at`'s history.
+        // A SHA on no ref, as a branch rewrite leaves it, no fetch brings
+        // into `at`'s history.
         hint: format!(
             "verified at a SHA that {at} doesn't hold: fetch and pull, or run the gate at a head \
              that holds it; when that SHA is on no ref, as after a branch rewrite, fetching \
@@ -1331,10 +1375,10 @@ pub fn evaluate_gate(
     if !uncontained.1.is_empty() {
         gate.warnings.push(contained(uncontained.1));
     }
-    // Containment: coverage and content, then re-verify (A29).
+    // Containment: coverage and content, then re-verify.
     gate.range = c2.range();
     // An attested finding is covered as a verified one is: with no
-    // closed round's walk in `at`'s history, it's `not_covered` (K6 R2).
+    // closed round's walk in `at`'s history, it's `not_covered`.
     for e in attested_in {
         if let Some(failure) = c2.unreviewed(e) {
             if serious(e) {
@@ -1353,14 +1397,14 @@ pub fn evaluate_gate(
             }
         }
     }
-    // What the task's landings brought is always judged at `at`, findings
-    // or none, so a range it passes reads as settled (A31): commits no
-    // review covers fail until a round covers them (GATELAND R1-R4). A
-    // walk residual accepts only paths of commits outside every landing
-    // (R4's `main_unattributed`). It runs whenever a final round exists,
-    // with or without an anchored walk to it (review 2's F11: a stacked
-    // lane's round based on its predecessor's head has none); a residual
-    // then binds to the final round's own range.
+    // What the task's landings brought is always judged at `at`, findings or
+    // none, so a range it passes reads as settled: commits no review
+    // covers fail until a round covers them. A walk residual accepts only
+    // paths of commits outside every landing (the landing check's
+    // `main_unattributed`). It runs whenever a final round exists, with or
+    // without an anchored walk to it (a stacked lane's round based on its
+    // predecessor's head has none); a residual then binds to the final
+    // round's own range.
     let bounds = gate
         .range
         .clone()
@@ -1373,7 +1417,7 @@ pub fn evaluate_gate(
             .map(landing::Landing::to_json)
             .collect();
         // The binding a residual had before a gate-time start gave the
-        // final round a walk still binds, with the same checks (GATEWALK).
+        // final round a walk still binds, with the same checks.
         let legacy = c2
             .legacy_bounds
             .clone()
@@ -1435,11 +1479,10 @@ pub fn evaluate_gate(
     }
     // 4. Every requirement is settled: met, waived, or, for one a review
     // left unmet, attested by one who may fix it with each fix commit in a
-    // main tip (K6c). An attested one stays `unmet` and is named under
-    // `attested`. It settles only with a walk of closed rounds from an
-    // anchored one in `at`'s history, which the content check then reads
-    // (Terra's V1 F2 on K6c): an unanchored closed round, or none, leaves
-    // it open.
+    // main tip. An attested one stays `unmet` and is named under `attested`.
+    // It settles only with a walk of closed rounds from an anchored one in
+    // `at`'s history, which the content check then reads: an unanchored
+    // closed round, or none, leaves it open.
     let mut unsettled = Vec::new();
     for r in requirements {
         if residuals.iter().any(|i| i.requirement().contains(r)) {

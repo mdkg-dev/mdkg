@@ -55,12 +55,11 @@ pub struct RepoEnv<'a> {
     /// The git half: commits, trees and blobs in the common directory.
     pub(super) git: GitEnv,
     pub(super) store: Option<&'a Store>,
-    /// The launcher's folder (`<common>/mdkg/run`): saved specs and D6
-    /// turn records.
+    /// The launcher's folder (`<common>/mdkg/run`): saved specs and turn
+    /// records.
     run_dir: PathBuf,
-    /// The graph's id, which D6 records are keyed on, or why it can't be
-    /// read: a running turn can't be ruled out then (Terra's code review
-    /// #6278, finding 6).
+    /// The graph's id, which turn records are keyed on, or why it can't be
+    /// read: a running turn can't be ruled out then.
     graph: Result<uuid::Uuid, String>,
     /// The graph lock, shared, held from before the op's store write
     /// transaction until this is dropped after it commits; none for an env
@@ -90,25 +89,22 @@ pub struct RepoEnv<'a> {
 /// the authority (ref mode, or no graph ref and no graph checkout).
 type Authority = (mdkg_graph::Config, mdkg_graph::Index, Option<String>);
 
-/// The graph lock, shared, for reading agent classes from the graph ref
-/// (A27 rule 4, "When it's judged"; Terra's code review #6278, finding 3,
-/// with the orchestrator's call): the OS lock g-core's ref writers hold
-/// exclusive while they publish (`<common>/mdkg/graph/lock`, its
-/// `refmdkg_graph::refwrite::GraphLock`), taken before the op's store write transaction
-/// and held until it commits (G22: the graph lock first, then the store).
-/// So no definition can be published between the class read and the
-/// op's commit. g-core's own lock, `GraphLock::shared(common,
-/// LockMode::Local)`, since graph.ref merged (the stub's swap, #6520
-/// option A): its file checks, and its refusal of a lock on a network
-/// filesystem, are g-core's.
+/// The graph lock, shared, for reading agent classes from the graph ref when
+/// an op is judged: the OS lock the graph ref's writers hold exclusive while
+/// they publish (`<common>/mdkg/graph/lock`,
+/// `mdkg_graph::refwrite::GraphLock`), taken before the op's store write
+/// transaction and held until it commits (the graph lock first, then the
+/// store). So no definition can be published between the class read and the
+/// op's commit. It is the graph crate's own lock,
+/// `GraphLock::shared(common, LockMode::Local)`: its file checks, and its
+/// refusal of a lock on a network filesystem, are that crate's.
 pub struct GraphReadLock {
     _graph: mdkg_graph::refwrite::GraphLock,
     /// `<common>/mdkg/graph-worktree.lock`, shared, which today's graph
     /// writers (`agents edit` and the graph checkout's writes) hold
     /// exclusive: taken after the graph lock, in that fixed order, until
-    /// g-writers moves them to the graph lock (the orchestrator on Terra's
-    /// #6919, call 1). None inside this thread's own guarded graph write,
-    /// whose exclusive lock covers the read.
+    /// those writers move to the graph lock. None inside this thread's own
+    /// guarded graph write, whose exclusive lock covers the read.
     _writers: Option<std::fs::File>,
 }
 
@@ -127,11 +123,10 @@ impl GraphReadLock {
         let fail = |e: std::io::Error| {
             GraphError::failure(Code::EntryGit, format!("can't take the graph lock: {e}"))
         };
-        // Held for the env's whole life: nothing holding a `RepoEnv` may
-        // take the exclusive graph lock in this process, which would wait
-        // on this one (a second open can't upgrade it; Opus's #6834,
-        // minor 2). It also makes `<common>/mdkg`, private, for the
-        // writers' lock below.
+        // Held for the env's whole life: nothing holding a `RepoEnv` may take
+        // the exclusive graph lock in this process, which would wait on this
+        // one (a second open can't upgrade it). It also makes
+        // `<common>/mdkg`, private, for the writers' lock below.
         let graph =
             mdkg_graph::refwrite::GraphLock::shared(common, mdkg_graph::refwrite::LockMode::Local)
                 .map_err(|e| fail(std::io::Error::other(e.to_string())))?;
@@ -162,9 +157,8 @@ impl GraphReadLock {
                 _writers: None,
             });
         }
-        // Bounded like the writers' own wait on it (60 s, polled every
-        // 50 ms), so a stuck writer refuses with a hint instead of hanging
-        // (Opus's code review #7552, minor 1).
+        // Bounded like the writers' own wait on it (60 s, polled every 50
+        // ms), so a stuck writer refuses with a hint instead of hanging.
         let started = std::time::Instant::now();
         loop {
             let acquired = writers.try_lock_shared();
@@ -289,12 +283,12 @@ impl<'a> RepoEnv<'a> {
     }
 
     /// [`RepoEnv::resolve`] on the graph authority, at the commit this env
-    /// pins for its class and folder reads, never on this checkout's tree
-    /// or config: a head-checked op's lookup ([`Action::checks_head`]),
-    /// which is given from the candidate's checkout, whose tree may
-    /// predate the node (ROUNDNODE). In ref mode this repository's files
-    /// are the graph ref's; with no graph ref or registered graph checkout,
-    /// this checkout's own graph is the authority.
+    /// pins for its class and folder reads, never on this checkout's tree or
+    /// config: a head-checked op's lookup ([`Action::checks_head`]), which is
+    /// given from the candidate's checkout, whose tree may predate the node.
+    /// In ref mode this repository's files are the graph ref's; with no graph
+    /// ref or registered graph checkout, this checkout's own graph is the
+    /// authority.
     ///
     /// [`Action::checks_head`]: mdkg_coord_sqlite::entries::op::Action::checks_head
     pub fn resolve_on_graph(
@@ -305,7 +299,7 @@ impl<'a> RepoEnv<'a> {
         noted_node(index, handle, "id").map(|(n, notes)| (n.clone(), notes))
     }
 
-    /// The gate's node (GATEGRAPH): on the graph authority
+    /// The gate's node: on the graph authority
     /// ([`RepoEnv::resolve_on_graph`]), so a node filed on the room's graph
     /// is found before any `graph sync-checkout`, and in this checkout
     /// ([`RepoEnv::resolve`]) only where the graph has no node the handle
@@ -313,8 +307,8 @@ impl<'a> RepoEnv<'a> {
     /// graph's copy, with a `node.graph_copy` warning when this checkout's
     /// copy differs in what the gate judges (its id or requirements). A
     /// handle neither names is `node.not_found`, naming both places looked
-    /// in; any other refusal on the graph (an ambiguous handle, an
-    /// unreadable authority) is the answer, with no fallback.
+    /// in; any other refusal on the graph (an ambiguous handle, an unreadable
+    /// authority) is the answer, with no fallback.
     ///
     /// Where the authority is the one place there is, the miss names it:
     /// in ref mode the graph ref, whose cache this repository's files are
@@ -380,13 +374,12 @@ impl<'a> RepoEnv<'a> {
         }
     }
 
-    /// A head-checked op's node ([`Action::checks_head`]), named only by
-    /// its full canonical id ([`is_full_id`]), checked before anything is
-    /// read, and read on the graph authority ([`RepoEnv::resolve_on_graph`]),
-    /// where it must be that node's id exactly (a stale type is refused
-    /// too). No other handle is resolved for such an op, in any mode, so a
-    /// title the graph gave another node never carries a verdict to it
-    /// (ROUNDNODE V4 F5).
+    /// A head-checked op's node ([`Action::checks_head`]), named only by its
+    /// full canonical id ([`is_full_id`]), checked before anything is read,
+    /// and read on the graph authority ([`RepoEnv::resolve_on_graph`]), where
+    /// it must be that node's id exactly (a stale type is refused too). No
+    /// other handle is resolved for such an op, in any mode, so a title the
+    /// graph gave another node never carries a verdict to it.
     ///
     /// [`Action::checks_head`]: mdkg_coord_sqlite::entries::op::Action::checks_head
     pub fn resolve_head_checked(
@@ -512,8 +505,8 @@ impl Env for RepoEnv<'_> {
     }
 
     /// Read from the graph ref's objects each time it's called, which the
-    /// store does inside the op's write transaction (A27 rule 4, "When
-    /// it's judged"). A person needs no definitions.
+    /// store does inside the op's write transaction. A person needs no
+    /// agent definitions.
     fn definitions(&self, actor: &str) -> Result<Option<(Class, Vec<String>)>, EntryError> {
         if crate::actor::is_person(actor) {
             return Ok(Some((Class::Person, Vec::new())));
@@ -541,10 +534,9 @@ impl Env for RepoEnv<'_> {
         Ok(Some((Class::of(actor, &agents), subordinates)))
     }
 
-    /// A process with a live turn mark is in a turn whatever actor it
-    /// names (`--as` or `MDKG_ACTOR`): a turn can't act as its coordinator
-    /// through the CLI or MCP (Terra's code review #6278, finding 1, with
-    /// the orchestrator's call).
+    /// A process with a live turn mark is in a turn whatever actor it names
+    /// (`--as` or `MDKG_ACTOR`): a turn can't act as its coordinator through
+    /// the CLI or MCP.
     fn in_turn(&self, actor: &str) -> Result<bool, EntryError> {
         if self.inputs.turn_marked {
             return Ok(true);
@@ -565,13 +557,12 @@ impl Env for RepoEnv<'_> {
         turn_running(&self.run_dir, *graph, &named)
     }
 
-    /// From the graph ref, never the invoking checkout (the orchestrator
-    /// on Terra's #6919, call 2): the folder of the one node file the
-    /// graph ref's tip holds with this id, among the node folders its
-    /// committed config names. A local node (in the store's work folder,
-    /// which no git ref holds) is keyed in this graph's own folder, as
-    /// [`Repo::node_key`] keys it; any other node the tip doesn't hold
-    /// has no lease on it, so no worker and no coordinator.
+    /// From the graph ref, never the invoking checkout: the folder of the one
+    /// node file the graph ref's tip holds with this id, among the node
+    /// folders its committed config names. A local node (in the store's work
+    /// folder, which no git ref holds) is keyed in this graph's own folder,
+    /// as [`Repo::node_key`] keys it; any other node the tip doesn't hold has
+    /// no lease on it, so no worker and no coordinator.
     fn node_folder(&self, node: &NodeLink) -> Result<NodeFolder, EntryError> {
         let tip = self.graph_tip()?;
         if let Some(folder) = graph_ref_folder(
@@ -584,7 +575,7 @@ impl Env for RepoEnv<'_> {
             return Ok(NodeFolder::In(folder));
         }
         // A head-checked op's node is the authority's, local work by the
-        // authority's config (ROUNDNODE); any other op's, this checkout's.
+        // authority's config; any other op's, this checkout's.
         let local = if self.head_checked.get() {
             self.local_on_graph(node)?
         } else {
@@ -761,21 +752,18 @@ impl Env for RepoEnv<'_> {
 
 /// The node folder (lowercase, as lease keys spell it) of the one node the
 /// graph ref's tip holds with `node`'s UUID, among the graph's document
-/// folders as the indexer discovers them: `core`, `design` and `work`
-/// under each workspace folder its committed config enables
-/// (`<prefix>.mdkg` alone without one). A candidate is a node only by the
-/// indexer's own rules: its file rule (`discovery::is_node_document`: a
-/// `.md` file, never a core page or one past the depth limit) and its
-/// parser with the graph's options (`index::parse_options`), with an id
-/// naming that UUID (a retype keeps it); a match anywhere else,
-/// templates, fixtures, skills or an archive under `.mdkg` included, is
-/// never a node and confers nothing (Terra's code reviews #8466, #8791
-/// and #9504, the blockers). The folder returned is the lease-key rule's
-/// ([`crate::place::innermost_node_folder`]), the one lease creation
-/// keys the file in (Terra's #10220, blocker 1). A file over the graph's size limit is
-/// skipped, as the indexer refuses it (Opus's #8780). `None` when the tip
-/// holds no such node, or no format 0.7 config; two, or any git failure,
-/// refuse.
+/// folders as the indexer discovers them: `core`, `design` and `work` under
+/// each workspace folder its committed config enables (`<prefix>.mdkg` alone
+/// without one). A candidate is a node only by the indexer's own rules: its
+/// file rule (`discovery::is_node_document`: a `.md` file, never a core page
+/// or one past the depth limit) and its parser with the graph's options
+/// (`index::parse_options`), with an id naming that UUID (a retype keeps it);
+/// a match anywhere else, templates, fixtures, skills or an archive under
+/// `.mdkg` included, is never a node and confers nothing. The folder returned
+/// is the lease-key rule's ([`crate::place::innermost_node_folder`]), the one
+/// lease creation keys the file in. A file over the graph's size limit is
+/// skipped, as the indexer refuses it. `None` when the tip holds no such
+/// node, or no format 0.7 config; two, or any git failure, refuse.
 fn graph_ref_folder(
     _held: &GraphReadLock,
     common: &Path,
@@ -803,9 +791,9 @@ fn graph_ref_folder(
         .schemas;
     let opts = mdkg_graph::index::parse_options(&config, &schemas);
     let cap = usize::try_from(config.limits.max_file_bytes).unwrap_or(usize::MAX);
-    // The enabled workspaces' folders discover the node, as the indexer
-    // does; its lease folder is then the lease-key rule's over every
-    // workspace's folder (Terra's #10220, blocker 1).
+    // The enabled workspaces' folders discover the node, as the indexer does;
+    // its lease folder is then the lease-key rule's over every workspace's
+    // folder.
     let folders: Vec<String> = config
         .workspaces
         .iter()
@@ -859,9 +847,8 @@ fn graph_ref_folder(
         let path = hit
             .strip_prefix(&lead)
             .ok_or_else(|| unclassed("can't read the graph ref's search results"))?;
-        // The indexer's own file rule, under a folder whose document it
-        // is: never a `.MD` file, a core page or one past the depth limit
-        // (Terra's code review #9504, blocker 2).
+        // The indexer's own file rule, under a folder whose document it is:
+        // never a `.MD` file, a core page or one past the depth limit.
         let discovered = folders.iter().any(|f| {
             path.strip_prefix(f.as_str())
                 .and_then(|r| r.strip_prefix('/'))
@@ -872,11 +859,10 @@ fn graph_ref_folder(
         if !discovered {
             continue;
         }
-        // Its folder by the lease-key rule, the innermost node folder
-        // holding the file, never the one that discovered it: with
-        // workspaces nested in each other's folders the two differ, and
-        // the gate would read another lease as the node's (Terra's
-        // #10220, blocker 1).
+        // Its folder by the lease-key rule, the innermost node folder holding
+        // the file, never the one that discovered it: with workspaces nested
+        // in each other's folders the two differ, and the gate would read
+        // another lease as the node's.
         let Some(folder) = crate::place::innermost_node_folder(&lease_folders, &Scope::new(path))
         else {
             continue;
@@ -921,15 +907,14 @@ fn graph_ref_folder(
     }
 }
 
-/// Every agent's name, role and `reports_to` as the graph ref commits them
-/// (A27 rule 4): each `.mdkg/agents/<name>.json` blob, and each legacy
-/// inline agent of the committed `.mdkg/config.json` without a file of its
-/// own (the launcher's precedence), split for the kernel's [`Definition`]
-/// record and read by the host's `launcher` ([`LauncherRead`]), which
-/// checks the launcher's section. Fails closed: a missing graph ref, a
-/// definition whose record or section doesn't validate, a link or folder
-/// where a definition should be, or an agent without a role refuses every
-/// class (Terra's code review #5973, findings 1-4).
+/// Every agent's name, role and `reports_to` as the graph ref commits them:
+/// each `.mdkg/agents/<name>.json` blob, and each legacy inline agent of the
+/// committed `.mdkg/config.json` without a file of its own (the launcher's
+/// precedence), split for the kernel's [`Definition`] record and read by the
+/// host's `launcher` ([`LauncherRead`]), which checks the launcher's section.
+/// Fails closed: a missing graph ref, a definition whose record or section
+/// doesn't validate, a link or folder where a definition should be, or an
+/// agent without a role refuses every class.
 pub fn committed_agents(
     _held: &GraphReadLock,
     common: &Path,
@@ -990,20 +975,17 @@ fn agent_facts(
         }
     }
     if let Some((mode, _, oid)) = tree_item(common, tip, &format!("{prefix}.mdkg/config.json"))? {
-        // A regular file, never a link whose target reads as JSON (Terra's
-        // code review #6919, finding 8).
+        // A regular file, never a link whose target reads as JSON.
         if mode != "100644" && mode != "100755" {
             return Err(unclassed("config.json on the graph ref isn't a file"));
         }
         let config = json_of(&blob(common, &oid, "config.json")?, "config.json")?;
-        // A config the launcher would reject grants no class (Terra's code
-        // review #6278, finding 4).
+        // A config the launcher would reject grants no class.
         if !config.is_object() {
             return Err(unclassed("config.json on the graph ref isn't an object"));
         }
         let inline = match config.get("agents") {
-            // `null` is no inline agents, as the launcher reads it (Terra's
-            // code review #6919, minor 12).
+            // `null` is no inline agents, as the launcher reads it.
             None | Some(Value::Null) => None,
             Some(Value::Object(agents)) => Some(agents),
             Some(_) => {
@@ -1038,10 +1020,10 @@ fn agent_facts(
     Ok(facts)
 }
 
-/// The agents among `names` whose saved launcher spec (`state::load`)
-/// runs with another `role` or `reports_to` than `agents` commits, as
+/// The agents among `names` whose saved launcher spec (`state::load`) runs
+/// with another `role` or `reports_to` than `agents` commits, as
 /// `<agent>.<field>`: an op relying on one is refused rather than classed
-/// either way (A27 rule 4; #5973, finding 4).
+/// either way.
 fn spec_mismatches(
     run_dir: &Path,
     agents: &[AgentFacts],
@@ -1067,7 +1049,7 @@ fn spec_mismatches(
     Ok(out)
 }
 
-/// Whether agent `name`'s D6 progress record holds a turn that started and
+/// Whether agent `name`'s turn progress record holds a turn that started and
 /// hasn't ended. A record that can't be read refuses (fails closed).
 fn turn_running(run_dir: &Path, graph: uuid::Uuid, name: &str) -> Result<bool, EntryError> {
     if mdkg_session::state::check_name(name).is_err() {
@@ -1090,10 +1072,10 @@ pub fn requirement_states_unknown(e: &dyn std::fmt::Display) -> mdkg_format::Dia
     )
 }
 
-/// P4's requirement-state reader for the graph `repo` opened, through the
-/// repository's own checks (its open refuses a nested repository git
-/// skipped, so the outer store is never read; Terra's code review #8445),
-/// then read-only. Any failure is the reader's typed `coord.store_failed`.
+/// The requirement-state reader for the graph `repo` opened, through the
+/// repository's own checks (its open refuses a nested repository git skipped,
+/// so the outer store is never read), then read-only. Any failure is the
+/// reader's typed `coord.store_failed`.
 #[allow(clippy::result_large_err)]
 pub fn requirement_reader(
     repo: &Repo,
@@ -1116,10 +1098,10 @@ pub fn resolve_node(
 }
 
 /// `e`, when it says a handle names no node, saying where the handle was
-/// looked for ([`RepoEnv::resolve_graph_first`]; GATEGRAPH R2): the handle
-/// itself when it's a full canonical id, which carries no typed text, and
-/// "that handle" otherwise, as the orchestrator's E2/E4 ruling has every
-/// unresolved handle reported, quoting nothing typed. Its hint stays.
+/// looked for ([`RepoEnv::resolve_graph_first`]): the handle itself when it's
+/// a full canonical id, which carries no typed text, and "that handle"
+/// otherwise, as every unresolved handle reported, quoting nothing typed. Its
+/// hint stays.
 fn not_in(mut e: GraphError, handle: &str, places: &str) -> GraphError {
     if e.code() == Code::NodeNotFound {
         let named = if is_full_id(handle) {
@@ -1168,9 +1150,9 @@ pub fn noted_node<'a>(
 mod tests {
     use super::*;
 
-    /// Terra's #8445: the reader opens through the repository's checks,
-    /// so a nested repository git skipped (its HEAD gone) never reads the
-    /// store of the repository around it.
+    /// The reader opens through the repository's checks, so a nested
+    /// repository git skipped (its HEAD gone) never reads the store of the
+    /// repository around it.
     #[test]
     fn the_requirement_reader_never_reads_an_outer_store() {
         let dir =
@@ -1202,7 +1184,7 @@ mod tests {
         let reader = requirement_reader(&repo).expect("the inner store");
         assert!(
             reader
-                .states(".mdkg", "task-01a1878e-3e6f-710b-9d01-68d002aed3e3")
+                .states(".mdkg", "task-0192f3a4-0000-7000-8000-00000000c104")
                 .expect("states")
                 .is_empty()
         );

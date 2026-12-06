@@ -290,8 +290,6 @@ fn legacy_forms_are_refused_in_a_v07_graph() {
     assert_eq!(load(&g.0).expect_err("refused").code(), Code::NodeBadId);
 }
 
-// Review of d7dacec.
-
 #[test]
 fn a_legacy_graph_never_matches_uuid_shaped_portable_ids_by_uuid() {
     let u = "0192f3a4-0000-7000-8000-000000000002";
@@ -659,8 +657,8 @@ fn conformance_v07_cases() {
 
 #[test]
 fn a_minimal_v07_config_needs_no_workspaces_or_templates() {
-    // What init writes (lane 6): no workspaces, no customization, no
-    // templates folder.
+    // What init writes: no workspaces, no customization, no templates
+    // folder.
     let g = graph_with(
         "minimal",
         &format!(
@@ -940,6 +938,20 @@ fn ears_requires_each_item_and_both_sections() {
 }
 
 #[test]
+fn ears_unfilled_template_gives_actionable_hint() {
+    let content = "---\ntype: task\nstatus: todo\ntags: []\n---\n\
+        # Overview\n\nDescribe what this task is and why it matters.\n\n\
+        # Requirements\n\n- R1: The component shall perform the specified behavior.\n";
+    let error = validate::check_task_write(content, ".mdkg/work/task-a.md").unwrap_err();
+    assert_eq!(error.diagnostic.code, Code::ReqBadLine);
+    let hint = error.diagnostic.hint.as_deref().unwrap_or_default();
+    assert!(
+        hint.contains("backlog") && hint.contains("--body-file") && hint.contains("shall"),
+        "expected actionable hint on unfilled template refusal: {hint:?}"
+    );
+}
+
+#[test]
 fn ears_rejects_empty_completion_sections() {
     let file = ".mdkg/work/task-a.md";
     let good = "# Requirements\n- R1: The service shall retry.\n# Out of scope\n- Expired requests.\n# Done when\nThe retry is logged.\n";
@@ -1063,7 +1075,7 @@ fn requirement_lint_warns_with_each_code_and_never_errors() {
         "# Requirements\n- R1: Which store is faster?\n- R2: Find the faster store.\n",
     );
     let bare = node(BARE, "bug", "", "# Overview\n\nNo requirements.\n");
-    // A feat is work too (e2e UX: req.missing skipped it).
+    // A feat is work too (req.missing once skipped it).
     let feat = node(FEAT, "feat", "", "# Overview\n\nNo requirements.\n");
     // A rule's own prose under `# Requirements` isn't a requirement list.
     let rule = design_node(

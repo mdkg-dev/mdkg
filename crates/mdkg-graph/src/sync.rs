@@ -1,23 +1,23 @@
-//! `graph.remote` sync (edd-01a18867, section 4): the graph ref is pulled
-//! from and pushed to an optional `mdkg.graph.remote`, which may be a
-//! private repository other than the code's.
+//! `graph.remote` sync: the graph ref is pulled from and pushed to an
+//! optional `mdkg.graph.remote`, which may be a private repository other
+//! than the code's.
 //!
-//! - **Approval (G23).** Configuration alone never pushes. A person's
-//!   `mdkg graph remote approve` pins the remote, its `remoteRef` and its
-//!   effective destinations in `<common>/mdkg/graph/remote.json`
-//!   ([`approve`]); pushes go only to that destination while it's
-//!   unchanged ([`approval`]).
+//! - **Approval.** Configuration alone never pushes. A person's `mdkg graph
+//!   remote approve` pins the remote, its `remoteRef` and its effective
+//!   destinations in `<common>/mdkg/graph/remote.json` ([`approve`]);
+//!   pushes go only to that destination while it's unchanged
+//!   ([`approval`]).
 //! - **The algorithm** ([`run`]): fetch `remoteRef` through one explicit
 //!   refspec, take a fast-forward or merge it (validated strictly), CAS
 //!   the local graph ref under the graph lock, then push with a lease, in
-//!   a bounded loop. A merge's conflicting paths take the remote's version
-//!   (G12), named in `Mdkg-Conflict` trailers and recorded in
+//!   a bounded loop. A merge's conflicting paths take the remote's version,
+//!   named in `Mdkg-Conflict` trailers and recorded in
 //!   `conflicts.json` before the local CAS.
 //! - **State** ([`State`], `sync.json`): the last accepted remote tip, so a
 //!   rewritten remote stays refused across restarts; the last success and
 //!   error; and a hook's refusal, which stops background sync until a
 //!   person syncs.
-//! - **Cadence (G13)** is [`Timer`]'s: the launcher pushes `pushDelay`
+//! - **Cadence** is [`Timer`]'s: the launcher pushes `pushDelay`
 //!   after the last local change, coalesced, and pulls every
 //!   `pullInterval` and when it starts. Never per turn or inline after a
 //!   write.
@@ -64,8 +64,8 @@ fn graph_dir(common: &Path) -> Result<PathBuf, Error> {
 /// Held while one sync, approval or resolution reads and writes sync's
 /// metadata (`sync.json`, `conflicts.json`, `remote.json`): an exclusive
 /// lock on `<common>/mdkg/graph/sync.lock`, so a timer's sync and a
-/// person's never interleave and erase each other's records (design
-/// review, Astra 2). Taken before the graph lock, never while holding it.
+/// person's never interleave and erase each other's records. Taken before
+/// the graph lock, never while holding it.
 #[derive(Debug)]
 pub struct SyncLock {
     _file: std::fs::File,
@@ -118,7 +118,7 @@ fn write_json(common: &Path, name: &str, value: &Value) -> Result<(), Error> {
 
 // ---------------------------------------------------------------- approval
 
-/// Whether pushes may go to the graph remote (G23).
+/// Whether pushes may go to the graph remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Approval {
     /// Pinned, and the destination is still the pinned one.
@@ -239,12 +239,11 @@ pub fn approve(repo: &Path, graph: &GraphRef, protected: &[String]) -> Result<De
         };
         state.save(common)?;
     } else if state.missing && !state.recreate {
-        // The remote graph ref was deleted (DECISION 17, orchestrator
-        // 2026-11-04): approving again is the person's choice to publish
-        // the local graph there anew, so a sync may create the absent ref.
-        // The accepted tip stays (Terra #19459): if the ref is back when
-        // the sync runs, at any tip, the rewrite guard still applies, and
-        // the permission ends.
+        // The remote graph ref was deleted: approving again is the person's
+        // choice to publish the local graph there anew, so a sync may
+        // create the absent ref. The accepted tip stays: if the ref is back
+        // when the sync runs, at any tip, the rewrite guard still applies,
+        // and the permission ends.
         state.recreate = true;
         state.save(common)?;
     }
@@ -279,9 +278,8 @@ impl Failure {
     /// The message as shown now: a command it suggests (`` `<bin> ...` ``,
     /// with the exact name that wrote it, any subcommand: `graph sync`,
     /// `install`, `doctor --repair`) names the binary running now, which
-    /// may differ (Terra #20017, #20181). Only that name is replaced, so a
-    /// remote's or a hook's text keeps its own backticks and commands
-    /// (Terra #20048).
+    /// may differ. Only that name is replaced, so a remote's or a hook's
+    /// text keeps its own backticks and commands.
     pub fn shown(&self) -> String {
         match &self.bin {
             Some(bin) if bin.as_str() != BIN.as_str() => self
@@ -309,11 +307,11 @@ pub struct State {
     /// A hook refused a push: background sync stops until a person syncs.
     pub refused: Option<Failure>,
     /// The remote graph ref was found deleted after a tip was accepted
-    /// (DECISION 17): only approving again lets a push recreate it.
+    /// only approving again lets a push recreate it.
     pub missing: bool,
     /// A person approved again while [`State::missing`]: a sync may create
     /// the absent ref. Ends when the ref is seen again or a push creates
-    /// it; the accepted tip is kept throughout (Terra #19459).
+    /// it; the accepted tip is kept throughout.
     pub recreate: bool,
 }
 
@@ -377,10 +375,9 @@ impl State {
 }
 
 /// The strict check every graph tree sync or `graph resolve` would write
-/// passes before the graph ref moves (DECISION 18 (V)): the committed
-/// graph at `commit` loads strictly, its authority and agent definitions
-/// included, so a duplicate id or a broken definition is refused, never
-/// published.
+/// passes before the graph ref moves: the committed graph at `commit` loads
+/// strictly, its authority and agent definitions included, so a duplicate
+/// id or a broken definition is refused, never published.
 pub fn validate_tip(
     repo: &Path,
     folder: &str,
@@ -417,7 +414,7 @@ fn hex(s: &str) -> bool {
 
 // --------------------------------------------------------------- conflicts
 
-/// One path a sync merge took the remote's version of (G12).
+/// One path a sync merge took the remote's version of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     /// The merge commit.
@@ -445,9 +442,9 @@ fn conflicts_file(common: &Path) -> Result<Vec<Conflict>, Error> {
         let (Some(merge), Some(path)) = (s("merge").filter(|m| hex(m)), s("path")) else {
             continue;
         };
-        // One entry per path and merge (Terra #19736): a sync that crashed
-        // after recording can make the same merge again and record it
-        // twice; the first record stands.
+        // One entry per path and merge: a sync that crashed after recording
+        // can make the same merge again and record it twice; the first
+        // record stands.
         if out.iter().any(|o| o.path == path && o.merge == merge) {
             continue;
         }
@@ -487,7 +484,7 @@ fn save_conflicts(common: &Path, list: &[Conflict]) -> Result<(), Error> {
 /// The recorded conflicts whose merge commit is in the graph's history
 /// (`tip`): a merge whose local CAS lost never published, so its entries
 /// are dropped from what's reported, and so are entries whose merge commit
-/// git has since pruned (Terra #19800): such a merge was never reachable.
+/// git has since pruned: such a merge was never reachable.
 pub fn conflicts(common: &Path, tip: Option<&str>) -> Result<Vec<Conflict>, Error> {
     let Some(tip) = tip else {
         return Ok(Vec::new());
@@ -504,9 +501,9 @@ pub fn conflicts(common: &Path, tip: Option<&str>) -> Result<Vec<Conflict>, Erro
         if !exists {
             // git never prunes a commit the tip reaches, so a missing merge
             // was never published, unless the history is shallow: then it
-            // may be behind the boundary, still open (Terra #19820).
-            // Read from `<common>/shallow` itself: mdkg's git runner turns
-            // the shallow file off (GIT_SHALLOW_FILE), so git won't say.
+            // may be behind the boundary, still open. Read from
+            // `<common>/shallow` itself: mdkg's git runner turns the
+            // shallow file off (GIT_SHALLOW_FILE), so git won't say.
             let is_shallow = *shallow.get_or_insert_with(|| {
                 std::fs::metadata(common.join("shallow")).is_ok_and(|m| m.len() > 0)
             });
@@ -533,8 +530,8 @@ pub fn conflicts(common: &Path, tip: Option<&str>) -> Result<Vec<Conflict>, Erro
 
 /// Removes the one entry `mdkg graph resolve` settled: `path`'s conflict
 /// in the merge `merge`. An earlier conflict on the same path, from
-/// another merge, stays listed (Terra #17687); how many went.
-/// The caller holds [`SyncLock`] from reading the entry to clearing it.
+/// another merge, stays listed; how many went. The caller holds
+/// [`SyncLock`] from reading the entry to clearing it.
 pub fn clear_conflict(
     common: &Path,
     held: &SyncLock,
@@ -545,9 +542,9 @@ pub fn clear_conflict(
 }
 
 /// Removes every entry one `mdkg graph resolve` settled, each a `(path,
-/// merge)`, in one durable write (Terra #19565): a crash or failed write
-/// leaves all of them listed, so a retry selects the same entries, never
-/// an older conflict on a path whose newest one is gone. How many went.
+/// merge)`, in one durable write: a crash or failed write leaves all of
+/// them listed, so a retry selects the same entries, never an older
+/// conflict on a path whose newest one is gone. How many went.
 pub fn clear_conflicts(
     common: &Path,
     _held: &SyncLock,
@@ -580,7 +577,7 @@ pub const UNRECORDED: &str = "graph.push_unrecorded";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     /// A person's `mdkg graph sync`: clears a hook's refusal. Like the
-    /// launcher, it neither pulls nor pushes with no approval (DECISION 11).
+    /// launcher, it neither pulls nor pushes with no approval.
     Person,
     /// The launcher's timers: only an approved, unchanged destination, and
     /// nothing after a hook refused a push.
@@ -610,8 +607,8 @@ pub struct Guards<'a> {
     /// The consumers' agent definition check, for strict validation.
     pub definitions: &'a DefinitionCheck<'a>,
     /// Replays pending graph write intents under the exclusive lock before
-    /// sync moves the local graph (R13, Terra #18237); the caller asks its
-    /// store what was recorded. `None` replays nothing.
+    /// sync moves the local graph; the caller asks its store what was
+    /// recorded. `None` replays nothing.
     pub replay: Option<&'a Replay<'a>>,
 }
 
@@ -643,7 +640,7 @@ pub struct Outcome {
     /// Paths a merge took the remote's version of.
     pub conflicts: Vec<Conflict>,
     /// The ref the local graph was kept under when a person accepted a
-    /// rewrite (DECISION 9).
+    /// rewrite.
     pub backup: Option<String>,
 }
 
@@ -694,11 +691,10 @@ fn failed(common: &Path, state: &mut State, e: Error) -> Error {
     e
 }
 
-/// One sync: pull, and with `options.push`, push (edd-01a18867, Sync, "The
-/// algorithm"). `repo` is the checkout of the clone sync runs from
-/// ([`net::checkout`]); `net` runs from the same one. The local graph moves
-/// only by a compare-and-swap under the exclusive graph lock, which is
-/// never held across the network.
+/// One sync: pull, and with `options.push`, push. `repo` is the checkout of
+/// the clone sync runs from ([`net::checkout`]); `net` runs from the same
+/// one. The local graph moves only by a compare-and-swap under the
+/// exclusive graph lock, which is never held across the network.
 pub fn run(
     repo: &Path,
     graph: &GraphRef,
@@ -726,9 +722,9 @@ pub fn run(
                 ),
             ));
         }
-        // Not a pull either, a person's included (DECISION 11,
-        // 2026-11-04): what an unapproved remote holds (definitions,
-        // protect lists) is authority an agent may have seeded.
+        // Not a pull either, a person's included: what an unapproved remote
+        // holds (definitions, protect lists) is authority an agent may have
+        // seeded.
         (Approval::Unapproved, _) => {
             return Err(Error::new(
                 "graph.remote_unapproved",
@@ -782,8 +778,8 @@ pub fn run(
     let folder = graph.folder("")?;
     let tracking = net::tracking_ref(&remote.name, &remote.remote_ref);
     let mut conflicts = Vec::new();
-    // The tip accepted before a rewrite a person accepts (DECISION 9):
-    // set once, kept across attempts, so a retry adopts the rewrite too.
+    // The tip accepted before a rewrite a person accepts: set once, kept
+    // across attempts, so a retry adopts the rewrite too.
     let mut rewritten: Option<String> = None;
     let mut backup: Option<String> = None;
     for attempt in 1..=ATTEMPTS {
@@ -793,9 +789,9 @@ pub fn run(
                 // any approval to recreate it, so the rewrite guard applies
                 // to it. Consumed durably as soon as the ref is seen, before
                 // the fetch: a failed or interrupted fetch never leaves the
-                // permission for a later deletion (Terra #19640). A write
-                // that fails here leaves the old sync.json, permission
-                // included (a Known limit: two faults at once).
+                // permission for a later deletion. A write that fails here
+                // leaves the old sync.json, permission included (a Known
+                // limit: two faults at once).
                 if state.missing || state.recreate {
                     state.missing = false;
                     state.recreate = false;
@@ -810,9 +806,9 @@ pub fn run(
             Err(e) => return Err(failed(common, &mut state, e)),
         };
         // A deleted remote graph ref can't be adopted, and pushing would
-        // recreate it with all the history it removed (DECISION 17):
-        // refused, --accept-rewrite and an adoption retry included (Terra
-        // #19459), until a person approves the destination again.
+        // recreate it with all the history it removed: refused,
+        // --accept-rewrite and an adoption retry included, until a person
+        // approves the destination again.
         if r.is_none()
             && !state.recreate
             && let Some(accepted) = state.accepted.clone()
@@ -831,14 +827,13 @@ pub fn run(
             return Err(failed(common, &mut state, e));
         }
         // An adoption that already happened is read from history, never
-        // from sync.json alone (DECISION 18 (R), Terra #19140). Every
-        // rewrite is refused until adopted, and an adoption parents the
-        // local graph on the remote's tip alone, so against a rewritten
-        // remote the local graph took it in when it no longer holds the
-        // accepted tip, or shares a commit with the remote that the
-        // accepted history lacks; even if the state write after the move
-        // was lost. Their merge base becomes the accepted tip, and the
-        // attempt goes on as a plain sync from it.
+        // from sync.json alone. Every rewrite is refused until adopted, and
+        // an adoption parents the local graph on the remote's tip alone, so
+        // against a rewritten remote the local graph took it in when it no
+        // longer holds the accepted tip, or shares a commit with the remote
+        // that the accepted history lacks; even if the state write after
+        // the move was lost. Their merge base becomes the accepted tip, and
+        // the attempt goes on as a plain sync from it.
         if let (Some(accepted), Some(r)) = (state.accepted.clone(), &r)
             && rewritten.is_none()
             && !is_ancestor(common, &accepted, r)?
@@ -851,7 +846,7 @@ pub fn run(
         }
         // Once a person accepted this rewrite, later attempts adopt it;
         // the old accepted tip stays recorded until the local graph moves,
-        // so a failed adoption still refuses the rewrite (Terra #18960).
+        // so a failed adoption still refuses the rewrite.
         if let Some(accepted) = state.accepted.clone()
             && rewritten.is_none()
             && let Some(r) = &r
@@ -880,7 +875,7 @@ pub fn run(
         })?;
         // A remote ref sharing history with the code base isn't a graph
         // ref, unless it's the personal full-shape graph on the code's own
-        // remote, cut from main (G20).
+        // remote, cut from main.
         if let (Some(r), Some(main)) = (&r, &main_tip) {
             let full = !guard::graph_only_tree(common, &l, &prefixes(repo, &l, &folder)?)?;
             if !(is_code && full) {
@@ -893,16 +888,16 @@ pub fn run(
             |commit: &str| validate_tip(repo, &folder, &graph_id, commit, guards.definitions);
         let adopt = rewritten.as_deref().zip(r.as_deref());
         let m = match &r {
-            // A rewrite a person accepted (DECISION 9 (a),
-            // 2026-11-04): the local graph is kept under a backup ref, and
-            // the new tip is `r` with only the local changes since the old
-            // accepted tip re-applied, parented on `r` alone, so nothing
-            // the rewrite removed goes out again, even when `r` is an
-            // ancestor of the local graph (a remote moved back).
+            // A rewrite a person accepted: the local graph is kept under a
+            // backup ref, and the new tip is `r` with only the local
+            // changes since the old accepted tip re-applied, parented on
+            // `r` alone, so nothing the rewrite removed goes out again,
+            // even when `r` is an ancestor of the local graph (a remote
+            // moved back).
             Some(r) if adopt.is_some() => {
                 let (old, _) = adopt.unwrap_or_default();
                 // Adoption leaves the merges that recorded conflicts, which
-                // would hide them: they're settled first (Terra #18960).
+                // would hide them: they're settled first.
                 let open = self::conflicts(common, Some(&l))?;
                 if !open.is_empty() {
                     let e = Error::new(
@@ -976,7 +971,7 @@ pub fn run(
                 )
                 .map_err(|e| failed(common, &mut state, e))?;
                 if !found.is_empty() {
-                    // Recorded, fsynced, before the local CAS (Terra major 14).
+                    // Recorded, fsynced, before the local CAS.
                     record_conflicts(common, &found)?;
                 }
                 conflicts = found;
@@ -984,15 +979,14 @@ pub fn run(
             }
         };
         // The remote tip this sync takes in is accepted durably before the
-        // local graph moves (design review, Astra 3): a crash between the
-        // two leaves acceptance ahead of the local graph, so a remote
-        // reset behind it is still refused as a rewrite, never re-pushed.
-        // An adopted rewrite is accepted only after the local graph moves:
-        // accepted first, a crash before the move would leave the old
-        // local history merged with `r` by the next sync, re-publishing
-        // what the rewrite removed; this way the next sync sees the
-        // rewrite again and a person's `--accept-rewrite` finds `r`
-        // already in the local graph.
+        // local graph moves: a crash between the two leaves acceptance
+        // ahead of the local graph, so a remote reset behind it is still
+        // refused as a rewrite, never re-pushed. An adopted rewrite is
+        // accepted only after the local graph moves: accepted first, a
+        // crash before the move would leave the old local history merged
+        // with `r` by the next sync, re-publishing what the rewrite
+        // removed; this way the next sync sees the rewrite again and a
+        // person's `--accept-rewrite` finds `r` already in the local graph.
         let adopting = adopt.is_some();
         if !adopting
             && let Some(r) = &r
@@ -1009,7 +1003,7 @@ pub fn run(
                 replay(&writer, &lock).map_err(|e| failed(common, &mut state, e))?;
             }
             let moved = match &backup {
-                // Off the local history (DECISION 9): only with it kept.
+                // Off the local history: only with it kept.
                 Some(kept) if adopting && !is_ancestor(common, &l, &m)? => {
                     if rev(common, kept)?.as_deref() != Some(l.as_str()) {
                         // The local graph moved since it was kept: keep it again.
@@ -1030,7 +1024,7 @@ pub fn run(
             state.accepted = Some(r.clone());
             state.save(common)?;
             // Adopted: a retry after a stale push syncs from `r`, never
-            // adopts again from the old accepted tip (Terra #19140).
+            // adopts again from the old accepted tip.
             rewritten = None;
         }
         let done = |state: &mut State, pushed: bool, ahead: bool, remote_tip: Option<String>| {
@@ -1063,11 +1057,10 @@ pub fn run(
         // The personal setup (the graph remote is the code's): what the
         // destination already holds is neither sent, sized nor scanned
         // again, so a first push doesn't walk all of the code's history
-        // (design review, Opus 1). Only what the destination itself
-        // reports counts (its branches, by `ls-remote`), never a tracking
-        // ref, which may come from another URL or be stale (Terra #18297);
-        // read on each attempt that pushes, so a retry never trusts heads
-        // an earlier attempt saw (Terra #18368); and only commits this
+        // Only what the destination itself reports counts (its branches, by
+        // `ls-remote`), never a tracking ref, which may come from another
+        // URL or be stale; read on each attempt that pushes, so a retry
+        // never trusts heads an earlier attempt saw; and only commits this
         // clone has, checked in one batch.
         let held = if is_code {
             let heads = net
@@ -1092,11 +1085,11 @@ pub fn run(
             guard::scan(common, guards.scanner, &outgoing)
         })();
         checked.map_err(|e| failed(common, &mut state, e))?;
-        // The latch, durable before the push starts (Terra #17687): a hook
-        // refusal is recorded by the write after the push, and if that
-        // write fails, this one still stops background sync until a
-        // person's. A push whose outcome can't be written fails closed the
-        // same way, a crash mid-push included.
+        // The latch, durable before the push starts: a hook refusal is
+        // recorded by the write after the push, and if that write fails,
+        // this one still stops background sync until a person's. A push
+        // whose outcome can't be written fails closed the same way, a crash
+        // mid-push included.
         let prior = state.refused.replace(Failure {
             code: UNRECORDED.to_owned(),
             message: "a graph push started and its outcome wasn't recorded".to_owned(),
@@ -1110,8 +1103,8 @@ pub fn run(
         let pushed = net.push(&remote.name, &m, &remote.remote_ref, r.as_deref());
         // Only a definite outcome lifts the latch: the remote took it, or
         // its lease didn't hold. A failed push may be a hook's refusal git
-        // reported as `fatal:` (Terra #17986), so it stays latched, with
-        // the failure as the reason, until a person syncs.
+        // reported as `fatal:`, so it stays latched, with the failure as
+        // the reason, until a person syncs.
         match &pushed {
             Ok(Pushed::Accepted | Pushed::Stale) => state.refused = prior,
             Ok(Pushed::Refused(_)) => {}
@@ -1337,19 +1330,18 @@ enum Parents {
     /// `[l, r]`: an ordinary sync merge.
     Both,
     /// `[r]` alone: local changes re-applied onto a rewritten remote
-    /// (DECISION 9), so none of `l`'s history goes out with them.
+    /// so none of `l`'s history goes out with them.
     RemoteOnly,
 }
 
-/// Merges `l` and `r` with no checkout (Sync, "The merge"):
-/// `merge-tree --write-tree`; each conflicted path takes `r`'s version,
-/// deletions included, and no path that neither side holds survives (a
-/// directory/file conflict's renamed copy). The merge commit has parents
-/// `[l, r]` (or `[r]` alone, [`Parents::RemoteOnly`]) and an
-/// `Mdkg-Conflict` trailer per conflicted path. A merge that fails strict
-/// validation takes `r`'s version of every path both sides changed; if
-/// that fails too, it takes `r`'s version of every path `l` changed since
-/// the base, which is `r`'s whole tree (DECISION 6, 2026-11-04: `r`
+/// Merges `l` and `r` with no checkout: `merge-tree --write-tree`; each
+/// conflicted path takes `r`'s version, deletions included, and no path
+/// that neither side holds survives (a directory/file conflict's renamed
+/// copy). The merge commit has parents `[l, r]` (or `[r]` alone,
+/// [`Parents::RemoteOnly`]) and an `Mdkg-Conflict` trailer per conflicted
+/// path. A merge that fails strict validation takes `r`'s version of every
+/// path both sides changed; if that fails too, it takes `r`'s version of
+/// every path `l` changed since the base, which is `r`'s whole tree (`r`
 /// was strictly valid when published), recording each local version as a
 /// conflict that `graph resolve` restores. `base` is the merge base, or
 /// `None` for `l` and `r`'s own.
@@ -1417,7 +1409,7 @@ fn merge(
         }
     }
     // `from`: the merged tree, or (the third try) `r`'s own tree, so
-    // nothing git carried across a rename survives (Terra #18960).
+    // nothing git carried across a rename survives.
     let attempt = |from: &str, take_remote: &[String]| -> Result<(String, Vec<Conflict>), Error> {
         let tree = rebuild(common, from, l, r, take_remote)?;
         let mut message = match parents {
@@ -1430,7 +1422,7 @@ fn merge(
         let mut trailers = String::new();
         for p in take_remote {
             let (local_entry, their_entry) = (entry(common, l, p)?, entry(common, r, p)?);
-            // A mode-only change is a conflict too (Terra #18960 minor).
+            // A mode-only change is a conflict too.
             if local_entry == their_entry {
                 continue;
             }
@@ -1496,9 +1488,9 @@ fn merge(
     if validate(&second.0).is_ok() {
         return Ok(second);
     }
-    // The third try (DECISION 6): `r`'s version of everything `l` changed.
-    // A rename on one side and an edit on the other can leave a duplicate
-    // id no narrower take fixes.
+    // The third try: `r`'s version of everything `l` changed. A rename on
+    // one side and an edit on the other can leave a duplicate id no
+    // narrower take fixes.
     let mut all = wider;
     for p in ours {
         if !all.contains(&p) {
@@ -1591,15 +1583,14 @@ pub const BACKOFF_MIN: Duration = Duration::from_secs(30);
 /// The longest wait between failed or refused syncs.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(900);
 
-/// The launcher's push and pull cadence (G13, option A;
-/// DECISION 19 (T2)). One pull-due rule: a pull is due when the current
-/// approved destination has never been pulled from successfully, or
-/// `pull_interval` after its last successful pull (zero: only that first
-/// one). A push is due `push_delay` after the last change of the local
-/// tip, each change restarting the delay so one push carries them all; a
-/// pull that leaves the graph ahead starts the delay too
-/// ([`Timer::ahead`]). Only a success is recorded ([`Timer::succeeded`]);
-/// a failure or refusal records nothing and only backs off
+/// The launcher's push and pull cadence. One pull-due rule: a pull is due
+/// when the current approved destination has never been pulled from
+/// successfully, or `pull_interval` after its last successful pull (zero:
+/// only that first one). A push is due `push_delay` after the last change
+/// of the local tip, each change restarting the delay so one push carries
+/// them all; a pull that leaves the graph ahead starts the delay too
+/// ([`Timer::ahead`]). Only a success is recorded ([`Timer::succeeded`]); a
+/// failure or refusal records nothing and only backs off
 /// ([`Timer::failed`]), and a changed interval is applied to the recorded
 /// last pull, never clearing it.
 #[derive(Debug, Clone)]
@@ -1767,7 +1758,7 @@ mod tests {
             )
         );
         // A suggestion other than `graph`: a replayed write that needs
-        // `install` or `doctor --repair` (Terra #20181).
+        // `install` or `doctor --repair`.
         assert_eq!(
             f(
                 Some("mdkg-gone"),
@@ -1805,8 +1796,8 @@ mod tests {
         due
     }
 
-    /// Terra #19782: recording a conflict already recorded (a retry after
-    /// a crash before the ref moved) persists no second entry.
+    /// Recording a conflict already recorded (a retry after a crash before
+    /// the ref moved) persists no second entry.
     #[test]
     fn recording_a_conflict_twice_persists_one_entry() {
         let common = std::env::temp_dir().join(format!(
@@ -1877,7 +1868,7 @@ mod tests {
             "from the last pull, not from the change"
         );
         // Lengthening the interval doesn't push a due pull away, and
-        // changing it back and forth never resets it (DECISION 19 (T2)).
+        // changing it back and forth never resets it.
         t.set_cadence(secs(120), secs(100), t0 + secs(150));
         t.set_cadence(secs(120), secs(90), t0 + secs(151));
         assert_eq!(tick(&mut t, t0 + secs(152), "a", Some(&d)), Some(Due::Pull));
@@ -2032,9 +2023,8 @@ mod tests {
         }
     }
 
-    /// GITSPAWNS review 1 F5: a merge's entry and changed-path reads are
-    /// answered in-process, as git answers them; a path with pathspec
-    /// magic is still git's.
+    /// A merge's entry and changed-path reads are answered in-process, as
+    /// git answers them; a path with pathspec magic is still git's.
     #[test]
     fn a_merge_s_entry_and_changed_paths_read_as_git_does_without_git() {
         let repo = Repo::new("reads");

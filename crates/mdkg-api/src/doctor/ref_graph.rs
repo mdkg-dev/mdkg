@@ -61,10 +61,9 @@ fn common_value(top: &Path, common: &Path, key: &str) -> Option<String> {
     )
 }
 
-/// The graph-ref checks of the Config section's doctor table
-/// (edd-01a18867, R37), and the code base in place of 0.7.0's `main`
-/// check (row 14). In checkout mode: `graph.ref` warns and the `main`
-/// check stays, since checkout mode still settles on main.
+/// The graph-ref checks of the Config section's doctor table, and the code
+/// base in place of 0.7.0's `main` check. In checkout mode: `graph.ref` warns
+/// and the `main` check stays, since checkout mode still settles on main.
 pub(super) fn graph_ref_checks(
     root: &Path,
     checks: &mut Vec<Check>,
@@ -75,13 +74,49 @@ pub(super) fn graph_ref_checks(
         checks.push(main_check(root, env));
         return Mode::Checkout;
     }
+    if let Ok(common) = mdkg_git::common_dir(root) {
+        match mdkg_graph::graphref::migrate::read_journal(&common) {
+            Ok(Some(j)) => {
+                checks.push(
+                    check(
+                        "graph.migrating_ref",
+                        Status::Error,
+                        format!(
+                            "an interrupted graph ref migration ({} -> {} at {}) is in progress",
+                            j.from,
+                            j.to,
+                            short(&j.oid)
+                        ),
+                    )
+                    .hint(format!(
+                        "run `{BIN} graph migrate-ref` to finish the interrupted ref migration; \
+                         if a ref diverged from {}, inspect both refs with `git rev-parse`/`git \
+                         log`, reconcile to the intended graph tip, and remove \
+                         `<common>/mdkg/graph/{}` only after refs and `mdkg.graph.*` config agree",
+                        short(&j.oid),
+                        mdkg_graph::graphref::migrate::MIGRATING_FILE
+                    )),
+                );
+                return Mode::Ref(None);
+            }
+            Err(e) => {
+                checks.push(
+                    check("graph.migrating_ref", Status::Error, e.to_string()).hint(format!(
+                        "inspect <common>/mdkg/graph/{} before rerunning `{BIN} graph migrate-ref`",
+                        mdkg_graph::graphref::migrate::MIGRATING_FILE
+                    )),
+                );
+                return Mode::Ref(None);
+            }
+            Ok(None) => {}
+        }
+    }
     let graph = match mdkg_graph::graphref::resolve(root) {
         Ok(Some(graph)) => graph,
         Ok(None) => {
             checks.push(
                 // Info, not a warning: checkout mode stays supported until an
-                // explicit `--setup`, so `--strict` passes it (dec-01a18ee0
-                // item 10).
+                // explicit `--setup`, so `--strict` passes it.
                 check(
                     "graph.ref",
                     Status::Ok,
@@ -190,8 +225,8 @@ fn graph_ref_read(top: &Path, graph: &mdkg_graph::graphref::GraphRef) -> Result<
             &format!("detach it: `git -C {} switch --detach`", plain_word(&path)),
         ));
     }
-    // Ref mode binds the root graph at `.mdkg`; a registered folder
-    // elsewhere is refused: no command reads it there (#16095).
+    // Ref mode binds the root graph at `.mdkg`; a registered folder elsewhere
+    // is refused: no command reads it there.
     crate::config::root_graph_folder(top, graph, Some(&tip)).map_err(|e| Refused {
         message: e.diagnostic.message.clone(),
         hint: e.diagnostic.hint.clone().unwrap_or_default(),
@@ -231,7 +266,7 @@ fn checked_out(top: &Path, branch: &str) -> Option<String> {
 }
 
 /// `code_base`, info only: `mainRef` is what workers branch from, and no
-/// command but worker worktree creation needs it (R2).
+/// command but worker worktree creation needs it.
 fn code_base_check(top: &Path, graph: &mdkg_graph::graphref::GraphRef) -> Check {
     let Some(main) = &graph.main_ref else {
         return check(
@@ -285,7 +320,7 @@ fn graph_config(found: &RefGraph) -> Option<mdkg_graph::Config> {
 }
 
 /// `graph.shape`: graph-only, or the full shape G20 keeps for a personal
-/// graph pushed to the code's own remote (G7).
+/// graph pushed to the code's own remote.
 fn shape_check(found: &RefGraph, env: &CallerEnv) -> Check {
     let Some(cfg) = graph_config(found) else {
         return check(
@@ -304,7 +339,7 @@ fn shape_check(found: &RefGraph, env: &CallerEnv) -> Check {
     use crate::setup::Shape;
     // A full shape found before the walk's budget ran out: the rest of the
     // tree wasn't checked, which a personal graph warns about rather than
-    // failing on (Terra #14932). Any other remote is refused below anyway.
+    // failing on. Any other remote is refused below anyway.
     let unchecked = match crate::setup::shape(
         &found.top,
         &found.tip,
@@ -356,8 +391,8 @@ fn shape_check(found: &RefGraph, env: &CallerEnv) -> Check {
     }
 }
 
-/// `graph.remote`: local only, or a remote that exists, isn't a code ref,
-/// and keeps its approved destination (G23).
+/// `graph.remote`: local only, or a remote that exists, isn't a code ref, and
+/// keeps its approved destination.
 fn remote_check(found: &RefGraph) -> Check {
     let Some(remote) = &found.graph.remote else {
         return check("graph.remote", Status::Ok, "none: local only");
@@ -382,10 +417,10 @@ fn remote_check(found: &RefGraph) -> Check {
         .remote_ref
         .strip_prefix("refs/heads/")
         .unwrap_or(&remote.remote_ref);
-    // The turn's and the hook's own list (R33), so the three agree on a
-    // mainRef like refs/remotes/origin/release/1.0. Compared without case,
-    // lowercased as the hook does (non-ASCII too): a case-folding disk
-    // makes `Main` `main`.
+    // The turn's and the hook's own list, so the three agree on a mainRef
+    // like refs/remotes/origin/release/1.0. Compared without case, lowercased
+    // as the hook does (non-ASCII too): a case-folding disk makes `Main`
+    // `main`.
     let protected = mdkg_session::branch::protected_refs(
         &mdkg_session::branch::ProtectedRefs {
             main_ref: found.graph.main_ref.as_deref(),
@@ -407,7 +442,7 @@ fn remote_check(found: &RefGraph) -> Check {
             "give the graph its own ref: `git config mdkg.graph.remoteRef refs/heads/mdkg-sync`",
         );
     }
-    // The guard, the approval (G23) and the last sync (graph::rows).
+    // The guard, the approval and the last sync (graph::rows).
     let r = remote::remote_row(&found.top, &found.graph).expect("graph.remote is set");
     rows_check("graph.remote", r)
 }
@@ -651,8 +686,8 @@ fn tip_entry(common: &Path, top: &Path, tip: &str, path: &str) -> Option<String>
     }
 }
 
-/// `graph.design_drift`, info only (G16, R43): the code base's design
-/// folders against the graph tip's.
+/// `graph.design_drift`, info only: the code base's design folders against
+/// the graph tip's.
 fn design_drift_check(found: &RefGraph) -> Check {
     let Some(main) = &found.graph.main_ref else {
         return check("graph.design_drift", Status::Skip, "no code base");
@@ -716,8 +751,8 @@ fn design_drift_check(found: &RefGraph) -> Check {
     }
 }
 
-/// The exclusion check: `node edit`'s `.mdkg-edit/` copies stay out of
-/// every commit (R45).
+/// The exclusion check: `node edit`'s `.mdkg-edit/` copies stay out of every
+/// commit.
 fn exclude_check(found: &RefGraph) -> Check {
     let path = found.graph.common.join("info/exclude");
     // The shared reader, by bytes: a non-UTF-8 file can hold the rule.
@@ -775,7 +810,7 @@ mod tests {
 
     /// The tip's file reads (`tip_text`, `tip_entry`) answer as git's
     /// `cat-file` and `rev-parse <tip>:<path>` did, exact bytes kept, and
-    /// start no git (GITSPAWNS-DOCTOR).
+    /// start no git.
     #[test]
     fn the_tips_files_are_read_in_process_with_their_exact_bytes() {
         let dir = std::fs::canonicalize(std::env::temp_dir())
@@ -829,9 +864,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// An entry's id comes from the tree alone, as git's `rev-parse
-    /// <tip>:<path>` gives it: a gitlink whose commit isn't here, and a
-    /// path holding a newline, still name their ids (GITSPAWNS-DOCTOR F2).
+    /// An entry's id comes from the tree alone, as git's
+    /// `rev-parse <tip>:<path>` gives it: a gitlink whose commit isn't here,
+    /// and a path holding a newline, still name their ids.
     #[test]
     fn a_tip_entry_is_named_from_its_tree_entry_alone() {
         let dir = std::fs::canonicalize(std::env::temp_dir())
@@ -885,9 +920,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The view's branch is git's answer: a chained HEAD names the end of
-    /// the chain, and a target that isn't UTF-8 is still named, as git
-    /// prints it (GITSPAWNS-DOCTOR F3).
+    /// The view's branch is git's answer: a chained HEAD names the end of the
+    /// chain, and a target that isn't UTF-8 is still named, as git prints it.
     #[test]
     fn the_views_branch_is_the_one_git_names() {
         let dir = std::fs::canonicalize(std::env::temp_dir())

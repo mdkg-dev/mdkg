@@ -49,8 +49,8 @@ fn sizes() {
 
 #[test]
 fn a_configured_pool_always_leaves_authenticated_work_its_share() {
-    // Claude #10013, orchestrator #9931: the pre-auth workers take at most
-    // half the pool, and a pool under 2 is refused.
+    // The pre-auth workers take at most half the pool, and a pool under 2
+    // is refused.
     let with = |n| {
         Limits::from_config(&LimitsConfig {
             connections: Some(n),
@@ -75,7 +75,7 @@ fn a_configured_pool_always_leaves_authenticated_work_its_share() {
 
 #[test]
 fn caps_compose_and_lengths_are_checked() {
-    // Terra 3 #6700: a global cap below an endpoint's wins.
+    // A global cap below an endpoint's wins.
     let l = Limits::from_config(&LimitsConfig {
         body_bytes: Some(1024),
         ..Default::default()
@@ -103,7 +103,7 @@ fn caps_compose_and_lengths_are_checked() {
 
 #[test]
 fn a_head_of_exactly_16_kib_on_the_wire_passes() {
-    // Terra 3 #6700: three headers that are 16 KiB as `name:value\r\n`.
+    // Three headers that are 16 KiB as `name:value\r\n`.
     let l = Limits::default();
     let each = 16 * 1024 / 3;
     let mut h = head(0, 0, None);
@@ -187,7 +187,7 @@ fn rate_limits_per_machine_but_not_the_host() {
 
 #[test]
 fn enrolment_is_five_per_minute_per_address_in_a_fixed_window() {
-    // Decided, #6704: a fixed window, so no burst refills inside it.
+    // A fixed window, so no burst refills inside it.
     let t = Duration::from_secs(10);
     let e = EnrollLimiter::default();
     let a = Peer::Tcp(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
@@ -205,8 +205,8 @@ fn enrolment_is_five_per_minute_per_address_in_a_fixed_window() {
 
 #[test]
 fn sources_are_addresses_not_ports() {
-    // Terra 3 #6700: the source is the IP, never the port; an IPv6 peer
-    // counts by its /64, and a v4-mapped one as v4.
+    // The source is the IP, never the port; an IPv6 peer counts by its /64,
+    // and a v4-mapped one as v4.
     let v6 = |s: &str| Peer::Tcp(IpAddr::V6(s.parse::<Ipv6Addr>().expect("v6")));
     assert_eq!(
         v6("2001:db8:1:2::5").source(),
@@ -231,7 +231,7 @@ fn a_peers_address_drops_only_the_port() {
 
 #[test]
 fn link_local_peers_on_two_interfaces_stay_apart() {
-    // #7066: the scope id is kept, so `machine list --pending` can tell
+    // The scope id is kept, so `machine list --pending` can tell
     // fe80::1 on one interface from fe80::1 on another.
     let on = |scope: u32| {
         Peer::of(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
@@ -273,7 +273,7 @@ fn the_source_table_is_bounded() {
 
 #[test]
 fn the_unix_socket_has_its_own_pool() {
-    // Decided, #6704: TCP peers can't use up the local socket.
+    // TCP peers can't use up the local socket.
     let limits = Limits {
         connections: 4,
         tcp_preauth: 2,
@@ -374,8 +374,8 @@ fn streams_are_capped_per_machine() {
 
 #[test]
 fn a_connection_that_never_authenticates_has_a_lifetime_and_no_keep_alive() {
-    // Orchestrator #6822, Terra 4 #6786: 64 clients sending unsigned
-    // `GET /` can't keep the pre-auth slots by renewing a header deadline.
+    // 64 clients sending unsigned `GET /` can't keep the pre-auth slots by
+    // renewing a header deadline.
     let limits = Limits::default();
     let caps = Arc::new(Caps::default());
     let t0 = Duration::from_secs(100);
@@ -412,7 +412,7 @@ fn a_connection_that_never_authenticates_has_a_lifetime_and_no_keep_alive() {
 
 #[test]
 fn tcp_sources_cannot_crowd_the_unix_socket_out_of_the_source_table() {
-    // Terra 4 #6786: the socket keeps its own room in the table.
+    // The socket keeps its own room in the table.
     let t = Duration::from_secs(10);
     let e = EnrollLimiter {
         capacity: 2,
@@ -436,8 +436,8 @@ fn tcp_sources_cannot_crowd_the_unix_socket_out_of_the_source_table() {
 
 #[test]
 fn a_preauth_body_is_bounded_by_the_lifetime_too() {
-    // Opus #7109: a pre-auth body read slowly can't outlast 10 s from
-    // accept; after authentication the body gets its full 30 s.
+    // A pre-auth body read slowly can't outlast 10 s from accept; after
+    // authentication the body gets its full 30 s.
     let limits = Limits::default();
     let caps = Arc::new(Caps::default());
     let t0 = Duration::from_secs(100);
@@ -471,8 +471,8 @@ fn a_preauth_body_is_bounded_by_the_lifetime_too() {
 
 #[test]
 fn an_authentication_finished_after_the_lifetime_is_refused() {
-    // Terra 2 #7123: a request that verified past 10 s from accept can't
-    // promote its connection; it stays pre-auth and is closed.
+    // A request that verified past 10 s from accept can't promote its
+    // connection; it stays pre-auth and is closed.
     let limits = Limits::default();
     let caps = Arc::new(Caps::default());
     let t0 = Duration::from_secs(100);
@@ -502,8 +502,8 @@ fn an_authentication_finished_after_the_lifetime_is_refused() {
 
 #[test]
 fn one_preauth_deadline_covers_tls_head_body_and_verification() {
-    // Orchestrator #7129: one absolute deadline, 10 s from accept, for
-    // every pre-auth step; each step's own limit within it.
+    // One absolute deadline, 10 s from accept, for every pre-auth step;
+    // each step's own limit within it.
     let limits = Limits::default();
     let caps = Arc::new(Caps::default());
     let t0 = Duration::from_secs(100);
@@ -537,11 +537,10 @@ fn one_preauth_deadline_covers_tls_head_body_and_verification() {
 
 #[test]
 fn a_connection_is_promoted_only_after_its_first_body_is_checked() {
-    // Orchestrator #7678, Terra 5 #8175: the request the gate
-    // authenticated is the one charged. Its head alone leaves the
-    // connection pre-auth, with what is left of its 10 s for the body; a
-    // body that fails its digest leaves it so; the body that matches
-    // promotes it.
+    // The request the gate authenticated is the one charged. Its head alone
+    // leaves the connection pre-auth, with what is left of its 10 s for the
+    // body; a body that fails its digest leaves it so; the body that
+    // matches promotes it.
     let f = crate::auth::tests::fixture();
     let boot = f.gate.boot_id().expect("boot");
     let head = crate::auth::tests::Req::post("/v1/channels", &boot, b"{\"ok\":1}").signed();
@@ -573,8 +572,8 @@ fn a_connection_is_promoted_only_after_its_first_body_is_checked() {
 
 #[test]
 fn the_sockets_first_request_needs_its_body_checked_too() {
-    // Opus #8420: a Unix connection is never pre-auth, but its first
-    // request binds it to a machine only once its body checked out.
+    // A Unix connection is never pre-auth, but its first request binds it
+    // to a machine only once its body checked out.
     let limits = Limits::default();
     let caps = Arc::new(Caps::default());
     let at = Duration::from_secs(100);
@@ -593,8 +592,8 @@ fn the_sockets_first_request_needs_its_body_checked_too() {
 
 #[test]
 fn a_promoted_connection_charges_later_requests_on_their_heads() {
-    // Opus #8152: after promotion a request is charged before its body is
-    // read; another machine's is still refused as such.
+    // After promotion a request is charged before its body is read; another
+    // machine's is still refused as such.
     let limits = Limits::default();
     let caps = Arc::new(Caps::default());
     let t0 = Duration::from_secs(100);

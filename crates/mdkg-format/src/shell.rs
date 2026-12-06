@@ -1,7 +1,6 @@
 //! Literal POSIX shell words for the commands mdkg generates and the
-//! repair commands its hints print: the one quoting implementation
-//! (KERNELFIRST P2HELPERS). A caller picks the policy, never its own
-//! quoting.
+//! repair commands its hints print: the one quoting implementation. A
+//! caller picks the policy, never its own quoting.
 
 /// Punctuation a guidance word may hold and still be printed bare.
 pub const PLAIN_PUNCTUATION: &str = "/._-+:@%";
@@ -62,7 +61,7 @@ pub fn hint_word(value: &str) -> String {
 /// `command` as one word in a shell line the user pastes: [`plain_word`],
 /// except that a word holding a control character (a path's newline) is
 /// quoted as bash and zsh read `$'...'`, so the guidance stays on its
-/// lines and still names the real path (e2e B8, orchestrator #16197).
+/// lines and still names the real path.
 pub fn shell_word(command: &str) -> String {
     if !command.chars().any(char::is_control) {
         return plain_word(command);
@@ -96,8 +95,8 @@ mod tests {
     fn a_guidance_word_is_bare_only_when_a_shell_reads_nothing_in_it() {
         assert_eq!(shell_word("mdkg"), "mdkg");
         assert_eq!(
-            shell_word("/usr/local/bin/mdkg-next"),
-            "/usr/local/bin/mdkg-next"
+            shell_word("/usr/local/bin/mdkg-beta"),
+            "/usr/local/bin/mdkg-beta"
         );
         assert_eq!(shell_word("/opt/my tools/mdkg"), "'/opt/my tools/mdkg'");
         assert_eq!(shell_word("it's"), r"'it'\''s'");

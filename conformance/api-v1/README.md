@@ -39,8 +39,8 @@ shapes; generic input validation is a 0.8 follow-up. API audit extensions are
 accepted by readers while producer conformance requires declared audit fields.
 Injected event types are always distinct from the source event's type.
 
-Case 22 (`same_envelope`) is the transport-neutral envelope case
-(dec-01a18dd9): each operation is the registry's (`mdkg_ops::OPS`), with its
+Case 22 (`same_envelope`) is the transport-neutral envelope case: serve
+and MCP answer what the CLI prints. Each operation is the registry's (`mdkg_ops::OPS`), with its
 arguments by their HTTP names, and runs on each transport the case names,
 each on its own copy of the fixture: `cli-local` (argv), `mcp` (a stateless
 `tools/call` to `mdkg mcp`, pinned to the operation's actor) and

@@ -2028,7 +2028,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mdkg"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "clap",
  "libproc",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-affected"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-format",
  "mdkg-git",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-api"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "kqueue",
  "mdkg-coord",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-coord"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-format",
  "mdkg-log",
@@ -2104,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-coord-sqlite"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-coord",
  "mdkg-format",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-fake-harness"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-run",
  "mdkg-session",
@@ -2128,14 +2128,14 @@ dependencies = [
 
 [[package]]
 name = "mdkg-first-launch"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-lock",
 ]
 
 [[package]]
 name = "mdkg-format"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "proptest",
  "rustix",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-git"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "flate2",
  "gix",
@@ -2158,7 +2158,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-graph"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-format",
  "mdkg-git",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-index"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-format",
  "mdkg-graph",
@@ -2181,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-launcher-traces"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-coord",
  "mdkg-coord-sqlite",
@@ -2192,11 +2192,11 @@ dependencies = [
 
 [[package]]
 name = "mdkg-lock"
-version = "0.7.6"
+version = "0.7.7"
 
 [[package]]
 name = "mdkg-log"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-format",
  "proptest",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-ops"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-format",
  "mdkg-git",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-presence"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "base64 0.22.1",
  "ctap-hid-fido2",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-run"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-api",
  "mdkg-format",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-serve"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "mdkg-api",
  "mdkg-format",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-session"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "libc",
  "libproc",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-wire"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "ed25519-dalek",
  "httparse",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "mdkg-xtask"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "clap",
  "mdkg-affected",

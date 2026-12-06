@@ -100,11 +100,11 @@ fn a_reach_entry_for_the_checkout_s_graph_routes_it_and_nothing_else_does() {
     assert_eq!(route(repo.root()).unwrap(), None, "no reach");
     repo.write_local(&json!({"reach": {"0192f3a0-0000-7000-8000-00000000ffff": {
         "host": "hub", "root": "/g", "transport": ["/bin/true"]}}}));
-    // F3: a reach for another graph never lets this checkout run here.
+    // A reach for another graph never lets this checkout run here.
     let e = route(repo.root()).expect_err("another graph's reach");
     assert_eq!(e.diagnostic.code, Code::RemoteUnsupported);
     repo.write_local(&json!({"machine": {"id": "mac"}, "reach": {GRAPH: {
-        "host": "hub", "root": "/g", "transport": ["ssh", "hub", "/bin/mdkg-next"]}}}));
+        "host": "hub", "root": "/g", "transport": ["ssh", "hub", "/bin/mdkg-beta"]}}}));
     let routed = route(repo.root()).unwrap().expect("routed");
     assert_eq!(routed.machine.as_deref(), Some("mac"));
     assert_eq!(
@@ -112,7 +112,7 @@ fn a_reach_entry_for_the_checkout_s_graph_routes_it_and_nothing_else_does() {
         [
             "ssh",
             "hub",
-            "/bin/mdkg-next",
+            "/bin/mdkg-beta",
             "--root",
             "/g",
             "serve",
@@ -142,7 +142,7 @@ fn a_join_s_write_keeps_the_config_s_other_keys_and_refuses_a_held_lock() {
         reach: Reach {
             host: "hub".into(),
             root: "/g".into(),
-            transport: vec!["/bin/mdkg-next".into()],
+            transport: vec!["/bin/mdkg-beta".into()],
             peer: None,
             timeout_s: None,
         },
@@ -154,7 +154,7 @@ fn a_join_s_write_keeps_the_config_s_other_keys_and_refuses_a_held_lock() {
     assert_eq!(written["machine"]["id"], "standin");
     assert_eq!(
         written["reach"][GRAPH]["transport"],
-        json!(["/bin/mdkg-next"])
+        json!(["/bin/mdkg-beta"])
     );
     assert_eq!(
         super::route(repo.root()).unwrap().unwrap().reach,
@@ -164,7 +164,7 @@ fn a_join_s_write_keeps_the_config_s_other_keys_and_refuses_a_held_lock() {
         !repo.local().with_extension("json.lock").exists(),
         "unlocked"
     );
-    // F9: another join holding the file's lock: refused, and nothing lost.
+    // Another join holding the file's lock: refused, and nothing lost.
     let before = std::fs::read(repo.local()).unwrap();
     std::fs::write(repo.local().with_extension("json.lock"), "").unwrap();
     let other = Route {
@@ -237,7 +237,7 @@ fn the_far_side_answers_each_line_with_its_id_and_version_and_runs_only_what_it_
             line(PROTOCOL + 1, GRAPH, "node.list", "lane-a"),
             "remote.version",
         ),
-        // F1: a request for another graph runs nothing here.
+        // A request for another graph runs nothing here.
         (
             line(
                 PROTOCOL,
@@ -279,7 +279,7 @@ fn a_transport_that_exits_or_can_t_start_is_unreachable_with_exit_69() {
         shell("exit 255"),
         Route {
             reach: Reach {
-                transport: vec!["/nonexistent/mdkg-next".into()],
+                transport: vec!["/nonexistent/mdkg-beta".into()],
                 ..shell("").reach
             },
             ..shell("")
@@ -355,10 +355,10 @@ fn a_call_s_deadline_is_its_wait_and_its_budget() {
     );
 }
 
-/// F8: a far side that never reads its stdin can't hold a call past its
-/// deadline, even with a request larger than the pipe holds; the request
-/// was never taken whole, so it's no unknown outcome; and the transport's
-/// whole process group is killed, a wrapper's child too.
+/// A far side that never reads its stdin can't hold a call past its deadline,
+/// even with a request larger than the pipe holds; the request was never
+/// taken whole, so it's no unknown outcome; and the transport's whole process
+/// group is killed, a wrapper's child too.
 #[test]
 fn a_far_side_that_never_reads_is_cut_off_at_the_deadline_with_its_group() {
     let dir = std::env::temp_dir().join(format!("mdkg-reach-stuck-{}", mdkg_format::Uuid7::now()));

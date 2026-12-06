@@ -214,9 +214,9 @@ fn acked(call: &Call, req: &AckRequest) -> Result<(AckData, Vec<Diagnostic>), Gr
         check_read_mailbox(m)?;
     }
     actor::foreign_reader(call, mailbox)?;
-    // A human acks their own deliveries, and only those; nobody else acks
-    // a human's mailbox (orchestrator, 2026-10-21, D2). A person also acks
-    // mail waiting for another graph once it's carried out.
+    // A human acks their own deliveries, and only those; nobody else acks a
+    // human's mailbox. A person also acks mail waiting for another graph once
+    // it's carried out.
     let human = actor::human_actor(call)?;
     let via = human.as_ref().map(|(_, via)| via.clone());
     let (who, mailboxes) = if let Some((human, _)) = human {
@@ -257,11 +257,14 @@ fn acked(call: &Call, req: &AckRequest) -> Result<(AckData, Vec<Diagnostic>), Gr
             let failed = store
                 .fail_delivery(&id, &mailboxes, &who, outcome, &fence, park_after, now)
                 .map_err(super::mail_error)?;
+            // A delivery its sender superseded counted nothing: skipped,
+            // never a failure.
+            let (skipped, failed): (Vec<_>, Vec<_>) =
+                failed.into_iter().partition(|f| f.skipped.is_some());
+            let skipped = skipped.into_iter().filter_map(|f| f.skipped).collect();
             AckData {
-                acked: Vec::new(),
-                purged: Vec::new(),
-                skipped: Vec::new(),
                 failed: failed.into_iter().map(failed_record).collect(),
+                ..super::ack_data(Default::default(), skipped)
             }
         } else {
             let acked = store

@@ -77,11 +77,11 @@ pub fn listed(layered: &Layered) -> Vec<ListedAgent> {
         project_defines,
         ..
     } = layered;
-    // The names each layer's own input gives: an effective leaf keeps
-    // only the winning layer, so a field every layer sets would hide the
-    // others (Terra #20933). The project layer is the project config's
-    // entries and the definition files. An entry that is `null` removes
-    // the agent rather than defining it, so that layer doesn't count.
+    // The names each layer's own input gives: an effective leaf keeps only
+    // the winning layer, so a field every layer sets would hide the others.
+    // The project layer is the project config's entries and the definition
+    // files. An entry that is `null` removes the agent rather than defining
+    // it, so that layer doesn't count.
     let named_in = |layer: Layer, path: &Option<PathBuf>| -> BTreeSet<String> {
         path.as_deref()
             .and_then(|p| Input::read(layer, p).ok().flatten())
@@ -120,9 +120,9 @@ pub fn listed(layered: &Layered) -> Vec<ListedAgent> {
     }
     names.remove("defaults");
     // Each entry is read raw and redacted on its own, and a name that looks
-    // like a credential gets a label from one count over this list that
-    // skips every name shown as it is. No entry is looked up by a label,
-    // so none can be mistaken for another (Terra #20949, #20956).
+    // like a credential gets a label from one count over this list that skips
+    // every name shown as it is. No entry is looked up by a label, so none
+    // can be mistaken for another.
     let taken: BTreeSet<&String> = names
         .iter()
         .filter(|n| !redact::key_looks_secret(n))

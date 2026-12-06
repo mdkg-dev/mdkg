@@ -1,6 +1,6 @@
 //! Which session a turn starts in, and why: a new task starts a fresh
-//! harness session (decided 2026-11-13), so a worker never carries one
-//! task's conversation into the next.
+//! harness session, so a worker never carries one task's conversation into
+//! the next.
 //!
 //! The decision is made once per turn, where the turn already decides
 //! whether its saved session can be resumed, and it uses that one path:
@@ -164,8 +164,8 @@ pub fn start_reason(resumes: bool, fresh: Option<&'static str>) -> &'static str 
 mod tests {
     use super::*;
 
-    const A: &str = "task-01a10000-0000-7000-8000-00000000000a";
-    const B: &str = "task-01a10000-0000-7000-8000-000000000001";
+    const A: &str = "task-01910000-0000-7000-8000-00000000000a";
+    const B: &str = "task-01910000-0000-7000-8000-000000000001";
 
     fn msg(id: &str, sender: &str, nodes: &[&str]) -> Message {
         Message {
@@ -192,7 +192,7 @@ mod tests {
     fn only_work_items_are_tasks() {
         for t in [
             A,
-            "bug-01a10000-0000",
+            "bug-01910000-0000",
             "spike-1",
             "test-2",
             "checkpoint-3",
@@ -201,10 +201,10 @@ mod tests {
             assert!(is_task(t), "{t}");
         }
         for n in [
-            "goal-01a10000",
+            "goal-01910000",
             "epic-1",
             "feat-1",
-            "dec-01a10000",
+            "dec-01910000",
             "edd-1",
             "task",
             "",
@@ -217,7 +217,7 @@ mod tests {
     fn held_lease_keys_become_bare_task_ids() {
         let keys = v(&[
             &format!(".mdkg#{A}"),
-            ".mdkg#goal-01a10000",
+            ".mdkg#goal-01910000",
             &format!("sub/.mdkg#{B}"),
             &format!(".mdkg#{A}"),
         ]);
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn a_turn_begins_on_its_held_tasks_and_those_its_supervisor_names() {
         let messages = [
-            msg("m1", "orchestrator", &[A, "dec-01a10000"]),
+            msg("m1", "orchestrator", &[A, "dec-01910000"]),
             // Another sender's node, or mail not shown, doesn't count.
             msg("m2", "k-limit", &[B]),
             msg("m3", "orchestrator", &[B]),

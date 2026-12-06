@@ -1,4 +1,4 @@
-//! Lease modes (spike-1): shared leases may overlap each other, never an
+//! Lease modes: shared leases may overlap each other, never an
 //! exclusive one, and compare-and-swap still guards every commit.
 
 use std::collections::BTreeMap;

@@ -851,21 +851,21 @@ pub struct Exit {
     /// When it exited, in ms since the epoch.
     pub at_ms: u64,
     /// The watch it ended: its progress record's `watch_id`. A record
-    /// without one (from before #20977) never counts.
+    /// without one (from an older build) never counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_id: Option<String>,
 }
 
 /// `agent`'s exit record in `dir`. A name that isn't an agent's (a path,
 /// `..`, an absolute name from a forged handoff) is refused, so a record
-/// is only ever written inside `dir` (#20977).
+/// is only ever written inside `dir`.
 fn exit_path(dir: &Path, agent: &str) -> Result<PathBuf, RunError> {
     mdkg_session::state::check_name(agent)?;
     Ok(dir.join(format!("{}.json", mdkg_session::state::file_name(agent))))
 }
 
 /// Records why supervisor `supervisor_id` is letting go of the agent
-/// whose progress lock is `held`, naming that lock's watch (#20977).
+/// whose progress lock is `held`, naming that lock's watch.
 /// Only a holder writes: a released lock writes nothing, so a run that
 /// let the agent go never overwrites a later one's reason. Best effort:
 /// a failure is the caller's warning, never its exit code.
@@ -1226,7 +1226,7 @@ mod tests {
     /// run's start or resume hides it with nothing to clear, a released
     /// lock writes nothing, a name that isn't an agent's is refused, and a
     /// record from before watches were named, or one that isn't the user's
-    /// protected file, reads as none (#20587, #20921, #20977).
+    /// protected file, reads as none.
     #[test]
     fn an_exit_counts_only_for_the_finished_watch_it_names() {
         use super::super::progress::Locked;

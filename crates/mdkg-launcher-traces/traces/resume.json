@@ -3,7 +3,7 @@
   "scenario": "resume",
   "summary": "A supervisor crash and its resume: the supervisor is killed while its turn hangs; the next start is refused (the turn was interrupted) until `agents resume`, and the resumed turn carries the interrupted turn's recovery context and replies.",
   "oracle": {
-    "owner": "task-01a1f4db-f5b5-76d7-b847-3c1cdca26227",
+    "owner": "task-0192f3a4-0000-7000-8000-00000000c122",
     "expires": "2027-03-01",
     "recorded_from": "5b19170b9bb7d1364f508cefc189e9601c4b5436",
     "implementation": "mdkg-run, the frozen launcher, as `mdkg agents up`",

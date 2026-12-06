@@ -777,11 +777,11 @@ pub const LOOP_CODE: &str = "run.loop_paused";
 
 /// What clears a loop pause's fault. The fault is the agent's, not a
 /// thread's: A26's "the paused thread runs again" reads, for it, as no
-/// thread of the agent staying paused (orchestrator, #11670).
+/// thread of the agent staying paused.
 pub const CLEARS_LOOP: &str = "no thread of the agent stays paused";
 
 /// Reports that the loop guard holds at least one of `agent`'s threads
-/// paused: one fault per agent per pause spell (orchestrator, #11670). The
+/// paused: one fault per agent per pause spell. The
 /// call site reports it at every loop while the paused set isn't empty;
 /// its occurrence is the number of this code's cleared occurrences, so the
 /// spell keeps one id (the store's copy stands) and the next spell gets a

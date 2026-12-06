@@ -1,4 +1,4 @@
-//! TLS 1.3 with the host key pinned (S5): the [`TlsAcceptor`] `serve`'s
+//! TLS 1.3 with the host key pinned: the [`TlsAcceptor`] `serve`'s
 //! listener uses on TCP, and the matching client connector.
 //!
 //! - **TLS 1.3 only**, through rustls with the ring provider; TLS 1.2 is
@@ -6,29 +6,27 @@
 //! - **No certificates.** The host presents its Ed25519 TLS key
 //!   ([`ServeKey`]) as an RFC 7250 raw public key, and a client accepts the
 //!   connection only if that key's fingerprint ([`crate::keys::fingerprint`]
-//!   of its 32 bytes) is the one it pinned at pairing (S6), and the
+//!   of its 32 bytes) is the one it pinned at pairing, and the
 //!   handshake's signature verifies under it. There is no CA, no name and
 //!   no expiry to check, so there is nothing else to trust.
 //! - **Machines aren't authenticated here**: every request carries its
 //!   RFC 9421 signature, which `serve` checks.
-//! - **Pairing** (S6): before a key is pinned, [`connect_for_pairing`]
+//! - **Pairing**: before a key is pinned, [`connect_for_pairing`]
 //!   accepts whatever raw key the host presents, checks the handshake is
 //!   signed with it, and returns its fingerprint for the pairing code. It
 //!   is pinned only once both screens' codes match.
 //! - **Time.** A timeout is per operation, as on a plain socket: each TLS
 //!   read or write makes its timeout a deadline for every socket read and
 //!   write it does, in both directions, so a peer trickling bytes can't
-//!   stretch a handshake, a record or a write past it (Claude #9799,
-//!   Terra 1 #9853 and #9945).
+//!   stretch a handshake, a record or a write past it.
 //! - **Ending.** Only a received close_notify is a clean end; a close
-//!   without one reads as `UnexpectedEof` (orchestrator's call on Terra 1
-//!   #9945), which the codec takes as a clean close only between
-//!   exchanges. [`Io::close_gracefully`] sends close_notify.
+//!   without one reads as `UnexpectedEof`, which the codec takes as a clean
+//!   close only between exchanges. [`Io::close_gracefully`] sends
+//!   close_notify.
 //!
 //! **Residual:** the seed and PKCS#8 copies made to build the TLS signer
-//! are zeroized (approved, #10001); the key pair ring builds from them inside
-//! rustls's signer isn't, and lives as long as the acceptor (see
-//! `keys`'s residual).
+//! are zeroized; the key pair ring builds from them inside rustls's signer
+//! isn't, and lives as long as the acceptor (see `keys`'s residual).
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -88,7 +86,7 @@ pub(crate) struct Deadlined {
     write_by: Cell<Option<Instant>>,
     /// The timeouts `Io::set_read_timeout` and `set_write_timeout` set:
     /// each TLS read or write turns its own into a deadline for every
-    /// socket read and write it makes (orchestrator's call on #9945).
+    /// socket read and write it makes.
     read_timeout: Cell<Option<Duration>>,
     write_timeout: Cell<Option<Duration>>,
 }
@@ -131,7 +129,7 @@ impl Write for Deadlined {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self.write_by.get() {
             // Without blocking past the deadline, which the socket's send
-            // timeout alone doesn't ensure on macOS (Terra 1 #9908).
+            // timeout alone doesn't ensure on macOS.
             Some(deadline) => crate::codec::write::write_nonblocking(
                 &mut self.sock,
                 TcpStream::set_nonblocking,
@@ -170,8 +168,7 @@ fn spki_of(public_key: &[u8; 32]) -> Vec<u8> {
 }
 
 /// The TLS signer for a host key. The PKCS#8 it is built from is borrowed,
-/// never copied, and zeroized after (Claude #9799, Terra 1 #9853; the zeroize
-/// approval, #10001).
+/// never copied, and zeroized after.
 fn signer_of(key: &ServeKey) -> io::Result<Arc<dyn SigningKey>> {
     // Sized for both parts, so it never moves; both zeroized on drop.
     let mut pkcs8 = Zeroizing::new(Vec::with_capacity(ED25519_PKCS8_PREFIX.len() + 32));
@@ -213,7 +210,7 @@ pub fn connect(tcp: TcpStream, pinned: &str, timeout: Duration) -> io::Result<Bo
 }
 
 /// Connects to a host whose key isn't pinned yet, for the pairing exchange
-/// only (S6): accepts the raw Ed25519 key it presents, checks the
+/// only: accepts the raw Ed25519 key it presents, checks the
 /// handshake is signed with it, and returns its fingerprint, which goes
 /// into the pairing code as `serve_fp`. Pin it only once both screens'
 /// codes match; until then nothing proves it is the host's.
@@ -367,7 +364,7 @@ impl TlsIo {
 }
 
 /// A zero timeout is refused, as std's sockets refuse it, so a caller gets
-/// the same answer on every transport (Terra 3 #10083).
+/// the same answer on every transport.
 fn nonzero(t: Option<Duration>) -> io::Result<Option<Duration>> {
     if t == Some(Duration::ZERO) {
         return Err(io::Error::new(
@@ -384,14 +381,13 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 impl TlsIo {
     /// Runs one TLS operation with `timeout` as the deadline of every
     /// socket read and write it makes, in both directions (a TLS write may
-    /// need a read, and a read a write), then lifts it (Terra 1 #9945).
+    /// need a read, and a read a write), then lifts it.
     fn within<R>(&mut self, timeout: Option<Duration>, op: impl FnOnce(&mut Self) -> R) -> R {
         self.within_by(timeout.map(|t| Instant::now() + t), op)
     }
 
     /// [`within`](Self::within) to an absolute deadline, taken as given,
-    /// so a thread descheduled before the operation can't extend it
-    /// (Terra 3 #10182).
+    /// so a thread descheduled before the operation can't extend it.
     fn within_by<R>(&mut self, deadline: Option<Instant>, op: impl FnOnce(&mut Self) -> R) -> R {
         self.sock().read_by.set(deadline);
         self.sock().write_by.set(deadline);
@@ -403,9 +399,8 @@ impl TlsIo {
 }
 
 impl Read for TlsIo {
-    /// A close without close_notify is `UnexpectedEof`, never a clean end
-    /// (orchestrator's call on #9945): only a received close_notify
-    /// reads as `Ok(0)`.
+    /// A close without close_notify is `UnexpectedEof`, never a clean end:
+    /// only a received close_notify reads as `Ok(0)`.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let t = self.sock().read_timeout.get();
         self.within(t, |io| match io {
@@ -449,7 +444,7 @@ impl Io for TlsIo {
     /// Bounded by `deadline` itself through every socket operation, which
     /// write without blocking past it. The records are flushed under the
     /// same deadline, so the codec's flush after it has nothing left to
-    /// send under a deadline of its own (Terra 3 #10182).
+    /// send under a deadline of its own.
     fn write_by(&mut self, buf: &[u8], deadline: Instant) -> io::Result<usize> {
         if deadline <= Instant::now() {
             return Err(timed_out());
@@ -460,7 +455,7 @@ impl Io for TlsIo {
         })
     }
     /// Sends close_notify within its own deadline, then half-closes the
-    /// socket so the peer sees the end (Terra 1 #9945).
+    /// socket so the peer sees the end.
     fn close_gracefully(&mut self) -> io::Result<()> {
         let sent = self.within(Some(CLOSE_TIMEOUT), |io| match io {
             TlsIo::Server(s) => {

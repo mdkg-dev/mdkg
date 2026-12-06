@@ -28,7 +28,7 @@ pub fn is_core_page(file: &Path) -> bool {
 /// reads as a node: a markdown file ([`fs_walk::is_markdown`]) in `core`,
 /// `design` or `work`, at most `max_depth` folders below it, and not the
 /// core page ([`is_core_page`]). The one rule for the walk on disk and a
-/// lookup in git objects (Terra's code review #9504, blocker 2).
+/// lookup in git objects.
 pub fn is_node_document(rel: &str, max_depth: u64) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     let [folder, dirs @ .., _] = parts.as_slice() else {

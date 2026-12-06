@@ -188,8 +188,8 @@ pub struct NodeRecord {
     /// otherwise the lasting status in the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    /// `false` for a node that reads `done (unsettled)` (A29, "A done
-    /// file that didn't settle reads as unsettled"); absent otherwise.
+    /// `false` for a node that reads `done (unsettled)`: a done file whose
+    /// revision didn't settle. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -538,8 +538,7 @@ pub fn filters(
     })
 }
 
-/// Sets each node's effective status from the view (A29's settled reads
-/// included).
+/// Sets each node's effective status and settlement state from the view.
 pub fn set_effective(view: &View, nodes: &mut [IndexNode]) {
     for n in nodes.iter_mut() {
         n.status = view.effective_status(&n.path, Some(&n.qid), n.status.as_deref());
@@ -547,8 +546,8 @@ pub fn set_effective(view: &View, nodes: &mut [IndexNode]) {
     view.mark_unsettled(nodes);
 }
 
-/// Without the coordinator: only the store can say a done node settled
-/// (A29), so a done node with a ledger reads `done (unknown)`.
+/// Without the coordinator: only the store can say a done node settled, so a
+/// done node with a ledger reads `done (unknown)`.
 pub fn mark_unknown(nodes: &mut [IndexNode]) {
     for n in nodes.iter_mut() {
         if crate::settled::unknown_without_store(n) {

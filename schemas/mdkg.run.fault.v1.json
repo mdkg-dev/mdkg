@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.run.fault.v1",
-  "description": "A fault's data part (a-flow A26): the `data` of the `kind: \"data\"` part\nof a `fault` message from `mdkg:supervisor`. It names no changed path\nand quotes no mail body or harness output.",
+  "description": "A fault's data part: the `data` of the `kind: \"data\"` part\nof a `fault` message from `mdkg:supervisor`. It names no changed path\nand quotes no mail body or harness output.",
   "type": "object",
   "properties": {
     "schema": {

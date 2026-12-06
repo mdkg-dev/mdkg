@@ -349,8 +349,8 @@ fn only_store_reads_an_older_store_without_upgrading_it() {
     assert!(snapshots.is_empty(), "an upgrade copy was taken");
 }
 
-/// A store newer than this build reports its own versions as a warning,
-/// not a failure (orchestrator #20626), and stays as it was.
+/// A store newer than this build reports its own versions as a warning, not a
+/// failure, and stays as it was.
 #[test]
 fn only_store_reports_a_newer_stores_versions_as_a_warning() {
     let dir = with_store("mdkg-cli-doctor-newer");
@@ -451,8 +451,8 @@ fn store_at(dir: &Path, root: &Path, envs: &[(&str, &str)]) -> (i32, Value) {
     (out.status.code().unwrap_or(-1), checks[0].clone())
 }
 
-/// An inherited GIT_DIR outside any repository is skipped as no
-/// repository, as without it: hardened git clears it (#20870).
+/// An inherited GIT_DIR outside any repository is skipped as no repository,
+/// as without it: hardened git clears it.
 #[test]
 fn only_store_ignores_an_inherited_git_dir_outside_a_repository() {
     let dir = Scratch(common::temp::dir("mdkg-cli-doctor-gitdir").canonical());
@@ -470,7 +470,7 @@ fn only_store_ignores_an_inherited_git_dir_outside_a_repository() {
 }
 
 /// A --root that isn't there fails the check with the reason; it's never
-/// skipped as a folder outside git (#20870).
+/// skipped as a folder outside git.
 #[test]
 fn only_store_fails_on_an_absent_root() {
     let dir = Scratch(common::temp::dir("mdkg-cli-doctor-absent").canonical());
@@ -488,8 +488,8 @@ fn only_store_fails_on_an_absent_root() {
 }
 
 /// A repository folder git can't enter (no search permission) fails the
-/// check, with or without an inherited GIT_DIR: its `.git` can't be
-/// looked up, which isn't "no repository" (#20928).
+/// check, with or without an inherited GIT_DIR: its `.git` can't be looked
+/// up, which isn't "no repository".
 #[test]
 fn only_store_fails_on_a_repository_it_cant_enter() {
     use std::os::unix::fs::PermissionsExt;

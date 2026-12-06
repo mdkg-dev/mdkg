@@ -175,7 +175,7 @@ pub(super) fn superseded_ids(
     Ok(out)
 }
 
-/// Supersedes each named decision by `by` (A27: `accepted` →
+/// Supersedes each named decision by `by` (`accepted` →
 /// `superseded`). One that isn't accepted is refused, so nothing lands.
 pub(super) fn supersede(
     tx: &Connection,
@@ -204,8 +204,7 @@ pub(super) fn supersede(
     Ok(())
 }
 
-/// Seconds the open finding on `node` that `new` repeats, if any (A27
-/// rule 8): the repeat records a `second` event, its text kept on the
+/// Seconds the open finding on `node` that `new` repeats, if any: the repeat records a `second` event, its text kept on the
 /// event, and a higher severity raises the finding's; nothing is ever
 /// lowered. `None` when `new` repeats none, which then opens. The one
 /// path for a reviewer's `add` and an imported reply's findings; an
@@ -222,8 +221,7 @@ pub(super) fn second_finding(
         return Ok(None);
     };
     check_text(new.text.as_deref())?;
-    // An omitted severity is the default, `major` (Terra's code review
-    // #6548).
+    // An omitted severity is the default, `major`.
     let sev = new.severity.clone().unwrap_or_else(|| "major".into());
     check_severity(&sev)?;
     if close::rank(Some(&sev)) > close::rank(e.severity.as_deref()) {
@@ -243,8 +241,7 @@ pub(super) fn second_finding(
 }
 
 /// Whether `actor` opened, reopened or seconded a finding on `round`'s
-/// node since the round opened: what backs its findings verdict (A27
-/// rule 8).
+/// node since the round opened: what backs its findings verdict.
 pub(super) fn findings_since(
     tx: &Connection,
     round: &Entry,
@@ -261,16 +258,15 @@ pub(super) fn findings_since(
     )?)
 }
 
-/// An open finding on `node` with the same anchor and title (A32,
-/// "Duplicates"), by title digest so the comparison is exact.
+/// An open finding on `node` with the same anchor and title, compared by title digest so the comparison is exact.
 fn same_open_finding(
     tx: &Connection,
     node: &NodeLink,
     new: &New,
 ) -> Result<Option<Entry>, EntryError> {
     let anchor = new.anchor.as_ref().map(Anchor::to_json);
-    // Only an `open` or `reopened` finding is repeated (Terra's review
-    // #5962): a fixed, rejected or disputed one takes a new finding.
+    // Only an `open` or `reopened` finding is repeated: a fixed, rejected or
+    // disputed one takes a new finding.
     Ok(load_all(tx, &node.uuid)?.into_iter().find(|e| {
         e.kind == Kind::Finding
             && matches!(e.state.as_str(), "open" | "reopened")
@@ -279,8 +275,7 @@ fn same_open_finding(
     }))
 }
 
-/// Opens a `question` entry from a `question` message sent with `--node`
-/// (A27, rule 8): asked of its recipient, blocking as `--blocking` says.
+/// Opens a `question` entry from a `question` message sent with `--node`: asked of its recipient, blocking as `--blocking` says.
 /// A binding defaulted from leases or inherited by a reply never comes
 /// here (R36).
 #[allow(clippy::too_many_arguments)]
@@ -333,7 +328,7 @@ pub(crate) fn open_question_from_mail_in(
 }
 
 /// Opens a `review` entry from a `review_request` message sent with
-/// `--node` and `--range` (A27, rule 8): its range (full SHAs, resolved
+/// `--node` and `--range`: its range (full SHAs, resolved
 /// by the caller), and its recipient mailboxes as its reviewers. Only
 /// `review.complete` moves it after this, or `review.withdraw` a routing
 /// request's round.
@@ -361,8 +356,8 @@ pub(crate) fn open_review_from_mail_in(
     env: &dyn Env,
 ) -> Result<Option<Changed>, EntryError> {
     // Stored only as full lowercase commit ids, which the gate's history
-    // reads match exactly (Terra's code review #10220, major 4): callers
-    // resolve the range first ([`Store::entry_open_round`]).
+    // reads match exactly: callers resolve the range first
+    // ([`Store::entry_open_round`]).
     if !full_oid(range.0) || !full_oid(range.1) {
         return Err(EntryError::BadOp(format!(
             "a review round's range must be two full lowercase commit ids, not {}..{}",
@@ -372,7 +367,7 @@ pub(crate) fn open_review_from_mail_in(
     // One request opens one round, on whichever node opens it first (the
     // send's primary node): a resend, or a second node of the same
     // request, opens nothing more, so a request's expiry notice and its
-    // answered state each read one round (Terra's review of 3b7024a2).
+    // answered state each read one round.
     let opened: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM entries
                         WHERE kind = 'review' AND json_extract(data, '$.request') = ?1)",

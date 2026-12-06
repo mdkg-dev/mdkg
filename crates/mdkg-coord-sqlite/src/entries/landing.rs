@@ -1,36 +1,34 @@
-//! The close gate's landing residue (GATELAND, task-01a1f663-1d0a):
-//! condition 2's `not_covered` judges what a task's landing brought to
-//! `at`, from the ledger's round ranges, git ancestry, the recorded wave
-//! receipts and the main ref's reflog, never from who a commit's message
-//! says made it.
+//! The close gate's landing residue: condition 2's `not_covered` judges what
+//! a task's landing brought to `at`, from the ledger's round ranges, git
+//! ancestry, the recorded wave receipts and the main ref's reflog, never from
+//! who a commit's message says made it.
 //!
 //! - **Landings (R1).** The merge that brought each of the task's closed
 //!   round heads into `at`: [`Env::entry_merge`] on `at`'s first-parent
 //!   line, followed into the merged side while that side is a landed wave
 //!   receipt's head (main took the wave through a wrapper merge).
-//! - **Fast-forwards (GATELINEAR D1, 2026-11-23).** Each closed head
-//!   H that no merge brought in is on `at`'s first-parent line: main
-//!   fast-forwarded to it (or `at` is H itself), whatever merge landed
-//!   another of the task's heads. The walk to H's round must start at a
-//!   round anchored on main, whose base B0 was in a main tip when that
-//!   round opened, and the main tip H arrived on (the old id of the move
-//!   in the main ref's reflog that brought H in, every newer move chained
-//!   to it, or main's tip when it doesn't hold H; the newest move must
-//!   end at main's tip now, F8) must still hold B0 (F1): B0 then stands
-//!   in for the landing's first parent. R2's covers judge `rev-list H
-//!   ^B0`, and every first-parent commit of `at` after H must be the
-//!   task's reviewed work, graph-only, receipt-held or a clean remerge
-//!   (`fast_forward`), since nothing tells the lane's own later commits
-//!   from main's; a merge among them also has its side judged by R2's
-//!   covers (D2, 2026-11-24).
+//! - **Fast-forwards (D1).** Each closed head H that no merge brought in
+//!   is on `at`'s first-parent line: main fast-forwarded to it (or `at` is
+//!   H itself), whatever merge landed another of the task's heads. The
+//!   walk to H's round must start at a round anchored on main, whose base
+//!   B was in a main tip when that round opened, and the main tip H
+//!   arrived on (the old id of the move in the main ref's reflog that
+//!   brought H in, every newer move chained to it, or main's tip when it
+//!   doesn't hold H; the newest move must end at main's tip now) must
+//!   still hold B: B then stands in for the landing's first parent. R2's
+//!   covers judge `rev-list H ^B`, and every first-parent commit of `at`
+//!   after H must be the task's reviewed work, graph-only, receipt-held or
+//!   a clean remerge (`fast_forward`), since nothing tells the lane's own
+//!   later commits from main's; a merge among them also has its side
+//!   judged by R2's covers (D2).
 //!   Otherwise H fails closed as `linear_landing`, with a note saying why.
 //!   H, bounded or not, is skipped when a later head that is bounded holds
-//!   it and the tip H arrived on holds that head's B0 (D3, 2026-11-24):
-//!   what H's move brought is then judged in that head's range.
+//!   it and the tip H arrived on holds that head's B (D3): what H's move
+//!   brought is then judged in that head's range.
 //! - **Residue (R2).** What a landing's merged side brought that its first
 //!   parent didn't have (`rev-list H ^M1`), and what each of its other
 //!   parents past the first brought, and those of every wrapper merge
-//!   followed to it (F9: no merge lands only some of its sides), each
+//!   followed to it (no merge lands only some of its sides), each
 //!   commit covered only by a closed round of the task, another node's
 //!   clean closed round, a merge that is a clean single-base remerge, or a
 //!   landed attested fix of the task; anything else fails.
@@ -42,9 +40,8 @@
 //!   receipt-held, graph-only or a merge that is a clean remerge; anything
 //!   else is `main_unattributed`, which a walk residual may accept.
 //!
-//! Every uncovered commit names its paths, or a [`Note`] saying why it
-//! can't (GATELINEAR R3). No `Task:`, `Fixes:` or other message line is
-//! read here.
+//! Every uncovered commit names its paths, or a [`Note`] saying why it can't.
+//! No `Task:`, `Fixes:` or other message line is read here.
 
 use std::collections::BTreeSet;
 
@@ -109,8 +106,7 @@ impl Why {
     }
 }
 
-/// Why an uncovered commit names no paths (GATELINEAR R3), and what
-/// settles it.
+/// Why an uncovered commit names no paths, and what settles it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     /// No walk of closed rounds reaches the fast-forwarded head from a
@@ -188,7 +184,7 @@ impl Note {
 
 /// A commit the landing check leaves uncovered, with the paths it
 /// changed against its first parent (R4: only the landed ones). With no
-/// paths, `note` says why (GATELINEAR R3).
+/// paths, `note` says why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uncovered {
     pub commit: String,
@@ -260,11 +256,11 @@ impl LandingResidue {
     }
 }
 
-/// The landing check over the task's closed rounds `own` (A29 condition
-/// 2, GATELAND R1-R4, GATELINEAR D1) at `at`, with GATEWALK's gate-time
+/// The landing check over the task's closed rounds `own` (the close
+/// gate's condition 2, R1-R4 and D1 above) at `at`, with the gate-time
 /// starts in `own` and their `witnesses` by round id. `attested` holds
-/// the fix commits of the task's attested, landed fixed findings (K6b),
-/// which cover themselves. Reads git only through `env`, in-process, and
+/// the fix commits of the task's attested, landed fixed findings, which
+/// cover themselves. Reads git only through `env`, in-process, and
 /// the other nodes' clean rounds and the wave receipts from `ledger`,
 /// each only when a commit needs them.
 #[allow(clippy::too_many_arguments)]
@@ -298,17 +294,17 @@ pub(super) fn landing_residue(
     .run(at)
 }
 
-/// What bounds a fast-forward landing (D1): its walk's main base B0,
+/// What bounds a fast-forward landing (D1): its walk's main base B,
 /// which the main tip the head arrived on holds; or, for a base a
 /// gate-time start gave that arrived in the landing move itself (the
-/// stacked predecessor landing with it, GATEWALK), that base and the
-/// tip the head arrived on, both bounding: residue `H ^arrival ∪ H ^B0`.
+/// stacked predecessor landing with it), that base and the tip the head
+/// arrived on, both bounding: residue `H ^arrival ∪ H ^B`.
 struct Bound {
     base: String,
     arrival: Option<String>,
-    /// Whether it is the bound the code before GATEWALK gave the head,
-    /// from stored starts: only such a bound lets D3 skip an earlier head
-    /// (the design note's §2.4, revision 5; review 1's F2).
+    /// Whether it is the bound the code before gate-time starts gave the
+    /// head, from stored starts: only such a bound lets D3 skip an earlier
+    /// head.
     today: bool,
 }
 
@@ -342,7 +338,7 @@ struct Judge<'a> {
     stored: &'a [Round],
     /// Whether a head today's bound fails takes the other candidates.
     starts: Starts,
-    /// Each promoted round's witness, by round id (GATEWALK).
+    /// Each promoted round's witness, by round id.
     witnesses: &'a Witnesses,
     attested: &'a BTreeSet<String>,
     /// Other nodes' clean closed rounds, read once.
@@ -458,24 +454,24 @@ impl Judge<'_> {
     }
 
     /// What bounds a fast-forward landing of head H, the head of every
-    /// round in `rounds` (D1), or why nothing does: B0, the base of the
+    /// round in `rounds` (D1), or why nothing does: B, the base of the
     /// first walk [`walks_to`] lists (deepest first) to one of them whose
     /// first round is anchored on main, H on `at`'s first-parent line, and
-    /// the main tip H arrived on, which must hold B0 (F1). B0 is then no
-    /// newer than the tip main fast-forwarded from, so `rev-list H ^B0`
-    /// holds everything the fast-forward brought.
+    /// the main tip H arrived on, which must hold B. B is then no newer
+    /// than the tip main fast-forwarded from, so `rev-list H ^B` holds
+    /// everything the fast-forward brought.
     ///
-    /// GATEWALK (the design note's §2.4, revision 5): where today's code
-    /// bounds H (the first walk from a stored main start, its base held by
-    /// the arrival tip), that bound is used unchanged. Only where it fails
-    /// (`Unanchored`, `StaleAnchor`) do the other candidates bound H, with
+    /// With gate-time starts: where the stored starts alone bound H (the
+    /// first walk from a stored main start, its base held by the arrival
+    /// tip), that bound is used unchanged. Only where it fails (`Unanchored`,
+    /// `StaleAnchor`) do the other candidates bound H, with
     /// [`Starts::AtGate`]: every walk to those rounds whose first round is
-    /// anchored on main, stored starts first, then gate-time ones, the
-    /// first whose base the arrival tip holds; else a gate-time base the
-    /// arrival tip lacks, which arrived in the landing move with its
-    /// stacked predecessor and bounds with the arrival tip (`H ^arrival ∪
-    /// H ^B0`); else `StaleAnchor`. That search is optional: past the walk
-    /// bound it finds nothing (review 1's F3).
+    /// anchored on main, stored starts first, then gate-time ones, the first
+    /// whose base the arrival tip holds; else a gate-time base the arrival
+    /// tip lacks, which arrived in the landing move with its stacked
+    /// predecessor and bounds with the arrival tip (`H ^arrival ∪ H ^B`);
+    /// else `StaleAnchor`. That search is optional: past the walk bound it
+    /// finds nothing.
     fn bound(&mut self, rounds: &[&Round], at: &str) -> Result<Result<Bound, Note>, EntryError> {
         let head = &rounds[0].head;
         // Today's: over the stored rounds, the first round with a walk
@@ -577,11 +573,11 @@ impl Judge<'_> {
         }
     }
 
-    /// D3 (2026-11-24): fast-forwarded head `head` needs no bound of
-    /// its own when a later head among `heads` holds it, that later head
-    /// is bounded by B0, and the main tip `head` arrived on holds B0. What
-    /// `head`'s fast-forward brought (`rev-list head ^arrival`) then lies
-    /// inside the later head's `rev-list H ^B0`, which that head's check
+    /// D3: fast-forwarded head `head` needs no bound of its own when a
+    /// later head among `heads` holds it, that later head is bounded by B,
+    /// and the main tip `head` arrived on holds B. What `head`'s
+    /// fast-forward brought (`rev-list head ^arrival`) then lies inside
+    /// the later head's `rev-list H ^B`, which that head's check
     /// judges, with the commits between them.
     fn covered_by_later(
         &mut self,
@@ -592,7 +588,7 @@ impl Judge<'_> {
         for (later, bound) in heads {
             // Only today's bound skips an earlier head: one a gate-time
             // or other start gave never does, so a promotion uncharges
-            // nothing the head's own bound charged (review 1's F2).
+            // nothing the head's own bound charged.
             let Ok(bound) = bound else {
                 continue;
             };
@@ -614,9 +610,9 @@ impl Judge<'_> {
         Ok(false)
     }
 
-    /// A fast-forward landing of head H that `bound` bounds (D1): B0
+    /// A fast-forward landing of head H that `bound` bounds (D1): B
     /// stands in for the landing's first parent, so R2's covers judge
-    /// `rev-list H ^B0`. A later commit on `at`'s first-parent line can't
+    /// `rev-list H ^B`. A later commit on `at`'s first-parent line can't
     /// be told from the lane's own, so each not yet `judged` is judged by
     /// [`Self::after_fast_forward`]. There is no landing merge, so no
     /// resolution (R3) and no recorded landing.
@@ -631,7 +627,7 @@ impl Judge<'_> {
         match &bound.arrival {
             None => self.residue(&bound.base, head, out)?,
             // Two reads, each with its own lower bound, never one
-            // `rev-list H ^arrival ^B0` (GATEWALK §2.4).
+            // `rev-list H ^arrival ^B`.
             Some(arrival) => self.residue_arms(&[arrival, &bound.base], head, out)?,
         }
         for c in self
@@ -810,8 +806,8 @@ impl Judge<'_> {
     }
 
     /// [`Self::residue`] over the union of `side ^first` for each of
-    /// `firsts` (GATEWALK §2.4's `H ^arrival ∪ H ^B0`): one range read per
-    /// arm, each commit judged once, under the first arm that lists it and
+    /// `firsts` (as `H ^arrival ∪ H ^B` above): one range read per arm,
+    /// each commit judged once, under the first arm that lists it and
     /// with that arm's lower bound for the other nodes' covers.
     fn residue_arms(
         &mut self,

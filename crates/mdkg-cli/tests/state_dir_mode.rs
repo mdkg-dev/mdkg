@@ -1,8 +1,8 @@
-//! `.git/mdkg` is created 0700 when the search index, `work localize` or
-//! the store makes it first (Opus #16893); install and some dry runs still
-//! use the umask's mode. In a fresh checkout-mode clone, `search` builds the index
-//! before anything opens the store: it used to make the folder with the
-//! umask's mode (0755 under 022).
+//! `.git/mdkg` is created 0700 when the search index, `work localize` or the
+//! store makes it first; install and some dry runs still use the umask's
+//! mode. In a fresh checkout-mode clone, `search` builds the index before
+//! anything opens the store: it used to make the folder with the umask's mode
+//! (0755 under 022).
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;

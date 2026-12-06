@@ -217,10 +217,10 @@ fn parse(h: Harness, event: Event, v: &Value) -> Result<Input, String> {
     h.0.adapter().hook_parse(event, v)
 }
 
-/// The actor a harness has bound this session or folder to, if any; an
-/// error when a binding exists but can't be read. Codex's own binding is
-/// the worktree's identity, read from the invocation's pinned snapshot, not
-/// a second read of the graph (#6484 major 3).
+/// The actor a harness has bound this session or folder to, if any; an error
+/// when a binding exists but can't be read. Codex's own binding is the
+/// worktree's identity, read from the invocation's pinned snapshot, not a
+/// second read of the graph.
 fn bound_actor(
     root: &Path,
     h: Harness,
@@ -271,8 +271,8 @@ impl Harness {
 }
 
 /// A pair the harness has no response for prints what it always has here
-/// (`Unsupported::legacy`); the host service gives it the row's blocking form
-/// (B0 §4 b).
+/// (`Unsupported::legacy`); the host service gives it the row's blocking
+/// form.
 fn render(h: Harness, event: Event, o: &Outcome) -> Rendered {
     h.0.adapter()
         .hook_render(event, o)
@@ -442,8 +442,8 @@ fn decide(root: &Path, actor: Option<String>, a: &Call, input: &Input) -> Decisi
             )
         });
     let launcher_turn = launcher_actor.is_some();
-    // One authority and actor for the whole invocation (#6945): every rule
-    // and the receiver read this snapshot, never a later graph tip.
+    // One authority and actor for the whole invocation: every rule and the
+    // receiver read this snapshot, never a later graph tip.
     let identity = LazyPin::new(&git::Edge, root, input.cwd.as_deref().unwrap_or(root));
     // Invalidate admission before any status write or fallible hook work.
     // Receiver authority is independent of the best-effort thread listing.
@@ -537,7 +537,7 @@ fn decide(root: &Path, actor: Option<String>, a: &Call, input: &Input) -> Decisi
         // An unbound Codex session outside a launcher's turn runs its hooks
         // in a shared daemon, whose environment says nothing about which
         // session it serves: its actor is `--as` or the repository's at its
-        // folder, never $MDKG_ACTOR (#260, #291).
+        // folder, never $MDKG_ACTOR.
         Ok(None) if a.harness == Harness::Codex => match actor {
             Some(named) => named,
             None => repo.folder_actor(),
@@ -631,7 +631,7 @@ pub fn canonical_event(a: &Call, input: &Input, actor: &str) -> event::HookEvent
 struct Host<'a> {
     call: &'a Call,
     input: &'a Input,
-    /// The invocation's one identity (#6945).
+    /// The invocation's one identity.
     identity: &'a LazyPin<'a>,
     live: &'a Live<'a>,
     /// In a launcher's turn the launcher handles mail itself.

@@ -24,25 +24,25 @@ pub struct Pinned {
 /// Agent names become file names and lease scopes, so they stay plain.
 pub fn check_name(name: &str) -> Result<(), RunError> {
     let ok = !name.is_empty()
-        // The coordinator's `run:<name>` takes at most 120 (round 6).
+        // The coordinator's `run:<name>` takes at most 120.
         && name.len() <= 120
         && name
             .chars()
-            // Lowercase: M1's `run:<name>` lease scope takes only lowercase.
+            // Lowercase: the coordinator's `run:<name>` lease scope takes
+            // only lowercase.
             .all(|c| {
                 c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ':')
             })
         && !name.starts_with('.')
         // No reserved name (`human:`, `role:`, `run:`, `mdkg:`, `graph:`, in
         // any case): `graph:` names an actor in another graph (the
-        // cross-graph design, item 5, 2026-11-09).
+        // cross-graph design).
         && mdkg_format::actor::check_actor(name).is_ok();
     if ok {
         Ok(())
     } else {
         // The same code as any other malformed name (a mailbox, a room, a
-        // role): the orchestrator's D2, 2026-10-24. The rule goes in the
-        // hint, and the name isn't quoted.
+        // role). The rule goes in the hint, and the name isn't quoted.
         Err(RunError::usage("msg.bad_id", "that isn't a valid agent name").with_hint(
             "an agent name is 1 to 120 of lowercase letters, digits, '-', '_', '.' and ':', and not human:*, role:*, run:*, mdkg:* or graph:* (which names an actor in another graph)",
         ))
@@ -111,7 +111,7 @@ pub struct AgentSpec {
     /// Recipient of deterministic turn receipts and decision questions.
     /// Its mail goes first: of the page a turn loads (`limit`, after mail
     /// set aside and paused threads), its oldest conversation is answered
-    /// before older mail from others (dec-01a18ee0 item 14).
+    /// before older mail from others.
     #[serde(default = "default_reports_to")]
     pub reports_to: String,
     /// Extra allowed commands for a Claude worker, in Claude's rule syntax
@@ -127,9 +127,9 @@ pub struct AgentSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// The worktree `cwd` is in and its git folder, pinned by the launcher
-    /// the first time it runs the agent there (orchestrator, 2026-10-21).
-    /// Every launcher git command for the agent names them, and a turn is
-    /// refused when the checkout's `.git` no longer points there.
+    /// the first time it runs the agent there. Every launcher git command
+    /// for the agent names them, and a turn is refused when the checkout's
+    /// `.git` no longer points there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Pinned>,
 }
@@ -173,8 +173,8 @@ pub fn load<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Op
 }
 
 /// Who holds an agent's turn lease: the launcher process, so a later
-/// launcher can tell a dead holder from a live one (orchestrator,
-/// 2026-10-21). It lives in the launcher's folder, which no agent can write.
+/// launcher can tell a dead holder from a live one. It lives in the
+/// launcher's folder, which no agent can write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaseRecord {
     pub holder: String,
@@ -192,15 +192,14 @@ pub struct LeaseRecord {
     pub boot_id: String,
 }
 
-/// How many turns showed a message to the agent without acking it
-/// (friction 62): a failed turn acks nothing, so its mail comes again. The
-/// prompt marks a repeat, and after mdkg-run's `SHOWS_MAX` shows the
-/// message is set aside. Kept per agent in the launcher's folder and
-/// written under the turn lease; a missing or unreadable record counts
-/// nothing. A failed turn gives its shows back unless the failure was its
-/// own (decided, dec-01a18ee0 item 8), but a launcher killed between
-/// counting and that take-back leaves them standing: rare, and accepted
-/// for 0.7.1 (review of c5e4782a).
+/// How many turns showed a message to the agent without acking it: a failed
+/// turn acks nothing, so its mail comes again. The prompt marks a repeat,
+/// and after mdkg-run's `SHOWS_MAX` shows the message is set aside. Kept
+/// per agent in the launcher's folder and written under the turn lease; a
+/// missing or unreadable record counts nothing. A failed turn gives its
+/// shows back unless the failure was its own, but a launcher killed between
+/// counting and that take-back leaves them standing: rare, and accepted for
+/// 0.7.1.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shows {
     /// By message id.

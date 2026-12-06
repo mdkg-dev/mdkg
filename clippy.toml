@@ -4,14 +4,13 @@ allow-expect-in-tests = true
 # The workspace profile keeps the original File lock expectations active.
 # Use the shared owner for machine test admission. Existing locks for other
 # resources document their purpose at the acquisition site.
-# dec-01a215d3-911a, amended by dec-01a21951-9c58, approves up to 56 product file-lock calls.
+# A recorded decision, as amended, approves up to 56 product file-lock calls.
 disallowed-methods = [
     { path = "std::fs::File::lock", reason = "machine locks use the shared lock owner" },
     { path = "std::fs::File::try_lock", reason = "machine locks use the shared lock owner" },
     { path = "rustix::fs::flock", reason = "machine locks use the shared lock owner", allow-invalid = true },
 ]
 # too_many_lines (pedantic, so off in every gate) counts a function's lines
-# of code above this. G0C's report-only `clippy-lints` guard check counts
-# it from a separate `-W clippy::too_many_lines` run; C16 turns it to deny
-# (task-01a1f4db-d024-70a2-9757-6e718600c917).
+# of code above this. The report-only `clippy-lints` guard check counts
+# it from a separate `-W clippy::too_many_lines` run; a later gate denies it.
 too-many-lines-threshold = 150

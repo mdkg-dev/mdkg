@@ -20,6 +20,8 @@ use super::mint;
 use super::records::{LEGACY_ACTOR, Record, RecordKind};
 use super::rewrite::{self, Token};
 
+mod legacy;
+
 /// The plan format; part of the hash.
 pub const PLAN_FORMAT: u32 = 1;
 
@@ -362,7 +364,7 @@ fn is_v2_identity_key(key: &str) -> bool {
 /// dropped (the record lists who pointed at it). `context_refs` and
 /// `evidence_refs` are refs on work items only, `supersedes` on decisions,
 /// and `scope_refs`, `active_node` and `last_active_node` on goals. Every
-/// other `*_refs` key is opaque ([`opaque_refs`]), and so is an extension
+/// other `*_refs` key is opaque ([`legacy::node_names`]), and so is an extension
 /// key, whatever its name (section 8).
 fn is_edge_key(key: &str, node_type: &str) -> bool {
     if key.starts_with("x_") || key.starts_with("x-") {
@@ -375,36 +377,6 @@ fn is_edge_key(key: &str, node_type: &str) -> bool {
         "context_refs" | "evidence_refs" => mdkg_format::node::WORK_TYPES.contains(&node_type),
         "scope_refs" | "active_node" | "last_active_node" => node_type == "goal",
         _ => false,
-    }
-}
-
-/// Whether `key` holds strings the format doesn't interpret, of which
-/// `migrate` rewrites only exact 0.6.0 ids (section 5): the `*_refs` keys
-/// of loops and agent workflow types, and any other `*_refs` key that isn't
-/// a ref on `node_type`.
-fn is_opaque_refs_key(key: &str, node_type: &str) -> bool {
-    key.ends_with("_refs")
-        && !key.starts_with("x_")
-        && !key.starts_with("x-")
-        && !is_edge_key(key, node_type)
-}
-
-/// An opaque `*_refs` value with each item that is exactly the 0.6.0 id of
-/// a node that stays replaced by its new id; every other item (a qualified
-/// id, a URI, any string) stays as written, in place.
-fn opaque_refs(value: &str, ids: &Ids<'_>) -> String {
-    let one = |item: &str| {
-        ids.local
-            .get(&ids.here(item))
-            .cloned()
-            .unwrap_or_else(|| item.to_string())
-    };
-    match list_items(value) {
-        Some(items) => format!(
-            "[{}]",
-            items.into_iter().map(one).collect::<Vec<_>>().join(", ")
-        ),
-        None => one(value),
     }
 }
 
@@ -1063,8 +1035,8 @@ pub fn plan(source: &Source) -> Result<Plan, PlanError> {
             .first()
             .cloned()
             .unwrap_or_else(|| LEGACY_ACTOR.into());
-        // About the nodes it covered, or its own old id when it covered
-        // none that stays (lane 2's `legacy:` typed ref).
+        // About the nodes it covered, or its own old id when it covered none
+        // that stays (the store's `legacy:` typed ref).
         let subject = if targets.is_empty() {
             vec![format!("legacy:{}", r.legacy_id)]
         } else {
@@ -1095,9 +1067,9 @@ pub fn plan(source: &Source) -> Result<Plan, PlanError> {
     }
 
     // Format 0.7's node schema decides what a node may hold, not the graph's
-    // templates (spec section 3.5): a key a local 0.6.0 template added has
-    // no core spelling, so it becomes the extension key `x-local.<key>`,
-    // its value unchanged and opaque (orchestrator, 2026-10-25).
+    // templates (spec section 3.5): a key a local 0.6.0 template added has no
+    // core spelling, so it becomes the extension key `x-local.<key>`, its
+    // value unchanged and opaque.
     let mut converted_keys: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for r in reads
         .iter()
@@ -1261,14 +1233,9 @@ pub fn plan(source: &Source) -> Result<Plan, PlanError> {
             .into(),
             record: None,
         });
+        // A legacy archive sidecar stays as it is: its node is a new file.
         if content != r.file.content {
-            files.push(FileChange {
-                path: r.file.path.clone(),
-                action: Action::Write,
-                before: Digest::of_bytes(r.file.content.as_bytes()).to_string(),
-                after: Some(Digest::of_bytes(content.as_bytes()).to_string()),
-                content: Some(content),
-            });
+            files.push(legacy::written(source, &r.file, content)?);
         }
     }
 
@@ -1537,9 +1504,8 @@ fn unresolved(warnings: &mut Vec<PlanWarning>, path: &str, unknown: &BTreeSet<St
     );
 }
 
-/// A remaining node's new id: `<type>-<uuidv7>` (lane 1, 2026-10-24: every
-/// node, reserved and portable ids too), minted from its creation date
-/// and legacy id.
+/// A remaining node's new id: `<type>-<uuidv7>` (every node, reserved and
+/// portable ids too), minted from its creation date and legacy id.
 fn new_id(
     source: &Source,
     r: &Read,
@@ -1730,10 +1696,10 @@ fn rewrite_node(
         // A key outside the node schema: an opaque extension key, value
         // as 0.6.0 read it.
         if to_extension.is_some_and(|keys| keys.contains(key)) {
-            out.push_str(&format!(
-                "x-local.{key}: {}{ending}",
-                canonical(key, line.value)
-            ));
+            let value = legacy::local_value(key, &r.node_type, line.value, ids, &mut removed);
+            out.push_str(
+                &value.map_or_else(String::new, |v| format!("x-local.{key}: {v}{ending}")),
+            );
             continue;
         }
         // Extension keys get their 0.7.0 spelling.
@@ -1775,8 +1741,9 @@ fn rewrite_node(
         // too, which still resolve through legacy_id.
         let value = if is_edge_key(key, &r.node_type) {
             edge_value(key, line.value, ids, &mut unknown, &mut removed)
-        } else if is_opaque_refs_key(key, &r.node_type) {
-            Some(opaque_refs(line.value, ids))
+        } else if let Some(v) = legacy::node_names(key, &r.node_type, line.value, ids, &mut removed)
+        {
+            v
         } else {
             let mut v = line.value.to_string();
             if key == "required_checks"
@@ -1902,23 +1869,8 @@ fn edge_value(
             Some(Target::Node(new)) => Some(new),
             Some(Target::Converted(_)) => None,
             // 0.7.0 refuses a ref to a node this branch lacks: the body
-            // keeps it, by the id it will have, until its branch merges.
-            Some(Target::Elsewhere(new)) => {
-                removed.push((
-                    key.to_string(),
-                    format!("{new} ({item}, on another branch)"),
-                ));
-                None
-            }
-            // A record there, after that branch migrates: the ref is kept
-            // here, as written, since no record on this branch holds it.
-            Some(Target::ElsewhereRecord) => {
-                removed.push((
-                    key.to_string(),
-                    format!("{item} (a checkpoint or finished test on another branch)"),
-                ));
-                None
-            }
+            // keeps it ([`legacy::moved`]) until its branch merges.
+            Some(t) if legacy::moved(key, item, &t, removed) => None,
             // Other URIs stay; an identity v2 ref is never one of them.
             _ if mdkg_format::ids::is_uri_ref(item)
                 && mdkg_format::ids::parse_identity_ref(item).is_none() =>
@@ -2036,13 +1988,12 @@ fn rewrite_instructions(
     (out, unknown, kept)
 }
 
-/// The config as 0.7.0 reads it (lane 1, 2026-10-24): `schema_version` 3,
-/// `format_version` "0.7" and the `graph_id`, written right after
-/// `schema_version`; every other member keeps its place and value. A
-/// config without a `projections` list gets one, last: the `projections`
-/// the repository has, so a sync keeps writing exactly those. The file is
-/// written back in its own indentation, as JSON.stringify writes it.
-/// `None` when the text isn't a JSON object.
+/// The config as 0.7.0 reads it: `schema_version` 3, `format_version` "0.7"
+/// and the `graph_id`, written right after `schema_version`; every other
+/// member keeps its place and value. A config without a `projections` list
+/// gets one, last: the `projections` the repository has, so a sync keeps
+/// writing exactly those. The file is written back in its own indentation, as
+/// JSON.stringify writes it. `None` when the text isn't a JSON object.
 fn upgrade_config(config: &str, graph_id: &str, projections: &[&str]) -> Option<String> {
     let v: Value = serde_json::from_str(config).ok()?;
     let old = v.as_object()?;

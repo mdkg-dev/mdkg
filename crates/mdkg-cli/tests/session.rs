@@ -1105,3 +1105,186 @@ fn text_show_and_list_name_the_owner() {
     want.sort_unstable();
     assert_eq!(lines, want, "{listed}");
 }
+
+/// Schema "9" boot dispositions: `session boot --dispositions-file` atomically
+/// records durable boot dispositions, legacy `session boot` preserves exact
+/// response compatibility (omitting empty `dispositions`), `session list
+/// --boot-dispositions` and `session show` expose them across crashes/reboots,
+/// `session clear-boot-disposition` clears them idempotently under the current
+/// incarnation, and invalid dispositions abort the whole boot transaction.
+#[test]
+fn session_boot_dispositions_cli_roundtrip_crash_recovery_and_atomicity() {
+    let f = Fixture::new();
+    let boot1 = f.boot("boot-a");
+    assert!(
+        boot1.get("dispositions").is_none(),
+        "legacy boot omits empty dispositions: {boot1}"
+    );
+    let s1 = f.open(1, "s1", None);
+    let s2 = f.open(1, "s2", None);
+    for (s, key, pid) in [(&s1, "l1", "111"), (&s2, "l2", "222")] {
+        f.ok(&[
+            "session",
+            "transition",
+            s,
+            "--to",
+            "starting",
+            "--key",
+            key,
+            "--incarnation",
+            "1",
+        ]);
+        f.ok(&[
+            "session",
+            "transition",
+            s,
+            "--to",
+            "running",
+            "--turn",
+            "1",
+            "--pid",
+            pid,
+            "--pid-start",
+            "st",
+            "--boot-id",
+            "boot-a",
+            "--incarnation",
+            "1",
+        ]);
+    }
+
+    // Invalid disposition file (unknown session) aborts the entire boot atomically.
+    let bad_file = f.0.join("bad-dispositions.json");
+    fs::write(
+        &bad_file,
+        serde_json::json!([
+            {"session": s1, "turn": 1, "disposition": "resume", "deadline_ms": 50_000},
+            {"session": "no-such-session", "turn": 1, "disposition": "hold", "reason": "unproven_process"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let (err, exit) = f.run(&[
+        "session",
+        "boot",
+        "--boot-id",
+        "boot-a",
+        "--pid",
+        "101",
+        "--dispositions-file",
+        bad_file.to_str().unwrap(),
+    ]);
+    assert_eq!(exit, 3, "{err}");
+    assert_eq!(code(&err), "session.not_found", "{err}");
+
+    // Observed turn mismatch aborts the entire boot atomically (F1).
+    let bad_turn_file = f.0.join("bad-turn-dispositions.json");
+    fs::write(
+        &bad_turn_file,
+        serde_json::json!([
+            {"session": s1, "turn": 2, "disposition": "resume", "deadline_ms": 50_000}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let (turn_err, turn_exit) = f.run(&[
+        "session",
+        "boot",
+        "--boot-id",
+        "boot-a",
+        "--pid",
+        "101",
+        "--dispositions-file",
+        bad_turn_file.to_str().unwrap(),
+    ]);
+    assert_eq!(turn_exit, 5, "{turn_err}");
+    assert_eq!(code(&turn_err), "session.turn_mismatch", "{turn_err}");
+
+    // Verify s1 is STILL running and incarnation is STILL 1.
+    let listed = f.ok(&["session", "list"]);
+    assert_eq!(listed["incarnation"], 1, "{listed}");
+    let shown_s1 = f.ok(&["session", "show", &s1]);
+    assert_eq!(shown_s1["session"]["state"], "running", "{shown_s1}");
+
+    // Valid dispositions land atomically inside `session.boot`.
+    let good_file = f.0.join("good-dispositions.json");
+    fs::write(
+        &good_file,
+        serde_json::json!([
+            {"session": s1, "turn": 1, "disposition": "hold", "reason": "unproven_process"},
+            {"session": s2, "turn": 1, "disposition": "resume", "deadline_ms": 90_000}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let boot2 = f.ok(&[
+        "session",
+        "boot",
+        "--boot-id",
+        "boot-a",
+        "--pid",
+        "102",
+        "--dispositions-file",
+        good_file.to_str().unwrap(),
+    ]);
+    assert_eq!(boot2["incarnation"], 2, "{boot2}");
+    assert_eq!(
+        boot2["dispositions"].as_array().unwrap().len(),
+        2,
+        "{boot2}"
+    );
+
+    // Simulate crash & reboot (incarnation 3 with no dispositions): durable
+    // dispositions from incarnation 2 survive intact and are readable via
+    // `session list --boot-dispositions` and `session show`.
+    let boot3 = f.boot("boot-a");
+    assert_eq!(boot3["incarnation"], 3, "{boot3}");
+    assert!(boot3.get("dispositions").is_none(), "{boot3}");
+
+    let pending = f.ok(&["session", "list", "--boot-dispositions"]);
+    let rows = pending["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{pending}");
+    let show_s2 = f.ok(&["session", "show", &s2]);
+    assert_eq!(
+        show_s2["session"]["boot_disposition"]["disposition"], "resume",
+        "{show_s2}"
+    );
+    assert_eq!(
+        show_s2["session"]["boot_disposition"]["deadline_ms"], 90_000,
+        "{show_s2}"
+    );
+
+    // Clear `s2` via `session clear-boot-disposition` (idempotent on second call).
+    let cleared = f.ok(&[
+        "session",
+        "clear-boot-disposition",
+        &s2,
+        "--incarnation",
+        "3",
+    ]);
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    let cleared_again = f.ok(&[
+        "session",
+        "clear-boot-disposition",
+        &s2,
+        "--incarnation",
+        "3",
+    ]);
+    assert_eq!(cleared_again["cleared"], false, "{cleared_again}");
+
+    // Clear `s1` atomically via `session transition --clear-boot-disposition`.
+    f.ok(&[
+        "session",
+        "transition",
+        &s1,
+        "--to",
+        "held",
+        "--reason",
+        "unproven_process",
+        "--incarnation",
+        "3",
+        "--clear-boot-disposition",
+    ]);
+    let remaining = f.ok(&["session", "list", "--boot-dispositions"]);
+    assert_eq!(remaining["sessions"], serde_json::json!([]), "{remaining}");
+}

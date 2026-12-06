@@ -1,5 +1,5 @@
-//! One worktree-check cache per process (orchestrator, 2026-10-30, on
-//! g-authority #10952): a ref-mode probe through mdkg-git followed by the
+//! One worktree-check cache per process (orchestrator, 2026-10-30):
+//! a ref-mode probe through mdkg-git followed by the
 //! coordinator's open checks the worktree once, in the default trust context
 //! and inside a request trust scope set through the coordinator's API.
 //!

@@ -7,9 +7,9 @@ use mdkg_format::Code;
 use mdkg_format::program::BIN;
 use mdkg_graph::GraphError;
 
-/// The `R<n>` ids in a node body's requirements, as P4's parser reads them
-/// (A28), so the gate and `req list` agree: retired items left out, and
-/// each id once.
+/// The `R<n>` ids in a node body's requirements, as P4's parser reads them,
+/// so the gate and `req list` agree: retired items left out, and each id
+/// once.
 pub fn requirement_ids(body: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for r in mdkg_graph::requirements::parse(body).requirements {
@@ -23,9 +23,9 @@ pub fn requirement_ids(body: &str) -> Vec<String> {
 /// The close gate's severity threshold for rejected findings and fix checks.
 /// `coordination.close.blocking_severity` in the committed config, one of
 /// [`entries::close::BLOCKING_SEVERITIES`], default
-/// [`entries::close::DEFAULT_BLOCKING_SEVERITY`] (P2PARAMS). Read from
-/// trusted graph state when the gate runs, never from a message; `doctor`
-/// and `validate` report a value it refuses.
+/// [`entries::close::DEFAULT_BLOCKING_SEVERITY`]. Read from trusted graph
+/// state when the gate runs, never from a message; `doctor` and `validate`
+/// report a value it refuses.
 pub fn blocking_severity(config: &serde_json::Value) -> Result<&'static str, GraphError> {
     match config.pointer("/coordination/close/blocking_severity") {
         None => Ok(entries::close::DEFAULT_BLOCKING_SEVERITY),
@@ -49,9 +49,9 @@ pub fn refused(failures: &[entries::gate::GateFailure]) -> Vec<entries::gate::Ga
     failures.iter().filter(|f| !f.residual).cloned().collect()
 }
 
-/// `done` refused for a failing gate (A29): `entry.gate_failed`, exit 5,
-/// naming each failing condition and the entries it names (ids only, never
-/// their text); `entry gate --json` gives the same failures as data.
+/// `done` refused for a failing gate: `entry.gate_failed`, exit 5, naming
+/// each failing condition and the entries it names (ids only, never their
+/// text); `entry gate --json` gives the same failures as data.
 pub fn gate_failed(
     node: &NodeLink,
     gate: &entries::gate::Gate,
@@ -107,9 +107,8 @@ mod tests {
     }
 
     /// When extraction is uncertain, the gate counts what the parser
-    /// extracted and nothing more; the lint warns about the rest (the
-    /// orchestrator's call on #11710: warnings, never refusals, A29
-    /// condition 4).
+    /// extracted and nothing more; the lint warns about the rest (warnings,
+    /// never refusals).
     #[test]
     fn requirement_ids_on_uncertain_bodies_are_what_the_parser_extracted() {
         // An unclosed fence hides every item after it.

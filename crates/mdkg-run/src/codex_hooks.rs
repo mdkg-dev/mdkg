@@ -189,10 +189,10 @@ mod tests {
         }
     }
     fn valid() -> Value {
-        serde_json::from_str(&codex_fragment("mdkg-next")).expect("fragment")
+        serde_json::from_str(&codex_fragment("mdkg-beta")).expect("fragment")
     }
     fn accepts(v: &Value) -> bool {
-        only_ours(&serde_json::to_vec(v).expect("JSON"), "mdkg-next")
+        only_ours(&serde_json::to_vec(v).expect("JSON"), "mdkg-beta")
     }
 
     #[test]
@@ -208,7 +208,7 @@ mod tests {
         ] {
             assert_eq!(
                 v["hooks"][event][0]["hooks"][0]["command"],
-                format!("mdkg-next hook {cmd} --harness codex")
+                format!("mdkg-beta hook {cmd} --harness codex")
             );
         }
         assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "apply_patch|Bash");
@@ -222,17 +222,17 @@ mod tests {
     fn command_spelling_is_exact_and_shell_syntax_cannot_extend_it() {
         for command in [
             "mdkg-evil hook stop --harness codex",
-            "mdkg-next hook stop --harness claude",
-            "mdkg-next hook stop --harness codex; echo bad",
-            "mdkg-next hook stop --harness codex && evil",
-            "mdkg-next hook stop --harness codex > out",
-            "mdkg-next hook stop --harness codex $(evil)",
-            "mdkg-next hook stop --harness codex `evil`",
-            "mdkg-next hook stop --harness codex\nevil",
-            "mdkg-next hook stop --harness codex --as someone",
-            "env mdkg-next hook stop --harness codex",
-            "./mdkg-next hook stop --harness codex",
-            "mdkg-next hook edit --harness codex",
+            "mdkg-beta hook stop --harness claude",
+            "mdkg-beta hook stop --harness codex; echo bad",
+            "mdkg-beta hook stop --harness codex && evil",
+            "mdkg-beta hook stop --harness codex > out",
+            "mdkg-beta hook stop --harness codex $(evil)",
+            "mdkg-beta hook stop --harness codex `evil`",
+            "mdkg-beta hook stop --harness codex\nevil",
+            "mdkg-beta hook stop --harness codex --as someone",
+            "env mdkg-beta hook stop --harness codex",
+            "./mdkg-beta hook stop --harness codex",
+            "mdkg-beta hook edit --harness codex",
         ] {
             let mut v = valid();
             v["hooks"]["Stop"][0]["hooks"][0]["command"] = json!(command);
@@ -281,30 +281,30 @@ mod tests {
     #[test]
     fn duplicate_keys_are_not_overwritten_into_trusted_shapes() {
         for text in [
-            r#"{"hooks":{},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mdkg-next hook stop --harness codex"}]}]}}"#,
-            r#"{"hooks":{"Stop":[],"Stop":[{"hooks":[{"type":"command","command":"mdkg-next hook stop --harness codex"}]}]}}"#,
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"evil","command":"mdkg-next hook stop --harness codex"}]}]}}"#,
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"prompt","type":"command","command":"mdkg-next hook stop --harness codex"}]}]}}"#,
+            r#"{"hooks":{},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mdkg-beta hook stop --harness codex"}]}]}}"#,
+            r#"{"hooks":{"Stop":[],"Stop":[{"hooks":[{"type":"command","command":"mdkg-beta hook stop --harness codex"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"evil","command":"mdkg-beta hook stop --harness codex"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"prompt","type":"command","command":"mdkg-beta hook stop --harness codex"}]}]}}"#,
         ] {
-            assert!(!only_ours(text.as_bytes(), "mdkg-next"));
+            assert!(!only_ours(text.as_bytes(), "mdkg-beta"));
         }
     }
     #[test]
     fn paths_are_quoted_as_one_literal_word_and_not_resolved_to_versions() {
         for bin in [
-            "mdkg-next",
-            "/usr/local/bin/mdkg-next",
-            "/opt/my tools/mdkg-next",
-            "/opt/it's tools/mdkg-next",
-            "/opt/$(bad)/mdkg-next",
+            "mdkg-beta",
+            "/usr/local/bin/mdkg-beta",
+            "/opt/my tools/mdkg-beta",
+            "/opt/it's tools/mdkg-beta",
+            "/opt/$(bad)/mdkg-beta",
         ] {
             assert!(only_ours(codex_fragment(bin).as_bytes(), bin));
         }
         assert_eq!(
-            hook_command("/opt/it's tools/mdkg-next", "edit"),
-            "'/opt/it'\"'\"'s tools/mdkg-next' hook edit --harness codex"
+            hook_command("/opt/it's tools/mdkg-beta", "edit"),
+            "'/opt/it'\"'\"'s tools/mdkg-beta' hook edit --harness codex"
         );
-        assert!(!only_ours(codex_fragment("mdkg").as_bytes(), "mdkg-next"));
+        assert!(!only_ours(codex_fragment("mdkg").as_bytes(), "mdkg-beta"));
         assert!(!only_ours(codex_fragment("").as_bytes(), ""));
         assert!(!only_ours(
             codex_fragment("bad\nname").as_bytes(),
@@ -315,7 +315,7 @@ mod tests {
     fn generated_command_executes_one_quoted_binary_with_literal_arguments() {
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new();
-        let bin = f.0.join("It's $(touch BAD) tools/mdkg-next");
+        let bin = f.0.join("It's $(touch BAD) tools/mdkg-beta");
         fs::create_dir_all(bin.parent().expect("parent")).expect("directory");
         fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n").expect("stub");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).expect("executable");
@@ -340,22 +340,22 @@ mod tests {
     #[test]
     fn filesystem_predicate_refuses_missing_malformed_oversized_and_linked_files() {
         let f = Fixture::new();
-        let bin = Path::new("mdkg-next");
+        let bin = Path::new("mdkg-beta");
         assert!(!only_mdkg_hooks(&f.0, bin));
-        f.write(&codex_fragment("mdkg-next"));
+        f.write(&codex_fragment("mdkg-beta"));
         assert!(only_mdkg_hooks(&f.0, bin));
         for text in ["broken".into(), " ".repeat(65537)] {
             f.write(&text);
             assert!(!only_mdkg_hooks(&f.0, bin));
         }
         let target = f.0.join("real.json");
-        fs::write(&target, codex_fragment("mdkg-next")).expect("target");
+        fs::write(&target, codex_fragment("mdkg-beta")).expect("target");
         fs::remove_file(f.0.join(".codex/hooks.json")).expect("remove");
         std::os::unix::fs::symlink(&target, f.0.join(".codex/hooks.json")).expect("link");
         assert!(!only_mdkg_hooks(&f.0, bin));
         fs::remove_file(f.0.join(".codex/hooks.json")).expect("remove link");
         fs::rename(f.0.join(".codex"), f.0.join("real-dir")).expect("move");
-        fs::write(f.0.join("real-dir/hooks.json"), codex_fragment("mdkg-next")).expect("real");
+        fs::write(f.0.join("real-dir/hooks.json"), codex_fragment("mdkg-beta")).expect("real");
         std::os::unix::fs::symlink(f.0.join("real-dir"), f.0.join(".codex")).expect("dir link");
         assert!(!only_mdkg_hooks(&f.0, bin));
     }
@@ -371,18 +371,18 @@ mod tests {
                 .success()
         );
         let at = std::time::Instant::now();
-        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         assert!(at.elapsed() < std::time::Duration::from_secs(1));
         fs::remove_file(&p).expect("remove fifo");
         fs::create_dir(&p).expect("directory");
-        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
     }
 
     #[test]
     fn sibling_toml_hooks_never_qualify_project_files() {
         let f = Fixture::new();
-        let bin = Path::new("mdkg-next");
-        f.write(&codex_fragment("mdkg-next"));
+        let bin = Path::new("mdkg-beta");
+        f.write(&codex_fragment("mdkg-beta"));
         assert!(only_mdkg_hooks(&f.0, bin));
         for text in [
             "[hooks]\n",
@@ -400,16 +400,16 @@ mod tests {
     #[test]
     fn sibling_toml_changes_are_checked_without_hooks_json_changes() {
         let f = Fixture::new();
-        f.write(&codex_fragment("mdkg-next"));
+        f.write(&codex_fragment("mdkg-beta"));
         let hooks = fs::read(f.0.join(".codex/hooks.json")).expect("hooks");
         fs::write(f.0.join(".codex/config.toml"), "model='offline'\n").expect("config");
-        assert!(only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         fs::write(
             f.0.join(".codex/config.toml"),
             "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype='command'\ncommand='foreign-hook'\n",
         )
         .expect("changed config");
-        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         assert_eq!(
             fs::read(f.0.join(".codex/hooks.json")).expect("hooks"),
             hooks
@@ -419,18 +419,18 @@ mod tests {
     #[test]
     fn sibling_toml_unreadable_unparseable_or_special_files_fail_closed() {
         let f = Fixture::new();
-        f.write(&codex_fragment("mdkg-next"));
+        f.write(&codex_fragment("mdkg-beta"));
         let config = f.0.join(".codex/config.toml");
         for bytes in [b"broken = [".to_vec(), vec![0xff], vec![b' '; 65537]] {
             fs::write(&config, bytes).expect("config");
-            assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+            assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         }
         fs::remove_file(&config).expect("remove");
         std::os::unix::fs::symlink(f.0.join("absent"), &config).expect("dangling link");
-        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         fs::remove_file(&config).expect("unlink");
         fs::create_dir(&config).expect("directory");
-        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         fs::remove_dir(&config).expect("remove directory");
         assert!(
             std::process::Command::new("mkfifo")
@@ -440,7 +440,7 @@ mod tests {
                 .success()
         );
         let at = std::time::Instant::now();
-        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-next")));
+        assert!(!only_mdkg_hooks(&f.0, Path::new("mdkg-beta")));
         assert!(at.elapsed() < std::time::Duration::from_secs(1));
     }
 }

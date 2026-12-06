@@ -8,10 +8,10 @@
 //! finding names its owner ([`Owner`]): the task whose fix deletes its
 //! rows. Its text is `<task> <finding id>` from the task's ledger (`mdkg entry list
 //! <task>`), `GITPARITY new: ...` for a gap no review had found, or
-//! `DECISION: ...` for a divergence mdkg-git documents on purpose and root
-//! ruled the documented answer wins: those rows are permanent. The
-//! reference is mdkg-git's hardened git, the git each primitive replaced
-//! (root, 2026-11-21).
+//! `DECISION: ...` for a divergence mdkg-git documents on purpose, where a
+//! maintainer ruled the documented answer wins: those rows are permanent.
+//! The reference is mdkg-git's hardened git, the git each primitive
+//! replaced.
 
 pub use super::probe::Class;
 
@@ -144,16 +144,16 @@ const fn gap(
 }
 
 /// The tasks that own gap rows.
-const GITSPAWNS: &str = "task-01a1fce8-e237-700e-8fd0-6f9d99d3243e";
-const GITGAPS: &str = "task-01a1ff09-acae-70ba-a222-34d34d91b9f3";
+const GITSPAWNS: &str = "task-0192f3a4-0000-7000-8000-00000000c123";
+const GITGAPS: &str = "task-0192f3a4-0000-7000-8000-00000000c124";
 
 /// GITSPAWNS: plumbing::update_ref.
 const SPAWNS_F2: &Finding = &Finding {
     text: "GITSPAWNS F2: update_ref ignores global and system core.logAllRefUpdates",
     owner: Owner::Task(GITSPAWNS, 0),
 };
-/// GITSPAWNS-SESSION and GITSPAWNS-DOCTOR are done with these gaps
-/// still open: GITGAPS owns them, each beside the item of its class.
+/// Two later tasks closed with these gaps still open: GITGAPS owns them,
+/// each beside the item of its class.
 const SESSION_F1: &Finding = &Finding {
     text: "GITSPAWNS-SESSION F1 (open after that task closed; GITGAPS item 2's class): \
      symbolic_ref stops at a chained HEAD's first hop",
@@ -205,7 +205,7 @@ const NEW_SCOPED_EXCLUDES: &Finding = &Finding {
     text: "GITPARITY new (related to GITSPAWNS-DOCTOR F4): checkout_paths \
      ignores a global or system core.excludesFile",
     owner: Owner::Question(
-        "Maintainer question #30: checkout_paths and a global or system core.excludesFile (GITGAPS task-01a1ff09-acae-70ba-a222-34d34d91b9f3 leaves it to that question)",
+        "Maintainer question #30: checkout_paths and a global or system core.excludesFile (GITGAPS task-0192f3a4-0000-7000-8000-00000000c124 leaves it to that question)",
     ),
 };
 const NEW_SHALLOW: &Finding = &Finding {
@@ -413,7 +413,7 @@ pub const GAPS: &[Gap] = &[
         NEW_DANGLING_SYMREF,
         &[Verdict("false", "true")],
     ),
-    // branch_tracked_in_process (REFWATCH).
+    // branch_tracked_in_process.
     gap(
         "tracking::branch_tracked_in_process",
         "big-config",
@@ -866,7 +866,7 @@ pub const GAPS: &[Gap] = &[
             "884c1b773319b7e5015bd72dd69e55d532eaa446\n40a82213a93c129847c7c14d7ab18fb30ca8ed69",
         )],
     ),
-    // Documented fail-closed refusals: permanent (root, 2026-11-21).
+    // Documented fail-closed refusals: permanent.
     gap(
         "refs::rev_verify",
         "torn-ref",
@@ -1368,7 +1368,7 @@ fn read_gap_waivers_reject_unrelated_answers() {
     assert!(!order("another\nreorder", "reorder\nanother"));
 }
 
-/// F17: with the NonUtf8Names row held active (as on Linux), the gap
+/// With the NonUtf8Names row held active (as on Linux), the gap
 /// excuses commit_at's refusal verdict on nonutf8-head, and a refusal
 /// that left index.lock (or anything else) behind still fails: its probe
 /// is one no row excuses.

@@ -270,8 +270,8 @@ fn a_refused_done_mark_records_nothing_and_a_rerun_finishes_once() {
     ok(&wt, "agent1", &["claim", "task-1"]);
     ok(&wt, "agent1", &["update", "task-1", "--status", "review"]);
     // One failed write: the done mark can't be journaled. It shares the
-    // changeset's transaction (RC1, O4), so neither is recorded and the
-    // lease stays: no claim could land between them.
+    // changeset's transaction, so neither is recorded and the lease stays: no
+    // claim could land between them.
     let store = repo.join(".git/mdkg/coord.sqlite");
     rusqlite::Connection::open(&store)
         .expect("store")
@@ -661,7 +661,7 @@ fn a_format_07_retry_under_the_lease_commits_at_most_once_more() {
     sh(&wt, &["commit", "-q", "-m", "the task"]);
     ok(&wt, "agent1", &["claim", &id]);
     let restore = refuse_writes(&repo, "commit");
-    let reason = "Wave kf60 landed.\nGate passed.";
+    let reason = "Batch 60 landed.\nGate passed.";
     let args = ["done", &id, "--checkpoint", "--reason", reason];
     let (code, out) = run(&wt, "agent1", &args);
     assert_ne!(code, 0, "{out}");
@@ -703,7 +703,7 @@ fn a_format_07_retry_under_the_lease_commits_at_most_once_more() {
         .expect("run mdkg");
     assert!(out.status.success(), "{out:?}");
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("Wave kf60 landed.\\u{a}Gate passed."),
+        String::from_utf8_lossy(&out.stdout).contains("Batch 60 landed.\\u{a}Gate passed."),
         "{out:?}"
     );
     let already_done = ok(&wt, "agent1", &["done", &id, "--reason", "Replacement"]);

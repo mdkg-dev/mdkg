@@ -7,11 +7,11 @@
 use super::classify::{SectionKind, section_kind};
 
 /// The namespaced `x-<namespace>.<field>` key for a 0.6.0-era
-/// `x_<namespace>_<field>` key, splitting at the first `_` after `x_`
-/// (lane 1, 2026-10-24). Returns the key and whether the split was a guess
-/// (the field holds another `_`, so the namespace could have been longer);
-/// `Err` when there's no valid split (`x_owner`, `x__a`, `x_1co_a`): the
-/// key stays as written, with a warning.
+/// `x_<namespace>_<field>` key, splitting at the first `_` after `x_`.
+/// Returns the key and whether the split was a guess (the field holds another
+/// `_`, so the namespace could have been longer); `Err` when there's no valid
+/// split (`x_owner`, `x__a`, `x_1co_a`): the key stays as written, with a
+/// warning.
 pub fn extension_key(key: &str) -> Option<Result<(String, bool), ()>> {
     let rest = key.strip_prefix("x_")?;
     // Namespaces are `[a-z][a-z0-9-]*`; fields `[a-z][a-z0-9_]*`.
@@ -43,14 +43,14 @@ const DROPPED_OPTIONS: &[(&str, bool)] = &[
 ];
 
 /// Rewrites every `capability search` invocation in `text` to `search`,
-/// dropping the options `search` lacks (C1). Returns the new text, or
-/// `None` when nothing changed, and whether an option was dropped.
+/// dropping the options `search` lacks. Returns the new text, or `None` when
+/// nothing changed, and whether an option was dropped.
 pub fn capability_search(text: &str) -> Option<(String, bool)> {
     capability_search_as(text, mdkg_format::program::name())
 }
 
-/// [`capability_search`] where the binary is also called `bin` (the name
-/// this build runs under, such as `mdkg-next` beside 0.6.0's `mdkg`).
+/// [`capability_search`] where the binary is also called `bin` (the name this
+/// build runs under, such as `mdkg-beta` beside 0.6.0's `mdkg`).
 fn capability_search_as(text: &str, bin: &str) -> Option<(String, bool)> {
     const NEEDLE: &str = "capability search";
     let own = format!("{bin} ");
@@ -616,10 +616,10 @@ mod tests {
         );
         assert_eq!(
             capability_search_as(
-                "mdkg-next capability search topic --kind skill",
-                "mdkg-next"
+                "mdkg-beta capability search topic --kind skill",
+                "mdkg-beta"
             ),
-            Some(("mdkg-next search topic".into(), true))
+            Some(("mdkg-beta search topic".into(), true))
         );
         // Prose, and other commands, stay.
         assert_eq!(capability_search("child runtime capability searches"), None);

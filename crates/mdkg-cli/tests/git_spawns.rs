@@ -1,7 +1,6 @@
-//! Each git check runs once per process (#53, task-45): the checked `Repo`
-//! is kept for the process, so a command that opens it several times (as
-//! `next` and `status` do) asks git once. A `git` on `PATH` that logs its
-//! arguments counts them.
+//! Each git check runs once per process: the checked `Repo` is kept for the
+//! process, so a command that opens it several times (as `next` and `status`
+//! do) asks git once. A `git` on `PATH` that logs its arguments counts them.
 
 #![cfg(unix)]
 
@@ -269,7 +268,7 @@ fn every_worktree_check_runs_once_per_command() {
     }
 }
 
-/// Tier 1 round 3 of 88c280a kept nothing for a config that includes
+/// An earlier build kept nothing for a config that includes
 /// another file, since included hooks could change unseen. Every git
 /// command is hardened against hooks now, and a worktree is found
 /// in-process whatever its config includes (an include that moves the
@@ -301,12 +300,11 @@ fn a_config_with_an_include_is_found_without_git() {
     );
 }
 
-/// Tier 1 round 4 of 6754aba: the system config named by
-/// `$GIT_CONFIG_SYSTEM`, and the user's XDG config when
-/// `$XDG_CONFIG_HOME` is empty, are looked at too: an include in either
+/// The system config named by `$GIT_CONFIG_SYSTEM`, and the user's XDG config
+/// when `$XDG_CONFIG_HOME` is empty, are looked at too: an include in either
 /// means every open checks. A plain worktree is found in-process, so
-/// `$GIT_CEILING_DIRECTORIES` (set to a folder above nothing here) sends
-/// the check to git, where the log counts it.
+/// `$GIT_CEILING_DIRECTORIES` (set to a folder above nothing here) sends the
+/// check to git, where the log counts it.
 #[test]
 fn includes_in_the_system_and_xdg_configs_are_seen() {
     let s = setup();
@@ -642,12 +640,11 @@ fn measure_git_spawns_per_command() {
     }
 }
 
-/// Opus final #16701 item 2 (e-gitcache item 5), in checkout mode with no
-/// registered graph checkout only: a send looks the committed config up
-/// in-process (no `ls-tree`; its bytes come through the in-process object
-/// reader), however many steps (the store's ack grace, the mail store,
-/// the send itself) consult it. Ref mode and a registered checkout read it
-/// on other paths, which this doesn't cover.
+/// In checkout mode with no registered graph checkout only, a send looks the
+/// committed config up in-process (no `ls-tree`; its bytes come through the
+/// in-process object reader), however many steps (the store's ack grace, the
+/// mail store, the send itself) consult it. Ref mode and a registered
+/// checkout read it on other paths, which this doesn't cover.
 #[test]
 fn a_checkout_mode_send_looks_up_the_committed_config_once() {
     let s = setup();
@@ -1895,10 +1892,10 @@ fn a_graph_write_starts_at_most_two_git_processes() {
     );
 }
 
-/// A ref-mode `node save` under a request id, and its retry with the same
-/// id, which replays the receipt (read-only): the replay finds the
-/// published request and reads its commit's subject with git (`git log
-/// -1`, after the git runner's hook-config read): 2, pending KGITLIB.
+/// A ref-mode `node save` under a request id, and its retry with the same id,
+/// which replays the receipt (read-only): the replay finds the published
+/// request and reads its commit's subject with git (`git log -1`, after the
+/// git runner's hook-config read): 2, until those reads move in-process.
 /// Lower a budget when a call goes; never raise one. (No graph-ref scale
 /// fixture exists yet; neither count walks the graph.)
 #[test]
@@ -2209,12 +2206,12 @@ fn ref_mode_goal_reads_name_the_graph_ref_and_refuse_from_worktree() {
     );
 }
 
-/// Parking a session's leases at its wait for review reads only the
-/// session's own worktree (LEASEPARKSCAN R1): a repository with many
-/// worktrees adds no git process, and none runs in another worktree.
-/// Judging every worktree started a `git status` and a `git ls-files` in
-/// each, on every handoff. A path the session deleted and committed is
-/// judged there too, never in a worktree that still has it (review 1 F2).
+/// Parking a session's leases at its wait for review reads only the session's
+/// own worktree: a repository with many worktrees adds no git process, and
+/// none runs in another worktree. Judging every worktree started a
+/// `git status` and a `git ls-files` in each, on every handoff. A path the
+/// session deleted and committed is judged there too, never in a worktree
+/// that still has it.
 #[test]
 fn parking_a_sessions_leases_reads_only_its_own_worktree() {
     const WORKTREES: usize = 40;

@@ -1,13 +1,13 @@
-//! The native hook corpus golden (KHOOKMAP R2, R6): every recorded harness
-//! payload under `crates/mdkg-api/tests/fixtures/hook-native/<harness>-<version>/`
-//! parses to the canonical input it names, parses the same with an unknown
-//! field added, is refused with any required field removed, and each
-//! outcome renders as the file records. The expectations were recorded once
-//! from mdkg-run's own parse and render, before the move into mdkg-api; a
-//! render is what mdkg-run's callers print, so a pair the harness has no
-//! response for (`native::Unsupported`) is recorded as an empty one. Each
-//! payload is also refused one byte over the caller's limit, and no
-//! diagnostic carries a payload's content (R4).
+//! The native hook corpus golden: every recorded harness payload under
+//! `crates/mdkg-api/tests/fixtures/hook-native/<harness>-<version>/` parses
+//! to the canonical input it names, parses the same with an unknown field
+//! added, is refused with any required field removed, and each outcome
+//! renders as the file records. The expectations were recorded once from
+//! mdkg-run's own parse and render, before the move into mdkg-api; a render
+//! is what mdkg-run's callers print, so a pair the harness has no response
+//! for (`native::Unsupported`) is recorded as an empty one. Each payload is
+//! also refused one byte over the caller's limit, and no diagnostic carries a
+//! payload's content.
 
 use std::path::{Path, PathBuf};
 
@@ -156,7 +156,7 @@ fn every_corpus_payload_parses_and_renders_as_recorded() {
             got,
             "{name}: read as before"
         );
-        // R3: the typed state the recorded input doesn't carry.
+        // The typed state the recorded input doesn't carry.
         if let Ok(input) = &parsed {
             assert_eq!(
                 input.tool_unknown,

@@ -5,10 +5,10 @@ use super::rounds::{Round, node_rounds, present_rounds, rounds_now, walk_base};
 use super::rows::{Step, bad_transition, load, load_all, plain, transition};
 use super::{
     Change, Changed, Class, Entry, EntryError, Env, Kind, REPOINT_NOT_FIX, REPOINT_SAME,
-    REPOINT_TREE, RepointRefusal,
+    REPOINT_SCOPE, REPOINT_TREE, RepointRefusal,
 };
 use crate::ledger::NodeLink;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,8 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// (`superseded_commits`). So a finding fixed before these fields were
 /// kept, or one whose fields an earlier build filled from its last fix
 /// only, loses no fixer, who could then verify, and no commit, which would
-/// drop out of the checks (Terra's code reviews #7598, finding 4, and
-/// #8466).
+/// drop out of the checks.
 pub(super) fn fix_record(
     tx: &Connection,
     e: &Entry,
@@ -86,10 +85,133 @@ pub(super) fn fix_record(
     Ok((declared, fixers))
 }
 
+/// The store's additive meta marker that it holds a fix scope: a
+/// fix's declared paths or a verifier's watch scope. Written once,
+/// lazily, never removed; the schema `9` bump keeps an older build,
+/// whose `repoint` doesn't know the scope, off the store.
+pub const NARROWED_SCOPE_META: &str = "narrowed_fix_scope";
+
+/// Minimum coordinator store schema version required before persisting
+/// narrowed fix scopes (`fix_declared_paths` / `verified.watch_paths`).
+/// Schema 9 fences pre-scope schema-8 binaries off the store so legacy
+/// `repoint` cannot rewrite narrowed records.
+const NARROWED_SCOPE_MIN_SCHEMA: u32 = 9;
+
+fn mark_narrowed(tx: &Connection) -> Result<(), EntryError> {
+    crate::store::check_schema(tx)?;
+    let version = tx
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .unwrap_or_default();
+    if version
+        .parse::<u32>()
+        .ok()
+        .is_none_or(|v| v < NARROWED_SCOPE_MIN_SCHEMA)
+    {
+        return Err(crate::store::StoreError::BadMeta(format!("schema {version:?}")).into());
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+        [NARROWED_SCOPE_META],
+    )?;
+    Ok(())
+}
+
+/// The paths finding `e` declared for fix commit `sha`
+/// (`fix_declared_paths`), empty when it declared none.
+fn declared_paths(e: &Entry, sha: &str) -> BTreeSet<String> {
+    e.data
+        .get("fix_declared_paths")
+        .and_then(|d| d.get(sha))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether finding `e`'s verification holds a reviewer-confirmed scope
+/// (`watch_paths`) while it's verified.
+pub(super) fn watched(e: &Entry) -> bool {
+    e.state == "verified"
+        && e.data
+            .get("verified")
+            .is_some_and(|v| v.get("watch_paths").is_some())
+}
+
+/// Whether finding `e` holds a scope a re-point of fix commit `from`
+/// must keep: paths declared for `from`, or a confirmed scope.
+pub(super) fn scoped(e: &Entry, from: &str) -> bool {
+    !declared_paths(e, from).is_empty() || watched(e)
+}
+
+/// Whether re-pointing `e`'s fix commit `from` to `to` (the same tree) keeps
+/// its scope exact: `to` changes every path declared for `from`; with a
+/// confirmed scope, `to` changes just the paths `from` did; and each such
+/// path reads the same at both first parents, so the two commits make the
+/// same change there.
+fn scope_holds(e: &Entry, from: &str, to: &str, env: &dyn Env) -> Result<bool, EntryError> {
+    if !scoped(e, from) {
+        return Ok(true);
+    }
+    let declared = declared_paths(e, from);
+    let (from_paths, from_parent) = env.commit_paths(from)?;
+    let (to_paths, to_parent) = env.commit_paths(to)?;
+    if !declared.is_subset(&to_paths) || (watched(e) && from_paths != to_paths) {
+        return Ok(false);
+    }
+    let entry = |parent: &Option<String>, path: &str| match parent {
+        Some(p) => env.tree_entry(p, path),
+        None => Ok(None),
+    };
+    let relevant = if watched(e) { &from_paths } else { &declared };
+    for path in relevant {
+        if entry(&from_parent, path)? != entry(&to_parent, path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Declares `paths` as the ones fix commit `sha` fixes finding `e` by
+/// (`entry fix --path`), each one `sha` changed, else refused. Nothing when
+/// `paths` is empty.
+pub(super) fn declare_paths(
+    tx: &Connection,
+    e: &mut Entry,
+    sha: &str,
+    paths: &[String],
+    env: &dyn Env,
+) -> Result<(), EntryError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let changed = env.commit_paths(sha)?.0;
+    if let Some(path) = paths.iter().find(|p| !changed.contains(*p)) {
+        return Err(EntryError::ScopeRefused {
+            entry: e.path(),
+            field: "paths",
+            path: path.clone(),
+            commit: Some(sha.to_string()),
+        });
+    }
+    let mut declared = match e.data.get("fix_declared_paths") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => serde_json::Map::new(),
+    };
+    declared.insert(sha.to_string(), json!(paths));
+    e.data
+        .insert("fix_declared_paths".into(), Value::Object(declared));
+    mark_narrowed(tx)
+}
+
 /// Records finding `e` (open or reopened) fixed at `sha`, declaring
 /// `named` (`sha` first) beside every fix commit it declared before
 /// (decided 2026-10-29: every one counts, across reopens), with `c.actor`
-/// among its fixers, which never verify (A27 rule 3, R53). A commit
+/// among its fixers, which never verify. A commit
 /// declared again is no longer superseded. `trailer` marks a fix read
 /// from a commit's `Fixes:` line ([`record_trailer_fixes`]).
 pub(super) fn fix_with(
@@ -101,8 +223,7 @@ pub(super) fn fix_with(
     c: &Change<'_>,
 ) -> Result<Changed, EntryError> {
     // A finding fixed before `fix_commits` and `fixers` were recorded
-    // carries them forward from every fix its history holds (Terra's code
-    // reviews #6548 and #7598, finding 4; Opus's #6482, finding 3).
+    // carries them forward from every fix its history holds.
     let (mut declared, fixers) = fix_record(tx, e)?;
     for commit in &named {
         if !declared.contains(commit) {
@@ -147,15 +268,15 @@ pub(super) fn fixed_at(
     transition(tx, e, "fixed", step, c)
 }
 
-/// Re-points fixed or verified finding `e`'s fix commit `from` to `to`
-/// (ENTRYREPOINT), for one of its fixers, a coordinator or a person,
-/// when the two commits have the same tree, as an amend that changed
-/// only a commit's identity leaves them: `to` takes `from`'s place in
-/// its fix, its fix commits and its verification's, and `from` is listed
-/// in `superseded_commits`, out of every check. Its state stays, and no
-/// round opens; `repoints` records both commits and the tree. Commits
-/// whose trees differ are refused ([`EntryError::RepointRefused`]), as
-/// is a `from` the finding never declared. Writes nothing when refused.
+/// Re-points fixed or verified finding `e`'s fix commit `from` to `to`, for
+/// one of its fixers, a coordinator or a person, when the two commits have
+/// the same tree, as an amend that changed only a commit's identity leaves
+/// them: `to` takes `from`'s place in its fix, its fix commits and its
+/// verification's, and `from` is listed in `superseded_commits`, out of every
+/// check. Its state stays, and no round opens; `repoints` records both
+/// commits and the tree. Commits whose trees differ are refused
+/// ([`EntryError::RepointRefused`]), as is a `from` the finding never
+/// declared. Writes nothing when refused.
 pub(super) fn repoint(
     tx: &Connection,
     e: &mut Entry,
@@ -197,6 +318,16 @@ pub(super) fn repoint(
     if tree != other {
         return Err(refused(REPOINT_TREE, Some((tree, other))));
     }
+    if !scope_holds(e, &from, &to, env)? {
+        return Err(refused(REPOINT_SCOPE, None));
+    }
+    let declared_from = declared_paths(e, &from);
+    if !declared_from.is_empty()
+        && let Some(Value::Object(d)) = e.data.get_mut("fix_declared_paths")
+        && let Some(paths) = d.remove(&from)
+    {
+        d.insert(to.clone(), paths);
+    }
     // `to` in `from`'s place, once.
     let swap = |list: Vec<String>| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -228,6 +359,23 @@ pub(super) fn repoint(
     {
         let commits = swap(strs(verified.get("fix_commits")));
         verified.insert("fix_commits".into(), json!(commits));
+    }
+    // An unscoped verification's evidence is its fix commits' paths: read
+    // again for `to`, which may change others.
+    if e.state == "verified" && !watched(e) {
+        let commits = e
+            .data
+            .get("verified")
+            .and_then(|v| v.get("fix_paths").map(|_| strs(v.get("fix_commits"))));
+        if let Some(commits) = commits {
+            let mut paths = BTreeSet::new();
+            for commit in &commits {
+                paths.extend(env.commit_paths(commit)?.0);
+            }
+            if let Some(Value::Object(verified)) = e.data.get_mut("verified") {
+                verified.insert("fix_paths".into(), json!(paths));
+            }
+        }
     }
     e.data.insert("fix_commits".into(), json!(swap(declared)));
     let mut gone = e.get_strs("superseded_commits");
@@ -338,7 +486,7 @@ fn raised_against(
 }
 
 /// Verifies fixed (or, as `reverify`, verified) finding `e` at `at`, a
-/// full commit id, for `verifier` (A27 rule 3), through its fix commit
+/// full commit id, for `verifier`, through its fix commit
 /// `fix`: the op's is the finding's last fix, a clean round's the one
 /// its range holds ([`verify_round_fixes`](super::rounds::verify_round_fixes)). `verify`'s checks and
 /// record, shared by the op and a clean round's completion
@@ -354,13 +502,13 @@ pub(super) fn verify_at(
     at: &str,
     op_name: &str,
     verifier: &str,
+    confirm: &BTreeSet<String>,
     c: &Change<'_>,
     env: &dyn Env,
 ) -> Result<Changed, EntryError> {
-    // The fixer never verifies (R53): every recorded fixer, and the
-    // last fix's `by` for a finding fixed before `fixers` was
-    // recorded (Opus's code review #6482, finding 3). The verify op's
-    // verifier is its actor.
+    // The fixer never verifies: every recorded fixer, and the last
+    // fix's `by` for a finding fixed before `fixers` was recorded. The verify
+    // op's verifier is its actor.
     if fix_record(tx, e)?.1.iter().any(|f| f == verifier) {
         return Err(EntryError::NotAllowed {
             class: c.class,
@@ -376,8 +524,8 @@ pub(super) fn verify_at(
     if fix.is_empty() || !env.contains(&fix, at)? {
         return Err(not_covered());
     }
-    // Inside a round on the node, open or closed (A27 rule 3).
-    // Less a round a pruned head left (ENTRYREBIND, review 1's F3).
+    // Inside a round on the node, open or closed.
+    // Less a round a pruned head left.
     let rounds = present_rounds(node_rounds(tx, &e.node, false)?, env)?;
     let holding = |sha: &str| -> Result<Vec<&Round>, EntryError> {
         let mut out = Vec::new();
@@ -393,12 +541,58 @@ pub(super) fn verify_at(
         return Err(not_covered());
     }
     // Every declared fix commit, rebuilt from the history for a
-    // finding recorded before they were kept (Terra's #8466).
+    // finding recorded before they were kept.
     let mut fix_commits = fix_record(tx, e)?.0;
     if fix_commits.is_empty() {
         fix_commits.push(fix.clone());
     }
-    if let Some(commit) = fix_absent(env, &fix_commits, at)? {
+    // The fix's evidence first: each commit's paths, or, with a verifier's
+    // watch scope, the paths it declared. A fix is judged present per commit
+    // against its own evidence, and re-verify watches the union.
+    let mut fix_paths = BTreeSet::new();
+    let mut changes = Vec::new();
+    for commit in &fix_commits {
+        let (paths, parent) = env.commit_paths(commit)?;
+        let declared = declared_paths(e, commit);
+        let own = if confirm.is_empty() || declared.is_empty() {
+            paths.clone()
+        } else {
+            declared
+        };
+        fix_paths.extend(own.iter().cloned());
+        changes.push(CommitChange {
+            commit: commit.clone(),
+            paths,
+            own,
+            parent,
+        });
+    }
+    let mut watch_paths = BTreeSet::new();
+    if !confirm.is_empty() {
+        let refused = |path: &String, commit: Option<String>| EntryError::ScopeRefused {
+            entry: e.path(),
+            field: "confirm_fix_paths",
+            path: path.clone(),
+            commit,
+        };
+        if let Some(path) = fix_paths.difference(confirm).next() {
+            return Err(refused(path, None));
+        }
+        // A path the reviewer adds is a blob, symlink or submodule the
+        // verified head holds, never missing or a directory, so a
+        // misspelt or tree path never watches nothing.
+        for path in confirm.difference(&fix_paths) {
+            if !env
+                .tree_entry(at, path)?
+                .as_deref()
+                .is_some_and(watchable_tree_entry)
+            {
+                return Err(refused(path, Some(at.to_string())));
+            }
+            watch_paths.insert(path.clone());
+        }
+    }
+    if let Some(commit) = fix_absent(e, env, &changes, at)? {
         return Err(EntryError::FixAbsent {
             entry: e.path(),
             commit,
@@ -407,8 +601,7 @@ pub(super) fn verify_at(
     }
     // The verify's walk: the lowest-numbered round holding V that
     // has an anchored walk (else the lowest such covering the fix),
-    // then its longest walk. Without one, verify is refused (the
-    // orchestrator on Terra's #6548).
+    // then its longest walk. Without one, verify is refused.
     let at_rounds = holding(at)?;
     let mut chosen = None;
     for r in at_rounds.iter().chain(covering.iter()) {
@@ -417,16 +610,16 @@ pub(super) fn verify_at(
             break;
         }
     }
-    // Only when no stored start gives one: the same rounds with
-    // GATEWALK's gate-time starts ([`rounds_now`]), so a stacked round
-    // whose base has since landed under another task's clean round can
-    // carry a reviewer's verify. Every check above still applies.
+    // Only when no stored start gives one: the same rounds with gate-time
+    // starts ([`rounds_now`]), so a stacked round whose base has since landed
+    // under another task's clean round can carry a reviewer's verify. Every
+    // check above still applies.
     if chosen.is_none() {
         let (now, witnesses) = rounds_now(tx, &load_all(tx, &e.node.uuid)?, false, env)?;
         if !witnesses.is_empty() {
             for r in at_rounds.iter().chain(covering.iter()) {
                 // An optional search: past the walk bound it finds
-                // nothing, and the refusal stands (review 1's F3).
+                // nothing, and the refusal stands.
                 if let Some(r) = now.iter().find(|n| n.id == r.id)
                     && matches!(walk_base(&now, r), Ok(Some(_)))
                 {
@@ -439,19 +632,18 @@ pub(super) fn verify_at(
     let Some(round) = chosen else {
         return Err(not_covered());
     };
-    // The fix commits' own paths (GATELAND R6): re-verify fires on the
-    // task's own later commits that touch them.
-    let mut fix_paths = BTreeSet::new();
-    for commit in &fix_commits {
-        fix_paths.extend(env.commit_paths(commit)?.0);
+    // Re-verify fires on the task's own later commits that touch the
+    // evidence (`fix_paths`) or a path only the verifier's scope adds
+    // (`watch_paths`, present whenever a scope was confirmed).
+    let mut verified = json!({
+        "sha": at, "by": verifier, "at": c.now_ms, "review": round,
+        "fix_commits": fix_commits, "fix_paths": fix_paths,
+    });
+    if !confirm.is_empty() {
+        verified["watch_paths"] = json!(watch_paths);
+        mark_narrowed(tx)?;
     }
-    e.data.insert(
-        "verified".into(),
-        json!({
-            "sha": at, "by": verifier, "at": c.now_ms, "review": round,
-            "fix_commits": fix_commits, "fix_paths": fix_paths,
-        }),
-    );
+    e.data.insert("verified".into(), verified);
     let step = Step {
         at_sha: Some(at.to_string()),
         ..plain(op_name, None)
@@ -459,23 +651,59 @@ pub(super) fn verify_at(
     transition(tx, e, "verified", step, c)
 }
 
-/// The first fix commit `at` undoes, judged per commit against its own
-/// first parent, never a base: every path the commit changed reads at
-/// `at` as at its first parent (A27 rule 3, `entry.fix_absent`). A commit
-/// whose paths can't be listed is never judged undone.
+/// Whether a `git ls-tree` entry (`<mode> <type> <oid>\t<path>`) names a
+/// leaf entry (`diff-tree -r` reports): a blob (`100644`/`100755`),
+/// symlink (`120000`), or submodule/gitlink (`160000 commit`), never a
+/// directory (`040000 tree`).
+fn watchable_tree_entry(entry: &str) -> bool {
+    let Some((meta, _)) = entry.split_once('\t') else {
+        return false;
+    };
+    let mut parts = meta.split(' ');
+    let (Some(mode), Some(kind)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    matches!(
+        (mode, kind),
+        ("100644" | "100755" | "120000", "blob") | ("160000", "commit")
+    )
+}
+
+struct CommitChange {
+    commit: String,
+    paths: BTreeSet<String>,
+    own: BTreeSet<String>,
+    parent: Option<String>,
+}
+
+/// The first fix commit `at` undoes, judged per commit against its own first
+/// parent and its own evidence (its declared paths, or all its changed paths
+/// when it declared none or no scope was confirmed; `entry.fix_absent`). A
+/// commit whose paths are empty is never judged undone; one whose changes its
+/// own evidence leaves out entirely is refused, as the scope no longer
+/// describes it.
 fn fix_absent(
+    e: &Entry,
     env: &dyn Env,
-    fix_commits: &[String],
+    changes: &[CommitChange],
     at: &str,
 ) -> Result<Option<String>, EntryError> {
-    for commit in fix_commits {
-        let (paths, parent) = env.commit_paths(commit)?;
-        if paths.is_empty() {
+    for c in changes {
+        if c.paths.is_empty() {
             continue;
         }
+        let judged: Vec<&String> = c.paths.intersection(&c.own).collect();
+        if judged.is_empty() {
+            return Err(EntryError::ScopeRefused {
+                entry: e.path(),
+                field: "fix_paths",
+                path: String::new(),
+                commit: Some(c.commit.clone()),
+            });
+        }
         let mut undone = true;
-        for path in &paths {
-            let before = match &parent {
+        for path in judged {
+            let before = match &c.parent {
                 Some(p) => env.tree_entry(p, path)?,
                 None => None,
             };
@@ -485,7 +713,7 @@ fn fix_absent(
             }
         }
         if undone {
-            return Ok(Some(commit.clone()));
+            return Ok(Some(c.commit.clone()));
         }
     }
     Ok(None)

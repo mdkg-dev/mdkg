@@ -3,7 +3,7 @@
   "scenario": "rate-limit-retry",
   "summary": "Retry by cause under a long-running supervisor (the default `retry: backoff`): capped's turn hits Claude's weekly usage limit (cause cap), so its retry waits for the limit's reset, about 75 s on; busy's turn gets an overloaded 529 (cause provider_5xx), so its retry backs off on the schedule's first step, a minute. Each retry runs on the same unacked mail and replies, and each supervisor is then drained.",
   "oracle": {
-    "owner": "task-01a1f4db-f5b5-76d7-b847-3c1cdca26227",
+    "owner": "task-0192f3a4-0000-7000-8000-00000000c122",
     "expires": "2027-03-01",
     "recorded_from": "5b19170b9bb7d1364f508cefc189e9601c4b5436",
     "implementation": "mdkg-run, the frozen launcher, as `mdkg agents up`",

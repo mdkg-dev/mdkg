@@ -63,9 +63,9 @@ fn reads_heads_and_bodies_in_turn_then_a_clean_close() {
 
 #[test]
 fn a_body_read_with_its_head_may_hold_any_byte() {
-    // Claude #9693: a body arriving in the same read as its head (a
-    // pretty-printed JSON body, a binary one) is not checked as head
-    // bytes, and a second request behind it reads normally.
+    // A body arriving in the same read as its head (a pretty-printed JSON
+    // body, a binary one) is not checked as head bytes, and a second
+    // request behind it reads normally.
     let (mut c, mut peer) = conn();
     let mut bytes = b"POST / HTTP/1.1\r\nContent-Length: 6\r\n\r\n".to_vec();
     bytes.extend_from_slice(b"a\nb\0\rc");
@@ -412,8 +412,7 @@ fn scripted(chunks: &[&[u8]], limits: HeadLimits) -> Box<dyn HttpConnection> {
 
 #[test]
 fn a_head_exactly_at_its_limits_passes_however_its_crlfs_split() {
-    // Terra 4 #9744, Terra 3 #9769 #3: a CR waiting for its LF isn't
-    // content.
+    // A CR waiting for its LF isn't content.
     let limits = HeadLimits {
         request_line: 16,
         header_bytes: 10,
@@ -449,8 +448,8 @@ fn a_head_exactly_at_its_limits_passes_however_its_crlfs_split() {
 
 #[test]
 fn a_headerless_head_isnt_charged_for_the_next_request() {
-    // Terra 3 #9769 #2: a second request read in the same chunk doesn't
-    // count against the first head's limits.
+    // A second request read in the same chunk doesn't count against the
+    // first head's limits.
     let limits = HeadLimits {
         request_line: 64,
         header_bytes: 32,
@@ -468,9 +467,9 @@ fn a_headerless_head_isnt_charged_for_the_next_request() {
 
 #[test]
 fn read_ahead_is_bounded_and_buffered_body_bytes_are_never_parsed() {
-    // Orchestrator's call on Terra 4 #9744: a head and its body in one
-    // read yield the head; the body (here shaped like a request) is
-    // returned by read_body exactly, and never parsed as a head.
+    // A head and its body in one read yield the head; the body (here shaped
+    // like a request) is returned by read_body exactly, and never parsed as
+    // a head.
     let body = b"GET /evil HTTP/1.1\r\n\r\n";
     let mut one = format!("POST / HTTP/1.1\r\ncontent-length: {}\r\n\r\n", body.len()).into_bytes();
     one.extend_from_slice(body);
@@ -499,7 +498,7 @@ fn read_ahead_is_bounded_and_buffered_body_bytes_are_never_parsed() {
 
 #[test]
 fn a_head_trickled_a_byte_at_a_time_is_scanned_once() {
-    // Terra 4 #9744: work stays proportional to the bytes received.
+    // Work stays proportional to the bytes received.
     let limits = HeadLimits {
         request_line: 64,
         header_bytes: 64 * 1024,
@@ -523,9 +522,9 @@ fn a_head_trickled_a_byte_at_a_time_is_scanned_once() {
 
 #[test]
 fn a_peer_that_stops_reading_fails_the_write_in_time() {
-    // Terra 4 #9744, Terra 1 #9908: an SSE write to a peer that never
-    // reads fails within the frame's timeout; the writer runs under a
-    // bounded wait so a hang fails the test instead of stalling it.
+    // An SSE write to a peer that never reads fails within the frame's
+    // timeout; the writer runs under a bounded wait so a hang fails the
+    // test instead of stalling it.
     let (a, peer) = UnixStream::pair().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let started = Instant::now();
@@ -559,8 +558,8 @@ fn a_peer_that_stops_reading_fails_the_write_in_time() {
 
 #[test]
 fn a_head_request_gets_a_bodiless_405_and_the_connection_closes() {
-    // Orchestrator's call on Terra 3 #9769: serve doesn't support HEAD;
-    // the listener answers 405 with no body and closes.
+    // Serve doesn't support HEAD; the listener answers 405 with no body and
+    // closes.
     let (mut c, mut peer) = conn();
     peer.write_all(b"HEAD /v1/status HTTP/1.1\r\nHost: h\r\n\r\n")
         .unwrap();
@@ -583,11 +582,11 @@ fn a_head_request_gets_a_bodiless_405_and_the_connection_closes() {
 
 #[test]
 fn stream_headers_and_205_framing() {
-    // Terra 4 #9744: the stream's own headers can't be overridden.
+    // The stream's own headers can't be overridden.
     for h in ["Content-Type", "cache-control"] {
         assert!(written(|c| c.start_stream(&[(h.into(), "x".into())])).is_err());
     }
-    // Terra 3 #9769 #4: 205 carries content-length: 0 and no body.
+    // 205 carries content-length: 0 and no body.
     let r = Response {
         status: 205,
         headers: vec![],
@@ -607,8 +606,8 @@ fn stream_headers_and_205_framing() {
 
 #[test]
 fn a_response_to_a_peer_reading_a_little_at_a_time_fails_in_time() {
-    // Claude #9884, Terra 1 #9908: the timeout is the whole response's,
-    // however the peer's reads let partial writes through.
+    // The timeout is the whole response's, however the peer's reads let
+    // partial writes through.
     let (a, mut peer) = UnixStream::pair().unwrap();
     let reader = thread::spawn(move || {
         let mut b = [0u8; 64];
@@ -647,7 +646,7 @@ fn a_response_to_a_peer_reading_a_little_at_a_time_fails_in_time() {
 
 #[test]
 fn the_first_byte_and_the_whole_head_have_their_own_timeouts() {
-    // serve-core's read_head(first_byte, whole).
+    // `read_head(first_byte, whole)`.
     let (mut c, _peer) = conn();
     let started = Instant::now();
     assert!(matches!(
@@ -677,8 +676,7 @@ fn the_first_byte_and_the_whole_head_have_their_own_timeouts() {
 
 #[test]
 fn a_refused_heads_request_is_marked() {
-    // serve-core's ReadError { reason, head }: a HEAD's refusal carries
-    // no body.
+    // `ReadError { reason, head }`: a HEAD's refusal carries no body.
     let m = |bytes: &[u8]| match head_of(bytes) {
         Err(ReadError::Malformed { reason, head }) => (reason, head),
         Err(ReadError::TooLarge { reason, head }) => (reason, head),
@@ -692,8 +690,8 @@ fn a_refused_heads_request_is_marked() {
 
 #[test]
 fn a_body_with_stray_bytes_in_the_heads_own_read_is_left_alone() {
-    // Claude #9884 #2: the #9693 failure, pinned with one deterministic
-    // read carrying the head and a body holding LF, NUL and CR.
+    // A regression, pinned with one deterministic read carrying the head
+    // and a body holding LF, NUL and CR.
     let mut one = b"POST / HTTP/1.1\r\ncontent-length: 6\r\n\r\n".to_vec();
     one.extend_from_slice(b"a\nb\0\rc");
     let mut c = scripted(&[&one], LIMITS);
@@ -736,9 +734,9 @@ impl Io for Counted {
 
 #[test]
 fn read_ahead_takes_no_more_than_the_head_limits() {
-    // Terra 1 #9908 #4: measured where it happens, before read_head
-    // returns: offered a head and 1 MiB in one read, the codec takes at
-    // most request_line + header_bytes + 4 bytes.
+    // Measured where it happens, before read_head returns: offered a head
+    // and 1 MiB in one read, the codec takes at most request_line +
+    // header_bytes + 4 bytes.
     let mut big = b"POST / HTTP/1.1\r\n\r\n".to_vec();
     big.extend_from_slice(&vec![b'x'; 1 << 20]);
     let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -752,11 +750,10 @@ fn read_ahead_takes_no_more_than_the_head_limits() {
 
 #[test]
 fn a_keep_alive_head_gets_all_of_whole_from_its_first_byte() {
-    // Terra 2 #10025: idling before a head doesn't eat into the head's
-    // own `whole`. Margins that hold on a loaded CI runner: the idle alone is longer
-    // than `whole`, so `whole` counted from the call would time out
-    // before the first byte, and the head (about 180 ms) has five times
-    // that from its first byte.
+    // Idling before a head doesn't eat into the head's own `whole`. Margins
+    // that hold on a loaded CI runner: the idle alone is longer than `whole`,
+    // so `whole` counted from the call would time out before the first byte,
+    // and the head (about 180 ms) has five times that from its first byte.
     let (first_byte, whole) = (Duration::from_secs(10), Duration::from_secs(1));
     let (mut c, mut peer) = conn();
     let w = thread::spawn(move || {
@@ -770,7 +767,7 @@ fn a_keep_alive_head_gets_all_of_whole_from_its_first_byte() {
     let h = c.read_head(first_byte, whole);
     assert_eq!(h.unwrap().unwrap().path, "/");
     // And a head that has started, then stalls, times out at `whole`
-    // from its first byte, well before `first_byte` (Claude #10166).
+    // from its first byte, well before `first_byte`.
     let mut peer = w.join().unwrap();
     peer.write_all(b"GET /2 HT").unwrap();
     let started = Instant::now();
@@ -783,7 +780,7 @@ fn a_keep_alive_head_gets_all_of_whole_from_its_first_byte() {
 
 #[test]
 fn an_empty_line_before_the_request_line_is_refused() {
-    // Terra 2 #10025: so a HEAD is always seen at byte 0.
+    // So a HEAD is always seen at byte 0.
     match head_of(b"\r\nHEAD / HTTP/1.1\r\nA\r\n\r\n") {
         Err(ReadError::Malformed { reason, .. }) => {
             assert_eq!(reason, "empty line before the request line")
@@ -794,7 +791,7 @@ fn an_empty_line_before_the_request_line_is_refused() {
 
 #[test]
 fn an_expired_deadline_writes_nothing() {
-    // Terra 2 #10025: the deadline is checked before the first attempt.
+    // The deadline is checked before the first attempt.
     let (mut a, mut peer) = UnixStream::pair().unwrap();
     let past = Instant::now() - Duration::from_millis(1);
     let err = a.write_by(b"x", past).unwrap_err();
@@ -807,9 +804,8 @@ fn an_expired_deadline_writes_nothing() {
 
 #[test]
 fn a_pipelined_request_gets_no_answer_the_connection_ends_after_the_first() {
-    // Orchestrator's call on Terra 3 #10083: two requests in one packet
-    // get one response, which says connection: close, then the end; the
-    // second is never parsed.
+    // Two requests in one packet get one response, which says connection:
+    // close, then the end; the second is never parsed.
     let (mut c, mut peer) = conn();
     peer.write_all(b"GET /1 HTTP/1.1\r\n\r\nGET /2 HTTP/1.1\r\n\r\n")
         .unwrap();
@@ -830,8 +826,8 @@ fn a_pipelined_request_gets_no_answer_the_connection_ends_after_the_first() {
 
 #[test]
 fn an_interim_response_doesnt_end_an_exchange() {
-    // #10083: a 1xx isn't a final response, so it neither closes for
-    // leftover bytes nor marks the connection between exchanges.
+    // A 1xx isn't a final response, so it neither closes for leftover bytes
+    // nor marks the connection between exchanges.
     let (mut c, mut peer) = conn();
     peer.write_all(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\nhi")
         .unwrap();
@@ -849,9 +845,8 @@ fn an_interim_response_doesnt_end_an_exchange() {
 
 #[test]
 fn a_refusal_before_a_method_is_established_is_bodiless() {
-    // Orchestrator's call on Terra 3 #10182: refused before a method
-    // other than HEAD is known, the answer carries no body, so the
-    // no-body-for-HEAD rule can't be evaded.
+    // Refused before a method other than HEAD is known, the answer carries
+    // no body, so the no-body-for-HEAD rule can't be evaded.
     let flag = |bytes: &[u8]| match head_of(bytes) {
         Err(ReadError::Malformed { reason, head }) => (reason, head),
         Err(ReadError::TooLarge { reason, head }) => (reason, head),
@@ -896,9 +891,9 @@ fn answer_to_refused(bytes: &[u8]) -> (String, bool) {
 
 #[test]
 fn a_refused_head_is_answered_then_the_connection_ends() {
-    // #10182: a bodiless refusal's body is dropped whatever serve gave,
-    // and after any refusal the answer says connection: close and the
-    // connection ends.
+    // A bodiless refusal's body is dropped whatever serve gave, and after
+    // any refusal the answer says connection: close and the connection
+    // ends.
     assert_eq!(
         answer_to_refused(b"head / HTTP/1.1\r\n\r\n"),
         (
@@ -1010,10 +1005,9 @@ fn status(code: u16) -> Response {
 
 #[test]
 fn an_unclean_close_is_clean_only_with_no_request_outstanding() {
-    // Orchestrator's call on #10296: requests are counted, up for a head
-    // read, down for a final response; only at zero is an unclean close
-    // before a head a clean end.
-    // A 100 Continue doesn't answer the request.
+    // Requests are counted, up for a head read, down for a final response;
+    // only at zero is an unclean close before a head a clean end. A 100
+    // Continue doesn't answer the request.
     let mut c = cut(&[b"POST / HTTP/1.1\r\n\r\n"]);
     c.read_head(T, T).unwrap().unwrap();
     c.write_response(&status(100), false, T).unwrap();
@@ -1058,8 +1052,8 @@ fn a_reset_between_exchanges_is_a_close_and_an_error_elsewhere() {
 
 #[test]
 fn an_answer_before_the_declared_body_is_read_ends_the_connection() {
-    // Terra 2 #10352: the body arrives after serve answered; it must not
-    // be read as the next head.
+    // The body arrives after serve answered; it must not be read as the
+    // next head.
     let (mut c, mut peer) = conn();
     peer.write_all(b"POST / HTTP/1.1\r\ncontent-length: 25\r\n\r\n")
         .unwrap();
@@ -1102,8 +1096,8 @@ fn an_answer_before_the_declared_body_is_read_ends_the_connection() {
 
 #[test]
 fn a_request_arriving_after_the_answer_is_the_next_one() {
-    // Terra 2 #10352 #4: only bytes already read when the answer is
-    // written are a pipelined request; a later one is kept-alive's next.
+    // Only bytes already read when the answer is written are a pipelined
+    // request; a later one is kept-alive's next.
     let (mut c, mut peer) = conn();
     peer.write_all(b"GET /1 HTTP/1.1\r\n\r\n").unwrap();
     assert_eq!(c.read_head(T, T).unwrap().unwrap().path, "/1");
@@ -1149,12 +1143,11 @@ fn lingered_answer(request: &'static [u8], close: bool) -> (String, Duration) {
 
 #[test]
 fn the_codec_lingers_when_it_ends_a_connection_so_the_answer_isnt_reset() {
-    // Terra 2 #10352 #3, #10386 #3 (RFC 9112 section 9.6): over TCP,
-    // closing with the peer's later bytes unread resets the connection;
-    // the codec reads and drops them before write_response returns, so
-    // the client gets the whole answer whether or not serve calls
-    // read_head again: when it ends a connection itself (pipelined
-    // bytes), and when serve asks it to (close).
+    // RFC 9112 section 9.6: over TCP, closing with the peer's later bytes
+    // unread resets the connection; the codec reads and drops them before
+    // write_response returns, so the client gets the whole answer whether
+    // or not serve calls read_head again: when it ends a connection itself
+    // (pipelined bytes), and when serve asks it to (close).
     let want = "HTTP/1.1 200 OK\r\ncontent-length: 6\r\nconnection: close\r\n\r\nanswer";
     for (request, close) in [
         (
@@ -1216,8 +1209,8 @@ fn the_lingering_read_is_bounded() {
 
 #[test]
 fn a_body_read_short_of_its_declared_length_ends_the_connection() {
-    // Terra 2 #10386 #2: read_body's lengths are counted against the
-    // declared content-length; the rest can't start a request.
+    // `read_body`'s lengths are counted against the declared
+    // content-length; the rest can't start a request.
     let answer = |head: &[u8], reads: &[u64]| {
         let (mut c, mut peer) = conn();
         peer.write_all(head).unwrap();
@@ -1232,8 +1225,8 @@ fn a_body_read_short_of_its_declared_length_ends_the_connection() {
     };
     let twenty = b"POST / HTTP/1.1\r\ncontent-length: 20\r\n\r\n0123456789abcdefghij";
     // Only 10 of the 20 have arrived when serve answers; the rest, shaped
-    // as a request, comes after (Terra 2 #10418), so nothing is left
-    // buffered to end the connection but the count.
+    // as a request, comes after, so nothing is left buffered to end the
+    // connection but the count.
     let ten_of_twenty = b"POST / HTTP/1.1\r\ncontent-length: 20\r\n\r\n0123456789";
     assert!(answer(ten_of_twenty, &[10]), "10 of 20 read");
     assert!(!answer(twenty, &[10, 10]), "all 20, in two reads");
@@ -1250,8 +1243,8 @@ fn a_body_read_short_of_its_declared_length_ends_the_connection() {
 
 #[test]
 fn a_head_that_times_out_before_its_method_is_known_gets_a_bodiless_answer() {
-    // Terra 2 #10361: a stalled `HEAD /x HT` gets no body in its 408; a
-    // stalled GET keeps it. Either way the connection ends.
+    // A stalled `HEAD /x HT` gets no body in its 408; a stalled GET keeps
+    // it. Either way the connection ends.
     let answer = |partial: &[u8]| {
         let (mut c, mut peer) = conn();
         peer.write_all(partial).unwrap();

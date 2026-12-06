@@ -17,11 +17,11 @@ permanent = "These literals are the guard's search patterns and never read the p
 file = "crates/mdkg-session/src/seam/procs.rs"
 functions = { boot_time = 1, environment_value = 2, folder = 2, group_members = 1, identity = 2, info = 1, query = 2, stat = 1, table = 3 }
 reason = "the kernel owns process identity, caller directory and ancestry reads, plus the seam's process snapshot"
-permanent = "A maintainer approved one exact permanent row for the kernel process-identity module (process-table decision D4)."
+permanent = "A maintainer approved one exact permanent row for the kernel process-identity module (the process-table decision)."
 
 [[site]]
 file = "crates/mdkg-run/src/turn.rs"
 functions = { marked = 3 }
 reason = "finds a turn's processes by the mark in their environment"
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-17

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.turn.v1",
-  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. One harness run for an agent (A7). Its receipt is `mdkg.turn.receipt.v1`, unchanged.",
+  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. One harness run for an agent. Its receipt is `mdkg.turn.receipt.v1`, unchanged.",
   "x-mdkg-status": "draft",
   "type": "object",
   "properties": {

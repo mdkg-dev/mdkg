@@ -8,7 +8,7 @@ mdkg-format = 0
 mdkg-git = 0
 mdkg-lock = 0
 # Development tooling: the macOS cargo runner, std only. A maintainer
-# approved its layer on 2026-11-24 (check runner decision D4).
+# approved its layer on 2026-11-24 (the check runner decision).
 mdkg-first-launch = 0
 mdkg-graph = 1
 mdkg-log = 1
@@ -36,13 +36,13 @@ mdkg-launcher-traces = 6
 # Development tooling: the check runner (`cargo run -p mdkg-xtask --
 # check`). It uses the host API for the architecture guard and test lock.
 # Nothing depends on it. A maintainer approved its
-# layer on 2026-11-24 (check runner decision D4).
+# layer on 2026-11-24 (the check runner decision).
 mdkg-xtask = 7
 mdkg = 7
 
 [allow.mdkg-git]
 targets = ["mdkg-format"]
-permanent = "Generated SSH and merge-driver commands quote their shell words with mdkg_format::shell, default features off. A maintainer approved this on 2026-11-21 (shared shell quoting decision D3)."
+permanent = "Generated SSH and merge-driver commands quote their shell words with mdkg_format::shell, default features off. A maintainer approved this on 2026-11-21 (the shared shell quoting decision)."
 
 [allow.mdkg-first-launch]
 targets = ["mdkg-lock"]
@@ -58,7 +58,7 @@ permanent = "Log records use the shared format."
 
 [allow.mdkg-session]
 targets = ["mdkg-format", "mdkg-git", "mdkg-graph", "mdkg-index"]
-permanent = "The launcher error moved here: RunError's facts field is an mdkg_format::Facts, and RunError::into_graph_error builds an mdkg_graph::GraphError from an mdkg_format::Diagnostic. A maintainer approved these edges in the launcher error move (decision D1). The launcher's folder moved here: state::run_dir calls mdkg_git::common_dir. A maintainer approved that edge in the launcher state move (decision D1). install::skill_md moved here: a skill's include markers name nodes by id, resolved with mdkg_index::resolve::resolve_id. A maintainer approved rank 3 as the maximum in the layer plan (decision Q6)."
+permanent = "The launcher error moved here: RunError's facts field is an mdkg_format::Facts, and RunError::into_graph_error builds an mdkg_graph::GraphError from an mdkg_format::Diagnostic. A maintainer approved these edges in the launcher error move. The launcher's folder moved here: state::run_dir calls mdkg_git::common_dir. A maintainer approved that edge in the launcher state move. install::skill_md moved here: a skill's include markers name nodes by id, resolved with mdkg_index::resolve::resolve_id. A maintainer approved rank 3 as the maximum in the layer plan (decision Q6)."
 
 [allow.mdkg-coord]
 targets = ["mdkg-format", "mdkg-log"]
@@ -98,7 +98,7 @@ permanent = "Test selection reads graph configuration and Git changes."
 [allow.mdkg-run]
 targets = ["mdkg-api", "mdkg-format", "mdkg-git", "mdkg-graph", "mdkg-ops", "mdkg-session"]
 dev_targets = ["mdkg-session"]
-permanent = "The launcher calls the kernel's operations and adds its own rows to the kernel's operation registry, uses the lower format, Git, graph and operation primitives, and shares harness and role identities with the kernel through mdkg-session (and enables mdkg-session's __test-points in dev-dependencies; dec-01a2382d-b8d0)."
+permanent = "The launcher calls the kernel's operations and adds its own rows to the kernel's operation registry, uses the lower format, Git, graph and operation primitives, and shares harness and role identities with the kernel through mdkg-session (and enables mdkg-session's __test-points in dev-dependencies)."
 
 [allow.mdkg-serve]
 targets = ["mdkg-api", "mdkg-format", "mdkg-ops", "mdkg-presence", "mdkg-wire"]
@@ -107,13 +107,13 @@ permanent = "The server hosts the kernel, transport and presence interfaces."
 [allow.mdkg-fake-harness]
 targets = ["mdkg-session"]
 dev_targets = ["mdkg-run"]
-permanent = "Test-only harness: its library depends on mdkg-session's Harness and Role, and its launcher scenario test dev-depends on mdkg-run (D1, LANECEDGES; dec-01a2382d-b8d0)."
+permanent = "Test-only harness: its library depends on mdkg-session's Harness and Role, and its launcher scenario test dev-depends on mdkg-run."
 
 # Test-support oracle crate: dated with its corpus, deleted with it. The
 # launcher retirement work moves the corpus to the replacement launcher or deletes it.
 [allow.mdkg-launcher-traces]
 targets = ["mdkg-coord", "mdkg-coord-sqlite"]
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2027-03-01
 
 [allow.mdkg]
@@ -123,8 +123,8 @@ targets = [
 ]
 build_targets = ["mdkg-format"]
 dev_targets = ["mdkg-coord", "mdkg-coord-sqlite", "mdkg-graph", "mdkg-log"]
-permanent = "The executable composes the workspace interfaces and their lower-level types, uses mdkg-format in build.rs, and restricts store/graph/log crates to dev-dependencies for integration tests (dec-01a2382d-b8d0)."
+permanent = "The executable composes the workspace interfaces and their lower-level types, uses mdkg-format in build.rs, and restricts store/graph/log crates to dev-dependencies for integration tests."
 
 [allow.mdkg-xtask]
 targets = ["mdkg-affected", "mdkg-api", "mdkg-git", "mdkg-session"]
-permanent = "The check runner plans `check --affected` in process (mdkg_affected::decide, its rules read through mdkg_session::orchestration::authority, the edges a maintainer approved on 2026-11-25), calls the architecture guard in process (mdkg_api::guard), takes the machine test lock through mdkg_api::host, and verifies the checkout strictly in process through mdkg-git (toplevel under without_spawn, committed::verify on the in-process tree reader). A maintainer approved these edges on 2026-11-24 (check runner decision D4; stale mdkg-first-launch edge removed under dec-01a2382d-b8d0)."
+permanent = "The check runner plans `check --affected` in process (mdkg_affected::decide, its rules read through mdkg_session::orchestration::authority, the edges a maintainer approved on 2026-11-25), calls the architecture guard in process (mdkg_api::guard), takes the machine test lock through mdkg_api::host, and verifies the checkout strictly in process through mdkg-git (toplevel under without_spawn, committed::verify on the in-process tree reader). A maintainer approved these edges on 2026-11-24 (the check runner's decision; the stale mdkg-first-launch edge was removed)."

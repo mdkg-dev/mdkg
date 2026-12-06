@@ -1,8 +1,7 @@
-//! Ref mode's graph access for this program's commands (edd-01a18867,
-//! "Worktree-free writes"): the kernel's binding of a command to the graph
-//! cache ([`mdkg_api::leases::bind`]), run with this command's git config
-//! files, write effects and output, and the names the CLI's modules reach
-//! ref mode's graph access by.
+//! Ref mode's graph access for this program's commands: the kernel's binding
+//! of a command to the graph cache ([`mdkg_api::leases::bind`]), run with
+//! this command's git config files, write effects and output, and the names
+//! the CLI's modules reach ref mode's graph access by.
 //!
 //! - **Binding.** In ref mode (`mdkg.graph.ref` set) a command runs against
 //!   the graph cache, `<common>/mdkg/graph/cache/`, never a checkout.
@@ -170,9 +169,9 @@ pub(crate) mod tests {
     }
 
     const GRAPH: &str = "refs/heads/mdkg-graph";
-    pub(crate) const TASK: &str = "task-01a18900-0000-7000-8000-000000000001";
+    pub(crate) const TASK: &str = "task-01918900-0000-7000-8000-000000000001";
 
-    /// A set-aside folder's newline stays escaped in the hint (#15911).
+    /// A set-aside folder's newline stays escaped in the hint.
     #[test]
     fn a_set_aside_folder_prints_escaped() {
         let hint = unclassified_hint(Path::new("/repo/.git/mdkg/aside/a\nrun this forged step"));
@@ -186,8 +185,8 @@ pub(crate) mod tests {
     }
 
     /// The graph moving under a write is a conflict (exit 5): stale and
-    /// contended alike, whichever way the error is made; other graph
-    /// errors stay failures (orchestrator on #17713).
+    /// contended alike, whichever way the error is made; other graph errors
+    /// stay failures.
     #[test]
     fn stale_and_contended_writes_exit_5() {
         let stale = refwrite::Error::Stale {
@@ -863,7 +862,7 @@ pub(crate) mod tests {
             .expect_err("injected");
         }
         // The rerun's replay publishes the recorded request, and the rerun
-        // itself applies nothing more (C28).
+        // itself applies nothing more.
         let again = prepare_record_publish(
             &mode,
             &mut store,
@@ -1422,9 +1421,9 @@ pub(crate) mod tests {
         assert_eq!(leases_of(&clone, "tester"), 1);
     }
 
-    /// Terra #16768 (orchestrator's rule): a save releases only a lease it
-    /// acquired itself; a lease held before it started (node edit's, a
-    /// claim made since an earlier save, a broader claim) stays held.
+    /// A save releases only a lease it acquired itself; a lease held before
+    /// it started (node edit's, a claim made since an earlier save, a broader
+    /// claim) stays held.
     #[test]
     fn a_save_releases_only_a_lease_it_acquired() {
         let clone = Clone::new();
@@ -1494,9 +1493,9 @@ pub(crate) mod tests {
         assert_eq!(leases_of(&clone, "tester"), 1);
     }
 
-    /// Terra #16851: a replay is read-only even after an intervening save:
-    /// an edit based on that later save keeps its record and copy, whether
-    /// its copy differs from the replayed save or changes back to it.
+    /// A replay is read-only even after an intervening save: an edit based on
+    /// that later save keeps its record and copy, whether its copy differs
+    /// from the replayed save or changes back to it.
     #[test]
     fn a_replay_after_a_later_save_touches_nothing() {
         let clone = Clone::new();
@@ -1518,10 +1517,10 @@ pub(crate) mod tests {
         let e3 = node_edit::edit(&repo, "tester", &task, None, false).expect("edit");
         let c = format!("{}\nC\n", node("todo"));
         std::fs::write(&e3.copy, &c).expect("write copy");
-        // Terra #16863/#16875: the replay neither renews the edit's lease
-        // nor takes one of its own. The store's event head (any lease write,
-        // a heartbeat included, appends an event) and its leases are
-        // unchanged, whatever the clock says.
+        // The replay neither renews the edit's lease nor takes one of its
+        // own. The store's event head (any lease write, a heartbeat included,
+        // appends an event) and its leases are unchanged, whatever the clock
+        // says.
         let store_state = || {
             let (state, cursor) = clone.store().coordinator_with_cursor().expect("state");
             let mut all: Vec<_> = state
@@ -1549,9 +1548,9 @@ pub(crate) mod tests {
         assert!(r3.commit.is_some() && r3.commit != r2.commit);
     }
 
-    /// Terra #16840: publishing one node under a folder claim would commit
-    /// (end) the whole claim, so it's refused with nothing published; the
-    /// folder claim and the copy stay.
+    /// Publishing one node under a folder claim would commit (end) the whole
+    /// claim, so it's refused with nothing published; the folder claim and
+    /// the copy stay.
     #[test]
     fn a_folder_claim_survives_a_save_in_it() {
         let clone = Clone::new();
@@ -1589,7 +1588,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(&edited.copy).expect("copy"), text);
         let hint = e.diagnostic.hint.as_deref().expect("hint");
         assert!(hint.contains("your copy is kept"), "{hint}");
-        // Terra #16872: a content save (`--stdin`) has no copy to keep.
+        // A content save (`--stdin`) has no copy to keep.
         let content = Some((text.as_bytes(), edited.preimage.as_deref()));
         let e = node_edit::save(&repo, "tester", &task, "f-2", None, content).expect_err("refused");
         let hint = e.diagnostic.hint.as_deref().expect("hint");
@@ -1598,9 +1597,9 @@ pub(crate) mod tests {
         assert_eq!(leases_of(&clone, "tester"), 1);
     }
 
-    /// Terra #16828: a replay of a published save leaves an edit begun
-    /// after it alone: its record and modified copy stay, and saving that
-    /// copy under a new request id publishes it.
+    /// A replay of a published save leaves an edit begun after it alone: its
+    /// record and modified copy stay, and saving that copy under a new
+    /// request id publishes it.
     #[test]
     fn a_replay_leaves_a_later_edit_alone() {
         let clone = Clone::new();
@@ -1663,8 +1662,8 @@ pub(crate) mod tests {
         let root = bind(&clone.dir).expect("bind").expect("ref mode");
         let repo = crate::coord::Repo::open(&root).expect("repo");
         let task = task_node(&root);
-        // The default folder, then a `--dir` one: the hint's recovery
-        // command names that folder (Terra #17973).
+        // The default folder, then a `--dir` one: the hint's recovery command
+        // names that folder.
         let custom = clone.dir.join("edits");
         std::fs::create_dir_all(&custom).expect("edit folder");
         for (round, dir) in [(0, None), (1, Some(custom.as_path()))] {
@@ -1920,7 +1919,7 @@ pub(crate) mod tests {
     /// A stale anchor intent at the chain's seq (the graph changed the
     /// anchor after the intent was recorded, and no record came since)
     /// doesn't refuse every rerun: the retry adds the graph's tip to the
-    /// request id, and that publishes (g-launcher #13274).
+    /// request id, and that publishes.
     #[test]
     fn a_stale_anchor_intent_at_the_same_seq_retries_with_the_tip() {
         let clone = Clone::new();
@@ -1942,7 +1941,7 @@ pub(crate) mod tests {
         let rel = format!("{}/{store_id}.json", mdkg_api::chain::ANCHOR_DIR);
         // The graph changes the anchor meantime, to a valid one (the same
         // anchor at another time, canonical, as another clone's would be):
-        // the intent is stale (Terra #18107).
+        // the intent is stale.
         let prepared = clone.git(&["show", &format!("{}:{rel}", pending[0].prepared.commit)]);
         let mut value: serde_json::Value = serde_json::from_str(&prepared).expect("anchor");
         value["ts"] = "2026-01-01T00:00:00.000Z".into();

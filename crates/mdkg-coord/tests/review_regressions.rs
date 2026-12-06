@@ -1,4 +1,4 @@
-//! Regression tests for the 2026-10-18 correctness review. Each test is the
+//! Regression tests from a correctness review. Each test is the
 //! reviewer's failing scenario with the assertion inverted.
 
 use mdkg_coord::aliases::Aliases;
@@ -202,9 +202,9 @@ fn provisional_aliases_stay_out_of_the_sequential_namespace() {
     home.record(&prov, offline_node).unwrap();
 }
 
-/// Audit task-36, C4: refused claims don't grow the state without bound.
-/// It keeps the newest few per owner and a bounded number in all; the
-/// holder's lease is untouched.
+/// Refused claims don't grow the state without bound. It keeps the newest
+/// few per owner and a bounded number in all; the holder's lease is
+/// untouched.
 #[test]
 fn refused_claims_are_bounded() {
     let mut c = Coordinator::new(1_000);

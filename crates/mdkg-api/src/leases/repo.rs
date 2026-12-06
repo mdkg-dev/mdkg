@@ -1034,7 +1034,7 @@ impl Repo {
     /// Where a command must run to act on this repository's graph and
     /// store, as a `--read-only` refusal names it: the graph root in
     /// checkout mode, which may be a folder inside the git checkout, and
-    /// the checkout in ref mode, whose root is the ref's cache (#17326).
+    /// the checkout in ref mode, whose root is the ref's cache.
     pub fn command_root(&self) -> &Path {
         if self.mode.is_some() {
             &self.top

@@ -132,8 +132,7 @@ pub struct HookLayout {
     pub target: &'static str,
     pub merged: bool,
     /// The target is the harness's own per-user file, never the team's
-    /// shared one, so install adds no ignore rule for it (dec-01a18ee0
-    /// item 11: Claude's `.claude/settings.local.json`).
+    /// shared one, so install adds no ignore rule for it.
     pub personal: bool,
 }
 
@@ -221,8 +220,8 @@ pub trait HarnessAdapter: Send + Sync {
         approvals: Option<&str>,
     ) -> Result<(), RunError>;
 
-    // The in-process runner's side of a turn (edd-01a1a454, step 1): what a
-    // runner decides on its own, around the seam's kernel operations.
+    // The in-process runner's side of a turn: what a runner decides on its
+    // own, around the seam's kernel operations.
 
     /// Refuses a turn whose model the harness won't send prompts to, before
     /// the turn's conversation is rendered.

@@ -1,7 +1,7 @@
-//! `done`: a work item finished, its node file set `done` and recorded
-//! under its lease, after its gate (A29) passes or records its residuals,
-//! judged at the task's merged head with `--at`; `--checkpoint` also makes
-//! a checkpoint node covering it. One handler for the CLI, MCP and serve.
+//! `done`: a work item finished, its node file set `done` and recorded under
+//! its lease, after its gate passes or records its residuals, judged at the
+//! task's merged head with `--at`; `--checkpoint` also makes a checkpoint
+//! node covering it. One handler for the CLI, MCP and serve.
 
 use mdkg_coord::{Command, Scope, Settlement};
 use mdkg_coord_sqlite::{Store, StoreError};
@@ -83,7 +83,7 @@ pub struct DoneRequest {
     pub reason: Option<String>,
 }
 
-/// `done`, with `--residual "<reason>"` when given (A29, "Residuals"):
+/// `done`, with `--residual "<reason>"` when given:
 /// a person's or a coordinator's residual for every failure of the gate a
 /// residual may record, in one store transaction before anything else,
 /// then `done` as usual. With `--at <sha>`, every step judges the gate at
@@ -101,7 +101,7 @@ fn done_with(
     fault: &dyn Fn(&str) -> Result<(), GraphError>,
 ) -> Report<DoneData> {
     // A person records a residual and nothing else of `done`: the call's
-    // actor check let them through for that (A29, "Residuals").
+    // actor check let them through for that.
     if req.residual.is_none()
         && let Err(error) = crate::actor::check_actor(call.actor().unwrap_or_default())
     {
@@ -272,14 +272,13 @@ fn done_with(
             &actor,
             &mut store,
         )?;
-        // The gate (A29): the pre-check at HEAD, refusing with nothing
-        // written; the settling transaction evaluates it again. Its env
-        // reads only git objects and takes no graph lock.
-        // Git work's node as this read has it (NODEDONERACE). The gate
-        // judges its requirements, the `# Ledger` section comes from it,
-        // and the write compares the node's bytes with it under the lease
-        // (in ref mode, at the graph tip in the write session), refusing
-        // if they moved on: the gate and the write see one revision.
+        // The gate: the pre-check at HEAD, refusing with nothing written; the
+        // settling transaction evaluates it again. Its env reads only git
+        // objects and takes no graph lock. Git work's node as this read has
+        // it. The gate judges its requirements, the `# Ledger` section comes
+        // from it, and the write compares the node's bytes with it under the
+        // lease (in ref mode, at the graph tip in the write session),
+        // refusing if they moved on: the gate and the write see one revision.
         // Local work is its own record and reads nothing here.
         let text = if crate::place::is_store_scope(&leaf) {
             None
@@ -310,8 +309,8 @@ fn done_with(
                 .straight(judged.straight)
                 .reason(req.reason.as_deref());
         settling.precheck(&store)?;
-        // Git work's `# Ledger` section (A31), in the same commit as the
-        // status, through the edit's content; local work writes none.
+        // Git work's `# Ledger` section, in the same commit as the status,
+        // through the edit's content; local work writes none.
         let (content, unwritten) = match &text {
             Some(text) => settling.ledger_text(&store, text)?,
             None => (None, None),
@@ -366,10 +365,10 @@ fn done_with(
         };
         let message = format!("{}: done", crate::records::display_ref(&node.qid));
         // On failure before its git commit, record_edits removes the
-        // checkpoint again, so none is left for work that wasn't recorded.
-        // A done mark, so other worktrees see it done before the merge: in
-        // the same transaction as the changeset (and the end of the lease),
-        // so no claim can land between them (RC1, O4).
+        // checkpoint again, so none is left for work that wasn't recorded. A
+        // done mark, so other worktrees see it done before the merge: in the
+        // same transaction as the changeset (and the end of the lease), so no
+        // claim can land between them.
         let mark_leaf = leaf.clone();
         let mark_actor = actor.clone();
         let mark = move |changeset| Command::SetWork {
@@ -707,14 +706,12 @@ fn already_done(
     if leased {
         return Ok(None);
     }
-    // Committed but not recorded: a `done` stopped after its commit. Only
-    // a lease records the changeset and mark other worktrees read, so the
-    // claimed rerun settles it; the gate at HEAD runs first, writing
-    // nothing, so its failures are fixed or accepted before that (the
-    // orchestrator on #10776, option 1). It reads HEAD as pinned above. An
-    // error other than a failing gate keeps the hint, with the error as a
-    // warning: claim and done check everything again (Terra's #10948,
-    // minors 2 and 3).
+    // Committed but not recorded: a `done` stopped after its commit. Only a
+    // lease records the changeset and mark other worktrees read, so the
+    // claimed rerun settles it; the gate at HEAD runs first, writing nothing,
+    // so its failures are fixed or accepted before that. It reads HEAD as
+    // pinned above. An error other than a failing gate keeps the hint, with
+    // the error as a warning: claim and done check everything again.
     let open = || repo.store_with_ttl(lease.clock.lease_ttl_ms);
     let inputs = crate::entries::ops::inputs(call, &open);
     let checked =
@@ -908,16 +905,16 @@ impl GraphFollower {
 
 #[cfg(test)]
 mod tests {
-    //! NODEDONERACE: `done` computes its `# Ledger` section from the node
-    //! as it read it, before the lease; a change to the node between that
-    //! read and the write is never overwritten. The write refuses
-    //! (`graph.write_stale`, a conflict) with the change kept, and the same
-    //! `done` run again keeps it.
+    //! `done` computes its `# Ledger` section from the node as it read it,
+    //! before the lease; a change to the node between that read and the write
+    //! is never overwritten. The write refuses (`graph.write_stale`, a
+    //! conflict) with the change kept, and the same `done` run again keeps
+    //! it.
     use super::*;
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
-    const TASK: &str = "task-01a18900-0000-7000-8000-0000000000d1";
+    const TASK: &str = "task-01918900-0000-7000-8000-0000000000d1";
     const GRAPH: &str = "refs/heads/mdkg-graph";
     const NOTE: &str = "Written while done ran.";
 
@@ -998,7 +995,7 @@ mod tests {
             let config = json!({
                 "schema_version": mdkg_graph::config::V07_SCHEMA_VERSION,
                 "format_version": mdkg_graph::config::FORMAT_VERSION_07,
-                "graph_id": "01a18900-0000-7000-8000-0000000000d0",
+                "graph_id": "01918900-0000-7000-8000-0000000000d0",
                 "work": {"location": "git"},
             });
             std::fs::write(
@@ -1170,7 +1167,7 @@ mod tests {
     fn typed_done_reason_is_listed() {
         let s = Scratch::checkout();
         let call = s.claimed(false);
-        let reason = "Wave kf60 landed and the gate passed.";
+        let reason = "Batch 60 landed and the gate passed.";
         let done = call.run_as::<_, DoneData>(
             "node.done",
             DoneRequest {

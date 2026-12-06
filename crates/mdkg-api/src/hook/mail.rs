@@ -40,9 +40,9 @@ pub const ROOM_WAKE_KINDS: &[&str] = &[
 
 /// Whether a message wakes an agent, or keeps it from stopping. A note
 /// replying to the agent's own message never does: otherwise two agents
-/// acknowledging each other would wake each other in turn. A turn's
-/// receipt never does either: it is set aside unseen (A26, R5). A notice
-/// remains readable without starting a turn.
+/// acknowledging each other would wake each other in turn. A turn's receipt
+/// never does either: it is set aside unseen. A notice remains readable
+/// without starting a turn.
 pub fn wakes(m: &Mail) -> bool {
     wakes_for(m, None)
 }
@@ -146,9 +146,9 @@ pub fn printable(s: &str) -> String {
         .collect()
 }
 
-/// The newest message each of an actor's sessions was told of, shared by
-/// the hooks and Codex's attach loop: a message is reminded once, never
-/// once per turn (the orchestrator's #260 item 3).
+/// The newest message each of an actor's sessions was told of, shared by the
+/// hooks and Codex's attach loop: a message is reminded once, never once per
+/// turn.
 fn reminded_file(common: &Path, actor: &str, record: &str) -> PathBuf {
     dir(common)
         .join(record)
@@ -396,13 +396,13 @@ pub fn audited(common: &Path, actor: &str, session: &str) -> std::io::Result<u64
         .map_or(0, |t| t.seq))
 }
 
-/// Claims a new file set or previously unseen refusal kind under the
-/// record's lock. A record that reads but doesn't parse is taken as empty
-/// and rewritten with this claim, so every session in it may block once
-/// more, never less (KAUDITREC, task D1). The entry is written on every
-/// claim, a duplicate included, so a record that can't be read or written
-/// is an error on every claim, and the audit blocks every quiet Stop on it
-/// (V5 F8): a duplicate never hides a failed write of the block before it.
+/// Claims a new file set or previously unseen refusal kind under the record's
+/// lock. A record that reads but doesn't parse is taken as empty and
+/// rewritten with this claim, so every session in it may block once more,
+/// never less. The entry is written on every claim, a duplicate included, so
+/// a record that can't be read or written is an error on every claim, and the
+/// audit blocks every quiet Stop on it: a duplicate never hides a failed
+/// write of the block before it.
 pub fn claim_audit(
     common: &Path,
     actor: &str,
@@ -521,7 +521,7 @@ mod tests {
             assert!(wakes(&mail(1, k, "a", Some("r"))), "{k}");
         }
         assert!(!wakes(&mail(1, "note", "a", Some("r"))));
-        // A receipt never wakes; a fault is direct mail, and does (A26).
+        // A receipt never wakes; a fault is direct mail, and does.
         assert!(!wakes(&mail(1, "receipt", "mdkg:receipts", None)));
         assert!(wakes(&mail(1, "fault", "mdkg:supervisor", None)));
     }
@@ -836,10 +836,9 @@ mod tests {
         std::fs::remove_dir_all(common).unwrap();
     }
 
-    /// KAUDITREC D1 (2): an audit record that reads but doesn't parse is
-    /// taken as empty and rewritten under its own lock with the claim, so
-    /// the session is told once and every other session in it may be told
-    /// once more, never less.
+    /// An audit record that reads but doesn't parse is taken as empty and
+    /// rewritten under its own lock with the claim, so the session is told
+    /// once and every other session in it may be told once more, never less.
     #[test]
     fn a_damaged_audit_record_is_rewritten_with_the_current_set() {
         use AuditFingerprint::{Files, Refusal};
@@ -863,10 +862,9 @@ mod tests {
         std::fs::remove_dir_all(common).expect("cleanup");
     }
 
-    /// KAUDITREC D1 (3), V4's probe and V5 F8: a readable record in a
-    /// folder that can't be written refuses every claim, a set it already
-    /// holds included, so the audit blocks every quiet Stop and never
-    /// passes one silently.
+    /// A readable record in a folder that can't be written refuses every
+    /// claim, a set it already holds included, so the audit blocks every
+    /// quiet Stop and never passes one silently.
     #[cfg(unix)]
     #[test]
     fn an_unwritable_audit_record_refuses_every_claim() {
@@ -886,8 +884,8 @@ mod tests {
                 assert!(claim_audit(&common, "a", "s", Refusal("submodule")).is_err());
                 assert!(claim_audit(&common, "a", "t", Files(1)).is_err());
             }
-            // V5 F8: the set it holds errs too, since the block for set 2
-            // before it was never recorded.
+            // The set it holds errs too, since the block for set 2 before it
+            // was never recorded.
             assert!(claim_audit(&common, "a", "s", Files(1)).is_err());
         }
         mode(0o755).expect("restore");

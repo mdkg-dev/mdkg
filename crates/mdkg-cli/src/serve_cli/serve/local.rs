@@ -1,6 +1,6 @@
-//! The local listener (dec-01a18dd9; API v1 A15, A16): HTTP/1.1 on the
-//! graph's local socket, where the socket's file mode is the
-//! authentication, as the store file's is for the CLI.
+//! The local listener: HTTP/1.1 on the graph's local socket, where the
+//! socket's file mode is the authentication, as the store file's is for the
+//! CLI.
 //!
 //! - **No signature Gate, no served lease mode.** A request on this
 //!   socket is a local request, from this OS user, in the coordinator's
@@ -8,11 +8,11 @@
 //!   The peer's user is checked anyway (beside the 0600 mode), and a
 //!   connection from another user is closed unanswered.
 //! - **What it answers** is a [`Dispatch`]'s: `GET /`, and a CLI-style
-//!   refusal for everything else until serve-ops' registry and backend
-//!   route the CLI's operations (dec-01a18dd9, item 3).
+//!   refusal for everything else until serve-ops' registry and backend route
+//!   the CLI's operations.
 //! - **Framing** is mdkg-wire's HTTP/1.1 codec: one request at a time
 //!   per connection, bounded head and body, a `HEAD` answered 405.
-//! - **The drain** (S3): no new request once it starts; requests under
+//! - **The drain**: no new request once it starts; requests under
 //!   way get [`DRAIN_INFLIGHT`]; those still running then are cut, which
 //!   the caller reports with a non-zero exit.
 //!
@@ -42,8 +42,7 @@ use mdkg_api::envelope::DiagnosticOut;
 pub const CAPABILITY: &str = "serve.local";
 /// `GET /`'s schema.
 pub const ROOT_SCHEMA: &str = "mdkg.api.serve.v1";
-/// How long requests under way may take once the drain stops new ones
-/// (S3 step 3).
+/// How long requests under way may take once the drain stops new ones.
 pub const DRAIN_INFLIGHT: Duration = Duration::from_secs(10);
 
 /// How long a kept-alive connection may idle before its next request.
@@ -75,10 +74,9 @@ pub enum Peer {
     Loopback,
 }
 
-/// The turn check (dec-01a18dd9): whether a caller, by its pid and the
-/// actor it names, is inside an agent turn. `Err` holds the reason. Pid 0
-/// (loopback, which has none) checks the actor alone.
-/// Production's walks the launcher ancestry
+/// The turn check: whether a caller, by its pid and the actor it names, is
+/// inside an agent turn. `Err` holds the reason. Pid 0 (loopback, which has
+/// none) checks the actor alone. Production's walks the launcher ancestry
 /// (`mdkg_session::approval::outside_turn`); tests inject their own.
 pub type TurnCheck = Arc<dyn Fn(u32, &str) -> Result<(), String> + Send + Sync>;
 
@@ -188,9 +186,9 @@ pub struct Request<'a> {
     pub marking: &'a DeliveryLocks,
 }
 
-/// When a request's call must stop (B4). A long poll is a read, so it stops as soon as its
-/// client goes away or serve starts stopping; any other call runs to its
-/// end, even with its client gone, unless the drain cuts it off.
+/// When a request's call must stop. A long poll is a read, so it stops as
+/// soon as its client goes away or serve starts stopping; any other call runs
+/// to its end, even with its client gone, unless the drain cuts it off.
 #[derive(Debug, Default)]
 pub struct Cancel {
     /// A long poll: the client went away, or serve is stopping. Shared
@@ -265,7 +263,7 @@ impl Dispatch for Routes {
     }
 
     fn handle(&self, req: &Request<'_>) -> Reply {
-        // Each request reads the repository fresh (#13066 D2).
+        // Each request reads the repository fresh.
         mdkg_git::fresh_reads();
         let (method, path) = (req.head.method.as_str(), req.head.path.as_str());
         match (method, path) {
@@ -306,7 +304,7 @@ pub fn root(id: &Identity) -> Response {
 }
 
 /// A CLI envelope as a response. Refusals are the CLI's envelopes, never
-/// `mdkg.api.error.v1` (dec-01a18dd9's named conflict).
+/// `mdkg.api.error.v1`.
 pub fn envelope(schema: &str, status: u16, data: Option<Value>, d: &[Diagnostic]) -> Response {
     let ok = !d.iter().any(|d| d.severity == mdkg_format::Severity::Error);
     let diagnostics: Vec<DiagnosticOut> = d.iter().map(DiagnosticOut::from).collect();
@@ -657,10 +655,10 @@ impl Local {
         }
     }
 
-    /// An event stream: its frames until the child ends, the client goes,
-    /// or the drain ends it with a last `mdkg.stream.error`. Dropping the
-    /// stream stops its `msg watch` child, so a client that went away
-    /// leaves none behind, however quiet the store (B4).
+    /// An event stream: its frames until the child ends, the client goes, or
+    /// the drain ends it with a last `mdkg.stream.error`. Dropping the stream
+    /// stops its `msg watch` child, so a client that went away leaves none
+    /// behind, however quiet the store.
     fn stream(
         &self,
         http: &mut dyn HttpConnection,
@@ -798,12 +796,11 @@ impl Local {
                 let mut dropped = 0;
                 while !done.load(Ordering::SeqCst) {
                     let mut gone = conn.closer.peer_closed();
-                    // A long poll's client that sent more and then went
-                    // away: the bytes hide the end from a peek, so they're
-                    // read and dropped, up to the codec's linger bound. A
-                    // client that sends that much while it waits is
-                    // treated as gone, so nothing past the bound can hide
-                    // its end (Terra #15396).
+                    // A long poll's client that sent more and then went away:
+                    // the bytes hide the end from a peek, so they're read and
+                    // dropped, up to the codec's linger bound. A client that
+                    // sends that much while it waits is treated as gone, so
+                    // nothing past the bound can hide its end.
                     if !gone && conn.cancel.long_poll.load(Ordering::SeqCst) {
                         let ahead = conn.closer.drop_ahead(AHEAD - dropped);
                         dropped += ahead.dropped;
@@ -840,11 +837,11 @@ impl Local {
         }
     }
 
-    /// The loopback listener's own refusals (dec-01a18dd9): any `Origin`
-    /// (a browser's request, which a page on any site can make to a
-    /// loopback port), a `Host` other than localhost or the loopback
-    /// address (DNS rebinding), and a missing or wrong bearer token. A
-    /// refusal names the rule, never the token.
+    /// The loopback listener's own refusals: any `Origin` (a browser's
+    /// request, which a page on any site can make to a loopback port), a
+    /// `Host` other than localhost or the loopback address (DNS rebinding),
+    /// and a missing or wrong bearer token. A refusal names the rule, never
+    /// the token.
     fn loopback_check(&self, head: &RequestHead) -> Result<(), Response> {
         let values = |name: &str| -> Vec<&str> {
             head.headers
@@ -902,17 +899,16 @@ impl Local {
         }
     }
 
-    /// A request from inside an agent turn is refused (dec-01a18dd9): an
-    /// agent in a turn uses its CLI and MCP tools, whose own checks apply,
-    /// never serve. Only `GET /`, which changes nothing and shows nothing
-    /// of the graph's state, is answered regardless. On the socket the
-    /// caller's pid feeds the launcher-ancestry check, and a pid the
-    /// kernel didn't give refuses (fail closed). Loopback has no peer
-    /// pid: the token stands for being outside a turn, which holds only
-    /// for a sandboxed turn (`run.wrapper`, off by default; an unsandboxed
-    /// one can read the file, a stated residual, see `token`), so the
-    /// actor half of the check runs there too: a request naming a live
-    /// turn's actor is refused (orchestrator #12136). The pid's half, by
+    /// A request from inside an agent turn is refused: an agent in a turn
+    /// uses its CLI and MCP tools, whose own checks apply, never serve. Only
+    /// `GET /`, which changes nothing and shows nothing of the graph's state,
+    /// is answered regardless. On the socket the caller's pid feeds the
+    /// launcher-ancestry check, and a pid the kernel didn't give refuses
+    /// (fail closed). Loopback has no peer pid: the token stands for being
+    /// outside a turn, which holds only for a sandboxed turn (`run.wrapper`,
+    /// off by default; an unsandboxed one can read the file, a stated
+    /// residual, see `token`), so the actor half of the check runs there too:
+    /// a request naming a live turn's actor is refused. The pid's half, by
     /// the TCP peer's ports, is 0.8's.
     fn turn_refusal(&self, head: &RequestHead, peer: Peer) -> Result<(), Response> {
         if head.method == "GET" && head.path == "/" {
@@ -951,13 +947,13 @@ impl Local {
         self.grace_ended.store(true, Ordering::SeqCst);
     }
 
-    /// The drain (S3): the grace while `turns_running` and until `grace`
-    /// or [`Local::end_grace`]; then no new connection or request (`stop`
-    /// for the accept loops), idle connections closed, long polls stopped
-    /// at once (they answer `api.draining`), and other requests under way
-    /// given [`DRAIN_INFLIGHT`] before they're cut. A cut request's call
-    /// is stopped too, and given [`REAP`] to kill and reap its child, so
-    /// none outlives serve (B4).
+    /// The drain: the grace while `turns_running` and until `grace` or
+    /// [`Local::end_grace`]; then no new connection or request (`stop` for
+    /// the accept loops), idle connections closed, long polls stopped at once
+    /// (they answer `api.draining`), and other requests under way given
+    /// [`DRAIN_INFLIGHT`] before they're cut. A cut request's call is stopped
+    /// too, and given [`REAP`] to kill and reap its child, so none outlives
+    /// serve.
     pub fn drain(
         &self,
         grace: Duration,
@@ -1015,7 +1011,7 @@ impl Local {
             c.closer.close();
         }
         // A stream cut here stops its `msg watch` child as it ends: given
-        // [`REAP`] for that, so none outlives serve (B4).
+        // [`REAP`] for that, so none outlives serve.
         let until = Instant::now() + REAP;
         while Instant::now() < until
             && self.live_conns().iter().any(|c| {
@@ -1095,7 +1091,7 @@ mod tests {
         let v: Value = serde_json::from_slice(&r.body).expect("json");
         assert_eq!(v["schema"], ROOT_SCHEMA);
         assert_eq!(v["data"]["capabilities"], json!([CAPABILITY]));
-        // `version --json` lists it too, so a client can tell (A17).
+        // `version --json` lists it too, so a client can tell.
         let version = crate::version::data();
         assert!(
             version
@@ -1193,10 +1189,9 @@ mod tests {
 
     #[test]
     fn serve_reaches_no_networked_context() {
-        // #10686 item 3, #8984, dec-01a18dd9: the local listener builds no
-        // kernel context and no direct-host one, and reaches neither the
-        // signature Gate nor enrolment, which stay unwired. The names are
-        // assembled so this file doesn't hold them.
+        // The local listener builds no kernel context and no direct-host one,
+        // and reaches neither the signature Gate nor enrolment, which stay
+        // unwired. The names are assembled so this file doesn't hold them.
         let banned = [
             concat!("in_process", "_host_command"),
             concat!("Direct", "Host"),

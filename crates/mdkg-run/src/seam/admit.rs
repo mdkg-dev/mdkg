@@ -1,9 +1,9 @@
-//! `admit` (the edd's turn.admit): the kernel's choice of what a turn is
-//! for, and its prompt. In order: mail no reply is for, set aside; threads
-//! the loop guard pauses; mail shown too often, set aside with a fault;
-//! `idle` when nothing is left and no task was given; one conversation;
-//! the agent's worktree, pinned and checked; the prompt with its trusted
-//! approvals, within the runner's budget; and the turn's number and files.
+//! `admit` (`turn.admit`): the kernel's choice of what a turn is for, and
+//! its prompt. In order: mail no reply is for, set aside; threads the loop
+//! guard pauses; mail shown too often, set aside with a fault; `idle` when
+//! nothing is left and no task was given; one conversation; the agent's
+//! worktree, pinned and checked; the prompt with its trusted approvals,
+//! within the runner's budget; and the turn's number and files.
 //!
 //! Admission's durable records (the index, the journal, progress, the
 //! receipt's capture, the guard's charge and the shows) are
@@ -239,14 +239,14 @@ pub(crate) fn admit(
     // Before anything of the turn, the agent's earlier turns: gone ones'
     // records are removed, and one that may still run (a supervisor killed
     // mid-turn, its harness running on) holds this turn until it ends, so
-    // the mail is read afresh after it (part 2's reader 3; D2 and D3).
+    // the mail is read afresh after it.
     if !opts.dry_run
         && let Ok(common) = admission_common(opts, agent)
     {
         hold_for_earlier(mail, dir, agent, opts, &common)?;
     }
     // Mail no reply is for, set aside before the conversation is chosen,
-    // each message on its own (review of 80df07c):
+    // each message on its own:
     // - a launcher note (a refused commit's, sent to an agent this launcher
     //   also runs: from the launcher's own actor, in the note's form),
     //   acked unseen, so it can't wedge the agent's later turns. Only the
@@ -254,8 +254,9 @@ pub(crate) fn admit(
     //   mail from that actor refuses the turn, as a setup to fix;
     // - from the agent itself (its own post, seen through a role it took
     //   since): a send skips its sender, so a reply couldn't reach it;
-    // - a direct message whose sender's name holds a comma, which M1 would
-    //   split into several recipients (msg forbids such names; defensive).
+    // - a direct message whose sender's name holds a comma, which the mail
+    //   CLI would split into several recipients (msg forbids such names;
+    //   defensive).
     // The last two are acked as not answered. Another sender's mail in the
     // same group is untouched and answered as usual. A dry run acks
     // nothing.
@@ -348,9 +349,9 @@ pub(crate) fn admit(
     }
     // Threads the loop guard pauses, read under the turn lease: left
     // unacked for later, or for a person. Their mail can fill a page, so
-    // later pages are read until mail of another thread turns up (review
-    // of 19f1e58). Mail no reply could reach there waits for a turn that
-    // reaches it on the first page.
+    // later pages are read until mail of another thread turns up. Mail no
+    // reply could reach there waits for a turn that reaches it on the first
+    // page.
     let mut paused: Vec<String> = Vec::new();
     let select_waking = opts.mail_triggered && opts.digest_budget.is_none();
     let wake_kinds = opts.wake_kinds.as_deref();
@@ -401,8 +402,7 @@ pub(crate) fn admit(
             inbox.more = page.more;
             inbox.cursor = page.cursor;
             // Each page's mail is handled as the first page's is: what no
-            // reply could reach is set aside and acked (review of
-            // ce461ba).
+            // reply could reach is set aside and acked.
             for m in page.messages {
                 if let Some(outcome) = unanswerable(
                     &m,
@@ -431,8 +431,7 @@ pub(crate) fn admit(
     // Mail earlier turns showed and failed before acking comes again, with
     // its count in the prompt. After `SHOWS_MAX` such turns it's set aside:
     // this turn acks it alone, before choosing the conversation, and sends
-    // `reports_to` a fault (friction 62; orchestrator, 2026-10-30, #12639).
-    // Failed turns themselves never ack.
+    // `reports_to` a fault. Failed turns themselves never ack.
     let mut shows = mdkg_session::state::Shows::load(dir, &name);
     let (poison, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut inbox.messages)
         .into_iter()
@@ -440,11 +439,11 @@ pub(crate) fn admit(
     inbox.messages = kept;
     not_answered.extend(poison.iter().map(|m| m.message_id.clone()));
     if !poison.is_empty() && !opts.dry_run {
-        // One fault to `reports_to` (a-flow-p1, A26) names every message
-        // set aside in the last day, these with the earlier ones: the store
-        // keeps only the agent's latest fault of a code open, so each one
-        // carries the earlier ones forward (orchestrator, #12818). Its
-        // occurrence is the set it names, so a retry is the same fault.
+        // One fault to `reports_to` names every message set aside in the
+        // last day, these with the earlier ones: the store keeps only the
+        // agent's latest fault of a code open, so each one carries the
+        // earlier ones forward. Its occurrence is the set it names, so a
+        // retry is the same fault.
         let now = mdkg_format::time::now_ms();
         let mut set_aside = state::SetAside::load(dir, &name, now);
         for m in &poison {
@@ -463,9 +462,8 @@ pub(crate) fn admit(
         fault.worktree = crate::fault::Worktree::of(&agent.spec.cwd);
         let done = crate::fault::deliver(mail, dir, &fault);
         // Acked only once the report is recorded, as its pending file or
-        // its send (reviews of be648733 and b8c805e0): otherwise the mail
-        // stays unacked, the next turn sets it aside again, and the report
-        // is retried under the same fault id.
+        // its send: otherwise the mail stays unacked, the next turn sets it
+        // aside again, and the report is retried under the same fault id.
         let recorded = done.sent.is_some() || done.file_error.is_none();
         if let Some(e) = done.send_error.as_ref().or(done.file_error.as_ref()) {
             eprintln!(
@@ -480,9 +478,9 @@ pub(crate) fn admit(
             );
         }
         // The record counts too: unsaved, the next set-aside's fault would
-        // supersede this one without naming this mail (review of
-        // e69e9826). Unacked, the next turn rebuilds the same set, the
-        // same fault id (a no-op), and saves again.
+        // supersede this one without naming this mail. Unacked, the next
+        // turn rebuilds the same set, the same fault id (a no-op), and
+        // saves again.
         let saved = recorded
             && set_aside.save(dir, &name).map_or_else(
                 |e| {
@@ -530,14 +528,13 @@ pub(crate) fn admit(
     // is delivered in [`delivery_order`]: the agent's `reports_to` first,
     // then the rest, newest first within each sender, so the lead is
     // `reports_to`'s newest message on the page loaded (`limit`, after the
-    // set-aside and loop-guard refills), or with none the newest message
-    // (dec-01a18ee0 item 14; friction cluster C1). Its mail behind a
-    // full page of others waits; a sender-filtered read that marks only
-    // what's shown is later work. The reply goes to that sender, and only
-    // those messages are acked; the rest comes in later turns, each taking
-    // the next by the same order. Anyone can join a context, so a later
-    // sender's note in it can't divert the first sender's reply or mark
-    // its request answered (audit, 2026-10-22).
+    // set-aside and loop-guard refills), or with none the newest message.
+    // Its mail behind a full page of others waits; a sender-filtered read
+    // that marks only what's shown is later work. The reply goes to that
+    // sender, and only those messages are acked; the rest comes in later
+    // turns, each taking the next by the same order. Anyone can join a
+    // context, so a later sender's note in it can't divert the first
+    // sender's reply or mark its request answered.
     crate::turn::delivery_order(&mut inbox.messages, &agent.spec.reports_to);
     let lead = inbox
         .messages
@@ -558,9 +555,9 @@ pub(crate) fn admit(
     // The repository's git folder, from the launcher's own root, and the
     // agent's worktree, pinned the first time and checked every turn: no
     // launcher git command finds its repository through the checkout's
-    // `.git`, which an agent can repoint (orchestrator, 2026-10-21).
-    // Only callers that skip the folder check (tests) may leave it out: the
-    // agent's own folder can't be trusted to name it.
+    // `.git`, which an agent can repoint. Only callers that skip the folder
+    // check (tests) may leave it out: the agent's own folder can't be
+    // trusted to name it.
     let common = admission_common(opts, agent)?;
     note_object_format(&common)?;
     // Only a dry run plans: a real turn always has its folder.
@@ -632,7 +629,7 @@ pub(crate) fn admit(
         .collect();
     // A worker's worktree holds no other worktree: their `.git` files and
     // everything else in them would be its to write, including one added
-    // while it works (orchestrator, 2026-10-21).
+    // while it works.
     if worker
         && let Some(nested) = located
             .iter()
@@ -661,9 +658,8 @@ pub(crate) fn admit(
     }
     // A worker never shares the launcher's own checkout: there it could
     // rewrite the `.git` file through which the launcher finds its
-    // repository (orchestrator, 2026-10-21).
-    // Fails closed: a root that can't be resolved, or none when the caller
-    // checks folders (the CLI), refuses the worker.
+    // repository. Fails closed: a root that can't be resolved, or none when
+    // the caller checks folders (the CLI), refuses the worker.
     // (why, hint): `--worktree` helps only when the worker is in the
     // launcher's own checkout.
     let elsewhere = format!(
@@ -722,8 +718,8 @@ pub(crate) fn admit(
         }
         (false, _) => {}
     };
-    // Following mainRef (G15), under the turn lease: notes for the
-    // prompt, read-only.
+    // Following mainRef, under the turn lease: notes for the prompt,
+    // read-only.
     let followed = match (&opts.follow, worker && !planned) {
         (Some(f), true) => crate::turn::follow::follow(&pin, f),
         _ => Vec::new(),
@@ -765,7 +761,7 @@ pub(crate) fn admit(
         // `origin/main`), never a tag or another ref spelled the same. One
         // that doesn't exist leaves the reviewer the launcher's rules. With
         // no code base (ref mode without one) there's no main: the
-        // preamble and an explicit --base still apply (#14254, #14381).
+        // preamble and an explicit --base still apply.
         let main = opts.main_ref.as_deref().map(|main_ref| {
             full_ref(&common, main_ref)
                 .ok()
@@ -826,9 +822,9 @@ pub(crate) fn admit(
             })
         }
     };
-    // Lease requests still waiting on the agent come first (friction 381):
-    // a held lease blocks someone until its holder answers or lets go. The
-    // inbox read above named them, so this starts no process.
+    // Lease requests still waiting on the agent come first: a held lease
+    // blocks someone until its holder answers or lets go. The inbox read
+    // above named them, so this starts no process.
     let note = match (
         mdkg_session::mail::lease_request_note(&inbox.lease_requests),
         note,
@@ -1055,8 +1051,8 @@ pub(crate) fn admit(
     let stem = turns.join(format!("turn-{number}"));
     // Nothing in the agent's worktree that would stall git, and no nested
     // repository: checked before any git lists it, refusing the turn
-    // rather than stalling it (review of 5e4fdda). Other worktrees inside
-    // this one are checked on their own.
+    // rather than stalling it. Other worktrees inside this one are checked
+    // on their own.
     let others: Vec<PathBuf> = resolved
         .iter()
         .filter(|t| **t != pin.top)
@@ -1126,11 +1122,12 @@ pub(crate) struct Recorded {
     pub(crate) starting_head: Option<String>,
 }
 
-/// Records an admitted turn, in A7's order, once the runner has chosen how
-/// to run it: the worktree's HEAD, the index's start line, the journal,
-/// durable progress, the receipt's capture, the loop guard's charge, the
-/// turn's folder and its keep mark, the agent's turn count and cursor, the
-/// attempt's session and the shows. Each record is synced before the next.
+/// Records an admitted turn, in the kernel's order, once the runner has
+/// chosen how to run it: the worktree's HEAD, the index's start line, the
+/// journal, durable progress, the receipt's capture, the loop guard's
+/// charge, the turn's folder and its keep mark, the agent's turn count and
+/// cursor, the attempt's session and the shows. Each record is synced
+/// before the next.
 pub(crate) fn record(
     mail: &mut dyn LauncherMail,
     dir: &Path,
@@ -1162,7 +1159,7 @@ pub(crate) fn record(
         .turn_id
         .clone()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-    // A7, before admission: finish earlier attempts' records, then the
+    // Before admission: finish earlier attempts' records, then the
     // index start line, the journals' retention and this turn's journal,
     // each synced before the next step.
     index::finalize_orphans(dir, &name)?;
@@ -1190,7 +1187,7 @@ pub(crate) fn record(
     // The index names the turn now: its lifecycle end may name the id.
     opts.turn_indexed
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    // Retention counts this turn among the last 3 (A11, A22 #19).
+    // Retention counts this turn among the last 3.
     index::retain(dir, &name, &index::read(dir, &name)?);
     lifecycle.journal = Some(journal::Writer::create(dir, &name, &turn_id, api_number)?);
     if let Some(watch) = lifecycle.watch.as_mut() {
@@ -1224,8 +1221,7 @@ pub(crate) fn record(
     ));
     // An automatic turn is charged to its thread before the agent starts,
     // whatever its end: a crash or a failed turn after this still counts,
-    // and a charge that can't be written refuses the turn (review of
-    // 19f1e58).
+    // and a charge that can't be written refuses the turn.
     if let Some(g) = &opts.loop_guard {
         let threads: std::collections::BTreeSet<String> = if opts.digest_budget.is_some() {
             body_messages
@@ -1267,10 +1263,9 @@ pub(crate) fn record(
     }
     // Each message shown counts once more, whatever the turn's end, from
     // here, the last step before the harness: a failure before this
-    // showed nothing (review of 350e4288), and one in the attempt
-    // before the prompt is delivered takes its count back below. An
-    // ack forgets it (friction 62). A count that can't be written
-    // refuses the turn, as the guard's charge does.
+    // showed nothing, and one in the attempt before the prompt is delivered
+    // takes its count back below. An ack forgets it. A count that can't be
+    // written refuses the turn, as the guard's charge does.
     shows.shown(
         body_messages
             .clone()

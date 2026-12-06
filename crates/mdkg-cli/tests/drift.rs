@@ -55,7 +55,7 @@ fn interim_guard_rejects_unlisted_expired_and_stale_markers() {
         "baselines = \"guard\"\nchecks = [\"interim\"]\n",
     )
     .unwrap();
-    let successor = "task-01a2119e-ad38-7183-8317-495d8012c8be";
+    let successor = "task-0192f3a4-0000-7000-8000-00000000c127";
     let marker = format!("until WALKER ({successor})");
     fs::write(&source, format!("pub fn walk() {{}} // {marker}\n")).unwrap();
     fs::write(&list, "").unwrap();
@@ -68,7 +68,7 @@ fn interim_guard_rejects_unlisted_expired_and_stale_markers() {
     let row = |expires| {
         format!(
             "[[interim]]\nfile = \"crates/x/src/a.rs\"\nmarker = \"{marker}\"\n\
-         owner = \"task-01a21021-1a04-73e1-8bec-0c92d5004fe9\"\nsuccessor = \"{successor}\"\nexpires = {expires}\n"
+         owner = \"task-0192f3a4-0000-7000-8000-00000000c126\"\nsuccessor = \"{successor}\"\nexpires = {expires}\n"
         )
     };
     fs::write(&list, row("2000-01-01")).unwrap();
@@ -96,7 +96,7 @@ fn interim_guard_rejects_unlisted_expired_and_stale_markers() {
 fn guard_rejects_a_template_body_as_a_row_owner() {
     let dir = guarded();
     let _cleanup = FixtureCleanup(&dir);
-    let successor = "task-01a2119e-ad38-7183-8317-495d8012c8be";
+    let successor = "task-0192f3a4-0000-7000-8000-00000000c127";
     let template = include_str!("../../mdkg-graph/bundled/default/task.md");
     let body = template.splitn(3, "---").nth(2).unwrap();
     fs::create_dir_all(dir.join(".mdkg/work")).unwrap();
@@ -322,12 +322,11 @@ mod tests { fn t() { Command::new("ps"); } }
     );
 }
 
-/// OUTDIR (2026-11-17): no product code compiles a build path into a
-/// binary (`file!()`, `env!("OUT_DIR")`, `env!("CARGO_MANIFEST_DIR")`),
-/// so no release that links an mdkg crate names the builder's folders.
-/// The one site left is `mdkg version`'s `HERE`, a `const` bool
-/// evaluated while compiling: the paths it compares never reach the
-/// binary.
+/// No product code compiles a build path into a binary (`file!()`,
+/// `env!("OUT_DIR")`, `env!("CARGO_MANIFEST_DIR")`), so no release that links
+/// an mdkg crate names the builder's folders. The one site left is
+/// `mdkg version`'s `HERE`, a `const` bool evaluated while compiling: the
+/// paths it compares never reach the binary.
 #[test]
 fn product_code_compiles_in_no_build_path() {
     const CONST_ONLY: &[(&str, &str)] = &[(
@@ -646,13 +645,13 @@ fn look_within(cap: Duration, every: Duration) -> Duration {
     assert!(file_sites(&text, &SPAWN).is_empty());
 }
 
-/// A deadline made from the clock is a timer site (TIMERDEADLINE, review
-/// #31): `Instant::now()` with a duration added, on one line or split
-/// across lines, by `+` or `.checked_add(`, under a `use` rename too, and
-/// a `let` binding of `Instant::now()` alone where the function binding it
-/// adds a duration to it. A subtraction, a past instant, an elapsed time,
-/// a field of that name, another function's binding, and the form in a
-/// comment, a string or test code aren't deadlines.
+/// A deadline made from the clock is a timer site: `Instant::now()` with a
+/// duration added, on one line or split across lines, by `+` or
+/// `.checked_add(`, under a `use` rename too, and a `let` binding of
+/// `Instant::now()` alone where the function binding it adds a duration to
+/// it. A subtraction, a past instant, an elapsed time, a field of that name,
+/// another function's binding, and the form in a comment, a string or test
+/// code aren't deadlines.
 #[test]
 fn the_timer_scan_sees_deadlines() {
     let src = r##"
@@ -738,12 +737,12 @@ fn rebound(d: Duration) {
     assert!(file_sites(&text, &SPAWN).is_empty());
 }
 
-/// A tokio timeout is a timer site (TIMERTOKIO): `time::timeout` and
-/// `time::timeout_at` by path, as a call or a function value, and the
-/// names a `use` gives them, bare, renamed or through a renamed module.
-/// A method or another type's item of that name, a longer name, a
-/// definition, a bare `timeout` in a file that doesn't import it, and the
-/// form in a comment, a string or test code aren't sites.
+/// A tokio timeout is a timer site: `time::timeout` and `time::timeout_at` by
+/// path, as a call or a function value, and the names a `use` gives them,
+/// bare, renamed or through a renamed module. A method or another type's item
+/// of that name, a longer name, a definition, a bare `timeout` in a file that
+/// doesn't import it, and the form in a comment, a string or test code aren't
+/// sites.
 #[test]
 fn the_timer_scan_sees_tokio_timeouts() {
     let src = r##"
@@ -782,10 +781,10 @@ async fn fake(d: Duration, f: F) { tokio::time::timeout(d, f).await; }
             (8, "module"),
         ])
     );
-    // A function that binds the imported name itself (a parameter, a
-    // `let`, a closure parameter, a match-arm or `for` pattern) means its
-    // own value by it, and a binding or field-name position is never a
-    // site (F1); a function value in a field's init is (F2).
+    // A function that binds the imported name itself (a parameter, a `let`, a
+    // closure parameter, a match-arm or `for` pattern) means its own value by
+    // it, and a binding or field-name position is never a site; a function
+    // value in a field's init is.
     let bound = r##"
 use tokio::time::timeout;
 fn duration(timeout: Duration) -> Duration { timeout }
@@ -909,17 +908,17 @@ fn interface_starts(found: &BTreeMap<String, Vec<Site>>) -> Vec<String> {
     wrong
 }
 
-/// R4: MCP and `serve` never start this program (and start another only
-/// where `OTHER_PROGRAMS` says).
+/// MCP and `serve` never start this program (and start another only where
+/// `OTHER_PROGRAMS` says).
 #[test]
 fn mcp_and_serve_never_start_this_program() {
     let wrong = interface_starts(&sites(&top(), &tests(), &SPAWN).expect("the sources"));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// R4: the count of CLI modules holding op logic (a call into the store,
-/// graph or coordinator crates) only shrinks: `cli-op-modules.txt` names
-/// them, one a line.
+/// The count of CLI modules holding op logic (a call into the store, graph or
+/// coordinator crates) only shrinks: `cli-op-modules.txt` names them, one a
+/// line.
 #[test]
 fn the_cli_modules_holding_op_logic_only_shrink() {
     let wrong = ratchet(Check::CliOpModules);
@@ -953,7 +952,7 @@ fn denies_dead_code(text: &str) -> bool {
     denied && !allowed
 }
 
-/// R4: the library and the dispatchers deny dead and unused code.
+/// The library and the dispatchers deny dead and unused code.
 #[test]
 fn the_library_and_the_dispatchers_deny_dead_code() {
     for rel in DENY_DEAD_CODE {
@@ -1184,9 +1183,9 @@ fn a_planted_process_crawl_fails_mdkg_guard() {
     assert_eq!(guard_cmd(&dir, &[]).0, 2);
 }
 
-/// A deadline planted in product code fails the timer check, and `mdkg
-/// guard`, at its file and line until timer-allowlist.toml has its row;
-/// with the row it passes (TIMERDEADLINE, review #31).
+/// A deadline planted in product code fails the timer check, and
+/// `mdkg guard`, at its file and line until timer-allowlist.toml has its row;
+/// with the row it passes.
 #[test]
 fn a_planted_deadline_fails_mdkg_guard_until_its_row() {
     let dir = guarded();
@@ -1221,7 +1220,7 @@ fn a_planted_deadline_fails_mdkg_guard_until_its_row() {
 
 /// A tokio timeout planted in product code, by path and through a `use`,
 /// fails the timer check, and `mdkg guard`, at its file and line until
-/// timer-allowlist.toml has its row; with the row it passes (TIMERTOKIO).
+/// timer-allowlist.toml has its row; with the row it passes.
 #[test]
 fn a_planted_tokio_timeout_fails_mdkg_guard_until_its_row() {
     let dir = guarded();
@@ -1332,15 +1331,15 @@ fn a_raw_spawn_outside_the_spawner_fails_mdkg_guard() {
     assert_eq!(stale[0].path.as_deref(), Some("crates/x/src/b.rs"));
 }
 
-/// Both spawn scans find an exec (KEXECSCAN): every libc, nix and rustix
-/// exec call of the table by path (space and comments around its `::`,
-/// rustix's versioned runtime module) and through a `use` (bare, renamed,
-/// `self::`, a renamed module, a glob), and std's `CommandExt::exec` as a
-/// method or a path in a file with the trait in scope (a `use`, `as _`, a
-/// rename, a unix prelude or process glob, a full path). Every reference
-/// to an imported name counts, through any path. Not a longer name, a
-/// field or method after `.`, a definition, another type's `exec` in a
-/// file without the trait, or test code.
+/// Both spawn scans find an exec: every libc, nix and rustix exec call of the
+/// table by path (space and comments around its `::`, rustix's versioned
+/// runtime module) and through a `use` (bare, renamed, `self::`, a renamed
+/// module, a glob), and std's `CommandExt::exec` as a method or a path in a
+/// file with the trait in scope (a `use`, `as _`, a rename, a unix prelude or
+/// process glob, a full path). Every reference to an imported name counts,
+/// through any path. Not a longer name, a field or method after `.`, a
+/// definition, another type's `exec` in a file without the trait, or test
+/// code.
 #[test]
 fn the_spawn_scans_find_exec_calls() {
     let at = |v: &[(usize, &str)]| -> Vec<Site> {
@@ -1591,11 +1590,11 @@ const LAYER_EXCEPTION: &str = r#"
 [[exception]]
 from = "format"
 to = "front"
-owner = "task-01a1f4db-d024-70a2-9757-6e718600c917"
+owner = "task-0192f3a4-0000-7000-8000-00000000c119"
 expires = 2099-01-01
 "#;
 
-const TEST_OWNER: &str = "task-01a1f4db-d024-70a2-9757-6e718600c917";
+const TEST_OWNER: &str = "task-0192f3a4-0000-7000-8000-00000000c119";
 
 #[test]
 fn guard_refuses_invalid_ownership_and_accepts_both_schemas() {
@@ -1610,7 +1609,7 @@ reason = "a planted site"
     for (fields, diagnostic) in [
         (String::new(), "owner"),
         (
-            "owner = \"task-01a1f4db-d024\"\nexpires = 2099-01-01\n".into(),
+            "owner = \"task-0192f3a4-0000\"\nexpires = 2099-01-01\n".into(),
             "owner",
         ),
         (
@@ -1727,10 +1726,10 @@ fn listed_rows(rows: &str, module: &str) -> common::temp::Root {
     dir
 }
 
-/// T2 R1: each row of the two lists carries an owner task and an expiry
-/// (or a permanent reason) on its line, which `mdkg guard` checks as it
-/// checks guard/*.toml entries: an unowned or malformed row refuses, and
-/// an expired one fails, in either list.
+/// Each row of the two lists carries an owner task and an expiry (or a
+/// permanent reason) on its line, which `mdkg guard` checks as it checks
+/// guard/*.toml entries: an unowned or malformed row refuses, and an expired
+/// one fails, in either list.
 #[test]
 fn guard_holds_list_rows_to_an_owner_and_an_expiry() {
     let dated = |date: &str| format!("{{ owner = {TEST_OWNER:?}, expires = {date} }}");
@@ -1883,7 +1882,7 @@ fn guard_base_ratchets_list_rows_and_their_lifetimes() {
     fs::write(dir.join(guard::NOT_MOVED), &both).expect("owned rows");
     baseline_git(&dir, &["commit", "-am", "Owners on every row"]);
 
-    let other_owner = "task-01a1f4db-e589-72f8-9fd0-6c71745839a3";
+    let other_owner = "task-0192f3a4-0000-7000-8000-00000000c121";
     for (rows, grown) in [
         (format!("x.op {live}\n"), None),
         (format!("x.op {}\ny.op {live}\n", dated("2098-01-01")), None),
@@ -1918,9 +1917,9 @@ fn guard_base_ratchets_list_rows_and_their_lifetimes() {
 
 /// A base that turned not-moved off after T2 (its rows carry lifetimes)
 /// compares against an empty list when HEAD turns it back on, like any
-/// re-enabled check: rows added or extended while it was off are growth
-/// (root D1, T2 review 2 F4). Only the pre-T2 shape, bare names with no
-/// lifetime, compares against the base's list.
+/// re-enabled check: rows added or extended while it was off are growth. Only
+/// the pre-T2 shape, bare names with no lifetime, compares against the base's
+/// list.
 #[test]
 fn guard_base_ratchets_a_reenabled_not_moved_list_from_empty() {
     let live = format!("{{ owner = {TEST_OWNER:?}, expires = 2099-01-01 }}");
@@ -2014,7 +2013,7 @@ fn script_repo(rows: &str) -> common::temp::Root {
 
 fn script_row(path: &str) -> String {
     format!(
-        "[[script]]\npath = \"{path}\"\nowner = \"task-01a1e576-4087-7187-aac0-ca880d61fc79\"\nexpires = 2099-01-01\n"
+        "[[script]]\npath = \"{path}\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c112\"\nexpires = 2099-01-01\n"
     )
 }
 
@@ -2675,15 +2674,15 @@ fn linked_guard_scans_a_cargo_target_relocated_out_of_src() {
     fs::remove_dir_all(outside).unwrap();
 }
 
-/// Lines 19 and 20 of the scan-roots fixture: a `}` inside a char
-/// literal after an escaped quote, and inside a C raw string, before a
-/// `#[path]` still inside braces (V4 F8).
+/// Lines 19 and 20 of the scan-roots fixture: a `}` inside a char literal
+/// after an escaped quote, and inside a C raw string, before a `#[path]`
+/// still inside braces.
 const MASK_EDGES: &str = r##"pub mod h { pub fn m(c: char) -> bool { matches!(c, '\''|'}') } #[path = "../../b/src/x.rs"] pub mod x; }
 pub mod k { pub const C: &core::ffi::CStr = cr#"a"}"#; #[path = "../../b/src/x.rs"] pub mod x; }
 "##;
 
-/// `mask` blanks a literal's contents whatever its escape or prefix: no
-/// `}` inside one is left as code, and the code after it is kept (V4 F8).
+/// `mask` blanks a literal's contents whatever its escape or prefix: no `}`
+/// inside one is left as code, and the code after it is kept.
 #[test]
 fn mask_blanks_escaped_char_literals_and_c_raw_strings() {
     for literal in [
@@ -2705,10 +2704,10 @@ fn mask_blanks_escaped_char_literals_and_c_raw_strings() {
     }
 }
 
-/// GUARDHOST R1: guard.toml's `scan_roots` name the product folders, as a
-/// host with an app beside its crates writes them. The scans read exactly
-/// those, a workspace target's source outside them fails `scan-roots`,
-/// and `--base` refuses narrowing them.
+/// Guard.toml's `scan_roots` name the product folders, as a host with an app
+/// beside its crates writes them. The scans read exactly those, a workspace
+/// target's source outside them fails `scan-roots`, and `--base` refuses
+/// narrowing them.
 #[test]
 fn linked_guard_scans_exactly_its_scan_roots() {
     let dir = common::temp::dir("guard-scan-roots");
@@ -2796,14 +2795,13 @@ fn linked_guard_scans_exactly_its_scan_roots() {
     );
     fs::write(dir.join("Cargo.toml"), members("")).unwrap();
 
-    // A #[path] module outside the roots fails scan-roots at its line,
-    // alone or in a cfg_attr; one inside them at the top level passes
-    // (review 1 F3). One inside braces counts as outside: rustc may take it
-    // from a module's folder, so the inline module's compiles
-    // crates/core/b/src/x.rs, though read from the file's folder it names
-    // crates/b/src/x.rs (review 2 F5), and a raw-identifier module and a
-    // macro-built one do the same (V3 F7), and so does one after a `}`
-    // in an escaped-quote char literal or a C raw string (V4 F8).
+    // A #[path] module outside the roots fails scan-roots at its line, alone
+    // or in a cfg_attr; one inside them at the top level passes. One inside
+    // braces counts as outside: rustc may take it from a module's folder, so
+    // the inline module's compiles crates/core/b/src/x.rs, though read from
+    // the file's folder it names crates/b/src/x.rs, and a raw-identifier
+    // module and a macro-built one do the same, and so does one after a `}`
+    // in an escaped-quote char literal or a C raw string.
     let lib = dir.join("crates/core/src/lib.rs");
     fs::write(dir.join("crates/core/src/inner.rs"), quiet).unwrap();
     fs::write(dir.join("tools/escaped.rs"), spawns).unwrap();
@@ -2847,7 +2845,7 @@ fn linked_guard_scans_exactly_its_scan_roots() {
     fs::remove_dir_all(dir.join("crates/core/b")).unwrap();
 
     // With scan roots, file-size reads exactly them too: a build script
-    // outside them isn't held to the limit, a file inside is (review 1 F4).
+    // outside them isn't held to the limit, a file inside is.
     fs::write(
         &config,
         format!("baselines = \"guard\"\nchecks = [\"file-size\"]\n{roots}"),
@@ -2900,13 +2898,12 @@ fn linked_guard_scans_exactly_its_scan_roots() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// GUARDHOST R5: a linked `--base` reads a lane worktree, and a main
-/// checkout with links under `.git/mdkg/scratch`: only the folders the
-/// source reader opens are held to plain files. A link there, a
-/// `commondir` redirect (refused before the folder it names is read),
-/// alternates, a worktree whose link back names another checkout, and
-/// any name but a commit id, HEAD or a ref under refs/ are refused, and
-/// the call drops none of the process's cached reads.
+/// A linked `--base` reads a lane worktree, and a main checkout with links
+/// under `.git/mdkg/scratch`: only the folders the source reader opens are
+/// held to plain files. A link there, a `commondir` redirect (refused before
+/// the folder it names is read), alternates, a worktree whose link back names
+/// another checkout, and any name but a commit id, HEAD or a ref under refs/
+/// are refused, and the call drops none of the process's cached reads.
 #[test]
 fn linked_guard_base_reads_a_lane_worktree_and_a_checkout_with_scratch_links() {
     use std::os::unix::fs::symlink;
@@ -2960,8 +2957,8 @@ fn linked_guard_base_reads_a_lane_worktree_and_a_checkout_with_scratch_links() {
         let detail = format!("{report:?}");
         assert!(detail.contains(expected), "{detail}");
     };
-    // A linked call names a commit id, HEAD or a ref under refs/, and
-    // refuses every other form before resolving it (review 1 F2).
+    // A linked call names a commit id, HEAD or a ref under refs/, and refuses
+    // every other form before resolving it.
     fs::write(root.join(".git/ORIG_HEAD"), format!("{commit}\n")).unwrap();
     fs::write(
         root.join(".git/refs/heads/sym"),
@@ -3032,8 +3029,8 @@ fn linked_guard_base_reads_a_lane_worktree_and_a_checkout_with_scratch_links() {
     fs::write(&back, original).unwrap();
 
     // A redirected commondir is refused before anything in the folder it
-    // names is read: a writer waiting on a FIFO there would be let go by
-    // any reader that opened it (review 1 F1).
+    // names is read: a writer waiting on a FIFO there would be let go by any
+    // reader that opened it.
     let redirect = fixture.join("redirect/.git");
     for part in ["objects", "refs"] {
         fs::create_dir_all(redirect.join(part)).unwrap();
@@ -3070,10 +3067,9 @@ fn linked_guard_base_reads_a_lane_worktree_and_a_checkout_with_scratch_links() {
     assert!(!read, "the redirected common folder's config was opened");
     fs::write(&commondir, kept).unwrap();
 
-    // A lane .git naming another repository's worktree folder is refused
-    // by its link back before that repository is read: had its config been
-    // read, its garbage would fail the parse ("other error"), not the
-    // confinement (review 2 F6).
+    // A lane .git naming another repository's worktree folder is refused by
+    // its link back before that repository is read: had its config been read,
+    // its garbage would fail the parse ("other error"), not the confinement.
     let other = fixture.join("other");
     fs::create_dir(&other).unwrap();
     fs::write(other.join("file"), "x\n").unwrap();
@@ -3228,7 +3224,7 @@ fn guard_base_ratchets_timer_lifetimes() {
     let dated = format!("owner = {TEST_OWNER:?}\nexpires = 2026-12-03");
     fs::write(&timer, format!("{row}{dated}")).unwrap();
     init_baseline(&dir);
-    let other_owner = "task-01a1f4db-e589-72f8-9fd0-6c71745839a3";
+    let other_owner = "task-0192f3a4-0000-7000-8000-00000000c121";
     for (fields, expected) in [
         (dated.clone(), 0),
         (dated.replace("12-03", "12-02"), 0),
@@ -3363,17 +3359,16 @@ fn guard_base_ref_refuses_a_replacement_timer_or_a_new_reconcile_mark() {
     let (code, report) = guard_cmd(&dir, &["--base", "HEAD"]);
     assert_eq!(code, 0, "{report}");
 
-    // A row that moves with another field changed isn't a move. Under
-    // the same lifetime its site moves as a row split would (GUARDDECISION
-    // R2); under another it's count growth, as a new mark is.
-    // The mark moves with it under the same lifetime (review 1 F2), unless
-    // it names another service.
+    // A row that moves with another field changed isn't a move. Under the
+    // same lifetime its site moves as a row split would; under another it's
+    // count growth, as a new mark is. The mark moves with it under the same
+    // lifetime, unless it names another service.
     let new_site = "crates/x/src/new.rs: wait = 1";
     let watcher = "crates/x/src/new.rs: reconcile wait for watcher";
     let other = "crates/x/src/new.rs: reconcile wait for another service";
     for (replacement, grown) in [
         (
-            moved.replace(TEST_OWNER, "task-01a1f4db-e589-72f8-9fd0-6c71745839a3"),
+            moved.replace(TEST_OWNER, "task-0192f3a4-0000-7000-8000-00000000c121"),
             vec![(new_site, "count"), (watcher, "count")],
         ),
         (
@@ -3451,7 +3446,7 @@ fn positive_goal_write_budgets_expire_under_the_checkout_gix_task() {
                         && v["message"]
                             .as_str()
                             .unwrap()
-                            .contains("task-01a1e948-233e-7353-81c6-c948767a9924")),
+                            .contains("task-0192f3a4-0000-7000-8000-00000000a006")),
                 "{command}: {budgets_report}"
             );
         }
@@ -3649,8 +3644,8 @@ fn guard_base_ref_compares_every_list_and_requires_a_decision_since_the_base() {
             "A newer HEAD without approval",
         ],
     );
-    // The approval is the branch's, wherever it sits since the base
-    // (GUARDDECISION R1); a range without it refuses.
+    // The approval is the branch's, wherever it sits since the base; a range
+    // without it refuses.
     let (code, report) = guard_cmd(&dir, &["--base", "HEAD~3"]);
     assert_eq!(code, 0, "{report}");
     baseline_git(&dir, &["checkout", "-q", "--detach", "HEAD~2"]);
@@ -3714,11 +3709,10 @@ fn growth_kinds(dir: &Path, base: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// GUARDDECISION R1: `--base` reads the DECISION: lines of the branch's
-/// own commits, those neither the base nor main reaches. A merge of main
-/// on top of the approving commit keeps the approval; main's growth,
-/// which the merge brings in, isn't the branch's; and main's own lines
-/// approve nothing on the branch.
+/// `--base` reads the DECISION: lines of the branch's own commits, those
+/// neither the base nor main reaches. A merge of main on top of the approving
+/// commit keeps the approval; main's growth, which the merge brings in, isn't
+/// the branch's; and main's own lines approve nothing on the branch.
 #[test]
 fn guard_base_reads_the_branchs_own_decision_lines_through_a_merge_of_main() {
     let dir = guarded();
@@ -3798,12 +3792,11 @@ fn base_data(dir: &Path, base: &str) -> serde_json::Value {
     guard_cmd(dir, &["--base", base]).1["data"]["base"].clone()
 }
 
-/// GUARDDECISION R1 (review 1 F1): only main is trusted. A merged side
-/// branch that isn't on main gets no credit, so its unapproved growth
-/// fails even under `--base main`; a candidate merged into an
-/// integration head carries its own approval there; and with no main
-/// ref, approvals come from the first-parent line and nothing is
-/// credited, which the report says.
+/// Only main is trusted. A merged side branch that isn't on main gets no
+/// credit, so its unapproved growth fails even under `--base main`; a
+/// candidate merged into an integration head carries its own approval there;
+/// and with no main ref, approvals come from the first-parent line and
+/// nothing is credited, which the report says.
 #[test]
 fn guard_base_credits_only_what_main_has() {
     let dir = guarded();
@@ -3879,9 +3872,8 @@ fn guard_base_credits_only_what_main_has() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// GUARDDECISION R2 (review 1 F2): a reconcile mark that moves to another
-/// row is a split only between rows of one lifetime; onto a row of
-/// another, it's count growth.
+/// A reconcile mark that moves to another row is a split only between rows of
+/// one lifetime; onto a row of another, it's count growth.
 #[test]
 fn guard_base_moves_a_reconcile_mark_only_under_its_lifetime() {
     let dated = format!("owner = {TEST_OWNER:?}\nexpires = 2099-01-01\n");
@@ -3926,11 +3918,10 @@ fn guard_base_moves_a_reconcile_mark_only_under_its_lifetime() {
     }
 }
 
-/// GUARDDECISION R2: each kind of growth is reported as its kind, and a
-/// DECISION: line approves only the kinds its bracket names: `owner`,
-/// `expiry`, `split` (sites moved between rows, per function, under one
-/// lifetime: root's default B) and `count`. A line with no bracket
-/// approves every kind, as before.
+/// Each kind of growth is reported as its kind, and a DECISION: line approves
+/// only the kinds its bracket names: `owner`, `expiry`, `split` (sites moved
+/// between rows, per function, under one lifetime: root's default B) and
+/// `count`. A line with no bracket approves every kind, as before.
 #[test]
 fn guard_base_approves_only_the_kinds_a_decision_line_names() {
     let dir = guarded();
@@ -3968,7 +3959,7 @@ fn guard_base_approves_only_the_kinds_a_decision_line_names() {
     init_baseline(&dir);
     baseline_git(&dir, &["tag", "base"]);
 
-    let other = "task-01a1f4db-e589-72f8-9fd0-6c71745839a3";
+    let other = "task-0192f3a4-0000-7000-8000-00000000c121";
     let split_go = |b_lifetime: &str, go: &[&str]| {
         fs::write(dir.join("crates/x/src/a.rs"), spawns(&["run"])).unwrap();
         fs::write(dir.join("crates/x/src/b.rs"), spawns(go)).unwrap();
@@ -4362,10 +4353,10 @@ fn cargo_workspace_member_patterns_get_the_same_layer_enforcement() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// GUARDHOST R2 and R3: layers.toml's opt-in `[rules]`. `below_only`
-/// refuses a same-rank edge even when [allow] lists it; `top_targets`
-/// names the only crates the top rank may depend on. An owned exception
-/// still passes either, and `--base` holds both rules to only tighten.
+/// Layers.toml's opt-in `[rules]`. `below_only` refuses a same-rank edge even
+/// when [allow] lists it; `top_targets` names the only crates the top rank
+/// may depend on. An owned exception still passes either, and `--base` holds
+/// both rules to only tighten.
 #[test]
 fn layer_rules_refuse_same_rank_edges_and_limit_the_top_rank() {
     let dir = layer_workspace();
@@ -4518,9 +4509,9 @@ fn mdkg_guard_marks_layers_unmeasured_and_checks_supplied_metadata() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// R5: a violation planted in a repository fails the guard's check, as
-/// these tests run it, and `mdkg guard`, with the rule, the file and line
-/// and the baseline entry; the exit codes are guard's documented ones.
+/// A violation planted in a repository fails the guard's check, as these
+/// tests run it, and `mdkg guard`, with the rule, the file and line and the
+/// baseline entry; the exit codes are guard's documented ones.
 #[test]
 fn a_planted_violation_fails_the_check_and_mdkg_guard() {
     let dir = guarded();
@@ -4684,7 +4675,7 @@ fn the_timer_rule_holds_one_reconcile_pass_per_service_and_skips_test_paths() {
         )
     };
 
-    // R1: a timer site the baseline doesn't list fails at its file and line.
+    // A timer site the baseline doesn't list fails at its file and line.
     fs::write(
         dir.join("crates/x/src/b.rs"),
         "fn tick() {}\nfn pass() { std::thread::sleep(d()); }\n",
@@ -4697,9 +4688,9 @@ fn the_timer_rule_holds_one_reconcile_pass_per_service_and_skips_test_paths() {
     let (code, v) = guard_cmd(&dir, &[]);
     assert_eq!(code, 2, "{v}");
 
-    // R2: one reconcile pass for the service passes; a second site marked
-    // for the same service fails, naming the second; another service's
-    // mark is its own.
+    // One reconcile pass for the service passes; a second site marked for the
+    // same service fails, naming the second; another service's mark is its
+    // own.
     fs::write(
         dir.join("crates/x/src/c.rs"),
         "fn pass() { std::thread::sleep(d()); }\n",
@@ -4781,8 +4772,8 @@ fn the_timer_rule_holds_one_reconcile_pass_per_service_and_skips_test_paths() {
     )
     .expect("spawn list");
 
-    // R3: a file the `tests` globs match isn't checked; one they don't
-    // match still is. A bad glob refuses guard.toml.
+    // A file the `tests` globs match isn't checked; one they don't match
+    // still is. A bad glob refuses guard.toml.
     fs::create_dir_all(dir.join("crates/x/src/support")).expect("support");
     fs::write(
         dir.join("crates/x/src/support/testutil.rs"),
@@ -5174,10 +5165,9 @@ fn mdkg_guard_reports_clippy_lint_counts_from_supplied_messages() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// G0C V1 F1: a check the base knows but doesn't enable compares against
-/// an empty baseline, so re-enabling it with rows needs a DECISION: line;
-/// only a check added after G0B, in a base with no baseline file for it,
-/// starts free.
+/// A check the base knows but doesn't enable compares against an empty
+/// baseline, so re-enabling it with rows needs a DECISION: line; only a check
+/// added after G0B, in a base with no baseline file for it, starts free.
 #[test]
 fn guard_base_ref_ratchets_a_reenabled_check_from_empty() {
     let dir = guarded();
@@ -5235,9 +5225,9 @@ fn guard_base_ref_ratchets_a_reenabled_check_from_empty() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// G0C V1 F3: a row pointed from a deleted oversized file at an unrelated
-/// new one isn't a move: the new file is held to the limit. A rename git
-/// would see keeps the row and is held to the old file's size.
+/// A row pointed from a deleted oversized file at an unrelated new one isn't
+/// a move: the new file is held to the limit. A rename git would see keeps
+/// the row and is held to the old file's size.
 #[test]
 fn guard_base_ref_holds_an_unrelated_new_file_to_the_limit() {
     let dir = sized(5, &oversized("crates/x/src/big.rs", 9));
@@ -5285,7 +5275,7 @@ fn guard_base_ref_holds_an_unrelated_new_file_to_the_limit() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// G0C V1 F4: build scripts, examples and benches are measured too.
+/// Build scripts, examples and benches are measured too.
 #[test]
 fn a_planted_oversized_build_script_or_example_fails_mdkg_guard() {
     let dir = sized(5, "");
@@ -5306,9 +5296,8 @@ fn a_planted_oversized_build_script_or_example_fails_mdkg_guard() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// G0C V2 F3: rename detection compares lines of code only, so an
-/// unrelated file sharing a listed file's comments (or strings or tests)
-/// doesn't inherit its row.
+/// Rename detection compares lines of code only, so an unrelated file sharing
+/// a listed file's comments (or strings or tests) doesn't inherit its row.
 #[test]
 fn guard_base_ref_sees_no_rename_in_shared_comments_alone() {
     let dir = sized(5, &oversized("crates/x/src/big.rs", 9));

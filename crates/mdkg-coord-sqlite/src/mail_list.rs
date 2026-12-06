@@ -1,18 +1,41 @@
-//! `msg list`: mail across mailboxes, by kind, read-only (edd-01a1a1f1,
-//! L3). It opens the store file read-only, as the decision audit does, and
-//! reads in one snapshot: no ack, no shown mark, no purge, no log record.
-//! A body whose retention is up but that no command has deleted yet reads
-//! as purged (`mail::DUE`, the condition the purge deletes by), so a list
-//! answers the same whether or not a purge ran first. [`read_backlog`]
-//! counts mailboxes' unacked mail the same way, with no message in it.
+//! `msg list`: mail across mailboxes, by kind, read-only. It opens the store
+//! file read-only, as the decision audit does, and reads in one snapshot: no
+//! ack, no shown mark, no purge, no log record. A body whose retention is up
+//! but that no command has deleted yet reads as purged (`mail::DUE`, the
+//! condition the purge deletes by), so a list answers the same whether or not
+//! a purge ran first. [`read_backlog`] counts mailboxes' unacked mail the
+//! same way, with no message in it.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::{Connection, params, params_from_iter, types::Value as Sql};
 
-use crate::mail::{DUE, MESSAGE_COLUMNS, MailError, Message, hydrate, message_head as head};
+use crate::mail::{
+    DUE, MESSAGE_COLUMNS, MailError, Message, ROLE_MAILBOX, ROLE_MAILBOX_ROLE, hydrate,
+    message_head as head,
+};
 use crate::store::{Store, StoreError};
+
+/// Selects the mailboxes `actor` may read given its live `own` mailboxes.
+pub fn select_read_mailboxes(
+    own: Vec<String>,
+    actor: &str,
+    selected: Option<&str>,
+) -> Result<Vec<String>, MailError> {
+    let is_person = mdkg_format::actor::is_person;
+    match selected {
+        None => Ok(own),
+        Some(m) if is_person(m) || own.iter().any(|o| o == m) => Ok(vec![m.to_string()]),
+        Some(m) if m == ROLE_MAILBOX && own.iter().any(|o| o == ROLE_MAILBOX_ROLE) => {
+            Ok(vec![m.to_string()])
+        }
+        Some(m) if is_person(actor) && m.starts_with("graph:") => Ok(vec![m.to_string()]),
+        Some(m) => Err(MailError::MailboxNotHeld {
+            role: m.starts_with("role:"),
+        }),
+    }
+}
 
 /// The most messages one page holds, and the default.
 pub const LIST_MAX: usize = 200;

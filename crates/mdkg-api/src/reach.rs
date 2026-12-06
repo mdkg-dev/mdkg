@@ -1,7 +1,7 @@
-//! Reaching a graph's coordinator store on the machine that owns it
-//! (REACH1, root's night-arch synthesis decisions 3 and 4): a checkout on
-//! another machine sends every operation over a configured command
-//! transport, one JSON line each way, and never opens a store of its own.
+//! Reaching a graph's coordinator store on the machine that owns it: a
+//! checkout on another machine sends every operation over a configured
+//! command transport, one JSON line each way, and never opens a store of its
+//! own.
 //!
 //! - **The route** ([`route`]): the machine-local config,
 //!   `<git common dir>/mdkg/config.local.json`, names this machine
@@ -24,8 +24,8 @@
 //!   restrictions when the near call came from an MCP server.
 //!
 //! What a lost answer means is the caller's to reconcile: a write whose
-//! transport ended after the request was sent answers `outcome: unknown`
-//! with its request id and is never sent again (N2).
+//! transport ended after the request was sent answers `outcome: unknown` with
+//! its request id and is never sent again.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -43,8 +43,7 @@ use serde_json::{Value, json};
 
 pub mod peer;
 
-/// The line protocol's version: both sides of a link must speak the same
-/// one (R6).
+/// The line protocol's version: both sides of a link must speak the same one.
 pub const PROTOCOL: u32 = 1;
 
 /// The longest reply line read: an answer longer than this ends the link.
@@ -62,7 +61,7 @@ pub struct Reach {
     /// The graph's root on that machine: the far side's `--root`.
     pub root: String,
     /// The program and its arguments that reach the far machine's mdkg
-    /// (`ssh desktop /path/to/mdkg-next`, or that mdkg itself on this
+    /// (`ssh build-box /usr/local/bin/mdkg`, or that mdkg itself on this
     /// machine); `--root <root> serve --stdio` follows them.
     pub transport: Vec<String>,
     /// What any call may take besides the wait it asks for, in seconds:
@@ -198,15 +197,14 @@ pub fn route(root: &Path) -> Result<Option<Route>, GraphError> {
     }))
 }
 
-/// Readies the far side's store at `root` for one read-only request
-/// (REACHHOOKS review 2 F2): an ordinary read-only open, closed again
-/// before the request runs, so its strict read finds the side files SQLite
-/// reads through (SQLite may leave them, empty) instead of being refused
-/// for want of them. It never creates, upgrades or writes the store, and
-/// holds nothing across requests: a strict read's header check would drop
-/// a held connection's locks (F5). It does nothing when there's no store
-/// yet, or one it can't read as it is; the request then answers or refuses
-/// on its own.
+/// Readies the far side's store at `root` for one read-only request: an
+/// ordinary read-only open, closed again before the request runs, so its
+/// strict read finds the side files SQLite reads through (SQLite may leave
+/// them, empty) instead of being refused for want of them. It never creates,
+/// upgrades or writes the store, and holds nothing across requests: a strict
+/// read's header check would drop a held connection's locks. It does nothing
+/// when there's no store yet, or one it can't read as it is; the request then
+/// answers or refuses on its own.
 pub fn ready_store_sides(root: &Path) {
     if let Ok(common) = crate::serve::common_dir(root) {
         drop(mdkg_coord_sqlite::Store::open_read_only(
@@ -510,9 +508,9 @@ pub struct Reply {
     pub envelope: Value,
 }
 
-/// R3: what the far side runs for a request: only `any`-class operations
-/// that answer once (no stream), for an agent actor. An operator, launcher
-/// or host operation, a stream and a `human:*` actor are refused with
+/// What the far side runs for a request: only `any`-class operations that
+/// answer once (no stream), for an agent actor. An operator, launcher or host
+/// operation, a stream and a `human:*` actor are refused with
 /// `remote.unsupported`; a person's operations never cross a transport.
 pub fn admit(op: &OpSpec, actor: Option<&str>) -> Result<(), GraphError> {
     let refused = |why: String| {
@@ -747,7 +745,8 @@ impl Link {
         LinkCancel(self.events_tx.clone())
     }
 
-    /// The desktop mailbox loop supplies the same generation on each reconnected link.
+    /// A host's mailbox loop supplies the same generation on each reconnected
+    /// link.
     pub fn set_watch_owner(&mut self, owner: Option<String>) -> Result<(), GraphError> {
         if owner.as_ref().is_some_and(|s| !peer::valid_owner(s)) {
             return Err(GraphError::usage(
@@ -878,7 +877,7 @@ impl Link {
     }
 
     /// [`Link::call`], with `budget` in place of the route's own: a hook's
-    /// call waits no longer than the hook's deadline (REACHHOOKS R1).
+    /// call waits no longer than the hook's deadline.
     pub fn call_within(
         &mut self,
         op: &OpSpec,

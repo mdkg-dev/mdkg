@@ -254,7 +254,7 @@ pub fn check_authority_override(authored: &Value, optional: &Input) -> Result<()
         }
         // The environment its turns get: a worker can write the
         // machine-local layer, so it must not widen what its next
-        // supervisor passes (#17692, orchestrator #17730).
+        // supervisor passes.
         if env_of(&before, &[name.as_str(), "policy"]) != env_of(after, &[name.as_str(), "policy"])
         {
             return Err(refused("policy.env"));

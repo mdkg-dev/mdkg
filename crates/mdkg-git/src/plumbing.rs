@@ -1342,9 +1342,15 @@ pub fn update_ref(
         return Ok(Updated::Git);
     };
     match transaction.finish() {
-        Ok(()) => Ok(Updated::Done),
+        Ok(()) => {
+            crate::refs::sync_ref_parent_dir(common, name)?;
+            Ok(Updated::Done)
+        }
         // Known made: the transaction's commit returned success.
-        Err(failed) if failed.completed => Ok(Updated::Done),
+        Err(failed) if failed.completed => {
+            crate::refs::sync_ref_parent_dir(common, name)?;
+            Ok(Updated::Done)
+        }
         // A failed commit is never taken as made, even with the ref at
         // the new value: another writer may have put it there.
         Err(failed) => Err(failure(format!("{name} can't be updated: {failed}"))),
@@ -1683,7 +1689,7 @@ fn head_links(
 /// Whether another ref, loose or packed, is a folder of `name` or lies
 /// inside it (git's `'<other>' exists; cannot create '<name>'`), or a
 /// folder stands where `name`'s file would go.
-fn name_conflicts(repo: &gix::Repository, name: &str) -> io::Result<bool> {
+pub(crate) fn name_conflicts(repo: &gix::Repository, name: &str) -> io::Result<bool> {
     let common = repo.common_dir();
     if common.join(name).is_dir() {
         return Ok(true);

@@ -809,8 +809,7 @@ fn print_stop(d: &StopData) {
 fn print_status(d: &StatusData) {
     let safe = output::shown_path;
     for progress in &d.progress {
-        // Its record's fields, nested by indent (Opus final on
-        // a6ba7012).
+        // Its record's fields, nested by indent.
         println!("progress {}:", safe(&progress.agent));
         if let Some(record) = &progress.record {
             for line in crate::entry::field_lines("    ", record) {
@@ -931,8 +930,8 @@ fn print_status(d: &StatusData) {
             );
         }
         if let Some(effective) = &a.effective {
-            // One field a line, nested by indent, so each value
-            // reads under its own field (Opus final on a6ba7012).
+            // One field a line, nested by indent, so each value reads under
+            // its own field.
             println!("  effective:");
             let value = serde_json::to_value(effective).expect("effective agent");
             for line in crate::entry::field_lines("    ", &value) {

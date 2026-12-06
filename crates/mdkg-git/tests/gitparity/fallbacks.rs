@@ -49,7 +49,7 @@ const NONUTF8_CONFIG: &str =
     "a config value that isn't UTF-8 is read by git (reason from module docs, not traced)";
 const GITLINK: &str = "an index holding a gitlink is left to git (its index reader's list) (reason from module docs, not traced)";
 
-/// Observed at main ed4bd9c22 (GITCONFIGW, HOOKCACHE).
+/// Observed on main.
 const INCLUDE: &str = "a config that includes another file is read by git (reason from module \
      docs, not traced)";
 const WALK_INCLUDE: &str = "a config that includes another file refuses the walk, which reads \
@@ -62,7 +62,7 @@ const CR: &str = "a named file holding a carriage return is left to git (core.au
 
 pub const FALLBACKS: &[Fallback] = &[
     // A HEAD naming a non-UTF-8 branch refuses, in process, before any
-    // file is read (KCOMMITCAS F6): no fallback there.
+    // file is read: no fallback there.
     Fallback {
         except: &["nonutf8-head"],
         ..row(
@@ -79,7 +79,7 @@ pub const FALLBACKS: &[Fallback] = &[
         INCLUDE,
     ),
     // The isolated read doesn't follow an include, which could set an
-    // excludes file: `Excludes::Refuse` refuses it (1a04 review 1 F5).
+    // excludes file: `Excludes::Refuse` refuses it.
     row("status::walk::walk", "excludes-include", "*", WALK_INCLUDE),
     row("refs::symbolic_ref", "nonutf8-head", "HEAD", NONUTF8_HEAD),
     row("plumbing::answer", "*", "symbolic-ref -q HEAD", SYMREF),

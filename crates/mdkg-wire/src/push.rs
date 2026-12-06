@@ -1,38 +1,36 @@
-//! The push runner's private side (S38, Opus M6): a push never runs git in
-//! the worker's repository, whose config a turn can write. It goes from a
-//! private bare repository mdkg makes for that one push, to the binding's
-//! git destination only.
+//! The push runner's private side: a push never runs git in the worker's
+//! repository, whose config a turn can write. It goes from a private bare
+//! repository mdkg makes for that one push, to the binding's git
+//! destination only.
 //!
-//! **One repository per push** (orchestrator on #10729, closing Terra 2
-//! #6271's "the private push repository still reads its own config"):
-//! git reads a repository's own config whatever else is switched off, so
-//! a persistent repository that a same-user process edited could rewrite
-//! the push's URL. Instead each push gets a fresh folder under
-//! `<state>/mdkg/push/`, which mdkg writes itself with fixed bytes:
-//! `HEAD`, `config`, empty `refs/`, and `objects/info/alternates` naming
-//! the worker's common object folder, so the worker's commits can be sent
-//! without copying them or reading its config. Just before git runs, the
-//! whole tree is checked byte for byte, every entry, with nothing extra
-//! (a `commondir` file, say, would point git elsewhere). The folder is
-//! deleted when the push ends.
+//! **One repository per push**: git reads a repository's own config
+//! whatever else is switched off, so a persistent repository that a
+//! same-user process edited could rewrite the push's URL. Instead each push
+//! gets a fresh folder under `<state>/mdkg/push/`, which mdkg writes itself
+//! with fixed bytes: `HEAD`, `config`, empty `refs/`, and
+//! `objects/info/alternates` naming the worker's common object folder, so
+//! the worker's commits can be sent without copying them or reading its
+//! config. Just before git runs, the whole tree is checked byte for byte,
+//! every entry, with nothing extra (a `commondir` file, say, would point
+//! git elsewhere). The folder is deleted when the push ends.
 //!
-//! **No git in the worker's repository** (Terra 2 #6271's major on commit
-//! resolution): the commit is taken as a full hex SHA and checked in the
-//! private repository through its alternates, so the worker's config,
-//! promisor transport included, is never read.
+//! **No git in the worker's repository**: the commit is taken as a full hex
+//! SHA and checked in the private repository through its alternates, so the
+//! worker's config, promisor transport included, is never read.
 //!
 //! **The destination** is the binding's `git: {url, host_key, identity}`,
 //! never a remote name: an ssh URL only, the host key written as the only
 //! line of the push's own known-hosts file, looked up by a fixed alias,
 //! the identity named outright, and the system's ssh by absolute path, so
-//! no `PATH` picks it ([`PrivateRepo::ssh_command`]; Terra 2 #10743).
+//! no `PATH` picks it ([`PrivateRepo::ssh_command`]).
 //!
-//! **The runner** ([`BoundPush`], L0's `PushRunner`) runs git only through
-//! `mdkg-git`'s `bare_command` and `ssh_push` (S38's settings): it checks
-//! the commit through the alternates, then pushes `<sha>:refs/heads/<branch>`
-//! with no force. A refusal by the receiving side, its hooks or a
-//! non-fast-forward, is `run.push_refused`. That the push reached the
-//! enrolled server is the caller's check, at the coordinator (S28).
+//! **The runner** ([`BoundPush`], mdkg-ops's `PushRunner`) runs git only
+//! through `mdkg-git`'s `bare_command` and `ssh_push` (their hardened
+//! settings): it checks the commit through the alternates, then pushes
+//! `<sha>:refs/heads/<branch>` with no force. A refusal by the receiving
+//! side, its hooks or a non-fast-forward, is `run.push_refused`. That the
+//! push reached the enrolled server is the caller's check, at the
+//! coordinator.
 //!
 //! **Residuals.** A same-user process could edit the push's folder in the
 //! moment between [`PrivateRepo::check`] and git reading it; the folder is
@@ -40,7 +38,7 @@
 //! doesn't write to the state folder. Git also follows the worker's own
 //! `objects/info/alternates`, which a turn can write: that changes only
 //! where objects are found, never config, and the commit pushed is the
-//! one named (Terra 2 #10743).
+//! one named.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -52,7 +50,7 @@ use mdkg_ops::wire::PushRunner;
 
 use crate::keys;
 
-/// The binding's git destination (S38): where pushes go, and nowhere else.
+/// The binding's git destination: where pushes go, and nowhere else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDestination {
     /// `ssh://[user@]host[:port]/path` or `[user@]host:path`.
@@ -62,10 +60,10 @@ pub struct GitDestination {
     pub host_key: String,
     /// The private key file ssh authenticates with, an absolute path. It
     /// must work without an agent and without a passphrase: a push runs
-    /// ssh with every `SSH_*` variable removed, `SSH_AUTH_SOCK` included
-    /// (S38), and in `BatchMode`, so a key held only in ssh-agent or an
+    /// ssh with every `SSH_*` variable removed, `SSH_AUTH_SOCK` included,
+    /// and in `BatchMode`, so a key held only in ssh-agent or an
     /// agent-backed store, or a passphrase-protected file, fails every
-    /// push (Terra 2 #10767).
+    /// push.
     pub identity: PathBuf,
 }
 
@@ -113,11 +111,11 @@ pub fn check_commit(sha: &str) -> io::Result<ObjectFormat> {
 
 /// An ssh URL git takes as such and nothing else: `ssh://[user@]host[:port]/path`
 /// or the scp-like `[user@]host:path`. Every part is checked here, not
-/// left to git's own guards (Terra 2 #10743): no `<transport>::` form
-/// (git's remote helpers, `ext::` running a command among them), no user
-/// or host starting with `-` (an option to ssh), a port of digits only,
-/// a host of letters, digits, `.`, `-` and `_` or a bracketed IPv6
-/// address, a non-empty path, and no whitespace or control character.
+/// left to git's own guards: no `<transport>::` form (git's remote helpers,
+/// `ext::` running a command among them), no user or host starting with `-` (an
+/// option to ssh), a port of digits only, a host of letters, digits, `.`, `-`
+/// and `_` or a bracketed IPv6 address, a non-empty path, and no whitespace or
+/// control character.
 pub fn check_url(url: &str) -> io::Result<()> {
     let refuse = || invalid("the git destination's URL isn't a plain ssh URL");
     if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) {
@@ -553,7 +551,7 @@ pub fn check_branch(branch: &str) -> io::Result<()> {
     }
 }
 
-/// The push runner for a bound clone (S38): to its git destination only,
+/// The push runner for a bound clone: to its git destination only,
 /// from a private repository made for each push.
 ///
 /// A push that fails for any other reason than the receiving side's

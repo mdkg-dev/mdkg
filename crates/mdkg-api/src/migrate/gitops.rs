@@ -105,18 +105,20 @@ pub fn root_commit(dir: &Path) -> io::Result<(String, u64)> {
     Ok((sha, secs * 1000))
 }
 
-/// Every tracked path under `prefixes` (all of them for an empty list),
-/// relative to the repository's top.
-pub fn tracked(dir: &Path, prefixes: &[String]) -> io::Result<Vec<String>> {
-    let mut args = vec!["ls-files", "-z", "--full-name", "--"];
-    let specs: Vec<String> = prefixes.iter().map(|p| format!(":(literal){p}")).collect();
-    args.extend(specs.iter().map(String::as_str));
-    let out = run(dir, &args, None)?;
-    Ok(out
-        .split(|b| *b == 0)
-        .filter(|e| !e.is_empty())
-        .map(|e| String::from_utf8_lossy(e).into_owned())
-        .collect())
+/// Every tracked path, relative to the repository's top, and apart from
+/// them, lossily decoded for messages, the paths that aren't UTF-8 (which
+/// the migration can't name in text, so the caller refuses those it must
+/// read).
+pub fn tracked(dir: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
+    let out = run(dir, &["ls-files", "-z", "--full-name"], None)?;
+    let (mut paths, mut undecodable) = (Vec::new(), Vec::new());
+    for e in out.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        match std::str::from_utf8(e) {
+            Ok(path) => paths.push(path.to_string()),
+            Err(_) => undecodable.push(String::from_utf8_lossy(e).into_owned()),
+        }
+    }
+    Ok((paths, undecodable))
 }
 
 /// One entry of a tree listing.
@@ -199,6 +201,44 @@ pub fn branch_tips(dir: &Path) -> io::Result<Vec<(String, String)>> {
             Some((name.to_string(), sha.to_string()))
         })
         .collect())
+}
+
+/// The branches, local and remote-tracking, that have `commit` in their
+/// history, but for the one HEAD is on (none when it's detached), by ref
+/// name, sorted. A symbolic ref (a remote's `HEAD`) is skipped: the branch
+/// it names is listed itself. Output that isn't UTF-8 is an error.
+pub fn other_branches_with(dir: &Path, commit: &str) -> io::Result<Vec<String>> {
+    // In-process; `None` on a detached HEAD.
+    let current = mdkg_git::symbolic_ref(dir, "HEAD")?;
+    let out = run(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "--contains",
+            commit,
+            "refs/heads",
+            "refs/remotes",
+        ],
+        None,
+    )?;
+    let text = String::from_utf8(out).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "git for-each-ref printed a ref name that isn't UTF-8",
+        )
+    })?;
+    let mut names = Vec::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let (name, symref) = line.split_once('\0').ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "unexpected for-each-ref output")
+        })?;
+        if symref.is_empty() && current.as_deref() != Some(name) {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// The contents of `oids` (blobs), in order, read in one `cat-file` run.
@@ -482,3 +522,6 @@ pub fn diff(dir: &Path, path: &str, old: &[u8], new: &[u8]) -> io::Result<String
         .join("\n")
         + "\n")
 }
+
+#[cfg(test)]
+mod tests;

@@ -23,6 +23,11 @@
 //! - `export-paths --rev <commit>` and `export-project --rev <commit>
 //!   <out>`: the public export's path rules, and the files it rewrites
 //!   in the tree export-public.sh wrote ([`export`]).
+//! - `leaks --rules <file> --tree <dir> (--bin <path> | --corpus <file> |
+//!   --tree-only)`: the private leak check over a tree and an MCP corpus
+//!   ([`leaks`]).
+//! - `release-gate check` and `release-gate verify`: the single-host
+//!   pre-release gate and its receipt ([`release_gate`]).
 
 pub mod affected;
 pub mod bench;
@@ -32,9 +37,12 @@ pub mod credentials;
 pub mod env;
 pub mod export;
 pub mod fast_check;
+pub mod leaks;
 pub mod machine;
 pub mod notices;
 pub mod pins;
+pub mod release_gate;
+mod strict_json;
 pub mod template;
 #[cfg(test)]
 #[path = "../../mdkg-git/tests/support/git.rs"]

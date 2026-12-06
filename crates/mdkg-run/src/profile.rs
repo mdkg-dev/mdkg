@@ -307,14 +307,13 @@ const REVIEWER_COMMANDS: &[&str] = &[
 /// git's file-writing options on the read commands, denied for reviewers
 /// wherever they appear: `--output=<file>` and `--output <file>` make
 /// `diff`, `log` and `show` write their output to any path, outside the
-/// checkout too (RC1 security audit). No `*` before `--output`'s dashes, so
-/// a quoted `"--output=…"` matches as well, and the separate form is matched
-/// bare or quoted. Options that only start with the name and print to
-/// stdout (`--output-indicator-new=`, `--output-object-format=`) stay
-/// allowed (review of d594575). The separate form is matched after a space
-/// or a tab, the shell's word breaks within one command (review of
-/// 9507252). git takes no abbreviation of `--output` (`--outp`), and none
-/// of these commands takes `-o` as an output file.
+/// checkout too. No `*` before `--output`'s dashes, so a quoted
+/// `"--output=…"` matches as well, and the separate form is matched bare or
+/// quoted. Options that only start with the name and print to stdout
+/// (`--output-indicator-new=`, `--output-object-format=`) stay allowed. The
+/// separate form is matched after a space or a tab, the shell's word breaks
+/// within one command. git takes no abbreviation of `--output` (`--outp`),
+/// and none of these commands takes `-o` as an output file.
 const REVIEWER_OUTPUT_DENY: &[&str] = &[
     "git *--output=*",
     "git *--output *",
@@ -342,9 +341,9 @@ const MDKG_DENY: &[&str] = &["abandon", "auth", "agents use-key"];
 /// `api` and `serve` reach the server's credential API, which returns
 /// values; `debug` prints resolved config. Claude Code: `setup-token`
 /// mints and prints a long-lived token. Codex 0.165 has no such command:
-/// `login status` only reports the login. Spike of 2026-11-01. Like
-/// [`MDKG_DENY`], a guardrail, not isolation: the stores are files and a
-/// Keychain item the user's shell can read.
+/// `login status` only reports the login. Like [`MDKG_DENY`], a guardrail,
+/// not isolation: the stores are files and a Keychain item the user's shell
+/// can read.
 const CREDENTIAL_CLI_DENY: &[&str] = &[
     "opencode auth",
     "opencode service get",
@@ -390,7 +389,7 @@ fn credential_cli_commands() -> Vec<String> {
 const MCP_DENY: &[&str] = &["agents_use_key"];
 
 /// The names an agent may call mdkg by: `mdkg`, and the name this turn's
-/// binary is installed under when it's another (`mdkg-next`, beside
+/// binary is installed under when it's another (`mdkg-beta`, beside
 /// 0.6.0's `mdkg`). Taken from the binary's path, never hardcoded.
 pub fn mdkg_names(mdkg: &Path) -> Vec<String> {
     let mut names = vec!["mdkg".to_string()];
@@ -469,9 +468,8 @@ pub fn allow_command(rule: &str) -> Result<Option<(String, String)>, Unreadable>
 
 /// Whether a command names an mdkg binary (by any path): a file name
 /// starting `mdkg`, or the file name of `mdkg`, the binary the agent's
-/// turns run (`--binary /opt/bin/graphctl`; Tier 1 round 2 of 53a11c9),
-/// in any ASCII case, since a case-insensitive disk finds `MDKG` too
-/// (round 3).
+/// turns run (`--binary /opt/bin/graphctl`), in any ASCII case, since a
+/// case-insensitive disk finds `MDKG` too.
 fn names_mdkg(command: &str, mdkg: &Path) -> bool {
     let Some(name) = Path::new(command).file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -484,16 +482,16 @@ fn names_mdkg(command: &str, mdkg: &Path) -> bool {
 }
 
 /// Whether an allow rule may be passed to a harness whose turns run the
-/// mdkg binary `mdkg`. Fail closed (the orchestrator, 2026-10-25): one
-/// rule, a tool's name with an optional `(…)` holding no `(`, `)` or `,`
-/// (a list such as `Read,Bash(…)` or `Read(*),Bash(*)` isn't one); a
-/// `Bash(…)` rule whose command word can be read; and one
-/// naming an mdkg binary must name, next, a fixed subcommand mdkg allows
-/// (`mdkg validate *`): an open one (`mdkg *`, `mdkg:*`, `mdkg --root .
-/// *`) would admit `abandon` and `auth` past any deny written after the
-/// binary. The same holds one word down for `agents use-key`: `mdkg agents
-/// *` is open, `mdkg agents status *` isn't. A guardrail against running
-/// those directly, not isolation (see crate::auth).
+/// mdkg binary `mdkg`. Fail closed: one rule, a tool's name with an
+/// optional `(…)` holding no `(`, `)` or `,` (a list such as `Read,Bash(…)`
+/// or `Read(*),Bash(*)` isn't one); a `Bash(…)` rule whose command word can
+/// be read; and one naming an mdkg binary must name, next, a fixed
+/// subcommand mdkg allows (`mdkg validate *`): an open one (`mdkg *`,
+/// `mdkg:*`, `mdkg --root . *`) would admit `abandon` and `auth` past any
+/// deny written after the binary. The same holds one word down for `agents
+/// use-key`: `mdkg agents *` is open, `mdkg agents status *` isn't. A
+/// guardrail against running those directly, not isolation (see
+/// crate::auth).
 pub fn passable_allow(rule: &str, mdkg: &Path) -> bool {
     refusal(rule, mdkg).is_none()
 }
@@ -586,13 +584,12 @@ fn refusal(rule: &str, mdkg: &Path) -> Option<Refusal> {
     // The command word must be one the reader defines: letters, digits,
     // `/ . _ + : @ % ~ -`, and quotes (so a quoted space). Claude decodes a
     // backslash before matching and the shell decodes it again
-    // (`/opt/bin/\\mdkg`; Tier 1 round 3 of 19c1fc3); a letter outside
-    // ASCII may fold to one of mdkg's on a case-insensitive disk; and
-    // `$'…'`, a backtick, `X=1 mdkg` or `<x mdkg` put the command elsewhere
-    // (round 4). Only the command word is read: what follows, operators
-    // included, is Claude's to split, and a command that runs other code
-    // (`env`, `sh -c`, `cargo`) is out of scope, since the denies are a
-    // guardrail against running mdkg directly, not isolation.
+    // (`/opt/bin/\\mdkg`); a letter outside ASCII may fold to one of mdkg's
+    // on a case-insensitive disk; and `$'…'`, a backtick, `X=1 mdkg` or `<x
+    // mdkg` put the command elsewhere. Only the command word is read: what
+    // follows, operators included, is Claude's to split, and a command that
+    // runs other code (`env`, `sh -c`, `cargo`) is out of scope, since the
+    // denies are a guardrail against running mdkg directly, not isolation.
     if spelling.contains('\\') || !spelling.is_ascii() {
         return Some(Refusal::Escaped);
     }
@@ -671,8 +668,7 @@ pub fn dropped_allow(allow: &[String], mdkg: &Path) -> Vec<DroppedAllow> {
 /// [`mdkg_names`], plus every readable allow rule's command that names an
 /// mdkg binary (by any path, in any quoting), spelled as the rule spells
 /// it, which is how the agent must write it for the rule to match: abandon
-/// and auth are denied under each (the orchestrator's fail-closed rule,
-/// 2026-10-25).
+/// and auth are denied under each (failing closed).
 pub fn mdkg_names_allowing(mdkg: &Path, allow: &[String]) -> Vec<String> {
     let mut names = mdkg_names(mdkg);
     for rule in allow {
@@ -686,7 +682,7 @@ pub fn mdkg_names_allowing(mdkg: &Path, allow: &[String]) -> Vec<String> {
     names
 }
 
-/// `sub` under each of `names`: `mdkg validate`, `mdkg-next validate`.
+/// `sub` under each of `names`: `mdkg validate`, `mdkg-beta validate`.
 fn mdkg_commands(names: &[String], subs: &[&str]) -> Vec<String> {
     names
         .iter()
@@ -862,8 +858,7 @@ fn resolve_mcp(program: &Path, cwd: &Path, inherited: Option<&std::ffi::OsStr>) 
 /// What the launcher sets for the agent on top of its own environment: its
 /// actor for every mdkg command it runs, and the turn's mark. No pins:
 /// they'd make every mdkg its tests build refuse their own temporary
-/// repositories (review of 6dd1cfd). The MCP server gets its pins from
-/// [`mcp_env`].
+/// repositories. The MCP server gets its pins from [`mcp_env`].
 pub(crate) fn agent_env(t: &TurnInput<'_>) -> Vec<(String, String)> {
     // git status mustn't refresh an index a reviewer shouldn't write.
     let mut env = vec![
@@ -994,11 +989,11 @@ pub const NOT_INHERITED: &[&str] = &[TRUSTED_COMMON_DIR_ENV, TRUSTED_WORKTREE_EN
 
 /// The MCP server's arguments: the launcher's graph root, then `mcp`. It
 /// never finds the repository through the agent's checkout, whose `.git`
-/// the agent can repoint (orchestrator, 2026-10-21).
+/// the agent can repoint.
 fn mcp_args(t: &TurnInput<'_>) -> Vec<String> {
     let mut args = Vec::new();
     // A launcher allowed to upgrade the store passes that on to the agent's
-    // server, which runs the same build (lane 2's guard).
+    // server, which runs the same build.
     if mdkg_api::store::store_upgrades_allowed() {
         args.push("--allow-store-upgrade".to_string());
     }
@@ -1011,15 +1006,14 @@ fn mcp_args(t: &TurnInput<'_>) -> Vec<String> {
 
 /// The MCP server's environment: the agent's actor, the turn's mark, and
 /// the common dir and worktree the launcher trusts, so mdkg refuses a
-/// worktree whose `.git` leads anywhere else (lease-guard, 2026-10-21 and
-/// 2026-10-22). Also `HOME`, the config folder and the main branch, which
-/// Codex doesn't pass on to MCP servers by itself.
+/// worktree whose `.git` leads anywhere else. Also `HOME`, the config
+/// folder and the main branch, which Codex doesn't pass on to MCP servers
+/// by itself.
 fn mcp_env(t: &TurnInput<'_>) -> serde_json::Map<String, serde_json::Value> {
     let mut env = serde_json::Map::new();
     env.insert(ACTOR_ENV.into(), t.agent.into());
     // The turn's mark, so the CLI calls the server runs in groups of their
-    // own are found and stopped after the turn if the server dies first
-    // (merge review of 6b9ac50).
+    // own are found and stopped after the turn if the server dies first.
     env.insert(TURN_MARK.into(), t.new_session.into());
     if let Some(h) = t.home {
         env.insert("HOME".into(), h.display().to_string().into());
@@ -1159,8 +1153,7 @@ pub(crate) fn claude(t: &TurnInput<'_>) -> AgentCommand {
         args.push("--disable-slash-commands".into());
         // Nor are the checkout's settings: a PR head's .claude/settings
         // (hooks, permissions), .mcp.json and CLAUDE.md would run or
-        // speak for its author. The user's own settings still apply (RC1
-        // security audit SEC7).
+        // speak for its author. The user's own settings still apply.
         args.extend(["--setting-sources".into(), "user".into()]);
     }
     let mut settings = serde_json::Map::new();
@@ -1171,7 +1164,7 @@ pub(crate) fn claude(t: &TurnInput<'_>) -> AgentCommand {
     }
     // A reviewer's refused shell command says what would pass. Inline, so
     // it loads beside `--setting-sources user`, and run by the turn's own
-    // mdkg binary: nothing from the checkout runs (RC1 SEC7).
+    // mdkg binary: nothing from the checkout runs.
     if t.role == Role::Reviewer {
         settings.insert("hooks".into(), reviewer_hooks(t.mdkg, &names));
     }
@@ -1339,7 +1332,7 @@ pub(crate) fn codex(t: &TurnInput<'_>, shell_binary: Option<&Path>) -> AgentComm
         // `-c` override turns that off: only leaving the user's config out
         // does. So a Codex reviewer runs on Codex's defaults, the agent's
         // model and effort, and the user's login, which CODEX_HOME still
-        // holds (review of 4fe6297).
+        // holds.
         args.push("--ignore-user-config".into());
     }
     args.extend([
@@ -1391,7 +1384,7 @@ pub(crate) fn codex(t: &TurnInput<'_>, shell_binary: Option<&Path>) -> AgentComm
     }
     // The final message: in the `-o` file, but on a key turn only on
     // stdout, which reaches its file through the launcher's redactor; a
-    // file Codex writes itself could hold the key (review of 3a09b88).
+    // file Codex writes itself could hold the key.
     if t.api_key.is_none() {
         args.extend(["-o".into(), t.output_file.display().to_string()]);
     }
@@ -1461,12 +1454,12 @@ fn opencode_agent(t: &TurnInput<'_>) -> String {
 /// shell tool's name, `OPENCODE_CONFIG_CONTENT` and its permission rules):
 /// - 2.1.0: its tagged source (v2.1.0) and the live hook check
 ///   (scripts/check-opencode-hooks.py --live);
-/// - 2.2.5: its source at 8bca5329 (spike of 2026-11-01), and the same live
-///   check, which orchestrator runs before this release is used.
+/// - 2.2.5: its source at 8bca5329, and the same live check, run before
+///   this release is used.
 ///
-/// An exact list, not a range (orchestrator, 2026-11-02): a release that
-/// stopped reading the inline config would drop every mdkg refusal
-/// silently, and only this gate catches that.
+/// An exact list, not a range: a release that stopped reading the inline
+/// config would drop every mdkg refusal silently, and only this gate
+/// catches that.
 const OPENCODE_QUALIFIED: &[&str] = &["2.1.0", "2.2.5"];
 
 fn opencode_preflight_error(why: &str) -> mdkg_session::error::RunError {
@@ -1935,18 +1928,17 @@ pub(crate) fn opencode_env(t: &TurnInput<'_>) -> Vec<(String, String)> {
         opencode_config(t).to_string(),
     ));
     // Each harness finds only its own memory and instruction files by
-    // itself (item 34): no CLAUDE.md, ~/.claude/CLAUDE.md or .claude/skills
-    // in an OpenCode turn. Set here, after the allowlist, so neither `env.allow`
-    // nor an inherited value can turn them off.
+    // itself: no CLAUDE.md, ~/.claude/CLAUDE.md or .claude/skills in an
+    // OpenCode turn. Set here, after the allowlist, so neither `env.allow` nor
+    // an inherited value can turn them off.
     for name in OPENCODE_ISOLATION {
         env.push((name.to_string(), "1".into()));
     }
     if t.role == Role::Reviewer {
         // A reviewer's checkout is the author's: its opencode.json isn't
-        // loaded, the user's own config is (RC1 security audit SEC7).
-        // OpenCode 2.1 reads OPENCODE_CONFIG_PROJECT_DISABLE first, so both
-        // are set, over any value the launcher inherited (review of
-        // 4fe6297).
+        // loaded, the user's own config is. OpenCode 2.1 reads
+        // OPENCODE_CONFIG_PROJECT_DISABLE first, so both are set, over any
+        // value the launcher inherited.
         env.push(("OPENCODE_CONFIG_PROJECT_DISABLE".into(), "1".into()));
         env.push(("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()));
     }
@@ -1964,9 +1956,9 @@ pub(crate) fn opencode_check(command: &AgentCommand) -> Result<(), mdkg_session:
 mod tests {
     use super::*;
 
-    /// mdkg's names for a build installed as `mdkg-next` (beside 0.6.0).
+    /// mdkg's names for a build installed as `mdkg-beta` (beside 0.6.0).
     fn names() -> Vec<String> {
-        mdkg_names(Path::new("/opt/bin/mdkg-next"))
+        mdkg_names(Path::new("/opt/bin/mdkg-beta"))
     }
 
     #[test]
@@ -1976,7 +1968,7 @@ mod tests {
         // denied as it's spelled.
         let allow = [
             "Bash(/opt/x/mdkg-rc status)".to_string(),
-            "Bash(mdkg-next validate *)".to_string(),
+            "Bash(mdkg-beta validate *)".to_string(),
             "Bash(/opt/rc:1/mdkg-colon validate:*)".to_string(),
             "Bash('/opt/rc builds/mdkg-sp' validate *)".to_string(),
         ];
@@ -1987,24 +1979,24 @@ mod tests {
         for d in [
             "Bash(/opt/x/mdkg-rc abandon *)",
             "Bash(/opt/x/mdkg-rc auth *)",
-            "Bash(mdkg-next abandon *)",
-            "Bash(mdkg-next auth *)",
+            "Bash(mdkg-beta abandon *)",
+            "Bash(mdkg-beta auth *)",
             "Bash(/opt/rc:1/mdkg-colon abandon *)",
             "Bash('/opt/rc builds/mdkg-sp' auth *)",
             "Bash(mdkg abandon *)",
         ] {
             assert!(c.args.iter().any(|a| a == d), "{d}: {:?}", c.args);
         }
-        assert!(c.args.iter().any(|a| a == "Bash(mdkg-next validate *)"));
+        assert!(c.args.iter().any(|a| a == "Bash(mdkg-beta validate *)"));
     }
 
     #[test]
     fn a_dropped_rule_says_what_to_write_instead() {
-        // The orchestrator, 2026-10-25: name the rule, and what to allow.
+        // Name the rule, and what to allow.
         let fix = |r: &str| dropped_allow_fix(r, Path::new("mdkg")).unwrap_or_default();
         for (rule, want) in [
-            ("Bash(mdkg-next *)", "`Bash(mdkg-next validate *)`"),
-            ("Bash(mdkg-next:*)", "`Bash(mdkg-next validate *)`"),
+            ("Bash(mdkg-beta *)", "`Bash(mdkg-beta validate *)`"),
+            ("Bash(mdkg-beta:*)", "`Bash(mdkg-beta validate *)`"),
             (
                 "Bash('/opt/rc builds/mdkg' --root . *)",
                 "`Bash('/opt/rc builds/mdkg' validate *)`",
@@ -2045,40 +2037,40 @@ mod tests {
     #[test]
     fn an_mdkg_rule_with_open_arguments_never_reaches_claude() {
         // Each admits abandon or auth past any deny written after the
-        // binary (Tier 1 round 1 of 53a11c9): never passed on.
+        // binary: never passed on.
         let open = [
-            "Bash(mdkg-next *)",
-            "Bash(mdkg-next:*)",
+            "Bash(mdkg-beta *)",
+            "Bash(mdkg-beta:*)",
             "Bash(/opt/y/mdkg-path:*)",
-            "Bash('/opt/rc builds/mdkg-next' *)",
+            "Bash('/opt/rc builds/mdkg-beta' *)",
             "Bash(/opt/bin/mdkg:* *)",
-            "Bash('/opt/rc builds/mdkg-next' --root . *)",
-            "Bash(mdkg-next abandon *)",
-            "Bash(mdkg-next auth key *)",
+            "Bash('/opt/rc builds/mdkg-beta' --root . *)",
+            "Bash(mdkg-beta abandon *)",
+            "Bash(mdkg-beta auth key *)",
             // `agents use-key`, and `agents` open after it.
-            "Bash(mdkg-next agents use-key *)",
-            "Bash(mdkg-next agents use-key)",
-            "Bash(mdkg-next agents *)",
-            "Bash(mdkg-next agents:*)",
-            "Bash(mdkg-next agents)",
-            "Bash(mdkg-next agents --json *)",
-            "Bash('/opt/rc builds/mdkg-next' agents 'use-key' lane)",
+            "Bash(mdkg-beta agents use-key *)",
+            "Bash(mdkg-beta agents use-key)",
+            "Bash(mdkg-beta agents *)",
+            "Bash(mdkg-beta agents:*)",
+            "Bash(mdkg-beta agents)",
+            "Bash(mdkg-beta agents --json *)",
+            "Bash('/opt/rc builds/mdkg-beta' agents 'use-key' lane)",
             "Read,Bash(/opt/bin/mdkg-rc *)",
-            // A list after a first rule with its own `(…)` (round 2).
+            // A list after a first rule with its own `(…)`.
             "Read(*),Bash(*)",
             "Read(*) Bash(*)",
-            "Bash(npm test *),Bash(mdkg-next *)",
+            "Bash(npm test *),Bash(mdkg-beta *)",
             "Bash(npm test *) Bash(*)",
             "Read(a(b)),Bash(*)",
-            // Claude's `\\` decoding, and case (round 3).
+            // Claude's `\\` decoding, and case.
             "Bash(/opt/bin/\\\\mdkg --root . *)",
             "Bash(/opt/bin/\\mdkg --root . *)",
             "Bash(/opt/bin/MDKG --root . *)",
-            "Bash(MdKg-next *)",
+            "Bash(MdKg-beta *)",
             "Bash(/opt/bin/md\u{212A}g --root . *)",
-            // Shell syntax in the command word (round 4).
-            "Bash($'mdkg-next' --root . auth key anthropic)",
-            "Bash($\"mdkg-next\" --root . *)",
+            // Shell syntax in the command word.
+            "Bash($'mdkg-beta' --root . auth key anthropic)",
+            "Bash($\"mdkg-beta\" --root . *)",
             "Bash(<x mdkg --root . *)",
             "Bash(X=1 mdkg --root . *)",
             "Bash(`echo mdkg` --root . *)",
@@ -2137,7 +2129,7 @@ mod tests {
             "Bash(git add .mdkg/work/*)",
             "Bash(cat .mdkg/README.md)",
             "Bash(grep -r mdkg *)",
-            "Bash(env mdkg-next *)",
+            "Bash(env mdkg-beta *)",
             "Bash(sh -c 'mdkg --root . auth key x')",
             "Bash(npm test && mdkg --root . *)",
             "Bash(exec mdkg --root . *)",
@@ -2166,8 +2158,8 @@ mod tests {
 
     #[test]
     fn the_configured_binary_is_mdkg_whatever_its_name() {
-        // `--binary /opt/bin/graphctl` (Tier 1 round 2 of 53a11c9): an open
-        // rule for it would admit `graphctl --root . abandon`.
+        // `--binary /opt/bin/graphctl`: an open rule for it would admit
+        // `graphctl --root . abandon`.
         let mdkg = Path::new("/opt/bin/graphctl");
         let allow: Vec<String> = [
             "Bash(/opt/bin/graphctl *)",
@@ -2209,32 +2201,32 @@ mod tests {
         let read = allow_command;
         let some = |c: &str, s: &str| Ok(Some((c.to_string(), s.to_string())));
         assert_eq!(read("Read"), Ok(None));
-        assert_eq!(read("Bash(mdkg-next *)"), some("mdkg-next", "mdkg-next"));
-        assert_eq!(read("Bash(mdkg-next:*)"), some("mdkg-next", "mdkg-next"));
+        assert_eq!(read("Bash(mdkg-beta *)"), some("mdkg-beta", "mdkg-beta"));
+        assert_eq!(read("Bash(mdkg-beta:*)"), some("mdkg-beta", "mdkg-beta"));
         assert_eq!(
             read("Bash(/opt/rc:1/mdkg *)"),
             some("/opt/rc:1/mdkg", "/opt/rc:1/mdkg")
         );
         assert_eq!(
-            read("Bash('/opt/rc builds/mdkg-next' *)"),
-            some("/opt/rc builds/mdkg-next", "'/opt/rc builds/mdkg-next'")
+            read("Bash('/opt/rc builds/mdkg-beta' *)"),
+            some("/opt/rc builds/mdkg-beta", "'/opt/rc builds/mdkg-beta'")
         );
         assert_eq!(
-            read("Bash(\"/opt/rc builds/mdkg-next\":*)"),
-            some("/opt/rc builds/mdkg-next", "\"/opt/rc builds/mdkg-next\"")
+            read("Bash(\"/opt/rc builds/mdkg-beta\":*)"),
+            some("/opt/rc builds/mdkg-beta", "\"/opt/rc builds/mdkg-beta\"")
         );
         assert_eq!(
-            read("Bash(/opt/rc\\ builds/mdkg-next *)"),
-            some("/opt/rc builds/mdkg-next", "/opt/rc\\ builds/mdkg-next")
+            read("Bash(/opt/rc\\ builds/mdkg-beta *)"),
+            some("/opt/rc builds/mdkg-beta", "/opt/rc\\ builds/mdkg-beta")
         );
         // A quoted colon is the path's own, not the prefix form's.
         assert_eq!(read("Bash('mdkg:*')"), some("mdkg:*", "'mdkg:*'"));
         for bad in [
-            "Bash('/opt/rc builds/mdkg-next *)",
-            "Bash(\"mdkg-next *)",
-            "Bash(mdkg-next \"abandon *)",
-            "Bash(mdkg-next \\)",
-            "Bash(mdkg-next *",
+            "Bash('/opt/rc builds/mdkg-beta *)",
+            "Bash(\"mdkg-beta *)",
+            "Bash(mdkg-beta \"abandon *)",
+            "Bash(mdkg-beta \\)",
+            "Bash(mdkg-beta *",
             "Bash()",
             "Bash(  )",
         ] {
@@ -2246,8 +2238,8 @@ mod tests {
     fn an_unreadable_allow_rule_never_reaches_claude() {
         let allow = [
             "Bash(npm test *)".to_string(),
-            "Bash('/opt/rc builds/mdkg-next validate *)".to_string(),
-            "Bash('/opt/rc builds/mdkg-next' validate *)".to_string(),
+            "Bash('/opt/rc builds/mdkg-beta validate *)".to_string(),
+            "Bash('/opt/rc builds/mdkg-beta' validate *)".to_string(),
         ];
         assert_eq!(
             unreadable_allow(&allow, Path::new("mdkg")),
@@ -2258,14 +2250,14 @@ mod tests {
         let c = command(&t);
         let all = c.args.join("\n");
         assert!(
-            !all.contains("'/opt/rc builds/mdkg-next validate *)"),
+            !all.contains("'/opt/rc builds/mdkg-beta validate *)"),
             "{all}"
         );
         assert!(all.contains("Bash(npm test *)"), "{all}");
         // The readable quoted alias: abandon and auth denied as spelled.
         for d in [
-            "Bash('/opt/rc builds/mdkg-next' abandon *)",
-            "Bash('/opt/rc builds/mdkg-next' auth *)",
+            "Bash('/opt/rc builds/mdkg-beta' abandon *)",
+            "Bash('/opt/rc builds/mdkg-beta' auth *)",
         ] {
             assert!(all.contains(d), "{d}: {all}");
         }
@@ -2275,8 +2267,8 @@ mod tests {
     fn mdkgs_names_come_from_the_binary_it_runs() {
         assert_eq!(mdkg_names(Path::new("/bin/mdkg")), ["mdkg"]);
         assert_eq!(
-            mdkg_names(Path::new("/opt/bin/mdkg-next")),
-            ["mdkg", "mdkg-next"]
+            mdkg_names(Path::new("/opt/bin/mdkg-beta")),
+            ["mdkg", "mdkg-beta"]
         );
         // A build under any other name: abandon is denied under it too.
         let (_, deny) = claude_rules(Role::Worker, &[], &mdkg_names(Path::new("/x/mdkg-rc")));
@@ -2606,7 +2598,7 @@ mod tests {
 
     #[test]
     fn a_reviewers_shell_refusal_names_the_plain_forms() {
-        let names = vec!["mdkg".to_string(), "mdkg-next".to_string()];
+        let names = vec!["mdkg".to_string(), "mdkg-beta".to_string()];
         let refused = reviewer_shell_refusal("git log | head", &names).expect("refused");
         for part in [
             "`git log`",
@@ -2625,7 +2617,7 @@ mod tests {
             "git diff \"a b\"",
             "git blame -L 1,20 -- src/lib.rs",
             "mdkg validate",
-            "mdkg-next validate --json",
+            "mdkg-beta validate --json",
         ] {
             assert_eq!(reviewer_shell_refusal(plain, &names), None, "{plain}");
         }
@@ -2871,12 +2863,12 @@ mod tests {
             for d in [
                 "Bash(mdkg auth)",
                 "Bash(mdkg auth *)",
-                "Bash(mdkg-next auth *)",
+                "Bash(mdkg-beta auth *)",
                 "Bash(mdkg abandon *)",
-                "Bash(mdkg-next abandon *)",
+                "Bash(mdkg-beta abandon *)",
                 "Bash(mdkg agents use-key)",
                 "Bash(mdkg agents use-key *)",
-                "Bash(mdkg-next agents use-key *)",
+                "Bash(mdkg-beta agents use-key *)",
                 "mcp__mdkg__agents_use_key",
             ] {
                 assert!(deny.contains(&d.to_string()), "{role:?} {d}");
@@ -2991,13 +2983,13 @@ mod tests {
     fn a_broad_allow_never_lets_a_worker_abandon_work() {
         // An allowlist entry for the whole CLI, under either installed name,
         // still leaves abandon denied: Claude applies deny rules first.
-        let allow = ["Bash(mdkg-next *)".to_string(), "Bash(mdkg *)".to_string()];
+        let allow = ["Bash(mdkg-beta *)".to_string(), "Bash(mdkg *)".to_string()];
         let (allowed, deny) = claude_rules(Role::Worker, &allow, &names());
         assert!(
-            allowed.contains(&"Bash(mdkg-next *)".to_string()),
+            allowed.contains(&"Bash(mdkg-beta *)".to_string()),
             "{allowed:?}"
         );
-        for d in ["Bash(mdkg-next abandon *)", "Bash(mdkg abandon *)"] {
+        for d in ["Bash(mdkg-beta abandon *)", "Bash(mdkg abandon *)"] {
             assert!(deny.contains(&d.to_string()), "{d}: {deny:?}");
         }
         // And by the path this turn names mdkg by.
@@ -3013,7 +3005,7 @@ mod tests {
     fn no_harness_lets_an_agent_bill_the_key_with_use_key() {
         // `agents use-key` is a person's choice: denied as a command under
         // each of mdkg's names and as the agents_use_key MCP tool, for
-        // every role of each harness (orchestrator, 2026-10-30).
+        // every role of each harness.
         for role in [Role::Worker, Role::Reviewer] {
             let claude = command(&input(Harness::Claude, role, None));
             let deny = claude
@@ -3181,7 +3173,7 @@ mod tests {
     #[test]
     fn exact_mdkg_binary_survives_an_older_login_shell_path() {
         let fixture = PathFixture::new();
-        let expected = fixture.executable("new \"quoted\" bin/mdkg-next", "new-build");
+        let expected = fixture.executable("new \"quoted\" bin/mdkg-beta", "new-build");
         let old = fixture.executable("old bin/mdkg", "old-build");
         let profile = fixture.0.join("login-profile");
         std::fs::write(
@@ -4297,12 +4289,12 @@ mod tests {
         ]}}});
         for resume in [None, Some("ses_1")] {
             let mut t = input(Harness::OpenCode, Role::Worker, resume);
-            t.mdkg = Path::new("/opt/bin/mdkg-next");
+            t.mdkg = Path::new("/opt/bin/mdkg-beta");
             let launched = command(&t);
             for command in [
                 "mdkg auth",
-                "mdkg-next abandon task-1",
-                "/opt/bin/mdkg-next auth status",
+                "mdkg-beta abandon task-1",
+                "/opt/bin/mdkg-beta auth status",
             ] {
                 assert_eq!(
                     opencode_21_effect(&user, &launched, "shell", command),
@@ -4759,9 +4751,9 @@ esac
         }
     }
 
-    /// git's read commands write files through `--output` (RC1 security
-    /// audit): refused for reviewers, in Claude's rules and OpenCode's,
-    /// wherever the option is; the plain reads still run.
+    /// git's read commands write files through `--output`: refused for
+    /// reviewers, in Claude's rules and OpenCode's, wherever the option is;
+    /// the plain reads still run.
     #[test]
     fn reviewers_cannot_write_files_through_gits_output_option() {
         let writes = [
@@ -4817,7 +4809,7 @@ esac
         // Neither role reads another harness's instruction files or skills.
         for c in [&c, &worker] {
             // The names themselves, not the production list: an emptied
-            // list mustn't pass (review of 5025da08).
+            // list mustn't pass.
             for name in [
                 "OPENCODE_DISABLE_CLAUDE_CODE",
                 "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",

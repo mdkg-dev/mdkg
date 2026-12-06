@@ -1,9 +1,8 @@
-//! The native hook formats (KHOOKMAP; B0 §4, signed at 9d63fe0): a
-//! harness's hook payload in, its hook response out, for Claude Code,
-//! Codex and OpenCode. One implementation, moved here from mdkg-run so
-//! mdkg-run's harness table, the `mdkg hooks` router and coordinating
-//! hosts all parse and render through it. Each caller applies its own
-//! policy to the result.
+//! The native hook formats: a harness's hook payload in, its hook response
+//! out, for Claude Code, Codex and OpenCode. One implementation, moved here
+//! from mdkg-run so mdkg-run's harness table, the `mdkg hooks` router and
+//! coordinating hosts all parse and render through it. Each caller applies
+//! its own policy to the result.
 //!
 //! A payload is an untrusted external format, read once per call:
 //! - [`parse`] refuses one over the caller's byte limit before decoding it;
@@ -11,8 +10,8 @@
 //!   refused when missing;
 //! - every diagnostic names fields, never their contents.
 //!
-//! Where B0 changes behaviour the result is typed, and the caller picks the
-//! outcome:
+//! Where this module's contract differs from what mdkg did before, the result
+//! is typed, and the caller picks the outcome:
 //! - an `edit` event naming a tool no parse here has a rule for sets
 //!   [`Input::tool_unknown`] (its `paths` are empty because mdkg can't say
 //!   what it writes, not because it writes nothing);
@@ -20,7 +19,7 @@
 //!   [`Unsupported`], never an empty response.
 //!
 //! Designed against mistakes (a renamed or added field, a newer patch
-//! grammar, a large Write), not a forged payload (HOSTILETURN).
+//! grammar, a large Write), not a forged payload.
 
 mod claude;
 mod codex;
@@ -235,7 +234,7 @@ pub struct Input {
     pub tool: Option<String>,
     /// An `edit` event's tool is one no parse here has a rule for, or it
     /// names none: `paths` is empty because mdkg can't say what the tool
-    /// writes, not because it writes nothing (B0 §4 a). The caller decides.
+    /// writes, not because it writes nothing. The caller decides.
     pub tool_unknown: bool,
     /// A shell tool's command text, when the tool runs one.
     pub command: Option<String>,
@@ -266,14 +265,14 @@ pub struct Rendered {
     pub exit: u8,
 }
 
-/// The harness has no response for this event and outcome (B0 §4 b): the
-/// caller chooses what to print, never an empty response by default.
+/// The harness has no response for this event and outcome: the caller chooses
+/// what to print, never an empty response by default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsupported {
-    /// What mdkg printed for this pair before B0: an empty response for
-    /// Claude and Codex, the outcome's JSON line for OpenCode. `mdkg hooks`
-    /// prints this response. A coordinating host can use the row's
-    /// blocking form.
+    /// What mdkg printed for this pair before this module's contract: an
+    /// empty response for Claude and Codex, the outcome's JSON line for
+    /// OpenCode. `mdkg hooks` prints this response. A coordinating host can
+    /// use the row's blocking form.
     pub legacy: Rendered,
 }
 
@@ -324,14 +323,14 @@ pub fn parse_value(harness: Harness, event: Event, payload: &Value) -> Result<In
     }
 }
 
-/// [`parse_value`] as mdkg-run's callers read a payload before KHOOKMAP,
-/// for a caller that keeps today's output (the `mdkg hooks` router): a
-/// field only the contract requires (Claude's event fields, Codex's
-/// `stop_hook_active`) may be missing, and a Stop missing one reads as a
-/// first stop, not refused; an OpenCode patch's paths are its file headers
-/// alone. A refused Stop there would print nothing, so the agent would stop
-/// unchecked. A coordinating host can use [`parse`] to get the row's
-/// blocking form on refusal.
+/// [`parse_value`] as mdkg-run's callers read a payload before the native
+/// hook formats moved here, for a caller that keeps today's output (the
+/// `mdkg hooks` router): a field only the contract requires (Claude's event
+/// fields, Codex's `stop_hook_active`) may be missing, and a Stop missing one
+/// reads as a first stop, not refused; an OpenCode patch's paths are its file
+/// headers alone. A refused Stop there would print nothing, so the agent
+/// would stop unchecked. A coordinating host can use [`parse`] to get the
+/// row's blocking form on refusal.
 pub fn parse_value_as_before(
     harness: Harness,
     event: Event,

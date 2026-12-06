@@ -1,6 +1,5 @@
-//! `mdkg install` (harness v0.1, M5): sets a project up so Claude
-//! Code, Codex and OpenCode agents share the mdkg MCP server, one AGENTS.md
-//! and the same skills.
+//! `mdkg install`: sets a project up so Claude Code, Codex and OpenCode
+//! agents share the mdkg MCP server, one AGENTS.md and the same skills.
 //!
 //! - MCP configs: `.mcp.json` (Claude), `.codex/config.toml` (Codex) and
 //!   `opencode.json` (OpenCode), each gaining an `mdkg` server that runs
@@ -84,10 +83,10 @@ fn remote_entry(root: &Path, path: &Path, section: &str) -> RunError {
 
 /// Merges `fields` into `obj[section][MCP_SERVER]`: only those keys are
 /// set, so the user's other keys on the entry (an `env`, `enabled: false`)
-/// and everything else in the file are kept (orchestrator, 2026-10-21).
-/// `defaults` are set only where the entry lacks them. `actor`, when
-/// given, is `(the entry's environment key, the actor)`: `MDKG_ACTOR` is
-/// set there and the user's other variables are kept.
+/// and everything else in the file are kept. `defaults` are set only where
+/// the entry lacks them. `actor`, when given, is `(the entry's environment
+/// key, the actor)`: `MDKG_ACTOR` is set there and the user's other
+/// variables are kept.
 fn merge_server(
     root: &Path,
     path: &Path,
@@ -119,7 +118,7 @@ fn merge_server(
     };
     // A remote server (http, sse, OpenCode's "remote", or one with a url)
     // isn't the local one install sets up; merging a command into it would
-    // leave a mixed entry (orchestrator, 2026-10-21).
+    // leave a mixed entry.
     let remote = entry.contains_key("url")
         || entry
             .get("type")
@@ -183,9 +182,9 @@ pub(crate) fn opencode_mcp(root: &Path, server: &Server<'_>) -> Result<Planned, 
 
 /// Sets `mcp_servers.mdkg.command` and `args` in `.codex/config.toml`, in
 /// place: `toml_edit` keeps comments, layout, the user's other keys on the
-/// entry and its sub-tables (an `env`), and every other table (the maintainer,
-/// 2026-10-21). A file that doesn't parse, or whose `mcp_servers` or `mdkg`
-/// isn't a table, is refused.
+/// entry and its sub-tables (an `env`), and every other table. A file that
+/// doesn't parse, or whose `mcp_servers` or `mdkg` isn't a table, is
+/// refused.
 pub(crate) fn codex_mcp(root: &Path, server: &Server<'_>) -> Result<Planned, RunError> {
     use toml_edit::{Array, DocumentMut, Item, Table, value};
     let path = root.join(".codex").join("config.toml");
@@ -351,8 +350,7 @@ fn broken_agents(root: &Path, path: &Path) -> RunError {
 /// Where AGENTS.md's mdkg block (current) and v0.1's (legacy) are, each
 /// with the line break after its end marker. Each marker family once,
 /// start before end, or not at all, and the two apart; anything else is
-/// refused rather than guessed at (review of b9efa46), by install and by
-/// disable alike (review of 6af00f9).
+/// refused rather than guessed at, by install and by disable alike.
 fn agents_spans(text: &str) -> Result<AgentsSpans, ()> {
     let current = block_span(text, BLOCK_START, BLOCK_END)?;
     let legacy = block_span(text, LEGACY_START, LEGACY_END)?;
@@ -501,7 +499,7 @@ fn removals(source: &Path, root: &Path, name: &str) -> Result<Vec<Planned>, RunE
                 obj.remove(section);
             }
             // The `$schema` install adds to opencode.json, not one of the
-            // user's own (review of 6af00f9).
+            // user's own.
             if obj.is_empty()
                 || (schema.is_some()
                     && obj.len() == 1
@@ -732,7 +730,7 @@ pub fn install_changing_from(
     )
 }
 
-/// What install says about hook projections it skipped (G24).
+/// What install says about hook projections it skipped.
 pub fn skipped_note(skipped: &[&str]) -> String {
     format!(
         "{} listed but not installed here: hooks are opt-in; `{} install --hooks` installs them",
@@ -741,13 +739,12 @@ pub fn skipped_note(skipped: &[&str]) -> String {
     )
 }
 
-/// Hooks are opt-in (G24, dec-01a188da; orchestrator #12837, Q5): of the
-/// hook projections `listed` names (`hooks:git`, `hooks:claude`,
-/// `hooks:codex`, `hooks:opencode`), install syncs one only when `asked`
-/// (`--hooks`), when `enabling` names it, or when it's already installed
-/// in this checkout (by this checkout's install, as `undo_dir` records,
-/// or `hooks:git`'s own record). Returns the projections to sync and the
-/// hook projections skipped.
+/// Hooks are opt-in: of the hook projections `listed` names (`hooks:git`,
+/// `hooks:claude`, `hooks:codex`, `hooks:opencode`), install syncs one only
+/// when `asked` (`--hooks`), when `enabling` names it, or when it's already
+/// installed in this checkout (by this checkout's install, as `undo_dir`
+/// records, or `hooks:git`'s own record). Returns the projections to sync
+/// and the hook projections skipped.
 pub fn opted_in(
     source: &Path,
     root: &Path,
@@ -762,7 +759,7 @@ pub fn opted_in(
     let off = undo_dir.map(hooks_off).unwrap_or_default();
     let here = |name: &str| {
         if name == projection::GIT_HOOKS {
-            // Disabled here since, it's off (#14242).
+            // Disabled here since, it's off.
             return !off.iter().any(|o| o == name) && hook_files::git_installed_here(root);
         }
         Harness::ALL
@@ -771,16 +768,15 @@ pub fn opted_in(
             .is_some_and(|h| {
                 let target = h.adapter().hook_layout().target;
                 // A record of the target is an install here, unless the
-                // hooks were disabled here since (#13893): that's recorded,
-                // so a record kept after a disable is no opt-in, while a
-                // file that merely drifted still syncs.
-                // An install from before dec-01a18ee0 item 11 recorded
-                // Claude's hooks at the shared file: still installed here
-                // while mdkg's entries are still in it (#13434). The
-                // canonical entries are `source`'s: in ref mode, the
-                // graph cache's (#13893).
+                // hooks were disabled here since: that's recorded, so a
+                // record kept after a disable is no opt-in, while a file
+                // that merely drifted still syncs. An install from before
+                // Claude's hooks moved to `.claude/settings.local.json`
+                // recorded them at the shared file: still installed here
+                // while mdkg's entries are still in it. The canonical
+                // entries are `source`'s: in ref mode, the graph cache's.
                 let current = written.iter().any(|w| w == target) && !off.iter().any(|o| o == name);
-                // Disabled here since, it's off whichever file held it (#14098).
+                // Disabled here since, it's off whichever file held it.
                 let legacy = h == Harness::Claude
                     && !off.iter().any(|o| o == name)
                     && written
@@ -800,11 +796,10 @@ pub fn opted_in(
 }
 
 /// The hook files a sync of `projections` writes in the checkout that
-/// install ignores (G24), as repository-relative paths: each harness
-/// hook's projection (the canonical files under `.mdkg/hooks/` are the
-/// graph's own), except a harness's own per-user file, which needs no
-/// rule (Claude's `.claude/settings.local.json`, dec-01a18ee0 item 11).
-/// `hooks:git` writes none there.
+/// install ignores, as repository-relative paths: each harness hook's
+/// projection (the canonical files under `.mdkg/hooks/` are the graph's
+/// own), except a harness's own per-user file, which needs no rule
+/// (Claude's `.claude/settings.local.json`). `hooks:git` writes none there.
 pub fn hook_targets(projections: &Projections) -> Vec<&'static str> {
     Harness::ALL
         .into_iter()
@@ -831,7 +826,7 @@ fn hooks_off(dir: &Path) -> Vec<String> {
 /// recorded after the sync wrote it (`after`). So an interrupted sync
 /// never leaves a disabled hook looking opted in, which a later install
 /// would recreate; at worst one is marked off early, and running the
-/// interrupted command again finishes it (#14098).
+/// interrupted command again finishes it.
 fn record_hooks_off(
     root: &Path,
     dir: &Path,
@@ -844,7 +839,7 @@ fn record_hooks_off(
     let before = off.clone();
     if after {
         // Each hook on again as soon as it's written: Git's only once its
-        // own install succeeded (#14344).
+        // own install succeeded.
         let git_on = git_written && projections.git_hooks();
         off.retain(|o| {
             let on = (git_on && o == projection::GIT_HOOKS)
@@ -862,7 +857,7 @@ fn record_hooks_off(
     }
     let marker = dir.join(HOOKS_OFF);
     if off == before {
-        // A retry: the marker there already is made durable too (#14344).
+        // A retry: the marker there already is made durable too.
         if !after && !off.is_empty() && marker.is_file() {
             sync_dir(root, dir)?;
         }
@@ -872,7 +867,7 @@ fn record_hooks_off(
     let bytes = serde_json::to_vec(&off).unwrap_or_default();
     write_atomically(root, &marker, &bytes)?;
     // The rename made durable before any hook is removed, and a folder
-    // made for it in its parent (#14242, #14344).
+    // made for it in its parent.
     sync_dir(root, dir)?;
     if fresh && let Some(parent) = dir.parent() {
         sync_dir(root, parent)?;
@@ -881,7 +876,7 @@ fn record_hooks_off(
 }
 
 /// Each hook projection of `disabled` marked off in `undo_dir` now, before
-/// a ref-mode install publishes the list without it (#14242).
+/// a ref-mode install publishes the list without it.
 pub fn mark_hooks_off(root: &Path, undo_dir: &Path, disabled: &[&str]) -> Result<(), RunError> {
     record_hooks_off(root, undo_dir, &Projections::none(), disabled, false, false)
 }
@@ -889,7 +884,7 @@ pub fn mark_hooks_off(root: &Path, undo_dir: &Path, disabled: &[&str]) -> Result
 /// The per-user hook files a sync of `projections` writes (Claude's
 /// `.claude/settings.local.json`): one install creates goes in the clone's
 /// own `info/exclude`, never a shared file, and one it finds keeps its
-/// ignore state (dec-01a18ee0 item 11, orchestrator #13444).
+/// ignore state.
 pub fn personal_hook_targets(projections: &Projections) -> Vec<&'static str> {
     Harness::ALL
         .into_iter()
@@ -900,13 +895,12 @@ pub fn personal_hook_targets(projections: &Projections) -> Vec<&'static str> {
         .collect()
 }
 
-/// Ref mode's sync (edd-01a18867, Config, "Install, the three setups"):
-/// the graph's side read from `source` (the graph cache), the projections
-/// written in `root`, for `projections` as given (the graph tip's list,
-/// with any change already published), removing mdkg's part of each one
-/// in `disabled` first. A planned path `keep` refuses is left alone, with
-/// a note: the professional setup writes only files the repository
-/// doesn't track.
+/// Ref mode's sync: the graph's side read from `source` (the graph cache),
+/// the projections written in `root`, for `projections` as given (the graph
+/// tip's list, with any change already published), removing mdkg's part of
+/// each one in `disabled` first. A planned path `keep` refuses is left
+/// alone, with a note: the professional setup writes only files the
+/// repository doesn't track.
 #[allow(clippy::too_many_arguments)]
 pub fn install_listed(
     source: &Path,
@@ -1124,7 +1118,7 @@ fn sync_kept(
     }
     execute(root, &plan, dry_run, undo_dir)?;
     // On again once written: the harnesses' hooks now, so a Git hook that
-    // then fails doesn't leave them marked off (#14344); Git's after.
+    // then fails doesn't leave them marked off; Git's after.
     if !dry_run && let Some(dir) = undo_dir {
         record_hooks_off(root, dir, projections, disabled, true, false)?;
     }
@@ -1185,10 +1179,10 @@ fn sync_kept(
 
 /// Refuses removals that reach what an enabled projection keeps or
 /// writes: a disabled mirror linked to an enabled one is one folder, so
-/// removing its files would empty the other (review of 6af00f9). Compared
-/// by the landings planned, which apply holds every change to, and by file
-/// identity there, never by the paths again: a link gone for a moment and
-/// back would skip a fresh lookup (review of a5ba31a).
+/// removing its files would empty the other. Compared by the landings
+/// planned, which apply holds every change to, and by file identity there,
+/// never by the paths again: a link gone for a moment and back would skip a
+/// fresh lookup.
 fn refuse_shared_removals(
     root: &Path,
     removals: &[Planned],
@@ -1207,8 +1201,7 @@ fn refuse_shared_removals(
         let id = tree.identity(&r.at);
         // Each removal was planned from a file that was there: one that
         // isn't now was moved while install ran, and an alias of it (a
-        // case-only spelling, a link) can't be told apart (review of
-        // edcc1c4).
+        // case-only spelling, a link) can't be told apart.
         if !matches!(id, Some(at::FileId::Existing(..))) {
             let mut e = RunError::failure(
                 CODE_CONFLICT,
@@ -1222,10 +1215,9 @@ fn refuse_shared_removals(
             return Err(e);
         }
         // One file under two landings counts as shared, whatever the
-        // landings: proving two entries apart raced (reviews of 49584b6 and
-        // 8a14005) or missed a bind mount (review of 2970ae6). A separate
-        // hard link in another mirror is refused too; breaking the link
-        // lets the disable through.
+        // landings: proving two entries apart raced or missed a bind mount.
+        // A separate hard link in another mirror is refused too; breaking
+        // the link lets the disable through.
         let shared = kept
             .iter()
             .any(|(k, kid)| k.starts_with(&gone) || *kid == id);
@@ -1353,7 +1345,7 @@ mod tests {
 
     #[test]
     fn agents_block_uses_the_public_command_and_work_location() {
-        let block = agents_block("/opt/private path/mdkg-next");
+        let block = agents_block("/opt/private path/mdkg-beta");
         assert_eq!(block, agents_block("mdkg"));
         assert!(block.contains("`mdkg claim <path>`") && block.contains("`mdkg done <id>`"));
         assert!(block.contains("work.location") && block.contains(".mdkg/README.md"));
@@ -1572,7 +1564,7 @@ mod tests {
         fs::create_dir_all(r.join(".claude")).expect("d");
         let user = "{\"model\": \"opus\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"./notify.sh\"}]}]}}\n";
         fs::write(r.join(".claude/settings.local.json"), user).expect("w");
-        // dec-01a18ee0 item 11: the team's shared settings are never written.
+        // The team's shared settings are never written.
         let shared = "{\"permissions\": {\"allow\": [\"Bash(ls)\"]}}\n";
         fs::write(r.join(".claude/settings.json"), shared).expect("w");
         install_changing(
@@ -1656,10 +1648,9 @@ mod tests {
 
     #[test]
     fn claudes_hooks_left_in_the_shared_settings_are_noted_never_edited() {
-        // dec-01a18ee0 item 11: an install from before the move left mdkg's
-        // hooks in the shared `.claude/settings.json`. A sync says so and
-        // leaves the file as it is; its old record still counts as
-        // installed here.
+        // An install from before the move left mdkg's hooks in the shared
+        // `.claude/settings.json`. A sync says so and leaves the file as it
+        // is; its old record still counts as installed here.
         let r = root("legacyclaude");
         let undo_at = root("legacyclaude-undo").join("u");
         skill(&r, &[]);
@@ -1703,20 +1694,20 @@ mod tests {
         let (_, skipped) = opted_in(&r, &r, Some(&undo_at), &listed, false, &[]);
         assert!(skipped.is_empty(), "{skipped:?}");
         // With no mdkg entry left there, no note, and the old record is
-        // no opt-in any more (#13434 finding 3).
+        // no opt-in any more.
         fs::write(r.join(".claude/settings.json"), "{\"model\": \"opus\"}\n").expect("w");
         assert!(!hook_files::legacy_claude_hooks(&r, &r));
         let (_, skipped) = opted_in(&r, &r, Some(&undo_at), &listed, false, &[]);
         assert_eq!(skipped, ["hooks:claude"]);
         // An install with --binary left another program's entries: they're
-        // mdkg's when they're the canonical ones (#13434 finding 4).
+        // mdkg's when they're the canonical ones.
         let custom = fs::read_to_string(r.join(".mdkg/hooks/claude/settings.json"))
             .expect("canonical")
             .replace("mdkg hook", "company-agent hook");
         fs::write(r.join(".mdkg/hooks/claude/settings.json"), &custom).expect("w");
         fs::write(r.join(".claude/settings.json"), &custom).expect("w");
         assert!(hook_files::legacy_claude_hooks(&r, &r));
-        // Never read through a link or past the cap (#13434 finding 2).
+        // Never read through a link or past the cap.
         fs::remove_file(r.join(".claude/settings.json")).expect("rm");
         std::os::unix::fs::symlink("/dev/zero", r.join(".claude/settings.json")).expect("ln");
         assert!(!hook_files::legacy_claude_hooks(&r, &r));
@@ -1733,7 +1724,7 @@ mod tests {
 
     #[test]
     fn hook_detection_reads_exactly_what_says_a_hook_is_installed() {
-        // #13893: an entry with an mdkg hook beside the user's command is
+        // An entry with an mdkg hook beside the user's command is
         // mdkg's; the canonical file is read capped, from the source (the
         // graph cache in ref mode); a record kept after a disable is no
         // opt-in.
@@ -1762,7 +1753,7 @@ mod tests {
         fs::write(r.join(".claude/settings.json"), custom).expect("w");
         assert!(hook_files::legacy_claude_hooks(&source, &r));
         assert!(!hook_files::legacy_claude_hooks(&r, &r));
-        // A canonical command beside the user's own, in one entry (#14098).
+        // A canonical command beside the user's own, in one entry.
         let mixed_custom = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"company-agent hook stop\"}, {\"type\": \"command\", \"command\": \"notify-send done\"}]}]}}\n";
         fs::write(r.join(".claude/settings.json"), mixed_custom).expect("w");
         assert!(hook_files::legacy_claude_hooks(&source, &r));
@@ -1818,8 +1809,8 @@ mod tests {
         assert_eq!(skipped, ["hooks:claude"], "disabled here");
         let (_, skipped) = opted_in(&r, &r, Some(&undo_at), &listed, true, &[]);
         assert!(skipped.is_empty(), "--hooks asks again");
-        // #14098 major 4: an earlier install's record at the shared file,
-        // which still holds mdkg's hooks, is no opt-in once disabled here.
+        // An earlier install's record at the shared file, which still holds
+        // mdkg's hooks, is no opt-in once disabled here.
         let manifest = undo_at.join("manifest.json");
         let mut m: Value =
             serde_json::from_slice(&fs::read(&manifest).expect("manifest")).expect("json");
@@ -1839,8 +1830,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_disable_is_recorded_before_the_hooks_are_removed() {
-        // #14098 major 3: a disable interrupted after the marker leaves the
-        // hook marked off, never a disabled one that looks opted in.
+        // A disable interrupted after the marker leaves the hook marked
+        // off, never a disabled one that looks opted in.
         use std::os::unix::fs::PermissionsExt as _;
         let r = root("offfirst");
         let undo_at = root("offfirst-undo").join("u");
@@ -1883,8 +1874,8 @@ mod tests {
 
     #[test]
     fn claudes_per_user_settings_are_never_written_through_a_link() {
-        // #13434 finding 1: a settings.local.json linked to the shared
-        // settings would put the hooks in the committed file.
+        // A settings.local.json linked to the shared settings would put the
+        // hooks in the committed file.
         let r = root("personallink");
         skill(&r, &[]);
         fs::write(r.join(".mdkg/config.json"), "{\"projections\": []}\n").expect("w");
@@ -2000,7 +1991,7 @@ mod tests {
             assert!(r.join(kept).join("s/SKILL.md").is_file(), "{kept}");
         }
         // The link gone while the guard looks, and back before apply: the
-        // planned landings still say it's one folder (review of a5ba31a).
+        // planned landings still say it's one folder.
         let link = r.join(".claude/skills");
         let gone = link.clone();
         on("guard", move || fs::remove_file(&gone).expect("unlink"));
@@ -2025,8 +2016,7 @@ mod tests {
     #[test]
     fn the_removal_guard_tells_one_entry_from_one_file() {
         // A file a removal was planned from, moved away while the guard
-        // looks and back before apply: refused, nothing changed (review of
-        // edcc1c4).
+        // looks and back before apply: refused, nothing changed.
         let r = root("guard-moved");
         skill(&r, &[]);
         fs::write(r.join(".mdkg/config.json"), "{\"projections\": []}\n").expect("w");
@@ -2071,8 +2061,8 @@ mod tests {
         let linked = r.join(".claude/skills/s/SKILL.md");
         fs::remove_file(&linked).expect("rm");
         fs::hard_link(r.join(".agents/skills/s/SKILL.md"), &linked).expect("ln");
-        // One file, so refused, as a bind mount would be (review of
-        // 2970ae6); both entries stay.
+        // One file, so refused, as a bind mount would be; both entries
+        // stay.
         let e = install_changing(
             &r,
             &DEFAULT_SERVER,
@@ -2088,7 +2078,7 @@ mod tests {
         let _ = fs::remove_dir_all(&r);
         // A case-only alias (on a disk that folds case): the removal's
         // opencode.json and the enabled .mcp.json -> OPENCODE.JSON are one
-        // file, so refused (review of 49584b6).
+        // file, so refused.
         let r = root("guard-alias");
         fs::write(r.join("probe"), "").expect("w");
         if !r.join("PROBE").exists() {
@@ -2114,9 +2104,9 @@ mod tests {
         assert!(e.message.contains("through a link"), "{}", e.message);
         assert_eq!(fs::read(r.join("OPENCODE.JSON")).expect("r"), before);
         let _ = fs::remove_dir_all(&r);
-        // The same in a folder (review of 8a14005): Codex's hooks.json,
-        // spelled HOOKS.JSON on disk, and Claude's settings.local.json
-        // linked to it hold the same hooks.
+        // The same in a folder: Codex's hooks.json, spelled HOOKS.JSON on
+        // disk, and Claude's settings.local.json linked to it hold the same
+        // hooks.
         let r = root("guard-parent");
         skill(&r, &[]);
         let fragment = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"mdkg hook stop\"}]}]}}\n";
@@ -2144,7 +2134,7 @@ mod tests {
         let e = install_changing(&r, &DEFAULT_SERVER, &[], &["hooks:codex"], false, None)
             .expect_err("one entry");
         // Claude's per-user file is never written through a link at all
-        // now (#13434), which refuses this first.
+        // now, which refuses this first.
         assert!(
             e.message.contains("through a link") || e.message.contains("is a link"),
             "{}",
@@ -2771,10 +2761,10 @@ mod tests {
         let _ = fs::remove_dir_all(r);
     }
 
-    /// MCPACTOR R3: a server with an actor sets `MDKG_ACTOR` in each
-    /// entry's environment, a sub-table or inline as the file has it, and
-    /// keeps the user's other variables; a second run changes nothing. An
-    /// `env` that isn't a table is refused only when an actor must go in it.
+    /// A server with an actor sets `MDKG_ACTOR` in each entry's environment,
+    /// a sub-table or inline as the file has it, and keeps the user's other
+    /// variables; a second run changes nothing. An `env` that isn't a table
+    /// is refused only when an actor must go in it.
     #[test]
     fn an_actor_goes_in_each_entrys_environment_beside_the_users() {
         let alice = Server {
@@ -3298,7 +3288,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_mirror_root_linked_anywhere_but_the_other_mirror_is_refused() {
-        // Before the audit (2026-10-22) any folder in the project would do.
+        // Any folder in the project once did.
         let r = root("linkedshared");
         skill(&r, &[("a.md", "a")]);
         fs::create_dir_all(r.join("shared")).expect("mkdir");
@@ -3403,11 +3393,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_read_at_plan_time_then_swapped_for_a_file_gets_no_write() {
-        // Review of d0a0f84, probe A: AGENTS.md links to a private file when
-        // install reads it, and is a plain file when it writes. The private
-        // file's content must not land in the plain AGENTS.md. (A link to a
-        // .env is refused before this: see
-        // a_config_file_linked_to_a_secret_is_refused.)
+        // AGENTS.md links to a private file when install reads it, and is a
+        // plain file when it writes. The private file's content must not
+        // land in the plain AGENTS.md. (A link to a .env is refused before
+        // this: see a_config_file_linked_to_a_secret_is_refused.)
         let r = root("swap-a");
         fs::write(r.join("private.md"), "my private notes\n").expect("w");
         std::os::unix::fs::symlink("private.md", r.join("AGENTS.md")).expect("ln");
@@ -3433,9 +3422,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_source_swapped_for_a_link_after_its_skills_are_listed_is_refused() {
-        // Review of 08ff0f9: `.mdkg/skills` became a link to the user's
-        // `.env` folder after the names were listed, and `.env/prod/db.txt`
-        // was mirrored, where nothing marks it secret any more.
+        // `.mdkg/skills` became a link to the user's `.env` folder after
+        // the names were listed, and `.env/prod/db.txt` was mirrored, where
+        // nothing marks it secret any more.
         let r = root("r3names");
         fs::create_dir_all(r.join(".env/prod")).expect("d");
         fs::write(r.join(".env/prod/db.txt"), "DB_PASSWORD=hunter2\n").expect("w");
@@ -3493,7 +3482,7 @@ mod tests {
         )
         .expect("w");
         std::os::unix::fs::symlink(".env/mdkg", r.join(".mdkg")).expect("ln");
-        // Skipped with a note, not refused (round 4 of the review).
+        // Skipped with a note, not refused.
         let report = install(&r, &DEFAULT_SERVER, false, None).expect("install");
         // Its SKILL.md is a secret too, so the whole skill is skipped.
         let skipped = ".mdkg/skills/prod/SKILL.md is a secret file, so the skill isn't mirrored \
@@ -3537,8 +3526,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_config_file_linked_to_a_case_alias_of_another_is_refused() {
-        // Codex's pass on 13b3e6e: on APFS `OPENCODE.JSON` is opencode.json,
-        // so both writes replaced one file.
+        // On APFS `OPENCODE.JSON` is opencode.json, so both writes replaced
+        // one file.
         let r = root("r4case");
         fs::write(r.join("OPENCODE.JSON"), "{}\n").expect("w");
         if !r.join("opencode.json").exists() {
@@ -3563,8 +3552,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_source_that_is_a_repository_or_has_an_unreadable_folder_still_installs() {
-        // Review of 13b3e6e: `git init .mdkg/skills`, or a folder install
-        // can't list, refused the whole install.
+        // `git init .mdkg/skills`, or a folder install can't list, refused
+        // the whole install.
         use std::os::unix::fs::PermissionsExt;
         let r = root("r4git");
         skill(&r, &[("a.md", "a")]);
@@ -3596,8 +3585,7 @@ mod tests {
 
     #[test]
     fn a_skill_nested_too_deep_is_refused_quickly() {
-        // Review of 13b3e6e: 3000 levels walked for minutes, holding every
-        // agent's turn.
+        // 3000 levels walked for minutes, holding every agent's turn.
         let r = root("r4deep");
         skill(&r, &[]);
         let mut d = r.join(".mdkg/skills/s");
@@ -3615,8 +3603,7 @@ mod tests {
 
     #[test]
     fn a_hard_linked_skill_file_is_skipped_with_a_note() {
-        // Review of 13b3e6e: `ln .env .mdkg/skills/demo/notes.txt` mirrored
-        // the secret.
+        // `ln .env .mdkg/skills/demo/notes.txt` mirrored the secret.
         let r = root("r4hard");
         fs::write(r.join(".env"), "API_KEY=sk-test-r4\n").expect("w");
         skill(&r, &[("a.md", "a")]);
@@ -3658,8 +3645,8 @@ mod tests {
 
     #[test]
     fn a_hard_linked_snapshot_of_the_source_leaves_the_mirrors_alone() {
-        // Review of 2d679cd: after `cp -al .mdkg snapshot`, install mirrored
-        // each skill without its SKILL.md and removed every mirrored file.
+        // After `cp -al .mdkg snapshot`, install mirrored each skill
+        // without its SKILL.md and removed every mirrored file.
         let r = root("r5snapshot");
         skill(&r, &[("a.md", "a")]);
         install(&r, &DEFAULT_SERVER, false, None).expect("install");
@@ -3753,8 +3740,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn agents_md_linked_into_a_skill_mirror_is_refused() {
-        // Review of 08ff0f9: AGENTS.md linked to a stale mirror file got
-        // the file removed, then rewritten with AGENTS.md's text.
+        // AGENTS.md linked to a stale mirror file got the file removed,
+        // then rewritten with AGENTS.md's text.
         let r = root("r3stale");
         let dir = r.join("undo");
         skill(&r, &[("old.md", "old")]);
@@ -3802,8 +3789,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_to_a_plain_config_file_is_that_file() {
-        // Codex's pass on 08ff0f9: `linked` made two keys for one file, so
-        // AGENTS.md's text overwrote opencode.json.
+        // `linked` made two keys for one file, so AGENTS.md's text
+        // overwrote opencode.json.
         let r = root("r3oneconfig");
         fs::write(r.join("opencode.json"), "{}\n").expect("w");
         std::os::unix::fs::symlink("opencode.json", r.join("AGENTS.md")).expect("ln");
@@ -3824,7 +3811,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_at_a_config_path_is_refused_without_hanging() {
-        // Review of 08ff0f9: even a dry run waited on it forever.
+        // Even a dry run waited on it forever.
         let r = root("r3fifo");
         fs::create_dir_all(r.join(".codex")).expect("d");
         let fifo = r.join(".codex/config.toml");
@@ -3849,8 +3836,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_skill_file_swapped_for_a_link_into_the_project_is_never_read() {
-        // Review of c99eb3b: notes.md, listed as a plain file, becomes a
-        // link to the project's .env before install reads it.
+        // notes.md, listed as a plain file, becomes a link to the project's
+        // .env before install reads it.
         let r = root("r2src");
         fs::write(r.join(".env"), "API_KEY=sk-test-r2\n").expect("w");
         skill(&r, &[("notes.md", "decoy")]);
@@ -3932,7 +3919,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_config_file_linked_to_a_secret_is_refused() {
-        // Review of c99eb3b: install appended its block to the env file.
+        // Install appended its block to the env file.
         for (link, target, text) in [
             ("AGENTS.md", "probe.env", "API_KEY=sk-test-r2\n"),
             (
@@ -4058,7 +4045,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_swapped_for_a_link_inside_the_project_after_the_checks_gets_no_write() {
-        // Probe B: a plain AGENTS.md becomes a link to another project file.
+        // A plain AGENTS.md becomes a link to another project file.
         let r = root("swap-b");
         fs::write(r.join("deploy.pem"), "-----BEGIN KEY-----\n").expect("w");
         fs::write(r.join("AGENTS.md"), "# Mine\n").expect("w");
@@ -4079,8 +4066,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn undo_never_removes_through_a_folder_linked_inside_the_project_after_its_checks() {
-        // Probe C: during undo, `.codex` becomes a link to docs/, which has
-        // a config.toml of its own.
+        // During undo, `.codex` becomes a link to docs/, which has a
+        // config.toml of its own.
         let r = root("swap-c");
         let dir = r.join("undo");
         install(&r, &DEFAULT_SERVER, false, Some(&dir)).expect("install");
@@ -4103,7 +4090,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn skills_under_a_linked_mdkg_folder_arent_mirrored() {
-        // Probe D: `.mdkg` itself links outside the project.
+        // `.mdkg` itself links outside the project.
         let r = root("linkedmdkg");
         let outside = root("linkedmdkg-outside");
         fs::create_dir_all(outside.join(".mdkg/skills/ext")).expect("d");
@@ -4126,8 +4113,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_mirror_folder_linked_inside_the_project_is_refused_and_nothing_there_is_deleted() {
-        // Codex's pass of the audit (2026-10-22): the stale-file pass listed
-        // docs/ through the link and deleted docs/notes.txt.
+        // The stale-file pass listed docs/ through the link and deleted
+        // docs/notes.txt.
         let r = root("innerlink");
         skill(&r, &[("a.md", "a")]);
         fs::create_dir_all(r.join("docs")).expect("mkdir");
@@ -4391,7 +4378,7 @@ mod tests {
 
     #[test]
     fn undo_takes_out_its_gitignore_lines_after_the_user_edits_the_file() {
-        // dec-01a18ee0 item 12: install owns its lines, not the file.
+        // Install owns its lines, not the file.
         for created in [true, false] {
             let r = root("ignoreedit");
             if !created {
@@ -4425,7 +4412,7 @@ mod tests {
 
     #[test]
     fn install_owns_its_exclude_lines_and_undo_takes_out_only_them() {
-        // #13251: lines a failed write was excluded for go back out; undo
+        // Lines a failed write was excluded for go back out; undo
         // takes out install's, not the user's or another checkout's.
         let r = root("excludeown");
         let common = root("excludecommon");
@@ -4488,9 +4475,9 @@ mod tests {
 
     #[test]
     fn a_record_of_an_earlier_checkout_at_this_path_is_set_aside() {
-        // Orchestrator #13845: records carry the checkout's git folder
-        // identity; one made by an earlier checkout at this path is never
-        // applied: undo refuses it, install sets it aside and starts anew.
+        // Records carry the checkout's git folder identity; one made by an
+        // earlier checkout at this path is never applied: undo refuses it,
+        // install sets it aside and starts anew.
         let r = root("stalecheckout");
         fs::create_dir_all(r.join(".git")).expect("git dir");
         skill(&r, &[]);
@@ -4507,8 +4494,8 @@ mod tests {
         );
         assert_eq!(set_aside_stale(&r, &dir).expect("same checkout"), None);
         // A new checkout at the same path: a new git folder, which has
-        // no id yet, so inode reuse can't matter (#13961): removed first,
-        // then made, as a filesystem may hand the inode out again.
+        // no id yet, so inode reuse can't matter: removed first, then made,
+        // as a filesystem may hand the inode out again.
         fs::remove_dir_all(r.join(".git")).expect("rm");
         fs::create_dir_all(r.join(".git")).expect("new git dir");
         let e = undo(&r, &dir, false).expect_err("stale");
@@ -4531,8 +4518,8 @@ mod tests {
 
     #[test]
     fn a_set_aside_record_s_exclude_lines_become_the_new_checkout_s() {
-        // #13961 major 3: the earlier checkout added the line; the new one
-        // at the same path finds it there, and its undo still takes it out.
+        // The earlier checkout added the line; the new one at the same path
+        // finds it there, and its undo still takes it out.
         let r = root("staleowner");
         fs::create_dir_all(r.join(".git")).expect("git dir");
         let common = root("staleowner-common");
@@ -4557,7 +4544,7 @@ mod tests {
 
     #[test]
     fn a_set_aside_interrupted_before_its_successor_moved_in_finishes() {
-        // #14194: the successor record, made beside the folder, is moved in
+        // The successor record, made beside the folder, is moved in
         // by the next install when an interruption left it there.
         let r = root("nextrec");
         fs::create_dir_all(r.join(".git")).expect("git dir");
@@ -4580,7 +4567,7 @@ mod tests {
 
     #[test]
     fn only_a_set_aside_folder_s_own_name_marks_it_stale() {
-        // #13961: a clone whose path holds `.stale-` still counts the other
+        // A clone whose path holds `.stale-` still counts the other
         // checkouts' records.
         let r = root("stalepath");
         let r2 = root("stalepath-other");
@@ -4628,7 +4615,7 @@ mod tests {
 
     #[test]
     fn exclude_records_are_used_only_as_far_as_they_can_be_trusted() {
-        // #13895: undo writes only the clone's own info/exclude; a failed
+        // Undo writes only the clone's own info/exclude; a failed
         // write leaves no record of owning its lines; another checkout's
         // record that can't be read keeps every line.
         let r = root("excludetrust");
@@ -4897,7 +4884,7 @@ mod tests {
 
     #[test]
     fn install_checks_the_copies_undo_would_put_back_first() {
-        // #13910: a missing or damaged copy refuses the install up front,
+        // A missing or damaged copy refuses the install up front,
         // unless the file holds those bytes again, which install repairs.
         let r = root("checkobjects");
         fs::write(r.join("AGENTS.md"), "# Ours\n").expect("w");
@@ -4910,8 +4897,8 @@ mod tests {
         assert!(e.message.contains("damaged or missing"), "{e:?}");
         fs::write(r.join("AGENTS.md"), "# Ours\n").expect("w");
         check_records(&r, &dir).expect("repairable");
-        // Checking writes nothing (#14282); the repair stores it anew, since
-        // a sync that leaves the file as it is never does (#14149).
+        // Checking writes nothing; the repair stores it anew, since a sync
+        // that leaves the file as it is never does.
         assert!(!dir.join("objects").join(&id).exists(), "read-only check");
         repair_records(&r, &dir).expect("repair");
         assert_eq!(
@@ -4939,8 +4926,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_lost_copy_recovers_through_an_in_project_link() {
-        // #14282: AGENTS.md -> CLAUDE.md, a layout install and undo
-        // support, recovers a lost copy like it installs.
+        // AGENTS.md -> CLAUDE.md, a layout install and undo support,
+        // recovers a lost copy like it installs.
         let r = root("linkrecover");
         fs::write(r.join("CLAUDE.md"), "# Ours\n").expect("w");
         std::os::unix::fs::symlink("CLAUDE.md", r.join("AGENTS.md")).expect("ln");
@@ -5751,8 +5738,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn undo_never_deletes_through_a_retargeted_skill_folder() {
-        // Codex's pass of the audit (2026-10-22): the files at the link's
-        // target match what install wrote, so undo took them for its own.
+        // The files at the link's target match what install wrote, so undo
+        // took them for its own.
         let r = root("undoretarget");
         skill(&r, &[("a.md", "a")]);
         let dir = r.join("undo");

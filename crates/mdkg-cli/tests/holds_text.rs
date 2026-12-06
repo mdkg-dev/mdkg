@@ -1,6 +1,6 @@
 //! `holds`'s text when nothing is held: the claim it suggests takes the
 //! same scope, from the graph root `claim` reads paths from, and never
-//! carries a name a shell would read as more than a word (Terra #17810).
+//! carries a name a shell would read as more than a word.
 
 use std::path::Path;
 use std::process::Command;

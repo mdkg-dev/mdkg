@@ -74,9 +74,9 @@ fn definition_check(name: &str, value: &serde_json::Value) -> Result<(), String>
 }
 
 impl Syncer {
-    /// The first pull, run before `agents up` admits any turn (Terra
-    /// #18237), so turns start on what the remote holds. The caller has
-    /// checked that this runs outside any agent turn (DECISION 19 (T1)).
+    /// The first pull, run before `agents up` admits any turn, so turns start
+    /// on what the remote holds. The caller has checked that this runs
+    /// outside any agent turn.
     pub fn start(top: &Path, graph: &GraphRef, json: bool) -> Self {
         let now = std::time::Instant::now();
         let mut s = Self {
@@ -99,11 +99,11 @@ impl Syncer {
     }
 
     /// Looks every [`look`] until `drained` disconnects (every turn
-    /// finished, Terra #18237), which ends the sleep at once. Each look
-    /// reads the graph settings again, so a changed `pushDelay`,
-    /// `pullInterval` or remote applies without a restart. When `up`
-    /// stops, a push still waiting for its delay is dropped (2026-11-04):
-    /// the next `agents up` or a person's `graph sync` sends it.
+    /// finished), which ends the sleep at once. Each look reads the graph
+    /// settings again, so a changed `pushDelay`, `pullInterval` or remote
+    /// applies without a restart. When `up` stops, a push still waiting for
+    /// its delay is dropped: the next `agents up` or a person's `graph sync`
+    /// sends it.
     pub fn run(mut self, top: &Path, drained: &std::sync::mpsc::Receiver<()>, json: bool) {
         // The sender is dropped once every turn has drained, which ends the loop.
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = drained.recv_timeout(self.every)
@@ -128,8 +128,7 @@ impl Syncer {
                 .set_cadence(graph.push_delay, graph.pull_interval, now);
             self.relook(&graph);
             self.tick(top, &graph, now, json);
-            // What the sync noticed, before `drained` can end the loop
-            // (Terra #19704).
+            // What the sync noticed, before `drained` can end the loop.
             self.notices();
         }
         self.notices();
@@ -215,17 +214,16 @@ impl Syncer {
                 }
             }
             Err(e) => {
-                // A failure or refusal records nothing; it only backs off
-                // (DECISION 19 (T2)).
+                // A failure or refusal records nothing; it only backs off.
                 self.timer.failed(due, std::time::Instant::now());
                 self.say(format!("graph sync: {}: {}", e.code, e.message), json)
             }
         }
     }
 
-    /// What was noticed since the last tick (a replay of pending writes,
-    /// Terra #18984), with its hint: `up` prints no command envelope, so
-    /// the syncer prints them, on every tick (Terra #19208 m4).
+    /// What was noticed since the last tick (a replay of pending writes),
+    /// with its hint: `up` prints no command envelope, so the syncer prints
+    /// them, on every tick.
     fn notices(&self) {
         for d in output::take_notices() {
             let hint = d

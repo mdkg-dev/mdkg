@@ -938,11 +938,10 @@ impl Base {
 
     /// Side `side`'s not-moved list when `check` is `not-moved`, the side
     /// doesn't enable it, and no row of the list carries a lifetime: the
-    /// shape before T2, when the op registry's test alone held the list
-    /// to shrink. Such a base compares against its list. A disabled base
-    /// whose rows carry lifetimes (one that turned the check off after T2)
-    /// gets None, and compares against an empty list like any check
-    /// re-enabled (root D1, T2 review 2 F4).
+    /// shape before T2, when the op registry's test alone held the list to
+    /// shrink. Such a base compares against its list. A disabled base whose
+    /// rows carry lifetimes (one that turned the check off after T2) gets
+    /// None, and compares against an empty list like any check re-enabled.
     fn pre_t2_not_moved(
         &self,
         side: usize,
@@ -1181,7 +1180,7 @@ mod tests {
             "file = \"crates/example/src/lib.rs\"\n",
             "functions = { run = 1 }\n",
             "reason = \"boundary test\"\n",
-            "owner = \"task-01a1e576-4087-7187-aac0-ca880d61fc79\"\n",
+            "owner = \"task-0192f3a4-0000-7000-8000-00000000c112\"\n",
             "expires = 2026-12-10\n",
         );
         let (_, on_day) = Baseline::parse(

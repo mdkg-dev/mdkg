@@ -16,8 +16,8 @@
 //! in the committed config or an agent definition, a committed argv would
 //! run on every clone that pulls it; in the machine-local layer
 //! (`<git common dir>/mdkg/config.local.json`), a worker, which may write
-//! the common folder, could rewrite the wrapper that isolates it
-//! (orchestrator, on #11337). The program, as the lease authority's, is an
+//! the common folder, could rewrite the wrapper that isolates it.
+//! The program, as the lease authority's, is an
 //! absolute path outside the repository, to a file owned by the user (or
 //! by root) that no one else can write.
 //!
@@ -433,12 +433,11 @@ impl Prepared {
         // The turn's own harness config folder, as its environment sets
         // it, may differ from the ones `load` checked. Known only here, at
         // the spawn and after admission, so it refuses as the wrapper's own
-        // exit 125 does: `run.wrapper_refused`, the harness never started
-        // (review #12074).
+        // exit 125 does: `run.wrapper_refused`, the harness never started.
         if let Some(folder) = harness_config(self.turn.harness, launch.env) {
             let program = &self.wrapper.program;
             if within(program, &folder) || within(Path::new(&self.wrapper.command[0]), &folder) {
-                // Where it was set, as `load`'s refusals say (review #12262).
+                // Where it was set, as `load`'s refusals say.
                 let at = self
                     .wrapper
                     .user_config
@@ -739,8 +738,7 @@ mod tests {
 
     /// A wrapper under a harness's config folder, which a worker's turn
     /// may write, is refused when it's loaded and when a turn's own folder
-    /// holds it; and no spec grants write on the program or its folder
-    /// (review #11906).
+    /// holds it; and no spec grants write on the program or its folder.
     #[test]
     fn a_wrapper_under_a_harness_config_folder_is_refused() {
         use std::os::unix::fs::PermissionsExt as _;

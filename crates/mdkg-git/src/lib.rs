@@ -36,7 +36,7 @@ pub mod merge;
 mod objects;
 pub mod plumbing;
 pub mod probe;
-mod refs;
+pub mod refs;
 pub mod source;
 mod status;
 mod tracking;
@@ -376,8 +376,8 @@ fn bound_checkout(dir: &Path, trust: &WorktreeTrust) -> Option<io::Result<Option
     })
 }
 
-/// The trusted worktree `dir` is in, for a read (decided 2026-10-31: cache
-/// repeated checks within one process, for read paths only). Anything
+/// The trusted worktree `dir` is in, for a read (repeated checks are
+/// cached within one process, for read paths only). Anything
 /// immediately before a write calls [`check_worktree`] or
 /// [`ready_to_write`] instead, which always check again.
 ///
@@ -557,12 +557,11 @@ struct KeptValue {
     value: Option<String>,
 }
 
-/// Values read from git (decided 2026-11-04, e-gitcache: f-tests step 5's
-/// remainder). Like [`checked_worktree`]'s cache, for this process until
-/// [`fresh_reads`]; and a value is used again only while every file it was
-/// read from is unchanged, so a ref, HEAD or config written by anyone
-/// (mdkg's writer or another git) is read again. [`ready_to_write`] drops
-/// the repository's values outright.
+/// Values read from git. Like [`checked_worktree`]'s cache, for this
+/// process until [`fresh_reads`]; and a value is used again only while
+/// every file it was read from is unchanged, so a ref, HEAD or config
+/// written by anyone (mdkg's writer or another git) is read again.
+/// [`ready_to_write`] drops the repository's values outright.
 static VALUES: Mutex<Vec<KeptValue>> = Mutex::new(Vec::new());
 
 /// The stamps of `paths`, or `None` if one can't be stamped.
@@ -644,7 +643,7 @@ pub fn fresh_reads_count() -> u64 {
 /// The git program, found on `$PATH` without its empty or relative entries
 /// (which would find a `git` in whatever folder this runs in), and that
 /// `$PATH` cleaned the same way for git's own children. The launcher's git
-/// uses it too (audit, 2026-10-22).
+/// uses it too.
 pub fn git_program() -> &'static (PathBuf, std::ffi::OsString) {
     static GIT: OnceLock<(PathBuf, std::ffi::OsString)> = OnceLock::new();
     GIT.get_or_init(|| find_git(std::env::var_os("PATH").as_deref()))
@@ -672,8 +671,8 @@ pub fn find_git(path: Option<&std::ffi::OsStr>) -> (PathBuf, std::ffi::OsString)
 /// A git command in `dir` that no checkout can steer through hooks,
 /// fsmonitor, replace objects, grafts, a shallow file, the commit-graph,
 /// attributes, lazy fetches, a transport, or an inherited `GIT_*` location
-/// (orchestrator, 2026-10-21, from the launcher's hardening). Not yet tied
-/// to a worktree: only for finding and checking one.
+/// (from the launcher's hardening). Not yet tied to a worktree: only for
+/// finding and checking one.
 fn hardened(dir: &Path) -> Command {
     let (program, path) = git_program();
     let mut c = Command::new(program);
@@ -719,9 +718,8 @@ fn hardened(dir: &Path) -> Command {
 /// Attributes come from the empty tree (`--attr-source`, git 2.41 or
 /// later, which older git refuses rather than ignores), so no filter or
 /// merge driver a checkout names ever runs; our commits ignore eol/text
-/// attributes (orchestrator, 2026-10-21). The repository's own
-/// `info/attributes` and config are trusted like the rest of its git
-/// folder.
+/// attributes. The repository's own `info/attributes` and config are
+/// trusted like the rest of its git folder.
 #[derive(Debug)]
 pub struct Git {
     command: Command,
@@ -830,10 +828,10 @@ pub fn config_command(dir: &Path) -> Git {
 /// A git command against a common directory itself (`common_dir`'s
 /// answer), with no work tree: for object reads such as resolving a SHA or
 /// checking ancestry, which every worktree shares and no checkout's own
-/// state may change (the ledger's SHA checks, edd-01a1878e A27 rule 5).
-/// Hardened as [`command`] is, with `--git-dir` named outright and the
-/// hooks the common config defines switched off, with every event's; a
-/// common directory whose hooks can't be read runs nothing.
+/// state may change (the ledger's SHA checks). Hardened as [`command`] is,
+/// with `--git-dir` named outright and the hooks the common config defines
+/// switched off, with every event's; a common directory whose hooks can't
+/// be read runs nothing.
 pub fn common_command(common: &Path) -> Git {
     let mut command = hardened(common);
     match config_hooks(common, common) {
@@ -874,13 +872,12 @@ pub fn switch_off_hooks(cmd: &mut Command, names: &[std::ffi::OsString]) {
 
 /// A hardened git command in the bare repository `git_dir`, with no
 /// worktree check: for a repository mdkg writes and checks itself, such as
-/// the push runner's private one (S38, orchestrator on #10729). It has
-/// [`command`]'s hardening (no inherited `GIT_*` location, hooks off, no
-/// lazy fetch, no replace objects, grafts or shallow file, and no
-/// transport), with `--git-dir` named outright, and no system or global
-/// config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), so only
-/// the repository's own config, which its writer checks, applies (Terra 2
-/// #10767). A relative `git_dir` runs nothing.
+/// the push runner's private one. It has [`command`]'s hardening (no
+/// inherited `GIT_*` location, hooks off, no lazy fetch, no replace
+/// objects, grafts or shallow file, and no transport), with `--git-dir`
+/// named outright, and no system or global config (`GIT_CONFIG_NOSYSTEM=1`,
+/// `GIT_CONFIG_GLOBAL=/dev/null`), so only the repository's own config,
+/// which its writer checks, applies. A relative `git_dir` runs nothing.
 pub fn bare_command(git_dir: &Path) -> Git {
     let mut command = hardened(git_dir);
     command
@@ -898,7 +895,7 @@ pub fn bare_command(git_dir: &Path) -> Git {
 }
 
 /// What [`Git::ssh_push`] sets through git's config environment, beside
-/// the hooks [`switch_off_hooks`] switches off: S38's push settings.
+/// the hooks [`switch_off_hooks`] switches off: the push runner's settings.
 const SSH_PUSH_CONFIG: [(&str, &str); 3] = [
     ("protocol.allow", "never"),
     ("protocol.ssh.allow", "always"),
@@ -935,16 +932,16 @@ fn add_config(cmd: &mut Command, key: &str, value: &str) {
 
 impl Git {
     /// Lets this one command push over ssh, and over nothing else, with
-    /// S38's settings: `GIT_ALLOW_PROTOCOL=ssh` in place of `none`;
-    /// `protocol.allow=never`, `protocol.ssh.allow=always` and
+    /// the push runner's settings: `GIT_ALLOW_PROTOCOL=ssh` in place of
+    /// `none`; `protocol.allow=never`, `protocol.ssh.allow=always` and
     /// `push.recurseSubmodules=no`; no system or global config
     /// (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`); every
     /// inherited `GIT_*` and `SSH_*` variable removed; and
-    /// `GIT_SSH_COMMAND` set to `ssh_command`, which the caller builds
-    /// (it names the identity and known hosts). Opt-in: no other command
-    /// gets a transport. With `SSH_AUTH_SOCK` gone too, ssh reaches no
-    /// agent: the identity must be a key file usable without one, and
-    /// without a passphrase under `BatchMode`.
+    /// `GIT_SSH_COMMAND` set to `ssh_command`, which the caller builds (it
+    /// names the identity and known hosts). Opt-in: no other command gets a
+    /// transport. With `SSH_AUTH_SOCK` gone too, ssh reaches no agent: the
+    /// identity must be a key file usable without one, and without a
+    /// passphrase under `BatchMode`.
     pub fn ssh_push(mut self, ssh_command: &str) -> Self {
         let inherited = std::env::vars_os().map(|(k, _)| k);
         for k in inherited_git_and_ssh(&self.command, inherited) {
@@ -1126,7 +1123,7 @@ pub fn user_config_command(common: &Path, git_dir: &Path, top: &Path) -> Git {
         .arg(top)
 }
 
-/// A git command that talks to a remote for graph sync (edd-01a18867, G9):
+/// A git command that talks to a remote for graph sync:
 /// [`user_config_command`], plus
 ///
 /// - **hooks run**: the user's `core.hooksPath` (a relative one made
@@ -1705,10 +1702,10 @@ pub struct TreeEntry {
 }
 
 /// A worktree's object reads, for a command or a turn: in-process
-/// through gix, starting no `git` (the architecture boundary rule,
-/// 2026-11-12). A SHA-256 repository, which this build's gix doesn't read,
-/// gets one long-lived `git cat-file --batch-command` instead ([`CatFile`]).
-/// An object can't change, so nothing it reads goes stale; its worktree is
+/// through gix, starting no `git` (the architecture boundary rule). A
+/// SHA-256 repository, which this build's gix doesn't read, gets one
+/// long-lived `git cat-file --batch-command` instead ([`CatFile`]). An
+/// object can't change, so nothing it reads goes stale; its worktree is
 /// found through [`checkout_for`], the read cache, so a caller that writes
 /// checks again before writing ([`ready_to_write`]).
 ///
@@ -2338,8 +2335,7 @@ pub fn ready_to_write(worktree: &Path) -> io::Result<()> {
     };
     // A disk can fold Unicode names (APFS: `taſk` is `task`, decomposed
     // `é` is `é`) whatever the config says, and no crate here normalizes
-    // them: branch names must be ASCII, on every disk (orchestrator,
-    // 2026-10-21).
+    // them: branch names must be ASCII, on every disk.
     let ascii_only = |name: &str| -> io::Result<()> {
         if name.is_ascii() {
             Ok(())
@@ -3172,7 +3168,7 @@ mod bare_tests {
         assert!(
             config_env(&git.command).contains(&("hook.pre-push.enabled".into(), "false".into()))
         );
-        // Terra 2 #10767: no system or global config, whatever HOME says.
+        // No system or global config, whatever HOME says.
         assert_eq!(
             env_of(&git.command, "GIT_CONFIG_NOSYSTEM"),
             Some(Some("1".as_ref()))
@@ -3417,7 +3413,7 @@ mod bare_tests {
     #[test]
     fn the_existing_commands_are_unchanged() {
         // command(dir) and hardened() still forbid every transport and set
-        // no ssh command (orchestrator on #10729: strictly additive).
+        // no ssh command (the ssh push setting is strictly additive).
         let s = Scratch::new();
         let h = hardened(&s.0);
         assert_eq!(
@@ -3446,10 +3442,10 @@ mod bare_tests {
         );
     }
 
-    /// [`common_command`] (a-flow's ledger reads, A27 rule 5) keeps the
+    /// [`common_command`] (the ledger's SHA checks) keeps the
     /// hardening, names the common directory with `--git-dir`, switches off
     /// every event's hooks and those the common config names, and runs
-    /// nothing when it can't read which hooks config names (Opus #11512).
+    /// nothing when it can't read which hooks config names.
     #[test]
     fn a_common_command_pins_the_git_dir_and_switches_off_every_hook() {
         let s = Scratch::new();
@@ -3627,12 +3623,12 @@ mod read_cache_tests {
         assert_eq!(hooks_off(&settled(build)), hooks);
     }
 
-    /// HOOKCACHE R1: the hooks config is read again only when a file it
-    /// depends on changes, for a common dir's commands and a worktree's
-    /// alike: the repository's config, an include's target (missing at
-    /// first), and the HEAD an `includeIf "onbranch:"` tests. A changed
-    /// hook is switched off on the next command; a config git can't read
-    /// is refused each time, never kept.
+    /// The hooks config is read again only when a file it depends on
+    /// changes, for a common dir's commands and a worktree's alike: the
+    /// repository's config, an include's target (missing at first), and the
+    /// HEAD an `includeIf "onbranch:"` tests. A changed hook is switched
+    /// off on the next command; a config git can't read is refused each
+    /// time, never kept.
     #[test]
     fn the_hooks_config_is_read_again_only_when_a_file_it_depends_on_changes() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3696,10 +3692,10 @@ mod read_cache_tests {
         });
     }
 
-    /// HOOKCACHE F4: an answer read from a file whose times aren't older
-    /// than the read by the racy-clean margin isn't kept, so a same-size
-    /// rewrite within one timestamp tick can't go unseen: here the
-    /// rewrite keeps the size and the mtime, as a coarse clock would.
+    /// An answer read from a file whose times aren't older than the read by
+    /// the racy-clean margin isn't kept, so a same-size rewrite within one
+    /// timestamp tick can't go unseen: here the rewrite keeps the size and
+    /// the mtime, as a coarse clock would.
     #[test]
     fn a_hooks_answer_read_from_a_racy_file_is_read_again() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3741,9 +3737,9 @@ mod read_cache_tests {
         });
     }
 
-    /// HOOKCACHE F1: an include that's a link (here to `/dev/null`) can't
-    /// be stamped, so nothing read through it is kept, and replacing the
-    /// link with a config file is seen on the next command.
+    /// An include that's a link (here to `/dev/null`) can't be stamped, so
+    /// nothing read through it is kept, and replacing the link with a
+    /// config file is seen on the next command.
     #[test]
     fn an_include_through_a_link_is_never_kept() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3766,9 +3762,9 @@ mod read_cache_tests {
         });
     }
 
-    /// HOOKCACHE F3: reading which hooks config defines never brings a
-    /// config value into mdkg: no credential in a header or a remote's
-    /// URL, whatever includes the config has.
+    /// Reading which hooks config defines never brings a config value into
+    /// mdkg: no credential in a header or a remote's URL, whatever includes
+    /// the config has.
     #[test]
     fn reading_the_hooks_config_reads_no_config_value() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3784,8 +3780,7 @@ mod read_cache_tests {
             sh(&wt, &["config", "remote.o.url", &url]);
             let hook = format!("echo {secret}-hook");
             sh(&wt, &["config", "hook.mine.command", &hook]);
-            // HOOKCACHE F9: a subsection's name can hold a URL's
-            // credential too.
+            // A subsection's name can hold a URL's credential too.
             let instead = format!("url.https://{user}:{secret}-0@example.invalid/.insteadOf");
             sh(&wt, &["config", &instead, "https://example.invalid/"]);
             sh(&wt, &["config", "branch.side.remote", "o"]);
@@ -3818,9 +3813,9 @@ mod read_cache_tests {
         });
     }
 
-    /// HOOKCACHE F8: with refs in reftable, HEAD is a stub a branch switch
-    /// leaves as it is, so an `includeIf` keeps nothing, and a hook the
-    /// new branch's include defines is switched off on the next command.
+    /// With refs in reftable, HEAD is a stub a branch switch leaves as it
+    /// is, so an `includeIf` keeps nothing, and a hook the new branch's
+    /// include defines is switched off on the next command.
     #[test]
     fn a_branch_include_in_a_reftable_repository_is_never_kept() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

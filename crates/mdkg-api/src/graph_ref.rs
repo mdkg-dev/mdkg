@@ -37,19 +37,16 @@ pub fn graph_ref_config(
     Ok((config.format == mdkg_format::node::FormatVersion::V07).then_some(config))
 }
 
-/// The workspaces of the graph at `prefix` in the worktree at `top` as
-/// the graph ref commits them,
-/// the lease-key input ([`Repo::node_key`]'s folders): the list the gate's
-/// [`graph_ref_folder`] reads, so a checkout's own workspace edit,
-/// committed or not, never splits a node's lease key from the folder the
-/// gate reads its leases in (Terra's code review #10490, the major, with
-/// the orchestrator's call; #6919 call 2), at the commit
-/// [`graph_commit`] pins. `None` when no graph-ref config resolves: no
-/// graph ref and no registered graph checkout, no format 0.7 config at
-/// `<prefix>.mdkg` there, or a read that fails. Only then does lease
-/// creation fall back to the checkout's config, a residual the edd names;
-/// the gate confers no coordinator class in any of those cases (it finds
-/// no node, or refuses).
+/// The workspaces of the graph at `prefix` in the worktree at `top` as the
+/// graph ref commits them, the lease-key input ([`Repo::node_key`]'s
+/// folders): the list the gate's [`graph_ref_folder`] reads, so a checkout's
+/// own workspace edit, committed or not, never splits a node's lease key from
+/// the folder the gate reads its leases in, at the commit [`graph_commit`]
+/// pins. `None` when no graph-ref config resolves: no graph ref and no
+/// registered graph checkout, no format 0.7 config at `<prefix>.mdkg` there,
+/// or a read that fails. Only then does lease creation fall back to the
+/// checkout's config, a known residual; the gate confers no coordinator class
+/// in any of those cases (it finds no node, or refuses).
 ///
 /// Read without the graph lock: the pinned commit's objects never change,
 /// so the read is one consistent snapshot. The lock orders a class read
@@ -85,9 +82,9 @@ pub fn graph_ref_workspaces(
 /// The most a committed definition or config may be.
 pub const DEFINITION_CAP: usize = 1 << 20;
 
-/// `path`'s entry in commit `tip`'s tree as `(mode, type, oid)`: `None`
-/// only when git lists the tree and the path isn't in it; any failure of
-/// git is an error (Terra's code review #6278, finding 5).
+/// `path`'s entry in commit `tip`'s tree as `(mode, type, oid)`: `None` only
+/// when git lists the tree and the path isn't in it; any failure of git is an
+/// error.
 pub fn tree_item(
     common: &Path,
     tip: &str,
@@ -124,14 +121,13 @@ pub fn tree_item(
         .ok_or_else(|| unclassed(format!("can't read {path}'s entry on the graph ref")))
 }
 
-/// A blob's bytes, capped before they're read (Terra's code review #6278,
-/// finding 7); anything else (a tree, a link) refuses.
+/// A blob's bytes, capped before they're read; anything else (a tree, a link)
+/// refuses.
 pub fn blob(common: &Path, oid: &str, what: &str) -> Result<Vec<u8>, EntryError> {
     blob_capped(common, oid, what, DEFINITION_CAP)
 }
 
-/// [`blob`] with its own cap: a node file takes the graph's index limit
-/// (Terra's code review #8466, minor).
+/// [`blob`] with its own cap: a node file takes the graph's index limit.
 pub fn blob_capped(
     common: &Path,
     oid: &str,
@@ -197,13 +193,13 @@ pub fn committed_graph(
     Ok((config, index))
 }
 
-/// A graph-ref graph's files at one tip, read from the tip's committed
-/// tree in process (LINKEDTIPREAD): what a read binds when the graph cache
-/// isn't current and the read may write nothing
-/// ([`crate::Graph::bind_tip_files`]). The config and the index are read
-/// once, when it's made; a node file's bytes on demand (a settled read's). Nothing on disk is
-/// read but git's objects (and, under `work.committed: none`, the store's
-/// work folder, as every graph read reads it).
+/// A graph-ref graph's files at one tip, read from the tip's committed tree
+/// in process: what a read binds when the graph cache isn't current and the
+/// read may write nothing ([`crate::Graph::bind_tip_files`]). The config and
+/// the index are read once, when it's made; a node file's bytes on demand (a
+/// settled read's). Nothing on disk is read but git's objects (and, under
+/// `work.committed: none`, the store's work folder, as every graph read reads
+/// it).
 #[derive(Debug)]
 pub struct TipFiles {
     top: PathBuf,

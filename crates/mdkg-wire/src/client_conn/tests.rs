@@ -58,7 +58,7 @@ fn a_request_reads_back_through_the_server_codec() {
     );
     assert_eq!(header(&head, "host"), Some(HOST));
     assert_eq!(header(&head, "mdkg-graph"), Some("g1"));
-    // S4: every body is JSON.
+    // Every body is JSON.
     assert_eq!(header(&head, "content-type"), Some("application/json"));
     assert_eq!(header(&head, "content-length"), Some("13"));
     assert!(header(&head, "content-digest").is_some());
@@ -113,7 +113,7 @@ fn a_request_the_client_shouldnt_send_is_refused_before_a_byte() {
     }
     for (method, path, query) in [
         ("BREW", "/v1/x", None),
-        // Terra 2 #10561: a HEAD response's length has no body after it.
+        // A HEAD response's length has no body after it.
         ("HEAD", "/v1/x", None),
         ("GET", "v1/x", None),
         ("GET", "/v1/a b", None),
@@ -273,7 +273,7 @@ fn a_stream_drops_heartbeats_and_ends_with_its_error() {
     assert_eq!(diags[0].code, Code::ApiCursorReset);
     assert_eq!(diags[0].hint.as_deref(), Some("re-read"));
     // A code this build doesn't know keeps its name in the message, and
-    // isn't taken for a network fault (Terra 2 #10561).
+    // isn't taken for a network fault.
     assert_eq!(diags[1].code, Code::ApiUnsupported);
     assert!(diags[1].message.contains("api.from_the_future"));
 }

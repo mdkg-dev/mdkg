@@ -74,7 +74,7 @@ impl Kind {
     }
 
     /// The kind of a program [`spawn`] starts, by its file name: `git`, or
-    /// an mdkg CLI (`mdkg`, `mdkg-next`, ...). A harness is counted where
+    /// an mdkg CLI (`mdkg`, `mdkg-beta`, ...). A harness is counted where
     /// its turn starts it ([`count_start`]).
     pub fn of(program: &std::ffi::OsStr) -> Option<Kind> {
         let name = std::path::Path::new(program).file_name()?.to_str()?;
@@ -509,7 +509,7 @@ mod tests {
     fn starts_are_counted_by_kind_with_their_outcome() {
         use std::ffi::OsStr;
         assert_eq!(Kind::of(OsStr::new("/usr/bin/git")), Some(Kind::Git));
-        assert_eq!(Kind::of(OsStr::new("mdkg-next")), Some(Kind::Cli));
+        assert_eq!(Kind::of(OsStr::new("mdkg-beta")), Some(Kind::Cli));
         assert_eq!(
             Kind::of(OsStr::new("/x/target/debug/mdkg")),
             Some(Kind::Cli)

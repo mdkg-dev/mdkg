@@ -1,18 +1,17 @@
-//! `mdkg install` in ref mode: the three setups (edd-01a18867, Config,
-//! "Install, the three setups").
+//! `mdkg install` in ref mode: the three setups.
 //!
 //! - `--setup personal|professional|local` moves a checkout-mode clone to
 //!   the graph ref, and an explicit setup on a ref-mode clone rewrites its
 //!   keys. Without one, a ref-mode clone keeps its keys and the setup is
 //!   inferred, for the report and the ignore rules.
 //! - The graph ref is kept, adopted from `refs/remotes/<remote>/<ref>`
-//!   (a clone of a ref-mode repository; install fetches nothing), or
-//!   created as an orphan, graph-only commit of the checkout's committed
-//!   graph by a create compare-and-swap (R30). A repository with no graph
-//!   gets the keys, and `init` creates the graph on the graph ref.
-//! - Configuration alone never pushes: install pins no destination (G23).
+//!   (a clone of a ref-mode repository; install fetches nothing), or created
+//!   as an orphan, graph-only commit of the checkout's committed graph by a
+//!   create compare-and-swap. A repository with no graph gets the keys, and
+//!   `init` creates the graph on the graph ref.
+//! - Configuration alone never pushes: install pins no destination.
 //! - mdkg never requires main: no step reads one unless it's the code base
-//!   being recorded (R2).
+//!   being recorded.
 
 mod checkout;
 pub use checkout::checkout_mode;
@@ -43,20 +42,19 @@ pub(crate) fn adoption<'a>(
     top: &Path,
     remote: Option<&'a str>,
 ) -> Result<(&'static str, Option<&'a str>), GraphError> {
-    let commit_exists = |name: &str| read_commit(top, name).map(|tip| tip.is_some());
+    let has = |name: &str| read_commit(top, name).map(|tip| tip.is_some());
     let tracked = |name: &str| -> Result<Option<&str>, GraphError> {
         let Some(remote) = remote else {
             return Ok(None);
         };
         let short = name.strip_prefix("refs/heads/").unwrap_or(name);
-        let reference = format!("refs/remotes/{remote}/{short}");
-        Ok(commit_exists(&reference)?.then_some(remote))
+        Ok(has(&format!("refs/remotes/{remote}/{short}"))?.then_some(remote))
     };
-    let sync = tracked(GRAPH)?;
-    let legacy = tracked(LEGACY_GRAPH)?;
-    let has_sync = commit_exists(GRAPH)? || sync.is_some();
-    let has_legacy = commit_exists(LEGACY_GRAPH)? || legacy.is_some();
-    if has_sync && has_legacy {
+    let (local_sync, local_legacy) = (has(GRAPH)?, has(LEGACY_GRAPH)?);
+    let (sync, legacy) = (tracked(GRAPH)?, tracked(LEGACY_GRAPH)?);
+    let ambiguous = (local_legacy && (local_sync || sync.is_some()))
+        || (!local_sync && !local_legacy && sync.is_some() && legacy.is_some());
+    if ambiguous {
         return Err(refused(
             "graph.ref_invalid",
             format!("both {GRAPH} and {LEGACY_GRAPH} exist locally or as remote-tracking refs"),
@@ -67,14 +65,14 @@ pub(crate) fn adoption<'a>(
              `{BIN} install --setup <personal|professional|local>`"
         )));
     }
-    Ok(if has_legacy {
-        (LEGACY_GRAPH, legacy)
-    } else {
-        (GRAPH, sync)
+    Ok(match (local_sync, local_legacy, legacy.is_some()) {
+        (true, _, _) => (GRAPH, sync),
+        (false, true, _) | (false, false, true) => (LEGACY_GRAPH, legacy),
+        (false, false, false) => (GRAPH, sync),
     })
 }
 /// The common `info/exclude` line that keeps `node edit`'s copies out of
-/// every commit (R45).
+/// every commit.
 pub const EDIT_IGNORE: &str = mdkg_session::install::worktree::EDIT_IGNORE;
 
 /// One of the three setups.
@@ -182,8 +180,8 @@ fn git_some(top: &Path, args: &[&str]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
 }
 
-/// The clone's common config, read and written as a file only (R4), in
-/// process: `git config --file`'s reads and writes, with no `git` run.
+/// The clone's common config, read and written as a file only, in process:
+/// `git config --file`'s reads and writes, with no `git` run.
 struct Common {
     top: PathBuf,
     /// The common git folder, whose `config` this is.
@@ -531,10 +529,10 @@ impl ProjectionSource {
     }
 }
 
-/// Whether a tip holds files outside the exact graph folders. A nested
-/// graph owns only its folder's descendants, never its parent folders.
-/// Unreadable trees or paths refuse classification rather than proving
-/// a graph-only shape. Doctor uses the same proof (#14632).
+/// Whether a tip holds files outside the exact graph folders. A nested graph
+/// owns only its folder's descendants, never its parent folders. Unreadable
+/// trees or paths refuse classification rather than proving a graph-only
+/// shape. Doctor uses the same proof.
 pub fn full_shape(
     top: &Path,
     tip: &str,
@@ -560,9 +558,9 @@ fn full_shape_within(
 pub const SHAPE_ENTRIES: usize = 100_000;
 
 /// The walk's entry limit: [`SHAPE_ENTRIES`]. Debug builds also read the
-/// caller's `MDKG_SHAPE_ENTRY_LIMIT`, and only a smaller number counts, so
-/// a test trips the limit in seconds rather than walking 100,000 entries
-/// (F140). Release builds never read it.
+/// caller's `MDKG_SHAPE_ENTRY_LIMIT`, and only a smaller number counts, so a
+/// test trips the limit in seconds rather than walking 100,000 entries.
+/// Release builds never read it.
 pub fn entry_limit(env: &crate::config::CallerEnv) -> usize {
     if !cfg!(debug_assertions) {
         return SHAPE_ENTRIES;
@@ -585,9 +583,8 @@ pub enum Shape {
     GraphOnly,
     Full,
     /// Full, found before the walk ran out of its budget: the rest of the
-    /// tree wasn't checked (the message says which limit). A personal
-    /// graph keeps a full shape, so that's a warning there, not an error
-    /// (Terra #14932).
+    /// tree wasn't checked (the message says which limit). A personal graph
+    /// keeps a full shape, so that's a warning there, not an error.
     FullUnchecked(String),
 }
 
@@ -616,10 +613,10 @@ fn shape_within(
     }
 }
 
-/// Read tree objects individually, never an expanded `ls-tree -r` stream
-/// (#14759). Header preflight and reader caps bound Rust-owned tree data;
-/// every visit, including reused DAG subtrees, consumes the total budget.
-/// Git's internal inflation/packed-base memory is a residual (#14813).
+/// Read tree objects individually, never an expanded `ls-tree -r` stream.
+/// Header preflight and reader caps bound Rust-owned tree data; every visit,
+/// including reused DAG subtrees, consumes the total budget. Git's internal
+/// inflation/packed-base memory is a residual.
 struct ShapeWalk<'a> {
     objects: mdkg_git::ObjectReader,
     paths: &'a [String],
@@ -674,9 +671,9 @@ impl<'a> ShapeWalk<'a> {
             })?
             .is_none_or(|info| info.kind != "tree" || info.size > cap)
         {
-            // A tree over the per-tree cap or what's left of the total:
-            // a budget limit, which a full shape found already turns into
-            // "unchecked" (Terra #18260). Missing or not a tree is invalid.
+            // A tree over the per-tree cap or what's left of the total: a
+            // budget limit, which a full shape found already turns into
+            // "unchecked". Missing or not a tree is invalid.
             let header = self.objects.info(oid).ok().flatten();
             if header.is_some_and(|i| i.kind == "tree" && i.size > cap) {
                 return Err(self.limit("the graph tree exceeds the shape traversal size limit"));
@@ -745,7 +742,7 @@ impl<'a> ShapeWalk<'a> {
                 self.full_seen = true;
             }
             // A full shape still needs every later path checked, including
-            // unowned subtrees: G20 doesn't permit unreadable paths (#14806).
+            // unowned subtrees: G20 doesn't permit unreadable paths.
             if tree {
                 full |= self.tree(&entry.oid, &path, depth + 1)?;
             }
@@ -799,7 +796,7 @@ fn source(
             return Ok(Source::Adopt { from, tip });
         }
     }
-    // The checkout's committed graph: no main is read (#14187).
+    // The checkout's committed graph: no main is read.
     if let Some(commit) = commit_of(top, "HEAD")
         && git(
             top,
@@ -817,12 +814,11 @@ fn source(
 /// [`move_keeps_graph`] looks back through for the checkout's graph.
 const HISTORY_CAP: usize = 500;
 
-/// The graph-owned paths of `rev`'s committed graph (graphref's list:
-/// nested workspace and subgraph folders too), from its config alone.
-/// `None` when it commits no graph config (a clone of a ref-mode
-/// repository, design files only, or none at all). A committed config
-/// that can't be read refuses rather than narrowing the check to `.mdkg`
-/// (#14296).
+/// The graph-owned paths of `rev`'s committed graph (graphref's list: nested
+/// workspace and subgraph folders too), from its config alone. `None` when it
+/// commits no graph config (a clone of a ref-mode repository, design files
+/// only, or none at all). A committed config that can't be read refuses
+/// rather than narrowing the check to `.mdkg`.
 pub fn committed_graph_paths(top: &Path, rev: &str) -> Result<Option<Vec<String>>, GraphError> {
     let Some(commit) = commit_of(top, rev) else {
         return Ok(None);
@@ -841,7 +837,7 @@ pub fn committed_graph_paths(top: &Path, rev: &str) -> Result<Option<Vec<String>
         return Ok(None);
     }
     // The config alone, bounded as the binding reads it: the paths need
-    // nothing else (#14462).
+    // nothing else.
     let object = format!("{commit}:{}", mdkg_graph::config::CONFIG_PATH);
     let size = git_ok(top, &["cat-file", "-s", &object])?
         .parse::<u64>()
@@ -894,9 +890,8 @@ pub fn can_offer_graph_move(top: &Path) -> bool {
         })
 }
 
-/// The move from checkout mode to the graph ref keeps the graph when it
-/// can't lose graph content that exists only in this checkout
-/// (orchestrator, #14187; no main is read):
+/// The move from checkout mode to the graph ref keeps the graph when it can't
+/// lose graph content that exists only in this checkout (no main is read):
 /// 1. uncommitted changes under any graph-owned path refuse it;
 /// 2. with no graph branch (`name`, or the remote-tracking one setup
 ///    would adopt from `remote`), it starts from the checkout's committed
@@ -908,7 +903,7 @@ pub fn can_offer_graph_move(top: &Path) -> bool {
 ///    doesn't.
 ///
 /// Used by setup and by install's note offering the move. A change made
-/// meanwhile, by another process, is a residual (dec-01a18ee0 item 13).
+/// meanwhile, by another process, is a residual.
 pub fn move_keeps_graph(
     top: &Path,
     name: &str,
@@ -919,8 +914,8 @@ pub fn move_keeps_graph(
     let mut status = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
     status.extend(paths.iter().map(String::as_str));
     let dirty = git_ok(top, &status)?;
-    // By content too, so an edit git's stat cache calls clean counts
-    // (#15961, one rule with the graph checkout's).
+    // By content too, so an edit git's stat cache calls clean counts (one
+    // rule with the graph checkout's).
     let hidden =
         commit_of(top, "HEAD").is_some() && content_differs(top, Some(&paths)).unwrap_or(true);
     if !dirty.is_empty() || hidden {
@@ -942,8 +937,8 @@ pub fn move_keeps_graph(
         return Ok(());
     };
     // A checkout with no committed graph of its own (a clone of a ref-mode
-    // repository, or one holding only published design files) has
-    // nothing to lose (#14296).
+    // repository, or one holding only published design files) has nothing to
+    // lose.
     if !has_graph {
         return Ok(());
     }
@@ -975,11 +970,11 @@ pub fn move_keeps_graph(
     ))
 }
 
-/// The graph checkout the move inspects (orchestrator #15983, one
-/// reader): the registered one, as install's own `registered_checkout`
-/// validates it, wherever it is; with no records, the primary checkout's
-/// `.worktrees/graph` when it's a plain folder that is a linked worktree
-/// of this clone. Records that can't be resolved refuse.
+/// The graph checkout the move inspects, read one way only: the registered
+/// one, as install's own `registered_checkout` validates it, wherever it is;
+/// with no records, the primary checkout's `.worktrees/graph` when it's a
+/// plain folder that is a linked worktree of this clone. Records that can't
+/// be resolved refuse.
 fn graph_checkout(top: &Path) -> Result<Option<PathBuf>, GraphError> {
     let registered = mdkg_session::install::worktree::registered_graph_checkout(top).map_err(|e| {
         refused(
@@ -1032,13 +1027,12 @@ fn primary_slot(top: &Path) -> Option<PathBuf> {
         .then_some(slot)
 }
 
-/// The graph checkout setup detaches: the one [`graph_checkout`] finds,
-/// when it's the primary's `.worktrees/graph` on the graph branch. On the
-/// move from checkout mode (`moving`) it's inspected whether it's on the
-/// branch or detached, in the slot or moved, by one rule (#15983):
-/// nothing the graph branch lacks, so no edit (whatever git's stat cache
-/// says) and no commit off the branch. In ref mode already, the slot is
-/// the view and stays as it is.
+/// The graph checkout setup detaches: the one [`graph_checkout`] finds, when
+/// it's the primary's `.worktrees/graph` on the graph branch. On the move
+/// from checkout mode (`moving`) it's inspected whether it's on the branch or
+/// detached, in the slot or moved, by one rule: nothing the graph branch
+/// lacks, so no edit (whatever git's stat cache says) and no commit off the
+/// branch. In ref mode already, the slot is the view and stays as it is.
 fn view_to_detach(top: &Path, name: &str, moving: bool) -> Result<Option<PathBuf>, GraphError> {
     let Some(branch) = name.strip_prefix("refs/heads/") else {
         return Ok(None);
@@ -1074,11 +1068,11 @@ fn view_to_detach(top: &Path, name: &str, moving: bool) -> Result<Option<PathBuf
     Ok((attached && primary_slot(top).as_ref() == Some(&checkout)).then_some(checkout))
 }
 
-/// Whether a checkout holds anything its HEAD doesn't: changes, untracked
-/// or ignored files whatever the status settings, index entries flagged
-/// so status skips them (assume-unchanged, skip-worktree), and tracked
-/// bytes or modes that differ from HEAD even where git's stat cache
-/// calls them clean (#15486). Any doubt is yes.
+/// Whether a checkout holds anything its HEAD doesn't: changes, untracked or
+/// ignored files whatever the status settings, index entries flagged so
+/// status skips them (assume-unchanged, skip-worktree), and tracked bytes or
+/// modes that differ from HEAD even where git's stat cache calls them clean.
+/// Any doubt is yes.
 fn has_edits(checkout: &Path) -> bool {
     let status = git_some(
         checkout,
@@ -1092,9 +1086,9 @@ fn has_edits(checkout: &Path) -> bool {
         ],
     );
     // `ls-files -v` tags assume-unchanged entries in lower case. A
-    // skip-worktree (`S`) entry isn't refused for its flag: a sparse
-    // checkout is a clean one, and content_differs compares a present
-    // flagged file and skips only an absent one (Terra #16232).
+    // skip-worktree (`S`) entry isn't refused for its flag: a sparse checkout
+    // is a clean one, and content_differs compares a present flagged file and
+    // skips only an absent one.
     let flagged = git_some(checkout, &["ls-files", "-v"]).map(|l| {
         l.lines().any(|line| {
             line.chars()
@@ -1140,9 +1134,9 @@ fn content_differs(checkout: &Path, paths: Option<&[String]>) -> Option<bool> {
                 .then_some(())?;
             }
         }
-        // Sparse checkout: a path the real index marks skip-worktree and
-        // the worktree doesn't have is intentionally absent, not deleted;
-        // a present one is still compared (Terra #16163).
+        // Sparse checkout: a path the real index marks skip-worktree and the
+        // worktree doesn't have is intentionally absent, not deleted; a
+        // present one is still compared.
         let mut ls = vec!["ls-files", "-t", "-z", "--"];
         if let Some(paths) = paths {
             ls.extend(paths.iter().map(String::as_str));
@@ -1156,11 +1150,11 @@ fn content_differs(checkout: &Path, paths: Option<&[String]>) -> Option<bool> {
         for record in tagged.stdout.split(|b| *b == 0) {
             if let Some(path) = record.strip_prefix(b"S ") {
                 // Git paths are bytes: kept as they are for both the check
-                // and update-index, never re-encoded (Terra #16374).
+                // and update-index, never re-encoded.
                 use std::os::unix::ffi::OsStrExt as _;
                 let on_disk = checkout.join(std::ffi::OsStr::from_bytes(path));
                 // Only a confirmed absence is sparse; any other error is
-                // doubt, and doubt refuses (Terra #16232).
+                // doubt, and doubt refuses.
                 match std::fs::symlink_metadata(on_disk) {
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1299,8 +1293,8 @@ fn exclude_file(common: &Path) -> Result<(PathBuf, Vec<u8>), GraphError> {
 /// Whether git ignores what `line` names, asked of git itself
 /// (`check-ignore --no-index` on a path inside it): the one test init,
 /// install, doctor and `node edit` share. A rule that a later negation
-/// undoes, or a near miss, isn't one (Terra #16291). `false` when git
-/// can't answer, so the rule is (re)added.
+/// undoes, or a near miss, isn't one. `false` when git can't answer, so the
+/// rule is (re)added.
 pub fn excluded(top: &Path, line: &str) -> Result<bool, GraphError> {
     let name = line.trim_start_matches('/').trim_end_matches('/');
     let probe = format!("{name}/probe");
@@ -1314,11 +1308,11 @@ pub fn excluded(top: &Path, line: &str) -> Result<bool, GraphError> {
 /// Makes git ignore what `line` names, with a rule in the common
 /// `info/exclude` (never a tracked file): appended last, so no earlier
 /// negation undoes it. A final line without a newline is ended first. The
-/// file is replaced whole (a private temporary file with the old file's
-/// mode, synced, renamed over it, the folder synced), so a failed write
-/// leaves it as it was (Terra #16176). A read-only file is refused, not
-/// replaced. The folder is synced even when nothing is written, so a rename
-/// a crash interrupted before its sync is made durable by the retry.
+/// file is replaced whole (a private temporary file with the old file's mode,
+/// synced, renamed over it, the folder synced), so a failed write leaves it
+/// as it was. A read-only file is refused, not replaced. The folder is synced
+/// even when nothing is written, so a rename a crash interrupted before its
+/// sync is made durable by the retry.
 pub fn exclude(top: &Path, common: &Path, line: &str) -> Result<bool, GraphError> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
@@ -1411,20 +1405,18 @@ pub fn exclude_worktrees(holder: &Path, common: &Path) -> Result<(), GraphError>
     ))
 }
 
-/// Moves the clone to the graph ref, or brings a ref-mode clone's setup up
-/// to date. The caller holds the clone's turns.
-/// 0.7.1's ref mode reads the repository-root graph from `.mdkg` only, so
-/// the move into it refuses a clone whose records register the root graph
-/// in another folder (`mdkg.graph.<id>.dir` with no `.root`), with the
-/// refusal doctor and every bound command give (orchestrator #16095).
-/// Every root-level record naming another folder refuses, with one
-/// exception: setup found the graph (`graph_id`), and the record is another
-/// graph's whose `.ref` names a ref other than `name`, which the resolver
-/// ignores (Terra #16224), and whose folder holds no graph in this checkout
-/// (Terra #16379). With no graph found (`Source::Init`), any such
-/// record refuses, so a graph that may live in that folder is never left
-/// behind (Terra #16260, orchestrator #16270); the graph's own record
-/// counts whatever its `.ref`, since the move rewrites it (Terra #16243).
+/// Moves the clone to the graph ref, or brings a ref-mode clone's setup up to
+/// date. The caller holds the clone's turns. 0.7.1's ref mode reads the
+/// repository-root graph from `.mdkg` only, so the move into it refuses a
+/// clone whose records register the root graph in another folder
+/// (`mdkg.graph.<id>.dir` with no `.root`), with the refusal doctor and every
+/// bound command give. Every root-level record naming another folder refuses,
+/// with one exception: setup found the graph (`graph_id`), and the record is
+/// another graph's whose `.ref` names a ref other than `name`, which the
+/// resolver ignores, and whose folder holds no graph in this checkout. With
+/// no graph found (`Source::Init`), any such record refuses, so a graph that
+/// may live in that folder is never left behind; the graph's own record
+/// counts whatever its `.ref`, since the move rewrites it.
 fn root_folder_supported(
     top: &Path,
     common: &Common,
@@ -1455,14 +1447,13 @@ fn root_folder_supported(
         };
         let dir = graphref::normalize_root(&value);
         // A record naming a folder that holds a graph in this checkout
-        // (tracked on HEAD, or in the worktree) is never foreign: that
-        // graph would be left behind (Terra #16379, orchestrator #16386).
+        // (tracked on HEAD, or in the worktree) is never foreign: that graph
+        // would be left behind.
         let present = !dir.is_empty()
             && (top.join(&dir).join("config.json").is_file()
-                // The tree entry, not the blob: a partial clone may lack it
-                // (Terra #16506). A literal pathspec, and a lookup that
-                // fails (a subtree a sparse clone lacks) counts as present:
-                // fail closed (Terra #16594).
+                // The tree entry, not the blob: a partial clone may lack it.
+                // A literal pathspec, and a lookup that fails (a subtree a
+                // sparse clone lacks) counts as present: fail closed.
                 || git(
                     top,
                     &[
@@ -1577,14 +1568,14 @@ pub fn setup(
             Some(if publish { "on" } else { "off" }.into()),
         ));
     } else if common.get("mdkg.graph.publishDesign").is_none() {
-        // The setup's default, once (G16).
+        // The setup's default, once.
         let publish = setup == Setup::Personal || choice.publish_design;
         keys.push((
             "mdkg.graph.publishDesign",
             Some(if publish { "on" } else { "off" }.into()),
         ));
     }
-    // The move from checkout mode keeps the graph (#14187).
+    // The move from checkout mode keeps the graph.
     if existing.is_none() {
         move_keeps_graph(top, name, source_remote, &remote_ref)?;
     }
@@ -1641,7 +1632,7 @@ pub fn setup(
             format!("graph ref: {name}; there's no graph yet: `{BIN} init` creates it there"),
         ),
     };
-    // A recorded identity must be this graph's (R6).
+    // A recorded identity must be this graph's.
     if let (Some(e), Some(id)) = (&existing, &graph_id) {
         e.check_identity_or_unrecorded(id, "").map_err(from_ref)?;
     }
@@ -1651,8 +1642,8 @@ pub fn setup(
         Source::Keep(tip) | Source::Create(tip) | Source::Adopt { tip, .. } => Some(tip),
         Source::Init => None,
     };
-    // Before any key or ref is written; the hint follows where the
-    // source's config is (Terra #16260).
+    // Before any key or ref is written; the hint follows where the source's
+    // config is.
     root_folder_supported(
         top,
         &common,
@@ -1660,8 +1651,7 @@ pub fn setup(
         graph_id.as_deref(),
         tip.map(String::as_str),
         // Where the config was read, named so it can be inspected: the
-        // destination ref doesn't exist yet when adopting or creating
-        // (Terra #16296).
+        // destination ref doesn't exist yet when adopting or creating.
         &match &src {
             Source::Keep(_) | Source::Init => name.to_owned(),
             Source::Adopt { from, .. } => from.clone(),
@@ -1816,7 +1806,7 @@ fn short(sha: &str) -> &str {
 }
 
 /// `--view`: `.worktrees/graph`, detached at the graph tip, read-only by
-/// convention (G6); refreshed when it's clean.
+/// convention; refreshed when it's clean.
 fn view(top: &Path, common_dir: &Path, name: &str) -> Result<String, GraphError> {
     let path = top.join(".worktrees/graph");
     let shown = path.display().to_string();
@@ -1876,8 +1866,8 @@ mod tests {
             .to_owned()
     }
 
-    /// A small entry limit for the walk tests, so each trips it in seconds
-    /// (F140); the shipped limit is [`SHAPE_ENTRIES`].
+    /// A small entry limit for the walk tests, so each trips it in seconds;
+    /// the shipped limit is [`SHAPE_ENTRIES`].
     const TEST_ENTRIES: usize = 1_000;
 
     /// The limit that ships, and that the debug-only override can only
@@ -1940,10 +1930,10 @@ mod tests {
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
-    /// A full shape found before the budget runs out is a full shape the
-    /// rest of which wasn't checked, not an unclassifiable tree; one that
-    /// runs out before anything outside the graph folders stays an error,
-    /// and `full_shape` keeps refusing both (Terra #14932).
+    /// A full shape found before the budget runs out is a full shape the rest
+    /// of which wasn't checked, not an unclassifiable tree; one that runs out
+    /// before anything outside the graph folders stays an error, and
+    /// `full_shape` keeps refusing both.
     #[test]
     fn a_full_shape_past_the_budget_is_full_unchecked() {
         let dir = git_fixture();
@@ -1989,7 +1979,7 @@ mod tests {
         );
         shape_within(&dir, &inside, &paths, TEST_ENTRIES).expect_err("graph-only can't be proved");
         // One tree over the 4 MiB per-tree cap after a full shape is found:
-        // unchecked as well, not invalid (Terra #18260).
+        // unchecked as well, not invalid.
         let mut wide = Vec::new();
         for i in 0..60_000 {
             wide.extend_from_slice(format!("100644 blob {blob}\t{i:0>50}\0").as_bytes());

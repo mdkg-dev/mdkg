@@ -1,11 +1,11 @@
-//! `mdkg serve`, serve-local (dec-01a18dd9; API v1 A15, A16): the CLI's
-//! operations over HTTP/1.1 on the graph's local socket, whose file mode
-//! is the authentication, as the store file's is for the CLI.
+//! `mdkg serve`, serve-local: the CLI's operations over HTTP/1.1 on the
+//! graph's local socket, whose file mode is the authentication, as the store
+//! file's is for the CLI.
 //!
 //! - **The start** ([`start`]): the settings; the `serve` lock; the local
 //!   socket (`local.sock`, 0600 in a 0700 folder); `serve.json`; one
 //!   `mdkg.serve.v1` envelope, then JSON lines on stderr. A failure before
-//!   the socket releases the lock and binds nothing (R4).
+//!   the socket releases the lock and binds nothing.
 //! - **The listener** ([`local`]): no signature Gate and no served lease
 //!   mode; a peer of another user is refused. It answers `GET /`, and the
 //!   CLI's refusal for what it doesn't serve yet.
@@ -13,16 +13,16 @@
 //!   the user layer or the command line only): a bearer token from a 0600
 //!   file outside the repository ([`token`]); any `Origin` and any `Host`
 //!   but localhost refused; nothing but loopback ever bound.
-//! - **The stop** ([`run`]): SIGTERM or SIGINT drains (R5); a second
+//! - **The stop** ([`run`]): SIGTERM or SIGINT drains; a second
 //!   signal ends the grace. Exit 0 after a clean stop, non-zero after a
 //!   failed start or when the 10 s limit cut a request off.
 //! - **`mdkg serve status`**: what `serve.json` and `serve.live` say about
 //!   this repository's `serve` (S3's discovery), never probing a pid.
 //!
 //! `serve` runs no harness and never re-execs itself: an upgrade is a
-//! restart (S3). The networked design (signed requests, TLS, enrolment,
-//! person keys) is the later one; its code in mdkg-serve and mdkg-wire
-//! stays unwired.
+//! restart. The networked design (signed requests, TLS, enrolment, person
+//! keys) is the later one; its code in mdkg-serve and mdkg-wire stays
+//! unwired.
 
 mod binary;
 mod config;
@@ -64,9 +64,9 @@ pub struct ServeArgs {
     /// Print the start as one JSON envelope.
     #[arg(long)]
     pub json: bool,
-    /// The far side of a reach transport (REACH1): one JSON request line
-    /// on stdin, one answer line on stdout, until stdin closes. A
-    /// checkout's `machine join` names it; nobody runs it by hand.
+    /// The far side of a reach transport: one JSON request line on stdin, one
+    /// answer line on stdout, until stdin closes. A checkout's `machine join`
+    /// names it; nobody runs it by hand.
     #[arg(long, hide = true, conflicts_with_all = ["listen", "json"])]
     pub stdio: bool,
     /// Restrict stdio to this enrolled peer.
@@ -176,10 +176,9 @@ fn serve(root: &Path, gate: Option<&Authority>, args: &ServeArgs) -> u8 {
         graph_config: gate.map(|g| &g.config),
     };
     // SIGTERM and SIGINT are taken over once the lock is held, before
-    // anything is bound: one that comes while serve binds drains it once
-    // the start is done; one before the lock (a start waiting on a
-    // lease-mode switch) stops it as usual, with nothing to leave behind
-    // (#11393 item 2, #11588 item 2).
+    // anything is bound: one that comes while serve binds drains it once the
+    // start is done; one before the lock (a start waiting on a lease-mode
+    // switch) stops it as usual, with nothing to leave behind.
     let mut signals = None;
     let ready = match start::start(
         &opts,
@@ -269,7 +268,7 @@ pub mod log {
         }
         // A stderr that's gone (its reader exited) loses the line, never
         // panics: a panic here, inside the panic hook, would abort serve
-        // before its orderly stop (#11748).
+        // before its orderly stop.
         use std::io::Write;
         let _ = writeln!(std::io::stderr().lock(), "{v}");
     }
@@ -286,8 +285,8 @@ pub mod log {
     }
 
     /// Replaces std's panic hook for this process, so a panic is one JSON
-    /// line on stderr like every other log line, not std's plain text
-    /// (#11685). The panic still unwinds as before.
+    /// line on stderr like every other log line, not std's plain text. The
+    /// panic still unwinds as before.
     pub fn json_panics() {
         std::panic::set_hook(Box::new(|info| {
             let thread = std::thread::current();

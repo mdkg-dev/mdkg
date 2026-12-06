@@ -16,10 +16,10 @@
 //! warning prints and exits 0. Outside a graph, or on an internal error,
 //! it allows.
 //!
-//! The rules and their git reads live here, in the kernel (P2CLI-HOST-B,
-//! moved from the CLI); the host reads git's input and environment, prints
-//! what [`run`] and [`transaction`] return, and supplies what the kernel
-//! doesn't read itself ([`Host`]).
+//! The rules and their git reads live here, in the kernel (moved from the
+//! CLI); the host reads git's input and environment, prints what [`run`] and
+//! [`transaction`] return, and supplies what the kernel doesn't read itself
+//! ([`Host`]).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,8 +51,8 @@ pub struct IdentitySnapshot {
     pub authority: Option<Authority>,
 }
 
-/// One identity for the whole hook invocation (#6945): the actor and the
-/// graph authority captured once, before any rule reads either.
+/// One identity for the whole hook invocation: the actor and the graph
+/// authority captured once, before any rule reads either.
 pub type Pinned = Result<IdentitySnapshot, RunError>;
 
 /// What the git hooks take from the process that runs them, beyond the
@@ -141,18 +141,17 @@ pub fn push_call(
     call
 }
 
-/// The protected branches (R33): `main`, `master`, `mainRef`'s short
-/// name, the graph ref's branch and `graph.remoteRef`'s, each from its
-/// config value (never `$MDKG_MAIN_REF`: an agent's shell sets that), the
-/// actor's committed `protect` list (from the graph authority, never the
-/// checkout's definition file, #11129), and GitHub's (the cache a-hooks-sync
-/// writes, `<git common dir>/mdkg/hooks/github-protection.json`, read if
-/// it's there: `{"branches": [...]}`). A hook never calls the network. When
-/// the authority or the graph-ref settings can't be read, every branch is
-/// protected (`**`, which matches across `/`, so `release/x` too): the push
-/// is refused. A rule whose `match.branch` replaces the protected set
-/// without naming `protected` never used the actor's list, so it keeps
-/// only its own globs.
+/// The protected branches: `main`, `master`, `mainRef`'s short name, the
+/// graph ref's branch and `graph.remoteRef`'s, each from its config value
+/// (never `$MDKG_MAIN_REF`: an agent's shell sets that), the actor's
+/// committed `protect` list (from the graph authority, never the checkout's
+/// definition file), and GitHub's (the cache a-hooks-sync writes,
+/// `<git common dir>/mdkg/hooks/github-protection.json`, read if it's there:
+/// `{"branches": [...]}`). A hook never calls the network. When the authority
+/// or the graph-ref settings can't be read, every branch is protected (`**`,
+/// which matches across `/`, so `release/x` too): the push is refused. A rule
+/// whose `match.branch` replaces the protected set without naming `protected`
+/// never used the actor's list, so it keeps only its own globs.
 pub fn protected(host: &dyn Host, root: &Path, actor: &str, identity: &Pinned) -> Vec<String> {
     use mdkg_session::branch::{ProtectedRefs, protected_refs};
     let mut names: Vec<String> = Vec::new();
@@ -202,10 +201,9 @@ pub fn protected(host: &dyn Host, root: &Path, actor: &str, identity: &Pinned) -
 }
 
 /// Captures the [`Pinned`] identity for `cwd` in the repository at `root`
-/// through the host's capture. A checkout whose HEAD commits no graph, in
-/// a clone whose main ref does (an orphan or pre-graph branch), reads the
-/// main ref's graph as git objects (orchestrator #11871); one that can't
-/// be read is an error.
+/// through the host's capture. A checkout whose HEAD commits no graph, in a
+/// clone whose main ref does (an orphan or pre-graph branch), reads the main
+/// ref's graph as git objects; one that can't be read is an error.
 pub fn pin(host: &dyn Host, root: &Path, cwd: &Path) -> Pinned {
     let snapshot = host.capture(root, cwd, None)?;
     if snapshot.authority.is_some() {
@@ -253,15 +251,14 @@ impl<'a> LazyPin<'a> {
     }
 }
 
-/// The graph a hook speaks for, found from `start` (`--root`, else where
-/// the harness started it): with `exact` (`--root`), `start` itself when
-/// it has a graph, else the nearest folder up from it that has one, as
-/// `mcp` finds it. A checkout with no `.mdkg` of its own is bound to its
-/// clone's graph ref (#6484 major 5): in ref mode the graph comes from the
-/// common config and the graph ref, so the worktree's top is the root.
-/// Graph-ref settings that can't be read bind it too, so the hook fails
-/// closed there rather than go silent. In checkout mode with no config,
-/// there's no graph.
+/// The graph a hook speaks for, found from `start` (`--root`, else where the
+/// harness started it): with `exact` (`--root`), `start` itself when it has a
+/// graph, else the nearest folder up from it that has one, as `mcp` finds it.
+/// A checkout with no `.mdkg` of its own is bound to its clone's graph ref:
+/// in ref mode the graph comes from the common config and the graph ref, so
+/// the worktree's top is the root. Graph-ref settings that can't be read bind
+/// it too, so the hook fails closed there rather than go silent. In checkout
+/// mode with no config, there's no graph.
 pub fn graph_root(start: &Path, exact: bool) -> Option<PathBuf> {
     let start = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
     let found = if exact {
@@ -275,10 +272,10 @@ pub fn graph_root(start: &Path, exact: bool) -> Option<PathBuf> {
     found.or_else(|| graphless_root(&start))
 }
 
-/// A graphless checkout's root: its worktree's top, when its clone is in
-/// ref mode or its graph-ref settings can't be read; in checkout mode,
-/// when the clone's main ref commits a graph (an orphan or pre-graph
-/// branch, orchestrator #11871) or that can't be read.
+/// A graphless checkout's root: its worktree's top, when its clone is in ref
+/// mode or its graph-ref settings can't be read; in checkout mode, when the
+/// clone's main ref commits a graph (an orphan or pre-graph branch) or that
+/// can't be read.
 fn graphless_root(start: &Path) -> Option<PathBuf> {
     let top = mdkg_coord_sqlite::git::toplevel(start).ok()?;
     let top = std::fs::canonicalize(&top).unwrap_or(top);
@@ -578,13 +575,12 @@ pub enum Owned {
 /// The folder `node edit` writes its copies to in a worktree.
 pub const EDIT_DIR: &str = ".mdkg-edit";
 
-/// `git.graph_path` (G17, R36, C21): in ref mode the graph lives on the
-/// graph ref, so an agent's commit on a code branch that changes a
-/// graph-owned file is refused, and a person's gets a warning. `changed`
-/// holds each such path's place and whether an exemption covers it: a
-/// merge result equal to the blob of a parent that `mainRef` holds, or a
-/// design copy equal to the graph tip's. `.mdkg-edit/` copies are never
-/// exempt. Paths are never echoed.
+/// `git.graph_path`: in ref mode the graph lives on the graph ref, so an
+/// agent's commit on a code branch that changes a graph-owned file is
+/// refused, and a person's gets a warning. `changed` holds each such path's
+/// place and whether an exemption covers it: a merge result equal to the blob
+/// of a parent that `mainRef` holds, or a design copy equal to the graph
+/// tip's. `.mdkg-edit/` copies are never exempt. Paths are never echoed.
 pub fn graph_path(
     kind: ActorKind,
     changed: &[(Owned, bool)],
@@ -1018,10 +1014,9 @@ pub fn run(host: &dyn Host, call: &Invocation<'_>) -> (String, u8) {
     };
     // The graph: this worktree's own `.mdkg`, or in ref mode the graph ref
     // with the worktree as its root (`graph_root`'s graphless binding). In
-    // checkout mode a positively identified absent graph (an unborn HEAD,
-    // or no committed config) lets the hook through with only the rules
-    // that need no graph; anything broken fails closed (G24, R49,
-    // dec-01a188da).
+    // checkout mode a positively identified absent graph (an unborn HEAD, or
+    // no committed config) lets the hook through with only the rules that
+    // need no graph; anything broken fails closed.
     let graph = call
         .root
         .map(Path::to_path_buf)
@@ -1032,9 +1027,8 @@ pub fn run(host: &dyn Host, call: &Invocation<'_>) -> (String, u8) {
     let (root, repo, has_graph) = match graph {
         Some((root, repo)) => (root, repo, true),
         None => {
-            // HEAD commits no graph: absent only when the clone has none,
-            // so an orphan or pre-graph branch reads the main ref's graph
-            // (orchestrator #11871).
+            // HEAD commits no graph: absent only when the clone has none, so
+            // an orphan or pre-graph branch reads the main ref's graph.
             let absent = match mdkg_graph::graphref::lookup_in(&git_top, "") {
                 Ok(mdkg_graph::graphref::Lookup::Absent(_)) => match main_ref_graph(&git_top) {
                     Ok(main) => Ok(main.is_none()),
@@ -1148,11 +1142,10 @@ pub fn run(host: &dyn Host, call: &Invocation<'_>) -> (String, u8) {
 /// every ref update (each commit, checkout and fetch), so it reads nothing
 /// but git's input (`lines`, read whole by the host) and the graph-ref
 /// settings until a transaction git has `prepared` in ref mode names the
-/// graph ref; then `git.graph_ref` decides by who updates it. It never
-/// needs a graph checkout. Settings that can't be read leave the graph ref
-/// unknown: an agent's update is refused, a person's warned (R49). `actor`
-/// is `--as`; what it prints on stderr, and its exit code. [`run`] is its
-/// one entry.
+/// graph ref; then `git.graph_ref` decides by who updates it. It never needs
+/// a graph checkout. Settings that can't be read leave the graph ref unknown:
+/// an agent's update is refused, a person's warned. `actor` is `--as`; what
+/// it prints on stderr, and its exit code. [`run`] is its one entry.
 fn transaction(
     host: &dyn Host,
     actor: Option<String>,
@@ -1260,15 +1253,15 @@ fn transaction(
     render(&rules::combine(said))
 }
 
-/// Who runs a git hook, decided by the worktree before the environment
-/// (orchestrator, 2026-10-29, #5226's follow-up): a worktree that maps to
-/// an agent (a lane's own, or one a launcher saved) is that agent whatever
-/// the environment says, so `env -i` can't make it a person, and a person
-/// working there is treated as the agent. Evidence that can't be read or
-/// disagrees is [`Runner::Unresolved`], which refuses. Elsewhere, a
-/// launcher's turn among the hook's ancestor processes ([`ancestor_turn`]) makes it that turn's
-/// agent, wherever the push runs; then the environment's markers decide
-/// ([`event::git_actor_kind`]). `actor` is the id otherwise used.
+/// Who runs a git hook, decided by the worktree before the environment: a
+/// worktree that maps to an agent (a lane's own, or one a launcher saved) is
+/// that agent whatever the environment says, so `env -i` can't make it a
+/// person, and a person working there is treated as the agent. Evidence that
+/// can't be read or disagrees is [`Runner::Unresolved`], which refuses.
+/// Elsewhere, a launcher's turn among the hook's ancestor processes
+/// ([`ancestor_turn`]) makes it that turn's agent, wherever the push runs;
+/// then the environment's markers decide ([`event::git_actor_kind`]). `actor`
+/// is the id otherwise used.
 pub fn worktree_actor(
     identity: &Pinned,
     top: &Path,
@@ -1314,16 +1307,15 @@ struct Git<'a> {
     remote: Option<&'a str>,
     /// pre-push's updates, `None` when its input was past the cap.
     updates: Option<&'a [Update]>,
-    /// The hook's one identity (#6945).
+    /// The hook's one identity.
     identity: &'a Pinned,
     /// Whether there's a graph to read leases and graph files from: not
     /// for a positively absent one, where only `git.protect` and
     /// `secret.scan` run.
     has_graph: bool,
     /// The store's owner, when the checkout reaches its graph's store on
-    /// another machine (REACH1 R8, REACHHOOKS): `lease.staged` asks it;
-    /// `lease.committed`, which writes the store, gives one notice and
-    /// allows.
+    /// another machine: `lease.staged` asks it; `lease.committed`, which
+    /// writes the store, gives one notice and allows.
     reaching: Option<&'a live::Reaching<'a>>,
     /// The hook's environment, for a merge's other parents.
     vars: &'a dyn Fn() -> Vec<(String, String)>,
@@ -1420,13 +1412,13 @@ fn committed(host: &dyn Host, root: &Path, actor: &str) -> Option<(Verdict, Stri
     ))
 }
 
-/// `git.graph_path` for the commit being made at `top`. Only in ref mode:
-/// in checkout mode code branches carry the graph, and only `.mdkg-edit/`
-/// copies are refused. An agent's commit on the graph ref's own branch
-/// (named exactly: `MDKG-graph` is another branch) is refused, since only
-/// mdkg's write path moves the graph ref; a person's passes (orchestrator
-/// #11241). Graph-ref settings or an authority that can't be read refuse
-/// for everyone (R49), as does a commit whose changes git can't list.
+/// `git.graph_path` for the commit being made at `top`. Only in ref mode: in
+/// checkout mode code branches carry the graph, and only `.mdkg-edit/` copies
+/// are refused. An agent's commit on the graph ref's own branch (named
+/// exactly: `MDKG-graph` is another branch) is refused, since only mdkg's
+/// write path moves the graph ref; a person's passes. Graph-ref settings or
+/// an authority that can't be read refuse for everyone, as does a commit
+/// whose changes git can't list.
 fn graph_path_at(
     kind: ActorKind,
     top: &Path,
@@ -1477,7 +1469,7 @@ fn graph_path_at(
             )
         });
     }
-    // The hook's pinned authority (#6945), never a later tip.
+    // The hook's pinned authority, never a later tip.
     let Some(authority) = pinned else {
         return unreadable("the graph ref's authority");
     };
@@ -1508,9 +1500,9 @@ fn graph_path_at(
     }
 }
 
-/// `secret.scan` at git's own hooks, for everyone: a commit's staged
-/// changes, or the commits a push sends. A scan that can't run refuses
-/// (orchestrator, 2026-10-30); a person can still skip git's hooks.
+/// `secret.scan` at git's own hooks, for everyone: a commit's staged changes,
+/// or the commits a push sends. A scan that can't run refuses; a person can
+/// still skip git's hooks.
 fn secret_scan_at(event: EventName, c: &Git<'_>) -> Option<(Verdict, String, &'static str)> {
     let scanned = match event {
         EventName::GitPrePush => match c.updates {
@@ -1535,10 +1527,10 @@ fn secret_scan_at(event: EventName, c: &Git<'_>) -> Option<(Verdict, String, &'s
 
 /// `secret.scan` for an agent harness's shell tool (`tool.before`), for
 /// everyone: before a commit, what it would stage (its index, and the
-/// working-tree changes its `-a` or pathspecs bring in); before a push,
-/// the commits it would send, and first what a commit the same command
-/// line makes would add. It runs where the command does (`cd`, `-C`). A
-/// scan that can't run refuses (orchestrator, 2026-10-30).
+/// working-tree changes its `-a` or pathspecs bring in); before a push, the
+/// commits it would send, and first what a commit the same command line makes
+/// would add. It runs where the command does (`cd`, `-C`). A scan that can't
+/// run refuses.
 pub fn secret_scan_tool(
     host: &dyn live::Host,
     root: &Path,
@@ -1602,10 +1594,9 @@ pub fn secret_scan_tool(
     secret_verdict(scanned)
 }
 
-/// A scan's result as `secret.scan`'s verdict: a finding refuses, a scan
-/// that can't run refuses, and blobs too large to read are a warning
-/// naming them (orchestrator #11600). Paths are printed made safe; what
-/// matched never is.
+/// A scan's result as `secret.scan`'s verdict: a finding refuses, a scan that
+/// can't run refuses, and blobs too large to read are a warning naming them.
+/// Paths are printed made safe; what matched never is.
 pub fn secret_verdict(
     scanned: Result<secret::Scanned, secret::ScanError>,
 ) -> Option<(Verdict, String, &'static str)> {
@@ -2296,9 +2287,9 @@ mod tests {
         assert!(unknown.1.contains("couldn't check") && !unknown.1.contains("locked"));
     }
 
-    /// F2 (review 1): a reference transaction through the one public
-    /// entry, [`run`], gets `git.graph_ref`'s check: an agent's prepared
-    /// update of the graph ref is refused, and another ref's passes.
+    /// A reference transaction through the one public entry, [`run`], gets
+    /// `git.graph_ref`'s check: an agent's prepared update of the graph ref
+    /// is refused, and another ref's passes.
     #[test]
     fn a_reference_transaction_through_run_gets_the_graph_ref_check() {
         struct Fake;

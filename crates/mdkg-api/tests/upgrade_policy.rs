@@ -1,9 +1,8 @@
-//! REPOOPENPOLICY (task-01a1f256-a0ea-752b-b762-cc70844d3fcc): every store
-//! open an in-process call makes follows the call's upgrade policy, its
-//! graph's `OpenOptions`, never the process's. A linked host whose graph
-//! refuses never upgrades a store on any path its calls take: the record
-//! copy path (`node.edit`, `node.save`), a lease write (`lease.claim`), and
-//! the repository opener the record publish path uses
+//! Every store open an in-process call makes follows the call's upgrade
+//! policy, its graph's `OpenOptions`, never the process's. A linked host
+//! whose graph refuses never upgrades a store on any path its calls take: the
+//! record copy path (`node.edit`, `node.save`), a lease write
+//! (`lease.claim`), and the repository opener the record publish path uses
 //! (`Store::open_for_repo`). Outside a call the process's own policy holds,
 //! as the CLI's does.
 //!
@@ -21,7 +20,7 @@ use mdkg_coord_sqlite::Store;
 use serde_json::{Value, json};
 
 const CHILD: &str = "MDKG_API_TEST_UPGRADE_POLICY";
-const TASK: &str = "task-01a18900-0000-7000-8000-0000000000d1";
+const TASK: &str = "task-01918900-0000-7000-8000-0000000000d1";
 
 /// A checkout whose graph is its own files, holding one committed task,
 /// with a current store.
@@ -43,7 +42,7 @@ impl Checkout {
         let config = json!({
             "schema_version": mdkg_graph::config::V07_SCHEMA_VERSION,
             "format_version": mdkg_graph::config::FORMAT_VERSION_07,
-            "graph_id": "01a18900-0000-7000-8000-0000000000d0",
+            "graph_id": "01918900-0000-7000-8000-0000000000d0",
             "work": {"location": "git"},
         });
         std::fs::write(
@@ -235,8 +234,8 @@ static PROBE_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
         }]))
     });
 
-/// [`probe`]'s row, registered as a host registers its launcher's
-/// operations: `Call::run` runs only a registry row (TYPEDPRIVATE F1).
+/// [`probe`]'s row, registered as a host registers its launcher's operations:
+/// `Call::run` runs only a registry row.
 fn probe_op() -> &'static mdkg_api::OpSpec {
     &PROBE_OPS[0]
 }
@@ -268,8 +267,8 @@ fn a_refusing_linked_host_never_upgrades_on_any_path_its_calls_take() {
             Upgrade::Allow,
             "this process would upgrade, so a refusal is the call's"
         );
-        // A linked host's default refuses (DECISION 6), and so does one
-        // that passes the host's switch on as its cause.
+        // A linked host's default refuses, and so does one that passes the
+        // host's switch on as its cause.
         refused_untouched(OpenOptions::default(), None);
         refused_untouched(
             OpenOptions::default().upgrade(Upgrade::Held),

@@ -1,7 +1,7 @@
-//! HTTP/1.1 framing behind the traits `serve`'s listener is generic over
-//! (S4, S21; serve-core's shapes, #9543): [`Io`] and [`Closer`] for the
-//! byte stream, [`Codec`] and [`HttpConnection`] for one connection's
-//! requests, responses and SSE frames.
+//! HTTP/1.1 framing behind the traits `serve`'s listener is generic over:
+//! [`Io`] and [`Closer`] for the byte stream, [`Codec`] and
+//! [`HttpConnection`] for one connection's requests, responses and SSE
+//! frames.
 //!
 //! **The head, strictly.** A framing ambiguity is where request smuggling
 //! starts, so what a lenient parser would guess at is refused as
@@ -64,29 +64,28 @@ pub struct HeadLimits {
 
 /// A byte stream: the Unix socket, or TLS over TCP.
 ///
-/// **Timeouts are per operation** (orchestrator's call on #9945): after
-/// `set_read_timeout(Some(t))`, each `read` returns within `t`, data or
-/// not, until the timeout is set again; the same for writes. Over TLS a
-/// read or write bounds every socket operation it makes by its own
-/// timeout.
+/// **Timeouts are per operation**: after `set_read_timeout(Some(t))`, each
+/// `read` returns within `t`, data or not, until the timeout is set again;
+/// the same for writes. Over TLS a read or write bounds every socket
+/// operation it makes by its own timeout.
 pub trait Io: Read + Write + Send {
     fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()>;
     fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()>;
     /// A handle another thread uses to close the connection: the
     /// listener's pre-auth timer, which must close it and free its slots
-    /// even while a verification runs (S21, #7678).
+    /// even while a verification runs.
     fn closer(&self) -> io::Result<Box<dyn Closer>>;
     /// Ends the stream cleanly, so the peer can tell it from a cut one:
-    /// TLS sends close_notify; both half-close the socket (#9945).
+    /// TLS sends close_notify; both half-close the socket.
     fn close_gracefully(&mut self) -> io::Result<()> {
         Ok(())
     }
     /// One write that returns by `deadline`, partial or `TimedOut`. A
     /// socket's send timeout alone doesn't do this on macOS, where it
-    /// restarts whenever the peer drains a little (Terra 1 #9908), so
-    /// every implementation must bound it itself: the sockets here write
-    /// without blocking and wait in short steps. No default, so a wrapper
-    /// can't inherit an unbounded write (Terra 2 #10025).
+    /// restarts whenever the peer drains a little, so every implementation
+    /// must bound it itself: the sockets here write without blocking and
+    /// wait in short steps. No default, so a wrapper can't inherit an
+    /// unbounded write.
     fn write_by(&mut self, buf: &[u8], deadline: Instant) -> io::Result<usize>;
 }
 
@@ -132,8 +131,7 @@ pub trait Codec: Send + Sync {
 pub trait HttpConnection: Send {
     /// The next head: its first byte within `first_byte` of the call, all
     /// of it within `whole` of its first byte, so a kept-alive connection
-    /// may idle up to `first_byte` and then has `whole` for its head
-    /// (orchestrator's call on serve-core #10023 and Terra 2 #10025).
+    /// may idle up to `first_byte` and then has `whole` for its head.
     /// Bytes already buffered start `whole` at the call. `Ok(None)` on a
     /// clean close before any byte, and once the codec has ended the
     /// connection after a response (see
@@ -141,8 +139,7 @@ pub trait HttpConnection: Send {
     /// of what the peer still sends. Never consumes a body byte it doesn't buffer for
     /// [`read_body`](Self::read_body). Both are intervals: an absolute
     /// cap, like the listener's pre-auth close at accept plus 5 s, is the
-    /// caller's to enforce with its [`Closer`] (orchestrator's call on
-    /// Terra 3 #10182).
+    /// caller's to enforce with its [`Closer`].
     fn read_head(
         &mut self,
         first_byte: Duration,
@@ -158,13 +155,13 @@ pub trait HttpConnection: Send {
     ///
     /// A final response also says `Connection: close`, and the codec ends
     /// the connection after it, when what follows can't be trusted to
-    /// start a request (Terra 3 #10083 and #10182, Terra 2 #10352):
+    /// start a request:
     /// - a head or body read failed;
     /// - the head declared a body that `read_body` hasn't read all of, as
     ///   when serve answers before reading it or reads less: any
     ///   `transfer-encoding`, whose end the codec can't find, or a
     ///   `content-length` other than `0` that `read_body`'s lengths
-    ///   haven't added up to (Terra 2 #10386);
+    ///   haven't added up to;
     /// - bytes are buffered past what `read_body` took: a pipelined
     ///   request, never parsed. Only bytes already read count; a request
     ///   arriving after the response is the next one on a kept-alive
@@ -174,14 +171,14 @@ pub trait HttpConnection: Send {
     /// drops what the peer still sends until it closes, [`LINGER`] passes
     /// or [`LINGER_BYTES`] arrive, before this returns: closing with bytes
     /// unread would reset the connection under the answer (RFC 9112
-    /// section 9.6; Terra 2 #10352, #10386). That wait isn't part of
-    /// `timeout`. The next `read_head` returns `Ok(None)`.
+    /// section 9.6). That wait isn't part of `timeout`. The next
+    /// `read_head` returns `Ok(None)`.
     ///
     /// A 1xx does none of this, and after a failed read it is refused.
     /// After a head read failed before a method other than `HEAD` arrived
     /// (a bodiless refusal, see [`ReadError::Malformed`], or a timeout or
     /// cut there), the answer's body is dropped and it says
-    /// `content-length: 0` (Terra 2 #10361).
+    /// `content-length: 0`.
     fn write_response(&mut self, r: &Response, close: bool, timeout: Duration) -> io::Result<()>;
     /// SSE: the 200 head (`text/event-stream`, no length, the connection
     /// closed at the stream's end), then one frame per event.
@@ -194,7 +191,7 @@ pub trait HttpConnection: Send {
     /// an SSE stream, with the lingering read `write_response` makes when
     /// it ends one; the closer is for cutting it. An error here (say
     /// "not connected", the peer already gone) needs no handling: the
-    /// connection is ending either way (Claude 2 #10029).
+    /// connection is ending either way.
     fn close_gracefully(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -217,8 +214,7 @@ pub enum ReadError {
     /// request was a `HEAD`, or it was refused before one of the other
     /// [`METHODS`] was established (a malformed start, an unknown or
     /// overlong method), so it might have been one. The codec drops any
-    /// body serve gives that answer, and the connection ends after it
-    /// (orchestrator's call on Terra 3 #10182).
+    /// body serve gives that answer, and the connection ends after it.
     Malformed {
         reason: &'static str,
         head: bool,
@@ -258,7 +254,7 @@ fn bodiless(buf: &[u8]) -> bool {
 }
 
 impl ReadError {
-    /// Marks a refusal whose answer carries no body (serve-core's shape).
+    /// Marks a refusal whose answer carries no body.
     fn for_head(self, head: bool) -> Self {
         match self {
             ReadError::TooLarge { reason, .. } => ReadError::TooLarge { reason, head },
@@ -412,8 +408,8 @@ impl Codec for Http1 {
 const CHUNK: usize = 8 * 1024;
 
 /// How long one SSE frame's write may take: a peer that stops reading
-/// fails it instead of holding the connection (S4's 30 s; Terra 4 #9744).
-/// A response's write takes the timeout `write_response` is given.
+/// fails it instead of holding the connection (30 s). A response's write
+/// takes the timeout `write_response` is given.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The longest the lingering read when the codec ends a connection runs.
@@ -422,7 +418,7 @@ pub const LINGER: Duration = Duration::from_secs(2);
 pub const LINGER_BYTES: usize = 1 << 20;
 
 /// How far a head has been scanned: each byte is looked at once, however
-/// the head arrives (Terra 4 #9744).
+/// the head arrives.
 #[derive(Debug, Clone, Copy, Default)]
 struct Scan {
     /// The next byte to look at.
@@ -437,16 +433,14 @@ struct Scan {
 
 /// One connection: its stream, and the bytes read but not yet consumed.
 ///
-/// **Read-ahead** (orchestrator's call on Terra 4 #9744): while a head is
-/// read, one read asks for no more than the head limits still allow, so
-/// at most `request_line + header_bytes + 4` bytes are ever buffered, and
-/// any body bytes among them only those that came in the same read as the
-/// head's end. They are never parsed or delivered until `read_body` is
-/// called after admission; a connection closed after a refusal (#9464)
-/// drops them unread. The bound is this buffer's: over TLS, rustls also
-/// holds at most one decrypted record (16 KiB plus overhead) it has read
-/// past, equally never delivered before `read_body` (orchestrator's call
-/// on Terra 1 #9908).
+/// **Read-ahead**: while a head is read, one read asks for no more than the
+/// head limits still allow, so at most `request_line + header_bytes + 4`
+/// bytes are ever buffered, and any body bytes among them only those that
+/// came in the same read as the head's end. They are never parsed or
+/// delivered until `read_body` is called after admission; a connection
+/// closed after a refusal drops them unread. The bound is this buffer's:
+/// over TLS, rustls also holds at most one decrypted record (16 KiB plus
+/// overhead) it has read past, equally never delivered before `read_body`.
 pub struct Connection {
     io: Box<dyn Io>,
     limits: HeadLimits,
@@ -456,7 +450,7 @@ pub struct Connection {
     /// Requests read and not yet given a final response. Only at zero is
     /// the connection between exchanges, and only then is an unclean close
     /// (TLS without close_notify) before a head's first byte taken as a
-    /// clean one (#9945; orchestrator's calls on #10083 and #10296).
+    /// clean one.
     outstanding: usize,
     /// A read failed: what follows can't be trusted to start a request, so
     /// the next final response ends the connection. `Some(true)` when that
@@ -534,8 +528,8 @@ impl Connection {
 
     /// Scans the bytes not yet looked at, refusing what's malformed or
     /// over a limit as soon as it shows, and stopping at the head's end:
-    /// bytes after it are a body's, and never scanned (Claude #9693).
-    /// Returns where the head ends, once it has.
+    /// bytes after it are a body's, and never scanned. Returns where the
+    /// head ends, once it has.
     fn scan(&mut self) -> Result<Option<usize>, ReadError> {
         let l = self.limits;
         let buf = &self.buf;
@@ -567,7 +561,7 @@ impl Connection {
                     if b == b'\n' && i == 1 {
                         // An empty line before the request line: refused,
                         // so a method is always at byte 0 and a HEAD is
-                        // never missed (Terra 2 #10025).
+                        // never missed.
                         return Err(ReadError::Malformed {
                             reason: "empty line before the request line",
                             head: false,
@@ -637,8 +631,7 @@ impl Connection {
 
     /// Writes all of `bytes` by `deadline`: before each write the time
     /// left is set, for reads too (a TLS write may need one), so a peer
-    /// reading a little at a time, or not at all, can't stretch it
-    /// (Claude #9884, Terra 1 #9908).
+    /// reading a little at a time, or not at all, can't stretch it.
     fn write_by(&mut self, bytes: &[u8], deadline: Instant) -> io::Result<()> {
         let mut rest = bytes;
         loop {
@@ -669,7 +662,7 @@ impl Connection {
         // The first byte within `first_byte` of the call; the whole head
         // within `whole` of its first byte, so a keep-alive connection can
         // idle for `first_byte` and still get all of `whole` for its next
-        // head (Terra 2 #10025). Bytes already buffered start it now.
+        // head. Bytes already buffered start it now.
         let start = Instant::now();
         let first_by = start + first_byte;
         let mut whole_by = (!self.buf.is_empty()).then(|| start + whole);
@@ -690,10 +683,10 @@ impl Connection {
             let deadline = whole_by.unwrap_or(first_by);
             let n = match self.fill(deadline, room) {
                 // An unclean close before a head's first byte, between
-                // exchanges: the peer is done (orchestrator's call on
-                // #9945). Anywhere else it's Truncated. A reset there is
-                // a close too: Linux resets a Unix socket whose peer left
-                // without reading its answer, where macOS reads the end.
+                // exchanges: the peer is done. Anywhere else it's
+                // Truncated. A reset there is a close too: Linux resets a
+                // Unix socket whose peer left without reading its answer,
+                // where macOS reads the end.
                 Err(ReadError::Truncated) if was_empty && self.outstanding == 0 => return Ok(None),
                 Err(ReadError::Io(e))
                     if e.kind() == io::ErrorKind::ConnectionReset
@@ -740,8 +733,7 @@ impl Connection {
     /// Ends the connection, once: half-closes it cleanly, then reads and
     /// drops what the peer still sends, until it closes, `linger` passes
     /// or [`LINGER_BYTES`] arrive, so the close doesn't reset the
-    /// connection under the last answer (RFC 9112 section 9.6; Terra 2
-    /// #10352, #10386).
+    /// connection under the last answer (RFC 9112 section 9.6).
     fn end(&mut self) -> io::Result<()> {
         if self.done {
             return Ok(());
@@ -792,7 +784,7 @@ impl HttpConnection for Connection {
             self.fail(e);
             // A head that timed out or was cut is judged as a refused one,
             // from what of it arrived: `HEAD /x HT`, then a stall, gets a
-            // bodiless 408 (Terra 2 #10361).
+            // bodiless 408.
             if bodiless(&self.buf) {
                 self.failed = Some(true);
             }
@@ -816,7 +808,7 @@ impl HttpConnection for Connection {
             return Err(invalid("a failed read gets a final response"));
         }
         // After a refusal that may have been a HEAD's, no body, whatever
-        // serve gave (orchestrator's call on Terra 3 #10182).
+        // serve gave.
         let body: &[u8] = if self.failed == Some(true) {
             &[]
         } else {
@@ -825,9 +817,8 @@ impl HttpConnection for Connection {
         let mut out = status_line(r.status)?;
         push_headers(&mut out, &r.headers)?;
         // 1xx, 204 and 304 carry no body and no Content-Length (RFC 9110
-        // sections 8.6 and 15; Claude #9693). 205 carries no body but
-        // says so, `content-length: 0`, so a kept-alive connection stays
-        // framed (Terra 3 #9769).
+        // sections 8.6 and 15). 205 carries no body but says so,
+        // `content-length: 0`, so a kept-alive connection stays framed.
         let no_body = (100..200).contains(&r.status) || matches!(r.status, 204 | 205 | 304);
         if no_body && !body.is_empty() {
             return Err(invalid("a 1xx, 204, 205 or 304 response has a body"));
@@ -839,9 +830,8 @@ impl HttpConnection for Connection {
         }
         // serve doesn't pipeline: bytes still buffered after a final
         // response, past what read_body took, are never parsed. The
-        // response says so and the connection ends after it (orchestrator's
-        // call on Terra 3 #10083), as it does after a failed read or with
-        // a declared body unread (Terra 2 #10352).
+        // response says so and the connection ends after it, as it does
+        // after a failed read or with a declared body unread.
         let leftover = !self.buf.is_empty() || self.unread != Unread::Nothing;
         let ending = final_response && (close || leftover || self.failed.is_some());
         if close || ending {
@@ -862,7 +852,7 @@ impl HttpConnection for Connection {
     }
 
     fn start_stream(&mut self, headers: &[(String, String)]) -> io::Result<()> {
-        // The stream's own headers are the codec's (Terra 4 #9744).
+        // The stream's own headers are the codec's.
         if headers.iter().any(|(n, _)| {
             n.eq_ignore_ascii_case("content-type") || n.eq_ignore_ascii_case("cache-control")
         }) {

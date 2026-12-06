@@ -1,5 +1,5 @@
-//! Output is the same run to run for the same graph (edd-4): no timings in
-//! it (the orchestrator's D7, 2026-10-24; `--verbose` puts one on stderr).
+//! Output is the same run to run for the same graph: no timings in it
+//! (`--verbose` puts one on stderr).
 
 mod common;
 

@@ -235,7 +235,7 @@ pub fn authority_config(authority: &mdkg_graph::graphref::Authority) -> Result<V
 }
 
 /// The `protect` list the graph authority gives `actor`, read from the
-/// graph ref in ref mode, never from a checkout's definition file (#11129).
+/// graph ref in ref mode, never from a checkout's definition file.
 /// A positively absent checkout graph defines nobody, so it protects
 /// nothing extra; any other failure is an error, which a caller refuses on.
 pub fn committed_protect(root: &Path, actor: &str) -> Result<Vec<String>, RunError> {
@@ -653,7 +653,7 @@ mod tests {
     }
 
     /// git.protect's list comes from the graph ref, whatever the agent's
-    /// checkout file says or whether it's there (#11129).
+    /// checkout file says or whether it's there.
     #[test]
     fn the_protect_list_is_read_from_the_graph_ref_not_the_checkout_file() {
         let f = Fixture::new();

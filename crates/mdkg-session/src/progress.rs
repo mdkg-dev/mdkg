@@ -5,7 +5,7 @@
 //! progress folder and the store identity live here, so the kernel reads
 //! them without the launcher. The watch's writer (`Locked`), with the
 //! record's revisions, its recovery budget and its inline-context limit,
-//! stays in mdkg-run's `supervise::progress` (KERNELFIRST C14).
+//! stays in mdkg-run's `supervise::progress`.
 
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};

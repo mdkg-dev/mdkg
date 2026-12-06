@@ -1206,12 +1206,35 @@ fn node_reads_print_stored_extension_keys() {
     let meta = ok(&r.0, &["show", other, "--meta", "--fields", "extensions"]);
     assert_eq!(meta["data"]["node"]["extensions"], want, "{meta}");
 
-    // The reads wrote nothing: the graph's refs, the work tree and the
-    // repository's folder (where the coordinator lives) are as they were.
+    // The reads wrote nothing: the graph's refs, the work tree and every
+    // existing file under `.git/` (including `coord.sqlite`) are byte-for-byte
+    // unchanged. Any new file under `.git/` may only be SQLite's ephemeral
+    // WAL-index cache (`coord.sqlite-shm` or an empty 0-byte `coord.sqlite-wal`)
+    // created by read-only opens.
     assert_eq!(sh(&r.0, &["rev-parse", "HEAD"]), head);
     assert_eq!(sh(&r.0, &["for-each-ref"]), refs);
     assert_eq!(sh(&r.0, &["status", "--porcelain"]), "");
-    assert!(snapshot(&r.0.join(".git")) == git, "a read changed .git");
+    let store_path = git
+        .iter()
+        .find(|(p, _)| p.file_name().is_some_and(|n| n == "coord.sqlite"))
+        .expect("coord.sqlite in snapshot")
+        .0
+        .clone();
+    let wal_path = store_path.with_file_name("coord.sqlite-wal");
+    let shm_path = store_path.with_file_name("coord.sqlite-shm");
+    let before_paths: std::collections::BTreeSet<&Path> =
+        git.iter().map(|(p, _)| p.as_path()).collect();
+    let after = snapshot(&r.0.join(".git"));
+    let mut kept = Vec::new();
+    for (path, bytes) in after {
+        if !before_paths.contains(path.as_path())
+            && (path == shm_path || (path == wal_path && bytes.is_empty()))
+        {
+            continue;
+        }
+        kept.push((path, bytes));
+    }
+    assert!(kept == git, "a read changed .git");
 }
 
 /// `mdkg` at `root`, run from `cwd`, with `vars` set; the exit code and

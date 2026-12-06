@@ -1,17 +1,16 @@
-//! The client side of one connection to `serve` (S4): writing a signed
-//! request, reading its response, and reading a stream as an
-//! [`EventStream`] (A15). The framing only: the remote backend, its
-//! command routing and retries are lane L9's `client.rs`, built on this.
+//! The client side of one connection to `serve`: writing a signed request,
+//! reading its response, and reading a stream as an [`EventStream`]. The
+//! framing only: the remote backend, its command routing and retries live
+//! in `client.rs`, built on this.
 //!
 //! **Requests.** The request line, `Host`, the caller's headers (the
 //! signature's among them, from [`crate::sign`]), then the framing the
-//! client owns: every body is JSON (S4), so a body gets
-//! `Content-Type: application/json` and its `Content-Length`; a method
-//! that may carry a body says `content-length: 0` when it has none. A
-//! caller can't set `Host`, `Content-Length`, `Transfer-Encoding` or
-//! `Connection`, or a `Content-Type` that isn't JSON. `HEAD` isn't sent:
-//! serve answers it 405, and its response would carry a length with no
-//! body after it (Terra 2 #10561).
+//! client owns: every body is JSON, so a body gets `Content-Type:
+//! application/json` and its `Content-Length`; a method that may carry a
+//! body says `content-length: 0` when it has none. A caller can't set
+//! `Host`, `Content-Length`, `Transfer-Encoding` or `Connection`, or a
+//! `Content-Type` that isn't JSON. `HEAD` isn't sent: serve answers it 405,
+//! and its response would carry a length with no body after it.
 //!
 //! **Responses** are read strictly and within bounds, as the codec reads
 //! requests: HTTP/1.1 only, CRLF lines, a head of at most
@@ -20,15 +19,15 @@
 //! limit. A response without a length is refused unless it is a stream.
 //! Interim 1xx responses are skipped. After a response that says
 //! `Connection: close` the caller drops the connection at once, so the
-//! host's lingering read ends (Terra 2 #10418).
+//! host's lingering read ends.
 //!
-//! **Streams.** Each SSE event's `data` is a bare event (A18): heartbeats
-//! (`mdkg.stream.heartbeat`) are consumed silently (#7910), and
+//! **Streams.** Each SSE event's `data` is a bare event: heartbeats
+//! (`mdkg.stream.heartbeat`) are consumed silently, and
 //! `mdkg.stream.error`'s `data.diagnostics` end the stream as its
 //! diagnostics; a code this build doesn't know becomes `api.unsupported`,
 //! naming it, never `api.unreachable`, which retries would take for a
-//! network fault (Terra 2 #10561). Any other event goes to the caller
-//! with its cursor (the SSE `id:`) and its compact JSON line.
+//! network fault. Any other event goes to the caller with its cursor (the
+//! SSE `id:`) and its compact JSON line.
 
 use std::io::{self, Read};
 use std::time::{Duration, Instant};

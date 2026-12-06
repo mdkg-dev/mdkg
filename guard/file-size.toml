@@ -1,4 +1,4 @@
-# `mdkg guard`'s file-size check (KERNELFIRST G0C): no product source file
+# `mdkg guard`'s file-size check: no product source file
 # under crates/*/src, and no build script, example or bench, holds more
 # than `limit` lines of code. A line of code has code on it once comments,
 # string contents and test items (`#[cfg(test)]` items, the files a
@@ -19,89 +19,89 @@ limit = 1500
 file = "crates/mdkg-api/src/init.rs"
 lines = 2007
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-api/src/mail.rs"
 lines = 2412
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-api/src/setup.rs"
 lines = 1982
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-api/src/migrate/plan.rs"
 lines = 1724
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-coord-sqlite/src/mail.rs"
 lines = 2196
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-coord-sqlite/src/serve.rs"
 lines = 2660
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-coord-sqlite/src/store.rs"
 lines = 2778
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-git/src/lib.rs"
 lines = 2186
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-graph/src/cache.rs"
 lines = 1952
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-graph/src/graphref.rs"
 lines = 1677
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-graph/src/refwrite.rs"
 lines = 2070
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-session/src/install/worktree.rs"
 lines = 3134
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
+owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
 file = "crates/mdkg-run/src/turn.rs"
 lines = 3758
 reason = "over the limit when the check landed. Tracked by the launcher retirement task."
-owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2027-01-31

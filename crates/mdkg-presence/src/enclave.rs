@@ -3,13 +3,13 @@
 //! needs Touch ID or the login password. That is established for the keys
 //! mdkg makes and records; a key found under the label is trusted only
 //! with mdkg's record of making it, since the platform can't read its
-//! access control back (#9521 D1, #9571 A).
+//! access control back.
 //!
-//! What it doesn't prove (P1, decided 2026-10-29): Apple offers no
-//! attestation a coordinator can check for a key a command-line tool made,
-//! so an enclave key enrols with attestation `none` and is
-//! `machine-grade`. It still beats a file key: the key can't be copied off
-//! the device, and the person is asked for each signature.
+//! What it doesn't prove: Apple offers no attestation a coordinator can
+//! check for a key a command-line tool made, so an enclave key enrols with
+//! attestation `none` and is `machine-grade`. It still beats a file key:
+//! the key can't be copied off the device, and the person is asked for each
+//! signature.
 //!
 //! A lasting enclave key needs the data-protection keychain, which only a
 //! binary signed with a keychain-access-groups entitlement may use. A build
@@ -45,24 +45,24 @@ pub enum EnclaveError {
     /// The person-key lock couldn't be taken.
     Lock(String),
     /// The creation record or its intent couldn't be read or written; the
-    /// cause is in the message (Terra #9855 4).
+    /// cause is in the message.
     Record(String),
-    /// The key under this label can't be shown to be a Secure Enclave key
-    /// (#9521 D1): its token isn't the enclave's, or can't be read.
+    /// The key under this label can't be shown to be a Secure Enclave key:
+    /// its token isn't the enclave's, or can't be read.
     NotSecureEnclave(String),
     /// A Secure Enclave key under this label that mdkg has no record of
-    /// making (#9571 A).
+    /// making.
     Unrecorded(String),
     /// A Secure Enclave key under this label that isn't the one mdkg
-    /// recorded (#9571 A).
+    /// recorded.
     NotRecorded(String),
     /// The Secure Enclave returned a signature that doesn't verify against
-    /// this signer's key (Terra #9840).
+    /// this signer's key.
     BadSignature,
     /// A key under this label, with the intent of an enrolment that was
     /// interrupted before mdkg recorded its key. Which key it is can't be
     /// known (that enrolment's, another program's, a replacement), so it
-    /// is refused and never deleted automatically (#10133, Terra #10099).
+    /// is refused and never deleted automatically.
     Interrupted(String),
 }
 
@@ -123,9 +123,8 @@ pub fn unavailable(e: &EnclaveError) -> Box<Diagnostic> {
                 mdkg_format::program::BIN
             )),
         EnclaveError::Interrupted(label) => {
-            // The one explicit recovery: nothing is deleted automatically
-            // (#10133, on Terra #10099). The person as S41 takes it
-            // (Terra #10085).
+            // The one explicit recovery: nothing is deleted automatically.
+            // The person takes it, as the hint says.
             let name = person_of(label);
             Diagnostic::error(Code::IoWriteFailed, e.to_string()).with_hint(format!(
                 "nothing was deleted. If an enrolment may use this key (mdkg can't tell which key it is), first have each one revoked with `{bin} person revoke`, signed by another of your enrolled keys or by an approver. Then run `{bin} person remove-device-key human:{name}` to remove the key under this label and the interrupted enrolment's marker, and `{bin} person enroll human:{name}` again",
@@ -141,7 +140,7 @@ pub fn unavailable(e: &EnclaveError) -> Box<Diagnostic> {
         | EnclaveError::NotRecorded(label) => {
             let name = person_of(label);
             // Revocation comes before removal: once the key is gone, nothing
-            // on this device can sign for it (Terra #9628).
+            // on this device can sign for it.
             Diagnostic::error(Code::IoWriteFailed, e.to_string()).with_hint(format!(
                 "nothing was changed. This one label holds this person's key for every graph it is enrolled in on this device. If an enrolment may use it, first have each one revoked with `{bin} person revoke`, signed by another of your enrolled keys or by an approver, since mdkg won't sign with this key; then remove it with `{bin} person remove-device-key human:{name}` and enrol again. If no enrolment used it, removing it is safe",
                 bin = mdkg_format::program::BIN
@@ -156,7 +155,7 @@ pub fn unavailable(e: &EnclaveError) -> Box<Diagnostic> {
 /// reference ([`EnclaveRef`]); its token, its public key and every
 /// signature come from that reference, and the label is never searched a
 /// second time, so no swap between lookups can pair one key's checks with
-/// another's signature (#9736, on Terra #9727).
+/// another's signature.
 pub trait EnclaveBackend: Send + Sync {
     /// Creates a key under `label`, refusing if one exists.
     fn create(&self, label: &str) -> Result<Box<dyn EnclaveRef>, EnclaveError>;
@@ -184,31 +183,29 @@ pub trait EnclaveRef: Send + Sync {
 }
 
 /// The creation record of `name`'s enclave key: its SEC1 public key, in
-/// the person-key lock's folder, the per-user scope the label has (#9571
-/// A, #9869 D2). The key is trusted only with it, so it must survive: a
-/// lost record leaves the enrolled key refused ([`EnclaveError::Unrecorded`])
-/// until it is revoked, removed and enrolled again (Claude #9797 3). Back
-/// up that folder with the keychain.
+/// the person-key lock's folder, the per-user scope the label has. The key is
+/// trusted only with it, so it must survive: a lost record leaves the
+/// enrolled key refused ([`EnclaveError::Unrecorded`]) until it is revoked,
+/// removed and enrolled again. Back up that folder with the keychain.
 pub fn record_file(name: &str) -> String {
     format!("enclave-{name}.pub")
 }
 
 /// The intent written before a key is created, and cleared once it is
-/// recorded (#9869 D1).
+/// recorded.
 pub fn intent_file(name: &str) -> String {
     format!("enclave-{name}.creating")
 }
 
 /// The one check on every path that turns a stored key into a signer
-/// (`open`, `open_or_create`; #9521 D1, #9571 A): the key found must have
-/// the Secure Enclave token, and its public key, from the same reference,
-/// must be the one mdkg recorded when it made the key; otherwise it is
-/// refused, fail closed, and never used. mdkg makes every key with
-/// userPresence in the same protocol that records it, so a recorded key
-/// needs the person. The residual: a program with mdkg's keychain access
-/// group and write access to this user's own 0700 lock folder could plant
-/// both a key and its record, which is within the same user's trust
-/// boundary.
+/// (`open`, `open_or_create`): the key found must have the Secure Enclave
+/// token, and its public key, from the same reference, must be the one mdkg
+/// recorded when it made the key; otherwise it is refused, fail closed, and
+/// never used. mdkg makes every key with userPresence in the same protocol
+/// that records it, so a recorded key needs the person. The residual: a
+/// program with mdkg's keychain access group and write access to this
+/// user's own 0700 lock folder could plant both a key and its record, which
+/// is within the same user's trust boundary.
 fn trusted(
     key: &dyn EnclaveRef,
     label: &str,
@@ -327,21 +324,19 @@ impl EnclaveKey {
     /// removing it is [`EnclaveKey::remove`]. This is the path for
     /// enrolment.
     ///
-    /// Creation is a durable protocol (#9869 D1): (a) the intent is
-    /// written and synced, (b) the key is created, (c) its public key is
-    /// recorded and synced, then the intent is cleared. A key found with
-    /// an intent and no record is refused as
-    /// [`EnclaveError::Interrupted`], and the intent kept: that key may be
-    /// the interrupted creation's, another program's, or a replacement,
-    /// so nothing deletes it but the person's explicit
-    /// [`EnclaveKey::remove`] (#10133, on Terra #10099). A key with
-    /// neither intent nor record is refused too, as
-    /// [`EnclaveError::Unrecorded`]. With no key under the label, a
-    /// leftover record or intent is stale and is replaced: a creation
-    /// interrupted before (b) left no key (Claude #9797 2, Terra #9855 1).
+    /// Creation is a durable protocol: (a) the intent is written and
+    /// synced, (b) the key is created, (c) its public key is recorded and
+    /// synced, then the intent is cleared. A key found with an intent and
+    /// no record is refused as [`EnclaveError::Interrupted`], and the
+    /// intent kept: that key may be the interrupted creation's, another
+    /// program's, or a replacement, so nothing deletes it but the person's
+    /// explicit [`EnclaveKey::remove`]. A key with neither intent nor
+    /// record is refused too, as [`EnclaveError::Unrecorded`]. With no key
+    /// under the label, a leftover record or intent is stale and is
+    /// replaced: a creation interrupted before (b) left no key.
     ///
     /// The whole look-then-create holds the person-key lock
-    /// ([`UserLock`], one per OS user, #8674), as does every [`open`]: no
+    /// ([`UserLock`], one per OS user), as does every [`open`]: no
     /// two creators race, so the label never holds two keys, and no opener
     /// sees a key whose creation hasn't finished.
     ///
@@ -454,9 +449,8 @@ impl Signer for EnclaveKey {
 
     /// Signs as RFC 9421's `ecdsa-p256-sha256`: `r ‖ s`, 64 bytes. It
     /// signs with the reference that passed the check, never a key found
-    /// again by label (#9736), so a label removed and given a new key
-    /// since can't put the new key's signature under this key's id
-    /// (Terra #9466, #9628).
+    /// again by label, so a label removed and given a new key since can't
+    /// put the new key's signature under this key's id.
     fn sign(&self, base: &[u8]) -> Result<Signature, Box<Diagnostic>> {
         let PublicKey::P256(mine) = self.public_key else {
             unreachable!("an enclave key is P-256");
@@ -469,7 +463,7 @@ impl Signer for EnclaveKey {
             ))
         })?;
         // A signature that doesn't verify against the pinned key is never
-        // returned (Claude #9586).
+        // returned.
         ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, &mine)
             .verify(base, &fixed)
             .map_err(|_| unavailable(&EnclaveError::BadSignature))?;
@@ -558,10 +552,9 @@ mod apple {
         /// `kSecAttrTokenID` from SecKeyCopyAttributes on this reference.
         /// The SDK declares that result nullable, and security-framework
         /// wraps it unchecked, so a null panics in core-foundation; that is
-        /// contained here and read as "can't establish" (Terra #10099).
-        /// The default panic hook still prints the panic to stderr first;
-        /// the process-wide hook isn't swapped for it, since other threads
-        /// share it (Terra #10276).
+        /// contained here and read as "can't establish". The default panic
+        /// hook still prints the panic to stderr first; the process-wide
+        /// hook isn't swapped for it, since other threads share it.
         fn secure_enclave(&self) -> bool {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 SearchResult::Dict(self.0.attributes())
@@ -852,7 +845,7 @@ pub(crate) mod tests {
 
     /// Two creators and an opener, as three processes of one user sharing
     /// the one lock and the one record beside it: one key is made, and
-    /// every one of them ends with that key (Terra #8666, #8765).
+    /// every one of them ends with that key.
     #[test]
     fn concurrent_creators_and_openers_share_one_key() {
         let (_st, lock) = lock();
@@ -904,7 +897,7 @@ pub(crate) mod tests {
             .verify(b"base", &sig.0)
             .expect("verifies");
         assert!(!format!("{key:?}").contains("pkcs8"));
-        // The record and no intent, beside the lock (#9869 D2).
+        // The record and no intent, beside the lock.
         let dir = records_at(&lock);
         assert_eq!(
             std::fs::read(dir.join(record_file("peer"))).expect("record"),
@@ -948,7 +941,7 @@ pub(crate) mod tests {
     }
 
     /// A software P-256 key planted under the label is refused, and left
-    /// as it is; it is never taken for an enclave key (Terra #9305).
+    /// as it is; it is never taken for an enclave key.
     #[test]
     fn a_planted_software_key_is_never_reused() {
         let (_st, lock) = lock();
@@ -965,7 +958,7 @@ pub(crate) mod tests {
                 && hint.contains("every graph")
                 && hint.contains("mdkg person revoke")
         );
-        // Revocation is advised before removal (Terra #9628).
+        // Revocation is advised before removal.
         let at = |s: &str| hint.find(s).unwrap_or_else(|| panic!("{s} in {hint}"));
         assert!(at("revoke") < at("remove-device-key"));
         assert_eq!(fake.key_of(LABEL), Some(planted), "nothing changed");
@@ -978,7 +971,7 @@ pub(crate) mod tests {
     #[test]
     fn a_key_mdkg_recorded_is_reused_and_opened() {
         // Its userPresence can't be read back (as on macOS); mdkg made it
-        // with userPresence and recorded it, so it is trusted (#9571 A).
+        // with userPresence and recorded it, so it is trusted.
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
         let made =
@@ -991,7 +984,7 @@ pub(crate) mod tests {
 
     /// A Secure Enclave key mdkg didn't record, with no intent (another
     /// program made it under the label) is refused by open and
-    /// open_or_create, and never removed automatically (#9571 A, #9869).
+    /// open_or_create, and never removed automatically.
     #[test]
     fn an_unrecorded_secure_enclave_key_is_refused() {
         let (_st, lock) = lock();
@@ -1010,7 +1003,7 @@ pub(crate) mod tests {
     }
 
     /// A key swapped in under the label after mdkg recorded another is
-    /// refused: the record doesn't match (#9571 A).
+    /// refused: the record doesn't match.
     #[test]
     fn a_swapped_key_doesnt_match_the_record() {
         let (_st, lock) = lock();
@@ -1023,7 +1016,7 @@ pub(crate) mod tests {
     }
 
     /// open runs the same check: a planted software key is refused, fail
-    /// closed (#9521 D1).
+    /// closed.
     #[test]
     fn open_refuses_a_planted_software_key() {
         let (_st, lock) = lock();
@@ -1035,8 +1028,7 @@ pub(crate) mod tests {
 
     /// One lookup per open, and signing uses the reference it checked: a
     /// keychain that swaps the label's key after that lookup gets no
-    /// signature by the new key under the old id (#9736, Terra #9727,
-    /// #9466).
+    /// signature by the new key under the old id.
     #[test]
     fn a_signer_uses_only_the_key_it_checked() {
         let (_st, lock) = lock();
@@ -1057,7 +1049,7 @@ pub(crate) mod tests {
 
     /// A signature that doesn't verify against the pinned key (here, over
     /// another message by the same key) is refused as a bad signature,
-    /// not reported as a replaced key (Claude #9586, Terra #9840).
+    /// not reported as a replaced key.
     #[test]
     fn a_signature_that_doesnt_verify_is_refused() {
         struct OtherMessage(FakeRef);
@@ -1090,8 +1082,7 @@ pub(crate) mod tests {
     /// A crash between creating the key (b) and recording it (c) leaves
     /// the intent and an unrecorded key. Both open and open_or_create
     /// refuse it, delete nothing and keep the intent; the explicit
-    /// removal clears both, and the next enrolment makes a fresh key
-    /// (#10133, Terra #10099, Claude #10035).
+    /// removal clears both, and the next enrolment makes a fresh key.
     #[test]
     fn an_interrupted_creation_waits_for_explicit_removal() {
         let (_st, lock) = lock();
@@ -1109,7 +1100,7 @@ pub(crate) mod tests {
             assert_eq!(err, EnclaveError::Interrupted(LABEL.into()));
             let hint = unavailable(&err).hint.expect("hint");
             // Revoke first, as for an unrecorded key: mdkg can't tell the
-            // key was never enrolled (Terra #10276).
+            // key was never enrolled.
             let at = |s: &str| hint.find(s).unwrap_or_else(|| panic!("{s} in {hint}"));
             assert!(at("mdkg person revoke") < at("mdkg person remove-device-key human:peer"));
             assert!(at("remove-device-key") < at("mdkg person enroll human:peer"));
@@ -1137,8 +1128,7 @@ pub(crate) mod tests {
 
     /// A crash after the record (c) but before the intent is cleared: the
     /// record stands, so the key is reused and the intent cleared; a
-    /// published record whose folder sync failed is the same case (Terra
-    /// #9855 1).
+    /// published record whose folder sync failed is the same case.
     #[test]
     fn a_creation_interrupted_after_its_record_keeps_the_key() {
         let (_st, lock) = lock();
@@ -1152,7 +1142,7 @@ pub(crate) mod tests {
     }
 
     /// A record left by a removal that stopped halfway, with the keychain
-    /// empty, is stale: a new key is made and recorded (Claude #9797 2).
+    /// empty, is stale: a new key is made and recorded.
     #[test]
     fn a_stale_record_doesnt_block_a_new_key() {
         let (_st, lock) = lock();
@@ -1165,8 +1155,7 @@ pub(crate) mod tests {
     }
 
     /// A record that can't be read is reported as the record's error,
-    /// with its cause, not as a key that isn't an enclave key (Terra
-    /// #9855 4).
+    /// with its cause, not as a key that isn't an enclave key.
     #[cfg(unix)]
     #[test]
     fn an_unreadable_record_is_a_record_error() {

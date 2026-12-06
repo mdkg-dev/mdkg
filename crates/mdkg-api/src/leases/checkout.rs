@@ -130,8 +130,8 @@ pub enum AuditError {
     Refused(Refusal),
     /// The repository or its leases couldn't be read.
     Lease(String),
-    /// The repository's leases are held by an external lease authority,
-    /// which only a process it starts can ask (R9).
+    /// The repository's leases are held by an external lease authority, which
+    /// only a process it starts can ask.
     Delegated,
     /// A changed path's name isn't UTF-8, so no lease scope names it.
     NotUtf8,
@@ -139,8 +139,8 @@ pub enum AuditError {
 
 impl AuditError {
     /// The stop audit's typed refusal for this error, its text supplied by
-    /// code (never a path or a raw error): one kind per layout or limit, so
-    /// a session is told once per kind (dec-01a211d9-e132).
+    /// code (never a path or a raw error): one kind per layout or limit, so a
+    /// session is told once per kind.
     pub fn refusal(&self) -> AuditRefusal {
         let (kind, text) = match self {
             AuditError::Lease(_) => ("leases_unavailable", "the leases could not be checked"),
@@ -229,10 +229,10 @@ impl AuditError {
 /// checkout's changed paths that `inputs`' actor holds no lease on, sorted
 /// and each once. `root` is the graph's folder, opened with `inputs`; the
 /// changes read are its worktree's staged, unstaged and untracked paths and
-/// nested repositories, under `budget`. A file whose status depends on
-/// git's conversion counts as changed (dec-01a211d9-e2fe), and ignored
-/// paths don't count. The coordinator store is opened once for every
-/// path; `now` is the host's clock.
+/// nested repositories, under `budget`. A file whose status depends on git's
+/// conversion counts as changed, and ignored paths don't count. The
+/// coordinator store is opened once for every path; `now` is the host's
+/// clock.
 ///
 /// Every step reads `inputs`, never the process: its trust pins, its
 /// discovery answer, its home (for config includes) and its main ref (the
@@ -270,18 +270,17 @@ fn audit_in(
             at: PathBuf::new(),
         })
     };
-    // An override is git's to answer, before any check is looked up
-    // (review 1 F4).
+    // An override is git's to answer, before any check is looked up.
     if inputs.git_discovery_overridden {
         return Err(discovery());
     }
-    // A cold open that would ask git is the typed refusal (review 1 F2).
+    // A cold open that would ask git is the typed refusal.
     let opened = mdkg_git::children::without_spawn(|| -> Result<_, AuditError> {
         let repo = inputs
             .repo(root)
             .map_err(|e| AuditError::Lease(e.diagnostic.message))?;
         let checkout = placed(&repo.top, &inputs.trust).map_err(AuditError::Refused)?;
-        // Asking an authority starts it (review 1 F3).
+        // Asking an authority starts it.
         let delegated = super::authority::find(&repo, &inputs.env)
             .map_err(|e| AuditError::Lease(e.diagnostic.message))?
             .is_some();
@@ -313,7 +312,7 @@ fn audit_in(
     paths.sort();
     paths.dedup();
     // The lease half is `holds`' own check; a folder lease's folder is read
-    // in process under what's left of the same budget (V2 and V3 F18).
+    // in process under what's left of the same budget.
     let mut unleased = super::holds::unheld(&repo, inputs, &paths, now, &left)?;
     unleased.sort();
     unleased.dedup();
@@ -408,9 +407,8 @@ mod tests {
         }
     }
 
-    /// The coordinator store is opened once for every changed path (review
-    /// 1 F17), and a discovery override refuses before anything is read
-    /// (review 1 F4).
+    /// The coordinator store is opened once for every changed path (review 1
+    /// F17), and a discovery override refuses before anything is read.
     #[test]
     fn the_audit_opens_the_store_once_and_refuses_an_override() {
         let fx = fixture();
@@ -428,9 +426,9 @@ mod tests {
         assert!(matches!(refused, AuditError::Refused(_)));
     }
 
-    /// The audit reads its own main ref, never one the enclosing process
-    /// or request set (review V2 F19): a host's override naming no branch
-    /// leaves its answer unchanged.
+    /// The audit reads its own main ref, never one the enclosing process or
+    /// request set: a host's override naming no branch leaves its answer
+    /// unchanged.
     #[test]
     fn the_audit_reads_its_own_main_ref() {
         let fx = fixture();
@@ -440,9 +438,9 @@ mod tests {
         assert_eq!(answer.unwrap(), ["a", "b", "c"]);
     }
 
-    /// The machine profile's checkout keys set the budget; an absent or
-    /// null key keeps the default, and anything but a whole number above 0
-    /// is an error naming its key (review V2 F11).
+    /// The machine profile's checkout keys set the budget; an absent or null
+    /// key keeps the default, and anything but a whole number above 0 is an
+    /// error naming its key.
     #[test]
     fn the_checkout_budget_comes_from_the_machine_profile() {
         let fx = fixture();
@@ -537,9 +535,8 @@ mod tests {
         crate::leases::repo::FOLDER_READS.with(std::cell::Cell::get)
     }
 
-    /// A folder whose listing errs (two index names differing only in
-    /// case) is read once for every path it covers, its remainder kept
-    /// (review V5 F26).
+    /// A folder whose listing errs (two index names differing only in case)
+    /// is read once for every path it covers, its remainder kept.
     #[test]
     fn a_folder_listing_error_is_read_once_an_audit() {
         let fx = leased_src();
@@ -569,7 +566,7 @@ mod tests {
     }
 
     /// After a folder read refuses, the audit refuses with it and reads no
-    /// folder again (review V5 F26).
+    /// folder again.
     #[test]
     fn a_folder_refusal_ends_the_audits_folder_reads() {
         let fx = leased_src();

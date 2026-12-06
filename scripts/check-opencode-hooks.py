@@ -880,9 +880,9 @@ class OfflineTests(unittest.TestCase):
         self.assertTrue(wildcard("a?c", "abc") and not wildcard("a.c", "abc"))
 
     def test_probes_cover_every_refusal_and_leave_ordinary_commands(self):
-        deny, other = permission_probes(Path("/opt/bin/mdkg-next"))
-        self.assertIn("/opt/bin/mdkg-next auth key anthropic", deny)
-        self.assertIn("mdkg-next agents use-key lane", deny)
+        deny, other = permission_probes(Path("/opt/bin/mdkg-beta"))
+        self.assertIn("/opt/bin/mdkg-beta auth key anthropic", deny)
+        self.assertIn("mdkg-beta agents use-key lane", deny)
         self.assertTrue(set(deny).isdisjoint(other))
 
 

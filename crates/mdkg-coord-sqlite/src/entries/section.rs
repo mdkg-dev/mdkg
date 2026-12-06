@@ -6,12 +6,11 @@ use super::{Entry, Kind};
 use serde_json::Value;
 
 /// A node file's text as the gate compares it and a settle records its
-/// revision (A29, "The node's own file"; A31): without its `status` and
+/// revision: without its `status` and
 /// `updated` front-matter lines and the ledger writer's own `# Ledger`
 /// section, the rest byte for byte.
 ///
-/// The section is stripped only when it is unmistakably the writer's
-/// (Terra's code review #9504, blocker 1, with the orchestrator's call):
+/// The section is stripped only when it is unmistakably the writer's:
 /// exactly one `# Ledger` line at column 0 outside every fence, it the
 /// file's last level-one heading, and every line after it the writer's
 /// grammar ([`writer_section`]). Otherwise nothing is stripped and the
@@ -21,11 +20,9 @@ use serde_json::Value;
 /// What's stripped is only ever that grammar, so the scan's reading of
 /// fences and headings only keeps false differences down and can't hide
 /// text: a misread fence, or a heading it misses, at worst strips
-/// writer-grammar lines or keeps the section (Terra's code review
-/// #10220, blockers 2 and 3). HTML comments aren't tracked at all: a
-/// `# Ledger` inside one counts, so the text compares whole (#10220,
-/// major 5, with the orchestrator's call: every misread falls toward
-/// comparing more).
+/// writer-grammar lines or keeps the section. HTML comments aren't
+/// tracked at all: a `# Ledger` inside one counts, so the text compares
+/// whole (every misread falls toward comparing more).
 pub fn node_revision_text(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let front = front_matter_len(bytes);
@@ -76,8 +73,7 @@ fn writer_cut(body: &[&[u8]]) -> usize {
         let indent = b.len() - trimmed.len();
         if let Some((c, n)) = fence {
             // A fence closes only on a run of its own character at least
-            // as long, with nothing after it but spaces (Opus #9431,
-            // minor 2).
+            // as long, with nothing after it but spaces.
             if let Some((d, m)) = fence_run(trimmed)
                 && d == c
                 && m >= n
@@ -116,12 +112,12 @@ fn writer_cut(body: &[&[u8]]) -> usize {
     }
 }
 
-/// Whether the lines after a final `# Ledger` heading are the ledger
-/// writer's own rendering, and nothing else (the orchestrator on Opus
-/// #10156, 1): blank lines, then `<!-- mdkg:ledger begin upto=<n> -->`,
-/// entry lines, `<!-- mdkg:ledger end -->`, and blank lines to the end.
-/// An entry line is `- <id> <rest>` for a question, decision, finding,
-/// issue or round (`Q`, `D`, `F`, `I`, `V` and a number), `- R<n>
+/// Whether the lines after a final `# Ledger` heading are the ledger writer's
+/// own rendering, and nothing else: blank lines, then
+/// `<!-- mdkg:ledger begin upto=<n> -->`, entry lines,
+/// `<!-- mdkg:ledger end -->`, and blank lines to the end. An entry line is
+/// `- <id> <rest>` for a question, decision, finding, issue or round (`Q`,
+/// `D`, `F`, `I`, `V` and a number), `- R<n>
 /// <state>` with an optional `@<sha>`, ` by <actor>` and `: <reason>`, or
 /// `- … <n> more: <rest>`; none holds a comment marker. Anything else, an
 /// appended requirement line included, keeps the section in the
@@ -196,11 +192,10 @@ fn writer_section(lines: &[&[u8]]) -> bool {
     ended
 }
 
-/// A `# Ledger` line's cap, in bytes (A31).
+/// A `# Ledger` line's cap, in bytes.
 pub const LEDGER_LINE_MAX: usize = 240;
 
-/// The `# Ledger` section's cap, in bytes, heading and markers included
-/// (A31).
+/// The `# Ledger` section's cap, in bytes, heading and markers included.
 pub const LEDGER_SECTION_MAX: usize = 16 * 1024;
 
 /// Who moved an entry into its current state, and the note that came
@@ -211,7 +206,7 @@ pub struct LedgerBy {
     pub note: Option<String>,
 }
 
-/// The ledger writer's `# Ledger` section (A31), exactly the grammar the
+/// The ledger writer's `# Ledger` section, exactly the grammar the
 /// strip takes ([`writer_section`]): the heading, a blank line, the begin
 /// marker with `upto`, one line per entry and per requirement, ordered by
 /// kind letter and number, and the end marker. `requirements` are the
@@ -376,7 +371,7 @@ fn ledger_text(s: &str) -> String {
 /// heading or no final newline: the section is display only, so then none
 /// is written, and `done`'s own write can never fail its gate. The
 /// section takes the file's line ending, from its first line, so a CRLF
-/// file stays CRLF (Terra's #11075, minor 2).
+/// file stays CRLF.
 pub fn with_ledger_section(bytes: &[u8], section: &str) -> Option<Vec<u8>> {
     let front = front_matter_len(bytes);
     let body: Vec<&[u8]> = bytes[front..].split_inclusive(|b| *b == b'\n').collect();
@@ -402,9 +397,9 @@ pub fn with_ledger_section(bytes: &[u8], section: &str) -> Option<Vec<u8>> {
 }
 
 /// The node file `bytes` without the writer's own `# Ledger` section, or
-/// `None` when it has none: for a `done` that can't write a new section,
-/// so an out-of-date one never stays in the body (Terra's #11158). It
-/// strips back to the same text by construction, and that's checked.
+/// `None` when it has none: for a `done` that can't write a new section, so
+/// an out-of-date one never stays in the body. It strips back to the same
+/// text by construction, and that's checked.
 pub fn without_ledger_section(bytes: &[u8]) -> Option<Vec<u8>> {
     let front = front_matter_len(bytes);
     let body: Vec<&[u8]> = bytes[front..].split_inclusive(|b| *b == b'\n').collect();

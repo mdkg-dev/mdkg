@@ -1,18 +1,18 @@
 //! Which handler a request goes to, and which requests no listener ever
-//! serves (S4, S19, R42).
+//! serves.
 //!
 //! A route is decided from the head alone, before any body byte is read:
-//! the public `GET /`, the machine enrolment routes (S6), the person
-//! bootstrap routes (S41), or one operation of the registry by its HTTP
+//! the public `GET /`, the machine enrolment routes, the person
+//! bootstrap routes, or one operation of the registry by its HTTP
 //! template. Anything else is `api.unsupported`. No two routes match one
 //! path, and each `{name}` value is decoded once, after the route is
-//! chosen (S4's routing and path parameters).
+//! chosen.
 //!
 //! One rule holds on every listener, the Unix socket and TCP alike: a
 //! `host`-class operation is never served. No serve listener produces
 //! `Origin::Local`, and host-class operations run only in-process,
-//! through the direct host CLI or MCP (orchestrator #8984). Every other
-//! operation is the kernel's to judge: the router names no operation.
+//! through the direct host CLI or MCP. Every other operation is the
+//! kernel's to judge: the router names no operation.
 
 use mdkg_api::ErrorKind;
 use mdkg_format::Code;
@@ -25,11 +25,11 @@ use crate::refusal::Refusal;
 /// Where a request goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Routed {
-    /// `GET /`: public fields, unsigned (S4).
+    /// `GET /`: public fields, unsigned.
     Root,
-    /// A machine enrolment route, signed by its pending key (S6).
+    /// A machine enrolment route, signed by its pending key.
     Enroll(enroll::Route),
-    /// `POST /persons:enroll`: the person bootstrap's first request (S41).
+    /// `POST /persons:enroll`: the person bootstrap's first request.
     PersonEnroll,
     /// `POST /persons/{pending_id}:prove`.
     PersonProve(String),
@@ -54,8 +54,7 @@ fn unsupported(reason: &'static str) -> Refusal {
 impl Router {
     /// Over `ops`, normally `mdkg_api::OPS`. Two routes that
     /// can match one path are a bug: a panic in a debug build, and
-    /// `served_templates_never_overlap` fails on the real registry
-    /// (orchestrator #9206).
+    /// `served_templates_never_overlap` fails on the real registry.
     pub fn new(ops: &'static [OpSpec]) -> Self {
         debug_assert!(
             overlaps(ops).is_empty(),
@@ -67,7 +66,7 @@ impl Router {
 
     /// The route of `head`, from its method and path alone. A `host`-class
     /// operation is refused here, before anything else is read, whoever
-    /// signed it and on whichever listener (#8984).
+    /// signed it and on whichever listener.
     pub fn route(&self, head: &RequestHead) -> Result<Routed, Refusal> {
         let method = match head.method.as_str() {
             "GET" => Method::Get,
@@ -76,12 +75,10 @@ impl Router {
         };
         // The fixed routes and the registry's are matched together, so
         // a registry entry that overlaps a fixed route is refused as any
-        // other overlap, never taken by the fixed one first (Terra 4
-        // #9403, Terra 1 #9429). No two can match one path
-        // (`Router::new`'s check); should two slip past it in a release
-        // build, a path both match is refused, failing closed: never the
-        // registry's order, and no precedence between them (orchestrator
-        // #9206, #9318).
+        // other overlap, never taken by the fixed one first. No two can
+        // match one path (`Router::new`'s check); should two slip past it
+        // in a release build, a path both match is refused, failing closed:
+        // never the registry's order, and no precedence between them.
         let mut found: Option<(Target, Vec<&str>)> = None;
         let mut ambiguous = false;
         let fixed = FIXED.iter().map(|(m, t, f)| (*m, *t, Target::Fixed(*f)));
@@ -113,8 +110,8 @@ impl Router {
             Target::Op(op) => return Ok(Routed::Op { op, params }),
             Target::Fixed(f) => f,
         };
-        // A fixed route's id is decoded as any capture (S4), then held to
-        // the id rules: `%30` is `0` (Terra 4 #9403).
+        // A fixed route's id is decoded as any capture, then held to
+        // the id rules: `%30` is `0`.
         let id = || {
             params
                 .first()
@@ -138,7 +135,7 @@ impl Router {
 /// or the part of the last segment before the template's `:verb`; it is
 /// never empty and never holds a `/` or a `:`. Segments are compared as
 /// sent, before any decoding, so `%2F` can't split one and `%3A` can't
-/// start a verb (A2).
+/// start a verb.
 fn matches<'p>(template: &str, path: &'p str) -> Option<Vec<&'p str>> {
     let t: Vec<&str> = template.split('/').collect();
     let p: Vec<&str> = path.split('/').collect();
@@ -167,15 +164,14 @@ fn matches<'p>(template: &str, path: &'p str) -> Option<Vec<&'p str>> {
     Some(params)
 }
 
-/// One `{name}` value, percent-decoded exactly once (orchestrator #9262,
-/// #9318; Terra 1 #9192, Terra 5 #9293): `codex%3Apr19` is `codex:pr19`,
-/// and `agent%2Fserve-core` the branch `agent/serve-core`. The raw path
-/// stays as sent for the signature's `@path` (RFC 9421), and handlers
-/// never decode again, so `%253A` is the literal `%3A`. A malformed escape,
-/// a value that isn't UTF-8, or a decoded control character is refused. A
-/// decoded `:` or `/` is allowed, since the route was chosen on the raw
-/// path: each resource's own identifier rules judge the value (an agent
-/// name refuses `/`, a branch allows it).
+/// One `{name}` value, percent-decoded exactly once: `codex%3Apr19` is
+/// `codex:pr19`, and `agent%2Fserve-core` the branch `agent/serve-core`.
+/// The raw path stays as sent for the signature's `@path` (RFC 9421), and
+/// handlers never decode again, so `%253A` is the literal `%3A`. A
+/// malformed escape, a value that isn't UTF-8, or a decoded control
+/// character is refused. A decoded `:` or `/` is allowed, since the route
+/// was chosen on the raw path: each resource's own identifier rules judge
+/// the value (an agent name refuses `/`, a branch allows it).
 fn decode(raw: &str) -> Result<String, Refusal> {
     let invalid = |reason| Refusal::new(Code::UsageInvalidArguments, ErrorKind::Usage, reason);
     let hex = |b: u8| (b as char).to_digit(16);
@@ -204,8 +200,8 @@ fn decode(raw: &str) -> Result<String, Refusal> {
     Ok(value)
 }
 
-/// A fixed route: `GET /`, the enrolment routes (S6) and the person
-/// bootstrap's (S41).
+/// A fixed route: `GET /`, the enrolment routes and the person
+/// bootstrap's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fixed {
     Root,
@@ -243,10 +239,9 @@ const FIXED: &[(Method, &str, Fixed)] = &[
 /// and held to the id rules. A path no enrolment template matches, or an
 /// id that doesn't decode or isn't valid, is none; the router refuses a
 /// malformed escape as such. What auth's pending-key checks read, so they
-/// agree with the router (Terra 4 #9403). It matches the fixed templates
-/// alone and sees no overlap: the router's result decides, so the
-/// listener dispatches enrolment only from [`Routed::Enroll`], never from
-/// this on the raw head (Claude #9545).
+/// agree with the router. It matches the fixed templates alone and sees no
+/// overlap: the router's result decides, so the listener dispatches
+/// enrolment only from [`Routed::Enroll`], never from this on the raw head.
 pub(crate) fn enroll_route(head: &RequestHead) -> Option<enroll::Route> {
     let method = match head.method.as_str() {
         "GET" => Method::Get,
@@ -274,12 +269,11 @@ pub(crate) fn enroll_route(head: &RequestHead) -> Option<enroll::Route> {
 
 /// Pairs of routes with the same method that some path matches both of,
 /// among `ops`' served templates and between them and the fixed routes:
-/// every pair is a bug (orchestrator #9206). A literal segment that a
-/// `{name}` would also match is one: `GET /v1/agents/search` beside
-/// `GET /v1/agents/{name}` would shadow an agent named `search`, so a
-/// collection operation takes a `:verb` on the collection segment
-/// instead, `GET /v1/agents:search`, which no encoded name can spell
-/// (orchestrator #9318, Terra 5 #9293).
+/// every pair is a bug. A literal segment that a `{name}` would also match
+/// is one: `GET /v1/agents/search` beside `GET /v1/agents/{name}` would
+/// shadow an agent named `search`, so a collection operation takes a
+/// `:verb` on the collection segment instead, `GET /v1/agents:search`,
+/// which no encoded name can spell.
 pub fn overlaps(ops: &[OpSpec]) -> Vec<(&'static str, &'static str)> {
     let served: Vec<(Method, &'static str)> = ops
         .iter()

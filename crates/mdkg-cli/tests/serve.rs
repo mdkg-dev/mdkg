@@ -205,7 +205,7 @@ impl Fixture {
     /// Starts `serve` from `program`, with `env` set on top.
     fn serve_with(&self, program: &Path, extra: &[&str], env: &[(&str, &str)]) -> Serving {
         // serve's JSON log lines go to a file, never an unread pipe that a
-        // long run could fill (#11581 item 3).
+        // long run could fill.
         let log = self
             .dir
             .join(format!("serve-{}.log", uuid::Uuid::now_v7().simple()));
@@ -390,8 +390,7 @@ fn sc3_a_second_serve_is_refused_and_a_restart_after_sigkill_starts() {
 
 #[test]
 fn serve_status_fails_as_serve_status_outside_a_repository() {
-    // #11581 item 1, #11680: an early failure answers under the status
-    // schema, as its success does.
+    // An early failure answers under the status schema, as its success does.
     let f = Fixture::new();
     let outside = f.dir.join("not-a-repo");
     std::fs::create_dir_all(&outside).expect("dir");
@@ -795,9 +794,9 @@ fn live_turn(f: &Fixture, actor: &str, launcher: u32) -> std::fs::File {
     file
 }
 
-/// B1 (e2e 0.7.1): in graph-ref mode serve runs against the checkout and
-/// serves the graph on the ref, from the repository and from a linked
-/// worktree, and `serve status` follows it.
+/// In graph-ref mode serve runs against the checkout and serves the graph on
+/// the ref, from the repository and from a linked worktree, and
+/// `serve status` follows it.
 #[test]
 fn serve_starts_and_answers_in_ref_mode() {
     let mut f = Fixture::ref_mode();
@@ -874,7 +873,7 @@ fn events_stream_in_ref_mode() {
         Some(1),
         "{v}"
     );
-    // K3 R3: the cross-domain wait answers its first event for the agent,
+    // The cross-domain wait answers its first event for the agent,
     // served and from the CLI alike, with the cursor to wait from next.
     let (status, v) = ask(
         &socket,
@@ -1351,13 +1350,12 @@ fn next_and_goal_reads_answer_as_the_cli_in_ref_mode() {
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
-/// READYHOLD R3 (task-01a1f1ad-bb5c): the readiness holds answer the same
-/// on serve as on the CLI, in ref mode: an archived task is passed over by
-/// `goal next`, naming the command that reopens it, and left out of the
-/// ready set, and
-/// with the review ledger unreadable `next` and `goal next` offer nothing
-/// while the ready set, the critical path and `goal current` show the free
-/// task, each with the `goal.ledger_unreadable` warning.
+/// The readiness holds answer the same on serve as on the CLI, in ref mode:
+/// an archived task is passed over by `goal next`, naming the command that
+/// reopens it, and left out of the ready set, and with the review ledger
+/// unreadable `next` and `goal next` offer nothing while the ready set, the
+/// critical path and `goal current` show the free task, each with the
+/// `goal.ledger_unreadable` warning.
 #[test]
 fn readiness_holds_answer_as_the_cli_in_ref_mode() {
     let f = Fixture::ref_mode();
@@ -1460,7 +1458,7 @@ fn readiness_holds_answer_as_the_cli_in_ref_mode() {
         .expect("store")
         .execute_batch(
             "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, \
-             opened_ms, updated_ms) VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', \
+             opened_ms, updated_ms) VALUES ('0192f3a4-0000-7000-8000-00000000c118', \
              'V1', 'review', 'requested', 'r', jsonb('{}'), 0, 0)",
         )
         .expect("row");
@@ -1488,12 +1486,12 @@ fn readiness_holds_answer_as_the_cli_in_ref_mode() {
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
-/// `validate` runs in the kernel's library on every interface: serve
-/// answers it with the CLI's own envelope, in ref mode with and without
-/// a code base for `--changed-only`, and in a checkout.
-/// MAINRECEIPTREAD review 1 F2: serve answers `GET /v1/main:receipt`,
-/// its `wave` bound from the query, with the CLI's own envelope for a
-/// recorded wave (its receipt) and a missing one (not recorded).
+/// `validate` runs in the kernel's library on every interface: serve answers
+/// it with the CLI's own envelope, in ref mode with and without a code base
+/// for `--changed-only`, and in a checkout. Serve answers
+/// `GET /v1/main:receipt`, its `wave` bound from the query, with the CLI's
+/// own envelope for a recorded wave (its receipt) and a missing one (not
+/// recorded).
 #[test]
 fn main_receipt_answers_as_the_cli_over_serve() {
     let f = Fixture::new();
@@ -1601,7 +1599,7 @@ fn validate_answers_as_the_cli() {
 }
 
 /// The gate read answers 200 while the gate passes and 422 with its
-/// failures when it fails, as `entry gate` exits 2 then (Terra #17946).
+/// failures when it fails, as `entry gate` exits 2 then.
 #[test]
 fn the_gate_read_answers_422_with_its_failures_when_it_fails() {
     let f = Fixture::new();
@@ -1770,7 +1768,7 @@ fn the_requirements_read_answers_as_req_list_does() {
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
-/// #16656: in ref mode serve starts past a malformed `.mdkg/config.json`
+/// In ref mode serve starts past a malformed `.mdkg/config.json`
 /// in the checkout (not the graph's), still applies the user and local
 /// layers, and warns about a `serve` key in the graph ref's committed
 /// config, which it ignores.
@@ -1935,9 +1933,9 @@ fn serve_refused_with(f: &Fixture, env: &[(&str, &str)]) -> Value {
     v
 }
 
-/// B1 review (#15279, #15389): served calls bind a ref-mode clone's root
-/// graph, so serve refuses a graph whose root isn't the checkout top,
-/// whichever way it's recorded, and still serves the root graph.
+/// B1 review: served calls bind a ref-mode clone's root graph, so serve
+/// refuses a graph whose root isn't the checkout top, whichever way it's
+/// recorded, and still serves the root graph.
 #[test]
 fn serve_refuses_a_nested_graph_in_ref_mode() {
     // `.ref` and `.root` records, and a 0.7.0 `.worktree` record alone.
@@ -1967,16 +1965,16 @@ fn serve_refuses_a_nested_graph_in_ref_mode() {
     }
 }
 
-/// #15491: a legacy nested graph (a `.worktree` record, no `.root`)
-/// needs the checkout top. When git has to name it and can't (here a
-/// folder whose name ends in a space, which git's output loses), serve
-/// doesn't start under the nested graph's id. This trigger is refused
-/// before serve's own check, which fails closed for any other one. mdkg
-/// finds a plain repository in-process, keeping the space, so a
-/// ceiling-directory setting (not an ancestor, so nothing else changes)
-/// hands discovery to git here. Found in-process, the top is known: the
-/// nested folder is refused as nested, and the top serves the root graph.
-/// Marked bare, the repository has no top at all, and both are refused.
+/// A legacy nested graph (a `.worktree` record, no `.root`) needs the
+/// checkout top. When git has to name it and can't (here a folder whose name
+/// ends in a space, which git's output loses), serve doesn't start under the
+/// nested graph's id. This trigger is refused before serve's own check, which
+/// fails closed for any other one. mdkg finds a plain repository in-process,
+/// keeping the space, so a ceiling-directory setting (not an ancestor, so
+/// nothing else changes) hands discovery to git here. Found in-process, the
+/// top is known: the nested folder is refused as nested, and the top serves
+/// the root graph. Marked bare, the repository has no top at all, and both
+/// are refused.
 ///
 /// affected: git seam. It depends on the output of the git that mdkg
 /// starts, so the affected planner selects it for any change to that seam.
@@ -2016,8 +2014,7 @@ fn serve_refuses_when_the_checkout_top_is_unknown() {
     serve_refused(&f);
 }
 
-/// #15389 minor: the root graph recorded with `.root = .` is the root,
-/// and serves.
+/// The root graph recorded with `.root = .` is the root, and serves.
 #[test]
 fn serve_takes_a_dot_root_record_as_the_root() {
     let f = Fixture::ref_mode();
@@ -2333,7 +2330,7 @@ fn a_served_in_process_read_does_not_carry_the_server_s_traceparent() {
 
 #[test]
 fn a_request_from_inside_a_live_turn_is_refused_before_routing() {
-    // #11982: with the real backend wired, a caller descending from a
+    // With the real backend wired, a caller descending from a
     // live turn's launcher, or naming a live turn's actor, gets 403
     // api.actor_not_allowed, and no CLI runs.
     let f = Fixture::new();
@@ -2422,9 +2419,9 @@ fn a_person_s_ledger_writes_are_refused_on_loopback_whatever_the_spelling() {
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
-/// A person's unsigned mail (DECISION 39, 2026-11-04): sent over the
-/// socket from outside a turn, refused from a turn's caller there, and
-/// never sent on loopback, which can't see the caller's process.
+/// A person's unsigned mail: sent over the socket from outside a turn,
+/// refused from a turn's caller there, and never sent on loopback, which
+/// can't see the caller's process.
 #[test]
 fn a_person_s_mail_goes_over_the_socket_outside_a_turn_and_never_on_loopback() {
     let f = Fixture::new();
@@ -2468,8 +2465,7 @@ fn a_person_s_mail_goes_over_the_socket_outside_a_turn_and_never_on_loopback() {
     );
     assert_eq!((status, code(&v)), (400, "msg.human_actor"), "{v}");
     // A live turn in the served checkout that some other process
-    // launched refuses nobody: the person's mail still goes (Terra's
-    // review of 5bd42768, major 1).
+    // launched refuses nobody: the person's mail still goes.
     let mut other = Command::new("sleep").arg("120").spawn().expect("sleep");
     let theirs = live_turn(&f, "c-agent", other.id());
     let (status, v) = ask(
@@ -3267,10 +3263,10 @@ fn batch_answers_over_the_socket_as_the_cli_in_ref_mode() {
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
-/// LEASESESSION review 1 F5: a served request acts in no session, never
-/// in the daemon's own `MDKG_SESSION`. Session A's lease is released by
-/// a served request (the actor's rule, as a person's), even though serve
-/// itself was started in session B, which would be refused.
+/// A served request acts in no session, never in the daemon's own
+/// `MDKG_SESSION`. Session A's lease is released by a served request (the
+/// actor's rule, as a person's), even though serve itself was started in
+/// session B, which would be refused.
 #[test]
 fn a_served_request_never_acts_in_the_daemons_session() {
     let f = Fixture::new();
@@ -3326,7 +3322,7 @@ fn a_served_request_never_acts_in_the_daemons_session() {
     );
 }
 
-/// SESSIONTIPCLEAR over serve: a session's end posted with
+/// Clearing a harness session over serve: a session's end posted with
 /// `clear_harness_session` and its reason leaves no harness session, as
 /// the CLI then reads it; with no reason it's refused, as the CLI's is.
 #[test]
@@ -3463,10 +3459,9 @@ fn two_pending_changesets(f: &Fixture) -> Vec<(PathBuf, String)> {
     made
 }
 
-/// `changeset.sync` over serve runs its one implementation: a `null`
-/// target is refused as usage and stacks nothing, never syncing the whole
-/// graph (P2CHANGESET V1 F2); a named target stacks only its own
-/// changeset's commit.
+/// `changeset.sync` over serve runs its one implementation: a `null` target
+/// is refused as usage and stacks nothing, never syncing the whole graph; a
+/// named target stacks only its own changeset's commit.
 #[test]
 fn changeset_sync_over_serve_refuses_a_null_target_and_stacks_only_its_target() {
     let f = Fixture::new();

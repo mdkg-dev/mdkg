@@ -346,9 +346,8 @@ fn decisions_refuse_non_delegates_project_grants_missing_refs_and_fixed_limits()
     );
 }
 
-/// A `--message` id with a comma in it is one bad id, refused whole, as
-/// it always was: never split into two ids and looked up
-/// (TYPEDDISPATCH V1 F3).
+/// A `--message` id with a comma in it is one bad id, refused whole, as it
+/// always was: never split into two ids and looked up.
 #[test]
 fn a_decision_id_with_a_comma_is_refused_as_one_bad_id() {
     let f = Fixture::new();
@@ -871,7 +870,7 @@ fn decision_target_cannot_hide_the_senders_live_repository() {
     let worker = Fixture::new();
     let target = Fixture::new();
     // The sends run with the worker's HOME, whose user settings hold the
-    // grant: the only source of one (dec-01a18ee0 item 7).
+    // grant: the only source of one.
     worker.delegate("user");
     let held = mdkg_session::hooks::record_turn_context(
         &worker.repo.join(".git"),
@@ -1130,8 +1129,8 @@ fn delegation_sources_cannot_be_redirected_into_worktrees() {
 }
 
 /// Git-managed user settings contribute no grant, and neither does the
-/// machine-local file, which workers can write (dec-01a18ee0 item 7):
-/// its grant is ignored with a warning naming it.
+/// machine-local file, which workers can write: its grant is ignored with a
+/// warning naming it.
 #[test]
 fn git_managed_user_settings_and_machine_local_grants_authorize_nothing() {
     let f = Fixture::new();
@@ -1167,10 +1166,10 @@ fn git_managed_user_settings_and_machine_local_grants_authorize_nothing() {
     );
 }
 
-/// The machine-local file, which workers can write, may only tighten
-/// (dec-01a18ee0 items 1 and 7): a grant there authorizes nothing, but a
-/// revocation there removes the user file's grant, so an upgrade can't
-/// bring back a delegate an operator revoked under 0.7.0's rules.
+/// The machine-local file, which workers can write, may only tighten: a grant
+/// there authorizes nothing, but a revocation there removes the user file's
+/// grant, so an upgrade can't bring back a delegate an operator revoked under
+/// 0.7.0's rules.
 #[test]
 fn a_machine_local_grant_is_ignored_and_a_local_revocation_applies() {
     let f = Fixture::new();

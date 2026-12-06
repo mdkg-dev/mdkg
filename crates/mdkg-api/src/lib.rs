@@ -21,6 +21,7 @@ pub mod export_receipt;
 pub mod foreign;
 pub mod git_env;
 pub mod goals;
+pub mod graph_migrate;
 pub mod graph_ref;
 pub mod graph_repair;
 pub mod graph_sync;

@@ -1,6 +1,6 @@
-//! A whole session in each work profile (edd-5, task-39): init, new,
-//! claim, update, done, then reads, through the binary in throwaway
-//! repositories. Under profile C nothing of the work types reaches git.
+//! A whole session in each work profile: init, new, claim, update, done, then
+//! reads, through the binary in throwaway repositories. Under profile C
+//! nothing of the work types reaches git.
 
 use std::fs;
 use std::path::Path;
@@ -248,8 +248,8 @@ fn profile_c_work_moves_between_worktrees() {
     assert!(!everything_git_saw(&repo.0).contains("task-"));
 }
 
-/// Review of 8e48575: a C edit that fails to write puts nothing back over
-/// anyone, and its lease goes only after.
+/// A C edit that fails to write puts nothing back over anyone, and its lease
+/// goes only after.
 #[test]
 fn a_failed_c_edit_leaves_the_file_and_frees_the_lease() {
     use std::os::unix::fs::PermissionsExt;

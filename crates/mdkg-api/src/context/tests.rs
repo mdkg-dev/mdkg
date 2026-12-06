@@ -2,14 +2,14 @@ use std::fs;
 
 use super::*;
 
-const A: &str = "dec-01a20f4d-000a-7000-8000-00000000000a";
-const B: &str = "dec-01a20f4d-0000-7000-8000-00000000000b";
-const C: &str = "dec-01a20f4d-0000-7000-8000-00000000000c";
-const D: &str = "dec-01a20f4d-0000-7000-8000-00000000000d";
-const E: &str = "dec-01a20f4d-0000-7000-8000-00000000000e";
-const R: &str = "rule-01a20f4d-0000-7000-8000-000000000001";
-const P: &str = "dec-01a20f4d-0000-7000-8000-00000000000f";
-const L: &str = "rule-01a20f4d-0000-7000-8000-000000000002";
+const A: &str = "dec-01920f4d-000a-7000-8000-00000000000a";
+const B: &str = "dec-01920f4d-0000-7000-8000-00000000000b";
+const C: &str = "dec-01920f4d-0000-7000-8000-00000000000c";
+const D: &str = "dec-01920f4d-0000-7000-8000-00000000000d";
+const E: &str = "dec-01920f4d-0000-7000-8000-00000000000e";
+const R: &str = "rule-01920f4d-0000-7000-8000-000000000001";
+const P: &str = "dec-01920f4d-0000-7000-8000-00000000000f";
+const L: &str = "rule-01920f4d-0000-7000-8000-000000000002";
 
 /// 2026-11-24T12:00:00Z.
 const NOON: u64 = 1_795_521_600_000;
@@ -138,8 +138,8 @@ fn a_one_night_pin_disappears_at_its_boundary() {
     assert_eq!(after.pins[0].state, State::Expired);
 }
 
-/// R2: accepted decisions that aren't pinned render nothing; only the
-/// pins' order and lifetimes count.
+/// Accepted decisions that aren't pinned render nothing; only the pins' order
+/// and lifetimes count.
 #[test]
 fn accepted_but_unpinned_decisions_render_nothing() {
     let g = graph();
@@ -157,12 +157,12 @@ fn accepted_but_unpinned_decisions_render_nothing() {
     assert!(!r.text.contains("### Rulings"));
 }
 
-/// R5: a missing node, an unaccepted decision and one superseded are each
-/// one warning line; the successor's expiry doesn't bring D back.
+/// A missing node, an unaccepted decision and one superseded are each one
+/// warning line; the successor's expiry doesn't bring D back.
 #[test]
 fn missing_unaccepted_and_superseded_nodes_are_stale() {
     let g = graph();
-    let gone = "dec-01a20f4d-0000-7000-8000-000000000099";
+    let gone = "dec-01920f4d-0000-7000-8000-000000000099";
     let r = rendered(
         &g,
         json!({"pins": [
@@ -185,9 +185,9 @@ fn missing_unaccepted_and_superseded_nodes_are_stale() {
     assert!(!r.text.contains("### Rulings"), "{}", r.text);
 }
 
-/// R6: over the limit, whole lines are left out and counted, the text
-/// (that line included) stays within it, no line is cut, and the
-/// structured pins and the warning name the ones left out.
+/// Over the limit, whole lines are left out and counted, the text (that line
+/// included) stays within it, no line is cut, and the structured pins and the
+/// warning name the ones left out.
 #[test]
 fn over_its_limit_a_read_leaves_whole_pins_out_and_stays_within_it() {
     let g = graph();
@@ -214,13 +214,12 @@ fn over_its_limit_a_read_leaves_whole_pins_out_and_stays_within_it() {
     assert!(w[0].message.contains(L), "{}", w[0].message);
 }
 
-/// F11: the smallest limit holds the header and the count of lines left
-/// out with the longest command name, and stale lines count against it
-/// too.
+/// The smallest limit holds the header and the count of lines left out with
+/// the longest command name, and stale lines count against it too.
 #[test]
 fn the_smallest_limit_bounds_any_render() {
     let g = graph();
-    let gone = |i: usize| format!("dec-01a20f4d-0000-7000-8000-{i:012}");
+    let gone = |i: usize| format!("dec-01920f4d-0000-7000-8000-{i:012}");
     let pins: Vec<Value> = (0..40)
         .map(|i| pin(&gone(i), "human:alice", "2026-11-24", None))
         .collect();
@@ -235,8 +234,8 @@ fn the_smallest_limit_bounds_any_render() {
     assert!(r.pins.iter().all(|j| j.state == State::Stale));
 }
 
-/// F10: an expired pin isn't drawn even when its node is stale too; the
-/// staleness is still recorded, for doctor.
+/// An expired pin isn't drawn even when its node is stale too; the staleness
+/// is still recorded, for doctor.
 #[test]
 fn an_expired_stale_pin_is_not_drawn() {
     let g = graph();
@@ -251,8 +250,8 @@ fn an_expired_stale_pin_is_not_drawn() {
     assert!(warnings(&r).is_empty());
 }
 
-/// F4: an unpin of a pin already gone changes nothing, so a retry after
-/// the change committed succeeds; an ambiguous prefix is refused.
+/// An unpin of a pin already gone changes nothing, so a retry after the
+/// change committed succeeds; an ambiguous prefix is refused.
 #[test]
 fn an_unpin_of_a_pin_already_gone_changes_nothing() {
     let unpin = |id: &str| UnpinRequest {
@@ -263,7 +262,7 @@ fn an_unpin_of_a_pin_already_gone_changes_nothing() {
     let gone = unpinned(&one, &unpin(B)).expect("nothing to do");
     assert!(!gone.changed && gone.pin.is_none());
     assert_eq!(&gone.value, one.get(KEY).expect("context"));
-    let done = unpinned(&one, &unpin("dec-01a20f4d-000a")).expect("by prefix");
+    let done = unpinned(&one, &unpin("dec-01920f4d-000a")).expect("by prefix");
     assert!(done.changed);
     assert_eq!(done.pin.expect("the pin").id, A);
     assert!(
@@ -275,13 +274,13 @@ fn an_unpin_of_a_pin_already_gone_changes_nothing() {
         pin(B, "human:alice", "2026-11-24", None),
         pin(C, "human:alice", "2026-11-24", None),
     ]}));
-    assert!(unpinned(&two, &unpin("dec-01a20f4d-0000")).is_err());
+    assert!(unpinned(&two, &unpin("dec-01920f4d-0000")).is_err());
 }
 
 #[test]
 fn a_title_can_t_close_the_block() {
     assert_eq!(
-        one_line("a\nb <!-- mdkg:context:end --> c"),
+        render::one_line("a\nb <!-- mdkg:context:end --> c"),
         "a b <\\!-- mdkg:context:end --\\> c"
     );
 }
@@ -296,6 +295,7 @@ fn a_pin_needs_exactly_one_lifetime_not_past() {
         until: until.map(str::to_owned),
         permanent,
         ruling: None,
+        ..PinRequest::default()
     };
     let code = |r: PinRequest| requested(&r, today).err().map(|e| e.code());
     assert_eq!(code(req(None, false)), Some(Code::ContextNoLifetime));
@@ -309,23 +309,76 @@ fn a_pin_needs_exactly_one_lifetime_not_past() {
     );
     assert_eq!(code(req(Some("2026-11-24"), false)), None);
     assert_eq!(code(req(None, true)), None);
-    let foreign = PinRequest {
-        id: "other:dec-1".into(),
+    // Another graph's id, or a path, is refused before anything is read; a
+    // workspace-qualified legacy id is checked against the graph.
+    for foreign in [
+        "0192f3a0-0000-7000-8000-000000000099:dec-1",
+        "mdkg://0192f3a0-0000-7000-8000-000000000099/dec-1",
+        "a:b:dec-1",
+    ] {
+        let foreign = PinRequest {
+            id: foreign.into(),
+            ..req(None, true)
+        };
+        assert_eq!(code(foreign), Some(Code::ContextForeignPin));
+    }
+    let qualified = PinRequest {
+        id: "AUX:dec-1".into(),
         ..req(None, true)
     };
-    assert_eq!(code(foreign), Some(Code::ContextForeignPin));
+    assert_eq!(code(qualified), None);
 }
 
-/// R10: an id resolves only against this graph's nodes, never by title.
+/// An id resolves only against this graph's nodes, never by title.
 #[test]
 fn a_pin_resolves_by_id_in_this_graph_only() {
     let g = graph();
     let config = config(json!({"pins": []}));
     let index = fs_index(&g.0, &config);
-    assert_eq!(resolve(&index, "dec-01a20f4d-000a").expect("prefix").id, A);
-    for foreign in ["dec-01a20f4d-0000-7000-8000-000000000099", "rule one"] {
+    assert_eq!(resolve(&index, "dec-01920f4d-000a").expect("prefix").id, A);
+    for foreign in [
+        "dec-01920f4d-0000-7000-8000-000000000099",
+        "rule one",
+        "other:dec-1",
+    ] {
         let e = resolve(&index, foreign).expect_err("refused");
         assert_eq!(e.code(), Code::ContextForeignPin, "{foreign}");
+    }
+}
+
+/// A migrated legacy id pins its node, qualified with its workspace too
+/// (`aux:dec-1`), even when two workspaces share it; a workspace the graph
+/// doesn't have names nothing, never a node whose title holds the handle.
+#[test]
+fn a_workspace_qualified_legacy_id_pins_that_workspace_s_node() {
+    let g = graph();
+    let aux = g.0.join("aux/.mdkg/design");
+    fs::create_dir_all(&aux).expect("aux");
+    let legacy = |id: &str, title: &str| {
+        dec(id, title, "accepted", None).replace("\ntype: dec\n", "\nlegacy_id: dec-1\ntype: dec\n")
+    };
+    const X: &str = "dec-01920f4d-0000-7000-8000-0000000000a1";
+    const Y: &str = "dec-01920f4d-0000-7000-8000-0000000000a2";
+    fs::write(aux.join(format!("{X}.md")), legacy(X, "Aux ruling")).expect("aux dec");
+    fs::write(
+        g.0.join(format!(".mdkg/design/{Y}.md")),
+        legacy(Y, "nope:dec-1"),
+    )
+    .expect("root dec");
+    let mut config = config(json!({"pins": []}));
+    config["workspaces"] = json!({
+        "root": {"path": ".", "enabled": true, "mdkg_dir": ".mdkg", "visibility": "private"},
+        "aux": {"path": "aux", "enabled": true, "mdkg_dir": ".mdkg", "visibility": "private"},
+    });
+    let index = fs_index(&g.0, &config);
+    assert_eq!(resolve(&index, "aux:dec-1").expect("aux").id, X);
+    assert_eq!(resolve(&index, " AUX:DEC-1 ").expect("any case").id, X);
+    assert_eq!(resolve(&index, "root:dec-1").expect("root").id, Y);
+    let e = resolve(&index, "dec-1").expect_err("two workspaces have it");
+    assert_eq!(e.code(), Code::NodeAmbiguous, "{e:?}");
+    for foreign in ["nope:dec-1", "aux:dec-2"] {
+        let e = resolve(&index, foreign).expect_err(foreign);
+        assert_eq!(e.code(), Code::ContextForeignPin, "{foreign}: {e:?}");
     }
 }
 
@@ -353,8 +406,8 @@ fn the_config_shape_is_checked() {
     }
 }
 
-/// R7: text outside the block is kept byte for byte, a second write
-/// changes nothing, and line endings follow the file.
+/// Text outside the block is kept byte for byte, a second write changes
+/// nothing, and line endings follow the file.
 #[test]
 fn the_block_keeps_the_rest_of_agents_md() {
     let before = "# Guide\r\n\r\nOwn words.\r\n";
@@ -380,8 +433,8 @@ fn the_block_keeps_the_rest_of_agents_md() {
     );
 }
 
-/// F12: a first block keeps every byte before it: a hard break's
-/// trailing spaces, and a file of whitespace alone.
+/// A first block keeps every byte before it: a hard break's trailing spaces,
+/// and a file of whitespace alone.
 #[test]
 fn a_first_block_trims_nothing() {
     for before in ["# Guide\n\nA hard break  \n", "line  ", "  \n\n", "\n"] {
@@ -395,8 +448,8 @@ fn a_first_block_trims_nothing() {
     );
 }
 
-/// F13: in a CRLF AGENTS.md the block is written in CRLF, and read back
-/// as the render's LF bytes, as doctor compares it with `context show`.
+/// In a CRLF AGENTS.md the block is written in CRLF, and read back as the
+/// render's LF bytes, as doctor compares it with `context show`.
 #[test]
 fn a_crlf_block_reads_back_as_the_render() {
     let render = "## Session context\n\n- one\n";
@@ -408,7 +461,7 @@ fn a_crlf_block_reads_back_as_the_render() {
     );
 }
 
-/// D3: `config set` and `unset` reach the pins through `context`,
+/// `config set` and `unset` reach the pins through `context`,
 /// `context.session` or `context.session.pins`; the limits stay settable.
 #[test]
 fn config_set_reaches_the_pins_only_through_their_keys() {
@@ -424,10 +477,372 @@ fn config_set_reaches_the_pins_only_through_their_keys() {
     }
     for key in [
         "context.session.max_bytes",
+        "context.session.agents_md_max_bytes",
+        "context.session.warn_bytes",
+        "context.session.repo",
         "context.session.command",
         "projections",
         "contexts.session.pins",
     ] {
         assert!(!reaches_pins(&parts(key)), "{key}");
     }
+}
+
+#[test]
+fn legacy_pins_and_session_serialize_byte_identically() {
+    let legacy = json!({
+        "max_bytes": 8192,
+        "command": "mdkg",
+        "pins": [
+            {"id": A, "by": "human:alice", "since": "2026-11-24", "permanent": true},
+            {"id": B, "by": "orchestrator", "since": "2026-11-24", "until": "2026-11-25"}
+        ]
+    });
+    let parsed: Session = serde_json::from_value(legacy.clone()).expect("legacy parses");
+    assert_eq!(parsed.pins[0].scopes, vec!["global"]);
+    assert_eq!(parsed.pins[0].priority, Priority::Normal);
+    assert_eq!(parsed.agents_md_max_bytes, None);
+    assert_eq!(parsed.warn_bytes, None);
+    assert_eq!(parsed.repo, None);
+    let roundtrip = serde_json::to_value(&parsed).expect("serializes");
+    assert_eq!(
+        roundtrip, legacy,
+        "legacy config must serialize identically"
+    );
+
+    // Non-default scopes and priority serialize explicitly and round-trip.
+    let mut scoped_pin = parsed.pins[0].clone();
+    scoped_pin.scopes = vec!["tag:web".into()];
+    scoped_pin.priority = Priority::Safety;
+    let encoded = serde_json::to_value(&scoped_pin).expect("scoped serializes");
+    assert_eq!(encoded["scopes"], json!(["tag:web"]));
+    assert_eq!(encoded["priority"], json!("safety"));
+    let decoded: Pin = serde_json::from_value(encoded).expect("scoped round-trips");
+    assert_eq!(decoded, scoped_pin);
+}
+
+#[test]
+fn scope_grammar_and_session_limits_validation() {
+    for good in [
+        "global",
+        "orchestrator",
+        "repo:mdkg-beta",
+        "tag:web_2.0",
+        "task:task-1",
+        &format!("task:{A}"),
+    ] {
+        assert!(valid_scope(good), "expected valid scope: {good}");
+    }
+    for bad in [
+        "",
+        "unknown",
+        "repo:",
+        "tag:",
+        "repo:../escape",
+        "tag:.hidden",
+        "tag:trailing.",
+        "tag:UPPER",
+        "tag:a..b",
+        "task:nohyphen",
+        "task:ws:task-1",
+    ] {
+        assert!(!valid_scope(bad), "expected invalid scope: {bad}");
+    }
+
+    // Default warn_bytes scales with agents_md_max_bytes: min(16384, cap * 4/5).
+    let default_sess = Session::default();
+    assert_eq!(default_sess.max_bytes(), 8192);
+    assert_eq!(default_sess.agents_md_max_bytes(), 20480);
+    assert_eq!(default_sess.effective_warn_bytes(), 16384);
+
+    let tight = Session {
+        agents_md_max_bytes: Some(12_000),
+        ..Session::default()
+    };
+    assert_eq!(tight.effective_warn_bytes(), 9_600);
+
+    for bad in [
+        json!({"context": {"session": {"agents_md_max_bytes": 512}}}),
+        json!({"context": {"session": {"warn_bytes": 0}}}),
+        json!({"context": {"session": {"agents_md_max_bytes": 4096, "warn_bytes": 4097}}}),
+        json!({"context": {"session": {"repo": "../bad"}}}),
+        json!({"context": {"session": {"pins": [
+            {"id": A, "by": "orchestrator", "since": "2026-11-24", "permanent": true, "scopes": ["bad:scope"]}
+        ]}}}),
+    ] {
+        assert!(super::session(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn safety_priority_renders_first_and_command_hint_replaces_dead_link_and_imports() {
+    let g = graph();
+    let cfg = config(json!({
+        "max_bytes": 1024,
+        "pins": [
+            {"id": L, "by": "orchestrator", "since": "2026-11-24", "permanent": true, "scopes": ["global"]},
+            {"id": A, "by": "human:alice", "since": "2026-11-24", "permanent": true, "scopes": ["global"], "priority": "safety"},
+            {"id": B, "by": "orchestrator", "since": "2026-11-24", "permanent": true, "scopes": ["tag:web"]}
+        ]
+    }));
+    let parsed = super::session(&cfg).expect("valid").expect("session");
+    let r = render(&fs_index(&g.0, &cfg), &parsed, today(NOON));
+
+    // Safety pin A wins over normal long pin L under tight max_bytes.
+    assert!(r.text.contains("### Safety rulings"), "{}", r.text);
+    assert!(r.text.contains(A), "{}", r.text);
+    // Non-global pin B never appears in global AGENTS.md render.
+    assert!(!r.text.contains(B), "{}", r.text);
+    // Ref-mode command hint is reserved and present; no dead index link or
+    // @import.
+    assert!(
+        r.text
+            .contains("Scoped context: `mdkg context show --scope task:<id>` or `mdkg pack <id>`."),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains(".mdkg/context/index.md"), "{}", r.text);
+    assert!(!r.text.contains("@import"), "{}", r.text);
+    assert!(
+        r.text.len() as u64 <= r.max_bytes,
+        "{} > {}",
+        r.text.len(),
+        r.max_bytes
+    );
+    // `@import` in a title is neutralized.
+    assert!(!render::one_line("@import /etc/passwd").contains("@import"));
+}
+
+#[test]
+fn pin_replacement_compares_canonical_scopes_and_priority() {
+    let g = graph();
+    let base = config(json!({
+        "pins": [
+            {"id": A, "by": "orchestrator", "since": "2026-11-20", "permanent": true, "scopes": ["tag:b", "tag:a"]}
+        ]
+    }));
+    let index = fs_index(&g.0, &base);
+    let same = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        scope: vec!["tag:a".into(), "tag:b".into()],
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let noop = pinned(&index, &base, &same, today(NOON), None).expect("noop");
+    assert!(noop.replaced.is_none());
+    assert_eq!(noop.pin.expect("pin").since, "2026-11-20");
+
+    let rescoped = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        scope: vec!["global".into(), "tag:a".into()],
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let updated = pinned(&index, &base, &rescoped, today(NOON), None).expect("rescoped");
+    assert!(updated.changed);
+    assert!(updated.replaced.is_some());
+    assert_eq!(updated.pin.expect("pin").scopes, vec!["global", "tag:a"]);
+}
+
+#[test]
+fn safety_priority_requires_human_by_and_warn_total_emits_near_limit_and_over_limit() {
+    let req = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        priority: Priority::Safety,
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let err = requested(&req, today(NOON)).expect_err("refused");
+    assert_eq!(err.code(), Code::ContextNotRuled);
+
+    // Session() config validation also rejects non-human priority: safety
+    // pins introduced via hand edit or merge.
+    let bad_cfg = config(json!({
+        "pins": [
+            {
+                "id": A,
+                "by": "orchestrator",
+                "since": "2026-11-23",
+                "permanent": true,
+                "priority": "safety"
+            }
+        ]
+    }));
+    let err = super::session(&bad_cfg).expect_err("non-human safety in config must refuse");
+    assert_eq!(err.code(), Code::ConfigInvalid);
+    assert!(err.diagnostic.message.contains("safety"), "{err:?}");
+
+    let ok_cfg = config(json!({
+        "pins": [
+            {
+                "id": A,
+                "by": "human:alice",
+                "since": "2026-11-23",
+                "permanent": true,
+                "priority": "safety"
+            }
+        ]
+    }));
+    assert!(super::session(&ok_cfg).is_ok());
+
+    let mut r = empty_render();
+    r.agents_md_max_bytes = 20_480;
+    r.warn_bytes = 16_384;
+    warn_total(&mut r, 16_384);
+    assert!(r.size_warning.is_none());
+    warn_total(&mut r, 16_385);
+    assert_eq!(
+        r.size_warning.as_ref().map(|d| d.code),
+        Some(Code::ContextNearLimit)
+    );
+    warn_total(&mut r, 20_481);
+    assert_eq!(
+        r.size_warning.as_ref().map(|d| d.code),
+        Some(Code::ContextOverLimit)
+    );
+}
+
+#[test]
+fn pack_scopes_derives_from_committed_identifiers_and_deduplicates() {
+    let g = graph();
+    let cfg = config(json!({
+        "repo": "alpha-repo",
+        "pins": []
+    }));
+    let index = fs_index(&g.0, &cfg);
+    let mut seed = index.nodes[0].clone();
+    seed.ws = "Backend".into();
+    seed.legacy_id = Some("dec-1".into());
+    seed.tags = vec!["Web".into(), "web".into(), "api".into(), "team:docs".into()];
+    let sess = super::session(&cfg).expect("valid").expect("session");
+    let scopes = pack_scopes(Some(&seed), &sess, &cfg);
+    assert!(scopes.contains(&"global".to_owned()));
+    assert!(scopes.contains(&format!("task:{}", seed.id)));
+    assert!(scopes.contains(&"task:dec-1".to_owned()));
+    assert!(scopes.contains(&"repo:alpha-repo".to_owned()));
+    assert!(scopes.contains(&"repo:backend".to_owned()));
+    assert!(scopes.contains(&"repo:0192f3a0-0000-7000-8000-000000000000".to_owned()));
+    assert!(scopes.contains(&"tag:web".to_owned()));
+    assert!(scopes.contains(&"tag:api".to_owned()));
+    assert!(scopes.contains(&"tag:team:docs".to_owned()));
+    let unique: BTreeSet<_> = scopes.iter().collect();
+    assert_eq!(unique.len(), scopes.len(), "scopes must be deduplicated");
+
+    // Uncommitted seed (None) derives only committed repo/global scopes.
+    let draft_scopes = pack_scopes(None, &sess, &cfg);
+    assert_eq!(
+        draft_scopes,
+        vec![
+            "global".to_owned(),
+            "repo:0192f3a0-0000-7000-8000-000000000000".to_owned(),
+            "repo:alpha-repo".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn colonized_tag_scopes_validate_and_map_collision_free() {
+    assert!(valid_scope("tag:team:docs"));
+    assert!(valid_scope("tag:a:b:c"));
+    assert!(!valid_scope("tag::docs"));
+    assert!(!valid_scope("tag:team:"));
+    assert!(!valid_scope("tag:team::docs"));
+    assert!(!valid_scope("tag:team.:docs"));
+    assert!(!valid_scope("repo:a:b"));
+
+    let colonized = scoped::scope_filename("tag:team:docs");
+    let hyphenated = scoped::scope_filename("tag:team-docs");
+    assert_eq!(colonized, "tag-team~docs.md");
+    assert_eq!(hyphenated, "tag-team-docs.md");
+    assert_ne!(colonized, hyphenated);
+    assert_eq!(scoped::scope_filename("tag:web"), "tag-web.md");
+    assert_eq!(scoped::scope_filename("orchestrator"), "orchestrator.md");
+}
+
+#[test]
+fn stale_pin_dropped_by_max_bytes_becomes_left_out_and_blocks_new_non_global_pin() {
+    let g = graph();
+    // Base config has stale (missing) global pins sized >= MIN_LIMIT (512)
+    // so they fit alone, but adding the first non-global pin (which appends
+    // the scoped command hint footer) pushes the block over max_bytes and
+    // drops a stale-pin line.
+    let stale_pins: Vec<_> = (1..=6)
+        .map(|n| {
+            json!({
+                "id": format!("dec-01920f4d-0000-7000-8000-0000000000f{n}"),
+                "by": "human:alice",
+                "since": "2026-11-23",
+                "permanent": true
+            })
+        })
+        .collect();
+    let base_cfg = config(json!({ "pins": stale_pins }));
+    let index = fs_index(&g.0, &base_cfg);
+    let sess = super::session(&base_cfg).expect("valid").expect("session");
+    let alone = render(&index, &sess, today(NOON));
+    assert!(alone.text.len() as u64 >= MIN_LIMIT, "{}", alone.text.len());
+    assert!(alone.left_out.is_empty());
+    let tight_max = alone.text.len() as u64;
+
+    let tight_cfg = config(json!({
+        "max_bytes": tight_max,
+        "pins": stale_pins
+    }));
+    let req = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        scope: vec!["tag:web".into()],
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let err = pinned(&index, &tight_cfg, &req, today(NOON), None)
+        .err()
+        .expect("adding scoped hint that drops stale pin must refuse");
+    assert_eq!(err.code(), Code::ContextOverLimit);
+
+    // Also verify render_selected records dropped stale pins in left_out while
+    // warnings() emits both ContextStalePin and ContextLeftOut.
+    let mut sess_with_scoped = super::session(&tight_cfg).expect("valid").expect("session");
+    sess_with_scoped.pins.push(Pin {
+        id: A.into(),
+        by: "orchestrator".into(),
+        since: "2026-11-23".into(),
+        until: None,
+        permanent: true,
+        scopes: vec!["tag:web".into()],
+        priority: Priority::Normal,
+    });
+    let r = render(&index, &sess_with_scoped, today(NOON));
+    assert!(!r.left_out.is_empty(), "dropped stale pins must be tracked");
+    let warn_codes: Vec<_> = warnings(&r).into_iter().map(|d| d.code).collect();
+    assert!(
+        warn_codes.contains(&Code::ContextStalePin),
+        "{warn_codes:?}"
+    );
+    assert!(warn_codes.contains(&Code::ContextLeftOut), "{warn_codes:?}");
+}
+
+#[test]
+fn generated_marker_and_trusted_descriptor_walk_refuse_symlinks() {
+    use std::os::fd::AsFd as _;
+    assert!(scoped::is_generated_doc(
+        b"<!-- mdkg:generated context -->\n# Scoped\n"
+    ));
+    assert!(!scoped::is_generated_doc(b"# Hand written\n"));
+
+    let g = graph();
+    let outside =
+        std::env::temp_dir().join(format!("mdkg-ctx-outside-{}", mdkg_format::Uuid7::now()));
+    fs::create_dir_all(&outside).expect("outside");
+    fs::write(outside.join("tag-secret.md"), "secret").expect("secret");
+    std::os::unix::fs::symlink(&outside, g.0.join(".mdkg/context")).expect("symlink");
+
+    let root_fd = mdkg_git::walk::open_tree(&g.0, None).expect("open root");
+    let err = mdkg_git::walk::open_dir_at(root_fd.as_fd(), Path::new(".mdkg/context"))
+        .expect_err("symlinked context dir must be refused");
+    assert!(matches!(err, mdkg_git::Refusal::Unreadable { .. }));
+    fs::remove_dir_all(&outside).ok();
 }

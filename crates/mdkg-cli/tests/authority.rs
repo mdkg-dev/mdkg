@@ -393,8 +393,7 @@ fn claims_release_and_renew_go_through_the_authority() {
         (code, codes(&out)),
         (5, vec!["coord.lease_held".to_string()])
     );
-    // An ambiguous handle's refusal too (exit 7, task-41), its candidates
-    // kept.
+    // An ambiguous handle's refusal too (exit 7), its candidates kept.
     s.answer(
         json!({"schema": "mdkg.claim.v1", "ok": false, "diagnostics": [
             {"code": "node.ambiguous", "severity": "error", "message": "ambiguous id",
@@ -623,8 +622,8 @@ fn unknown_codes_pass_through_and_options_are_refused() {
     assert_eq!(s.args(), before, "never run with it");
 }
 
-/// Roles and turns never go to the authority (orchestrator, 2026-10-21):
-/// mailboxes and turns are per node and per store.
+/// Roles and turns never go to the authority: mailboxes and turns are per
+/// node and per store.
 #[test]
 fn roles_and_turns_stay_local() {
     let s = Setup::new();
@@ -666,8 +665,8 @@ fn roles_and_turns_stay_local() {
     );
 }
 
-/// done, update and goal edits ask the authority whether the actor holds
-/// the node (orchestrator, 2026-10-21, `holds`); the edit stays local.
+/// done, update and goal edits ask the authority whether the actor holds the
+/// node; the edit stays local.
 #[test]
 fn edits_need_the_authoritys_hold() {
     let s = Setup::new();
@@ -1142,8 +1141,8 @@ fn release_by_id_and_after_done_take_only_whats_meant() {
         );
     }
 
-    // No folder lease holds node folders wholesale (task-36, MCP round
-    // 2), so `done` works on the node's own lease.
+    // No folder lease holds node folders wholesale, so `done` works on the
+    // node's own lease.
     let (code, out) = s.run("a", &["claim", ".mdkg/work/"]);
     assert_eq!(
         (code, codes(&out)),
@@ -1240,8 +1239,8 @@ fn goal_edits_under_one_folder_lease_record_once() {
     };
     git(&["add", ".mdkg/work"]);
     git(&["commit", "-q", "-m", "goals"]);
-    // The node folder can't be leased wholesale (task-36, MCP round 2);
-    // the goals are claimed one by one.
+    // The node folder can't be leased wholesale; the goals are claimed one by
+    // one.
     let (code, out) = s.run("a", &["claim", ".mdkg/work/"]);
     assert_eq!(code, 1, "{out}");
     for goal in ["goal-1", "goal-2"] {
@@ -1389,8 +1388,8 @@ fn a_rewritten_worktree_record_cant_block_the_authority() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// Audit task-36: through a host, a renamed node is still the node the
-/// host knows, and the host refuses a path that isn't where it has it.
+/// Through a host, a renamed node is still the node the host knows, and the
+/// host refuses a path that isn't where it has it.
 #[test]
 fn a_host_refuses_a_renamed_node() {
     let p = Pair::new();
@@ -1448,8 +1447,8 @@ fn a_host_refuses_a_renamed_node() {
     );
 }
 
-/// Codex, task-36: with an authority, `format --write` writes only what the
-/// authority says the actor holds.
+/// With an authority, `format --write` writes only what the authority says
+/// the actor holds.
 #[test]
 fn format_writes_only_what_the_authority_says_you_hold() {
     let s = Setup::new();
@@ -1859,7 +1858,7 @@ fn commit_config(dir: &Path) {
 }
 
 /// Beside a lease authority, claim takes one target at a time
-/// (orchestrator, #17108): a claim of several is refused before anything
+///: a claim of several is refused before anything
 /// is granted here or asked of the authority.
 #[test]
 fn a_claim_of_several_is_refused_beside_an_authority() {
@@ -1880,10 +1879,10 @@ fn a_claim_of_several_is_refused_beside_an_authority() {
     );
 }
 
-/// `release --committed` is local only (orchestrator, #17069): a lease
-/// held through a lease authority keeps its term. After a commit to its
-/// path, renew, the turn-end `release --clean` and `release --committed`
-/// never ask the authority to release it.
+/// `release --committed` is local only: a lease held through a lease
+/// authority keeps its term. After a commit to its path, renew, the turn-end
+/// `release --clean` and `release --committed` never ask the authority to
+/// release it.
 #[test]
 fn an_authority_backed_lease_is_never_released_at_commit() {
     let s = Setup::new();

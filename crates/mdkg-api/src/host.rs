@@ -1,8 +1,7 @@
-//! A host that starts agent turns can reuse the kernel's environment
-//! names, harness IDs, session role (KERNELFIRST M5), process start time
-//! (HOSTSTARTED), process parent (KPARENT), machine boot identity, and
-//! event types. A host process such as the CLI or a server can set its
-//! own store policy and record context in the kernel.
+//! A host that starts agent turns can reuse the kernel's environment names,
+//! harness IDs, session role, process start time, process parent, machine
+//! boot identity, and event types. A host process such as the CLI or a server
+//! can set its own store policy and record context in the kernel.
 //!
 //! Each item has one definition in its owning crate. A host can import
 //! these names by linking only mdkg-api.
@@ -350,10 +349,9 @@ mod tests {
         );
     }
 
-    /// CREDTREE (xcheck.md §4.1): the credential gate's two byte limits come
-    /// from the profile; absent and null keep the defaults, a valid value
-    /// overrides, and anything but a whole number above 0 refuses, naming
-    /// the key and the profile.
+    /// The credential gate's two byte limits come from the profile; absent
+    /// and null keep the defaults, a valid value overrides, and anything but
+    /// a whole number above 0 refuses, naming the key and the profile.
     #[test]
     fn the_credential_limits_come_from_the_profile() {
         use crate::credentials::tree::Limits as TreeLimits;

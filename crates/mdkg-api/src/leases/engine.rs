@@ -118,16 +118,15 @@ pub struct Plan<R> {
     pub branch: Option<String>,
     /// The session the lease is held for, with no TTL.
     pub session: Option<String>,
-    /// The caller's own session, from the call (`MDKG_SESSION`), never
-    /// from the request: what a renewal of a session's lease is judged by
-    /// (LEASESESSION). A request may name the session to hold a new
-    /// lease, not the session it acts as.
+    /// The caller's own session, from the call (`MDKG_SESSION`), never from
+    /// the request: what a renewal of a session's lease is judged by. A
+    /// request may name the session to hold a new lease, not the session it
+    /// acts as.
     pub caller_session: Option<String>,
 }
 
-/// Refuses a claim whose `command` renews a lease another session than
-/// the caller's (`session`, the caller's own: [`Plan::caller_session`])
-/// holds (LEASESESSION).
+/// Refuses a claim whose `command` renews a lease another session than the
+/// caller's (`session`, the caller's own: [`Plan::caller_session`]) holds.
 pub fn check_claim_session(
     c: &Coordinator,
     session: Option<&str>,
@@ -289,8 +288,8 @@ pub fn claim_command(c: &Coordinator, plan: &Plan<impl AsRef<Repo>>, now: u64) -
         .and_then(|k| c.node_holder(k))
         .is_some_and(|h| h.scope != plan.scope && h.deadline > now);
     // A lease you hold on another branch (your worktree switched) isn't
-    // renewed for this one, nor a branch's for a claim on every branch
-    // (a detached checkout): the claim asks for its own (Terra #21585 F2).
+    // renewed for this one, nor a branch's for a claim on every branch (a
+    // detached checkout): the claim asks for its own.
     let covering = covering_lease_where(c, &plan.actor, &plan.scope, |l| {
         l.holds_on(plan.branch.as_deref())
     })
@@ -377,7 +376,7 @@ pub fn claim_granted(
                 });
             return Err(match holder {
                 // Another session of yours holds it: only that session
-                // releases it (LEASESESSION), so no hint to.
+                // releases it, so no hint to.
                 Some(h)
                     if h.owner == *actor
                         && h.held_by_other_session(plan.caller_session.as_deref()) =>
@@ -459,9 +458,9 @@ pub fn claim_local(
 ) -> Result<Report<ClaimData>, GraphError> {
     plan.repo.as_ref().observe(store, now)?;
     // A turn isn't re-entrant: claiming one you hold is refused, not a
-    // renewal, so two launchers acting as one actor never share it
-    // (orchestrator, 2026-10-21). The coordinator refuses the second
-    // claim inside its transaction; `renew` extends a turn.
+    // renewal, so two launchers acting as one actor never share it. The
+    // coordinator refuses the second claim inside its transaction; `renew`
+    // extends a turn.
     let turn = plan.scope.as_str().starts_with("run:");
     // Your own turn, as the refusing transaction saw it.
     let mut own_turn: Option<(LeaseId, u64)> = None;
@@ -551,8 +550,8 @@ pub fn claim_finish(
         claim_notes(state, scope, label, target, *missing && !*new, *node)
     };
     diagnostics.extend(co_hold_notices(state, &lease));
-    // The shared-lease merge advisory (#16942): a co-holder's branch that conflicts with
-    // yours under a shared lease, warned at the claim.
+    // The shared-lease merge advisory: a co-holder's branch that conflicts
+    // with yours under a shared lease, warned at the claim.
     if !canonical {
         let mut changes = Changes::default();
         diagnostics.extend(
@@ -710,10 +709,10 @@ pub fn held_by_session(lease: &Lease) -> GraphError {
     ))
 }
 
-/// Refuses `lease` to a caller in `session` when another session holds
-/// it (LEASESESSION): only the holding session renews, releases or
-/// settles a session's lease. A caller in no session (a person or a
-/// coordinator acting as the actor) keeps the actor's rule.
+/// Refuses `lease` to a caller in `session` when another session holds it:
+/// only the holding session renews, releases or settles a session's lease. A
+/// caller in no session (a person or a coordinator acting as the actor) keeps
+/// the actor's rule.
 pub fn check_session(lease: &Lease, session: Option<&str>) -> Result<(), GraphError> {
     if lease.held_by_other_session(session) {
         return Err(held_by_session(lease));
@@ -760,9 +759,9 @@ pub fn execute_for_session(
 }
 
 /// Releases the lease `which` names for `actor`, called in `session`
-/// (`MDKG_SESSION`): a lease another session of the actor holds is
-/// refused with `coord.held_by_session` (LEASESESSION). A caller in no
-/// session keeps the owner's rule alone.
+/// (`MDKG_SESSION`): a lease another session of the actor holds is refused
+/// with `coord.held_by_session`. A caller in no session keeps the owner's
+/// rule alone.
 pub fn release_local(
     repo: &Repo,
     store: &mut Store,
@@ -999,10 +998,10 @@ pub fn checked_out_branch(top: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Releases the leases of `actor` that `selection` picks, with
-/// `just_made` the commit a post-commit hook runs for. Called in
-/// `session`, it picks none another session of the actor holds
-/// (LEASESESSION): those are kept, and a warning names them.
+/// Releases the leases of `actor` that `selection` picks, with `just_made`
+/// the commit a post-commit hook runs for. Called in `session`, it picks none
+/// another session of the actor holds: those are kept, and a warning names
+/// them.
 pub fn release_all_local_with(
     repo: &Repo,
     actor: &str,
@@ -1019,8 +1018,8 @@ pub fn release_all_local_with(
         ..Changes::default()
     };
     let mut skipped = Vec::new();
-    // Another session's leases of this actor are that session's to
-    // release (LEASESESSION): kept, and named below.
+    // Another session's leases of this actor are that session's to release:
+    // kept, and named below.
     let theirs: Vec<String> = state
         .leases()
         .filter(|l| {
@@ -1041,14 +1040,14 @@ pub fn release_all_local_with(
             .cloned()
             .collect(),
         // `--clean`: only path leases renew wouldn't extend (a file lease
-        // protects uncommitted edits only, #11980): nothing uncommitted,
-        // by the strict test (ignored files, hidden index entries and
-        // submodules count as open work, #17070), in this worktree (or
-        // the one that has the path), and not claimed in the first
-        // quarter of the term. Never a node's, a role's or a turn's; when
-        // git can't say, the lease is kept. A path lease kept for its open
-        // work, or because git can't say, is listed with the reason, so a
-        // stop that releases an agent's clean leases names what it kept.
+        // protects uncommitted edits only): nothing uncommitted, by the
+        // strict test (ignored files, hidden index entries and submodules
+        // count as open work), in this worktree (or the one that has the
+        // path), and not claimed in the first quarter of the term. Never a
+        // node's, a role's or a turn's; when git can't say, the lease is
+        // kept. A path lease kept for its open work, or because git can't
+        // say, is listed with the reason, so a stop that releases an agent's
+        // clean leases names what it kept.
         ReleaseSelection::Clean => {
             let mut due = Vec::new();
             for l in state.leases().filter(|l| {
@@ -1141,9 +1140,9 @@ pub fn release_all_local_with(
         }
     }
     // Leases as the store now holds them. A store error may come after the
-    // write landed (#17077): a failed release the store shows ended is
-    // released; one it shows active is held (`failed`); one it can't read
-    // back is `uncertain`, reported as it was before the run.
+    // write landed: a failed release the store shows ended is released; one
+    // it shows active is held (`failed`); one it can't read back is
+    // `uncertain`, reported as it was before the run.
     let after = store.coordinator().ok();
     let mut failed = Vec::new();
     let mut first_error: Option<GraphError> = None;
@@ -1223,9 +1222,8 @@ pub fn release_all_local_with(
     Ok(report)
 }
 
-/// Renews `actor`'s leases, called in `session`: none another session of
-/// the actor holds is renewed for it (LEASESESSION; such a lease has no
-/// term to extend anyway).
+/// Renews `actor`'s leases, called in `session`: none another session of the
+/// actor holds is renewed for it (such a lease has no term to extend anyway).
 pub fn renew_local(
     repo: &Repo,
     store: &mut Store,
@@ -1243,8 +1241,8 @@ pub fn renew_local(
             repo.observe(store, now)?;
         }
         let before = store.coordinator().map_err(store_error)?;
-        // A file lease protects uncommitted edits only (decided 2026-10-30,
-        // #11980; friction items 70 and 75): renew extends a path lease
+        // A file lease protects uncommitted edits only (decided 2026-10-30;
+        // friction items 70 and 75): renew extends a path lease
         // while its path has changes in this worktree (or in the one that
         // has the path). A clean one, committed work included, keeps its
         // time and lapses at its deadline; claiming it again keeps it.
@@ -1256,9 +1254,9 @@ pub fn renew_local(
             before
                 .leases()
                 .filter(|l| l.owner == actor && l.confirmed && l.status == Status::Active)
-                // The strict test `release --clean` and status's `clean` use
-                // (#17125): ignored drafts, hidden index entries and
-                // submodules count as changes, so their lease is renewed.
+                // The strict test `release --clean` and status's `clean` use:
+                // ignored drafts, hidden index entries and submodules count
+                // as changes, so their lease is renewed.
                 .filter(|l| is_path_lease(l) && changes.strictly_clean(&repo.top, l) == Some(true))
                 .map(|l| l.id.clone())
                 .collect()
@@ -1440,7 +1438,7 @@ pub fn holds_local(
             let clean = changes.strictly_clean(&repo.top, l);
             PathState {
                 clean,
-                // As status: no promise where another actor works (#18144).
+                // As status: no promise where another actor works.
                 committed: clean == Some(true)
                     && owns_worktree(repo, &actor)
                     && changes.committed_since(&repo.top, &l.scope, granted_at(&state, l), now)

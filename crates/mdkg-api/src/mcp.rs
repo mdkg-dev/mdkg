@@ -1,6 +1,6 @@
-//! The MCP server for coding agents, as a session a host binary runs
-//! (T3 HOSTENTRY): `mdkg mcp` serves one on stdin and stdout, and a host
-//! linking mdkg-api serves one wherever its client is.
+//! The MCP server for coding agents, as a session a host binary runs:
+//! `mdkg mcp` serves one on stdin and stdout, and a host linking mdkg-api
+//! serves one wherever its client is.
 //!
 //! Plain tools only: no MCP Tasks, Sampling or Roots. Messages are
 //! JSON-RPC 2.0, one object a line. Each tool is a registry row's
@@ -146,7 +146,7 @@ fn call_tool(
     cancelled: &Arc<AtomicBool>,
     progress: Option<&(dyn Fn(Duration) + Sync)>,
 ) -> Result<Value, RpcError> {
-    // Each tool call reads the repository fresh (#13066 D2).
+    // Each tool call reads the repository fresh.
     mdkg_git::fresh_reads();
     let name = params
         .get("name")
@@ -182,11 +182,10 @@ fn call_tool(
     }
     // Actor-specific tools must never fall back to a subprocess's basename
     // when startup did not resolve a graph-backed or explicitly named actor.
-    // Every tool that writes acts as the actor (ledger authorship and
-    // review authority, leases, billing marks), so none falls back either
-    // (Terra #16406, #16535).
-    // A row that runs with no actor (setup on the host in a folder: init)
-    // needs none here either; its handler names its own default.
+    // Every tool that writes acts as the actor (ledger authorship and review
+    // authority, leases, billing marks), so none falls back either. A row
+    // that runs with no actor (setup on the host in a folder: init) needs
+    // none here either; its handler names its own default.
     let needs_actor = tool.mail
         || ((typed || !tool.read_only) && op.needs_actor)
         || tool.name == "next"
@@ -412,14 +411,13 @@ fn reply_envelope(result: &Result<Value, RpcError>) -> Option<Value> {
     serde_json::from_str(content.last()?.get("text")?.as_str()?).ok()
 }
 
-/// Completes the named watch of a cancelled `inbox_wait` whose own arm
-/// kept its lease (it ended with a page or a timeout before the cancel
-/// reached it), once the call's id is retired (TWOM-U1K2 review 2 A3,
-/// A4): the reply is never sent, so no next arm would come. This server
-/// is the lease's holder, or forwards the `done` to the hub that is, and
-/// `done` releases only a lease kept between arms, never another call's
-/// arm still waiting. A busy wait, a `done`, or any other refusal held
-/// nothing.
+/// Completes the named watch of a cancelled `inbox_wait` whose own arm kept
+/// its lease (it ended with a page or a timeout before the cancel reached
+/// it), once the call's id is retired: the reply is never sent, so no next
+/// arm would come. This server is the lease's holder, or forwards the `done`
+/// to the hub that is, and `done` releases only a lease kept between arms,
+/// never another call's arm still waiting. A busy wait, a `done`, or any
+/// other refusal held nothing.
 fn retire_cancelled_watch(ctx: &Context, params: &Value, result: &Result<Value, RpcError>) {
     if params.get("name").and_then(Value::as_str) != Some("inbox_wait") {
         return;
@@ -1515,8 +1513,8 @@ mod tests {
         assert_eq!(calls[0].1["defer_mark"], true);
     }
 
-    /// TWOM-U1K2 review 1 F3: `inbox_wait` takes `done`, so an MCP
-    /// client that keeps a named watch between calls can complete it.
+    /// `inbox_wait` takes `done`, so an MCP client that keeps a named watch
+    /// between calls can complete it.
     #[test]
     fn inbox_wait_completes_a_named_watch() {
         let host = Arc::new(Fake::default());
@@ -1529,8 +1527,8 @@ mod tests {
         assert_eq!(calls[0].1["watch"], "loop", "{:?}", calls[0].1);
     }
 
-    /// TWOM-U1K2 review 2 A7: an ordinary `inbox_wait` sends no `done`, so
-    /// a hub that predates it still takes the request.
+    /// An ordinary `inbox_wait` sends no `done`, so a hub that predates it
+    /// still takes the request.
     #[test]
     fn inbox_wait_sends_done_only_when_it_completes() {
         let host = Arc::new(Fake::default());
@@ -1540,10 +1538,9 @@ mod tests {
         assert_eq!(calls[0].1.get("done"), None, "{:?}", calls[0].1);
     }
 
-    /// TWOM-U1K2 review 2 A3, A4: a cancelled `inbox_wait` whose own arm
-    /// kept the watch (a page or a timeout) completes it once retired;
-    /// one that was busy, completed it already, or named no watch sends
-    /// nothing.
+    /// A cancelled `inbox_wait` whose own arm kept the watch (a page or a
+    /// timeout) completes it once retired; one that was busy, completed it
+    /// already, or named no watch sends nothing.
     #[test]
     fn a_retired_cancelled_watch_wait_completes_only_what_its_arm_kept() {
         let result = |envelope: Value| -> Result<Value, RpcError> {
@@ -1680,9 +1677,9 @@ mod tests {
         assert!(known["capabilities"]["tools"].is_object());
     }
 
-    /// MCPACTOR R2: the host's note on its actor follows the handshake's
-    /// instructions. Discovery's answer is cached publicly (`cacheScope`),
-    /// so it keeps the plain instructions (V1 F2).
+    /// The host's note on its actor follows the handshake's instructions.
+    /// Discovery's answer is cached publicly (`cacheScope`), so it keeps the
+    /// plain instructions.
     #[test]
     fn the_handshake_alone_ends_with_the_hosts_actor_note() {
         let note = "You act as `alice`, named by --as.";
@@ -1753,6 +1750,38 @@ mod tests {
             [
                 ("msg.inbox", json!({})),
                 ("msg.inbox", json!({ "mark_shown": ["3/d/m-3"] })),
+            ]
+        );
+    }
+
+    /// Review F8: MCP `session_list` exposes `boot_dispositions` and
+    /// `session_transition` exposes `clear_boot_disposition` and both dispatch
+    /// cleanly to their kernel operations.
+    #[test]
+    fn session_mcp_tools_expose_and_dispatch_boot_disposition_flags() {
+        let host = Arc::new(Fake::default());
+        let ctx = context(config(crate::registry::OPS, Some("svc")), &host);
+
+        let list_args = json!({"boot_dispositions": true});
+        let list_reply = envelope(&call(&ctx, "session_list", list_args.clone()));
+        assert_eq!(list_reply["ok"], true, "{list_reply}");
+        assert_eq!(list_reply["schema"], "mdkg.session.list.v1");
+
+        let trans_args = json!({
+            "session": "01a23f46-0000-7000-8000-000000000001",
+            "to": "held",
+            "incarnation": "2",
+            "clear_boot_disposition": true
+        });
+        let trans_reply = envelope(&call(&ctx, "session_transition", trans_args.clone()));
+        assert_eq!(trans_reply["ok"], true, "{trans_reply}");
+        assert_eq!(trans_reply["schema"], "mdkg.session.transition.v1");
+
+        assert_eq!(
+            host.calls(),
+            [
+                ("session.list", list_args),
+                ("session.transition", trans_args),
             ]
         );
     }

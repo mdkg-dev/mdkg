@@ -114,14 +114,27 @@ pub fn body_requirement_rows(
     filter: &Filter,
     lists: &mut Vec<entries::gate::NodeEntries>,
 ) -> Result<(), GraphError> {
+    body_requirement_rows_opt(Some(store), index, links, nodes, filter, lists)
+}
+
+pub(crate) fn body_requirement_rows_opt(
+    store: Option<&mdkg_coord_sqlite::Store>,
+    index: &mdkg_graph::index::Index,
+    links: &[NodeLink],
+    nodes: entries::gate::NodeSet<'_>,
+    filter: &Filter,
+    lists: &mut Vec<entries::gate::NodeEntries>,
+) -> Result<(), GraphError> {
     let reqs = Filter {
         kind: Some(Kind::Req),
         ..Filter::default()
     };
+    let entry_lists = match store {
+        Some(store) => store.entry_lists(nodes, &reqs).map_err(entry_failure)?,
+        None => Vec::new(),
+    };
     let recorded: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
-        store
-            .entry_lists(nodes, &reqs)
-            .map_err(entry_failure)?
+        entry_lists
             .into_iter()
             .map(|n| {
                 let states = n.entries.into_iter().map(|e| (e.id, e.state)).collect();

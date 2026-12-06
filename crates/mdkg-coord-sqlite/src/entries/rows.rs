@@ -267,12 +267,11 @@ pub(super) fn op_node(c: &Change<'_>, env: &dyn Env) -> Result<NodeLink, EntryEr
     }
 }
 
-/// Whether a lease's node is `node`: by id, or by UUID after a retype,
-/// within `folder`, the node folder of the graph holding `node` (a lease
-/// key is `<folder>#<id>`), so a lease on a node of another graph sharing
-/// the coordinator never counts (Terra's code review #6278, finding 2).
-/// [`NodeFolder::Any`] (an env that reads no graph) matches on the id
-/// alone; [`NodeFolder::Nowhere`] matches nothing.
+/// Whether a lease's node is `node`: by id, or by UUID after a retype, within
+/// `folder`, the node folder of the graph holding `node` (a lease key is
+/// `<folder>#<id>`), so a lease on a node of another graph sharing the
+/// coordinator never counts. [`NodeFolder::Any`] (an env that reads no graph)
+/// matches on the id alone; [`NodeFolder::Nowhere`] matches nothing.
 pub(super) fn lease_on(lease: &mdkg_coord::Lease, node: &NodeLink, folder: &NodeFolder) -> bool {
     let Some(key) = lease.node.as_deref() else {
         return false;

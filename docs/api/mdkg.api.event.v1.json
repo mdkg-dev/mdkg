@@ -70,7 +70,7 @@
     },
     "data": {
       "type": "object",
-      "description": "The type's payload (A9's table), as of the record: replaying rebuilds history. Only a message's body is shown as it is at delivery (`purged` once purged). `mdkg.record.appended` carries {kind, record, refused, code} or, inside an imported span, {kind, record, imported: true}. A lease or changeset record of a store whose pre-log journal doesn't replay adds `opaque: true`, and its `log.genesis` record carries `opaque: true` and `diverged_at`."
+      "description": "The type's payload, as of the record: replaying rebuilds history. Only a message's body is shown as it is at delivery (`purged` once purged). `mdkg.record.appended` carries {kind, record, refused, code} or, inside an imported span, {kind, record, imported: true}. A lease or changeset record of a store whose pre-log journal doesn't replay adds `opaque: true`, and its `log.genesis` record carries `opaque: true` and `diverged_at`."
     }
   },
   "required": [

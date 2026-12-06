@@ -48,7 +48,7 @@ values refuse. Existing graphs without either setting keep their git storage.
 ```console
 $ mdkg init --work local --graph-only
 $ mdkg new task "Local task" --status todo
-created task-01a173c3-6eaf-73a7-bcd2-4f8ffdbd73a1 (local work at .git/mdkg/work/root/task-local-task.md)
+created task-019173c3-6eaf-73a7-bcd2-4f8ffdbd73a1 (local work at .git/mdkg/work/root/task-local-task.md)
 ```
 
 In ref mode the path printed is absolute. Every command reads both places
@@ -76,16 +76,16 @@ until a real body replaces them.
 
 ```console
 $ mdkg new goal "Ship the importer"
-created goal-01a173c2-bb84-775d-acd0-c6947a52038a (.mdkg/work/goal-ship-the-importer.md)
+created goal-019173c2-bb84-775d-acd0-c6947a52038a (.mdkg/work/goal-ship-the-importer.md)
 $ mdkg new task "Parse the CSV header" --status todo --parent importer --body-file header.md
-created task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe (.mdkg/work/task-parse-the-csv-header.md)
+created task-019173c2-bbe6-7550-b12d-9f33d09ccfbe (.mdkg/work/task-parse-the-csv-header.md)
 $ mdkg new task "Write the CSV reader" --status todo --parent importer --blocked-by "csv header" --body-file reader.md
-created task-01a173c2-bc3f-718a-af20-3adfa30a85b3 (.mdkg/work/task-write-the-csv-reader.md)
+created task-019173c2-bc3f-718a-af20-3adfa30a85b3 (.mdkg/work/task-write-the-csv-reader.md)
 $ mdkg list
 count: 3
-goal-01a173c2-bb84-775d-acd0-c6947a52038a | todo/p9 | Ship the importer
-task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe | todo/p9 | Parse the CSV header
-task-01a173c2-bc3f-718a-af20-3adfa30a85b3 | todo/p9 | Write the CSV reader
+goal-019173c2-bb84-775d-acd0-c6947a52038a | todo/p9 | Ship the importer
+task-019173c2-bbe6-7550-b12d-9f33d09ccfbe | todo/p9 | Parse the CSV header
+task-019173c2-bc3f-718a-af20-3adfa30a85b3 | todo/p9 | Write the CSV reader
 ```
 
 The UUID is a UUIDv7: its first 48 bits are the time it was made, and the
@@ -107,13 +107,13 @@ file (here with its empty keys left out):
 
 ```markdown
 ---
-id: task-01a173c2-bc3f-718a-af20-3adfa30a85b3
+id: task-019173c2-bc3f-718a-af20-3adfa30a85b3
 type: task
 title: Write the CSV reader
 status: todo
 priority: 9
-parent: goal-01a173c2-bb84-775d-acd0-c6947a52038a
-blocked_by: [task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe]
+parent: goal-019173c2-bb84-775d-acd0-c6947a52038a
+blocked_by: [task-019173c2-bbe6-7550-b12d-9f33d09ccfbe]
 created: 2026-10-25T15:51:44.447Z
 updated: 2026-10-25T15:51:44.447Z
 ---
@@ -128,7 +128,7 @@ renaming one of the files resolves it, and no reference changes.
 Commands that take a node accept:
 - the full id;
 - a unique prefix of the UUID, with or without the type, as git takes a
-  short commit SHA (`01a173c2-bc3f`, or `task-01a173c2-bc3f`);
+  short commit SHA (`019173c2-bc3f`, or `task-019173c2-bc3f`);
 - words from the title (`"csv header"`);
 - on a migrated graph, the node's old 0.6 id (`task-4`).
 
@@ -136,9 +136,9 @@ A handle that names more than one node fails with exit code 7 and lists
 the candidates (up to five):
 
 ```console
-$ mdkg show 01a173c2-bb
+$ mdkg show 019173c2-bb
 error node.ambiguous: that handle names 2 nodes
-  hint: matches: goal-01a173c2-bb84-775d-acd0-c6947a52038a  Ship the importer; task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe  Parse the CSV header; give more of the id, or the full id
+  hint: matches: goal-019173c2-bb84-775d-acd0-c6947a52038a  Ship the importer; task-019173c2-bbe6-7550-b12d-9f33d09ccfbe  Parse the CSV header; give more of the id, or the full id
 ```
 
 Machine-readable output (`--json` and the MCP server) always carries full
@@ -153,18 +153,18 @@ migrated 0.6 graph (a separate example):
 
 ```markdown
 ---
-id: task-01a09d36-a804-7497-ac85-094a3552b4cb
+id: task-019099f0-9804-7497-ac85-094a3552b4cb
 legacy_id: task-4
 type: task
 title: Map the old fields
 status: todo
 priority: 2
-created: 2026-09-14T00:00:00.004Z
-updated: 2026-09-14T00:00:00.004Z
+created: 2024-07-10T00:00:00.004Z
+updated: 2024-07-10T00:00:00.004Z
 ---
 # Overview
 
-See [task-3](task-01a09810-4c03-7c78-b939-6123eade2b25).
+See [task-3](task-019094ca-3c03-7c78-b939-6123eade2b25).
 ```
 
 The old id still works as a handle, and listings show it beside the new
@@ -173,18 +173,18 @@ one:
 ```console
 $ mdkg list
 count: 3
-task-01a09810-4c03-7c78-b939-6123eade2b25 (task-3) | todo/p2 | Import the old data
-task-01a09d36-a804-7497-ac85-094a3552b4cb (task-4) | todo/p2 | Map the old fields
-task-01a0a25d-0405-75fa-a9e9-f50a93143568 (task-5) | todo/p2 | Check the import
+task-019094ca-3c03-7c78-b939-6123eade2b25 | todo/p2 | Import the old data
+task-019099f0-9804-7497-ac85-094a3552b4cb | todo/p2 | Map the old fields
+task-01909f16-f405-75fa-a9e9-f50a93143568 | todo/p2 | Check the import
 $ mdkg show Import
 error node.ambiguous: that handle names 2 nodes
-  hint: matches: task-01a09810-4c03-7c78-b939-6123eade2b25 (task-3)  Import the old data; task-01a0a25d-0405-75fa-a9e9-f50a93143568 (task-5)  Check the import; give more of the id, or the full id; a legacy id like task-3 works too
+  hint: matches: task-019094ca-3c03-7c78-b939-6123eade2b25  Import the old data; task-01909f16-f405-75fa-a9e9-f50a93143568  Check the import; give more of the id, or the full id; a legacy id like task-3 works too
 ```
 
 A migrated id's time is its node's old `created` date plus its old number
 in milliseconds, so nodes created on the same day with the same number
 (`task-4` and `bug-4`) share the first 12 hex digits of their UUIDs. On a
-migrated graph, give a prefix its type (`task-01a09d36-a804`) or use the
+migrated graph, give a prefix its type (`task-019099f0-9804`) or use the
 legacy id (`task-4`).
 
 Every ref in the frontmatter uses the new ids; titles keep their mentions
@@ -198,8 +198,14 @@ as written. See [migrating from 0.6](migrating-from-0.6.md).
 checkpoint), else the built-in one. Its headings are the type's
 recommended headings, and `validate` warns (`node.heading_missing`) about
 each one a node's body lacks, in any order and at any level, case
-ignored. Edit a template and the recommendation follows it. The built-in
-templates' headings:
+ignored. Edit a template and the recommendation follows it. An active
+task (a `type: task` node that isn't `done`, `archived` or `backlog`) is
+held to more: an absent or empty `Out of scope` or `Done when` section is
+an error (`node.heading_missing`), as are its requirement findings
+(`req.missing`, `req.bad_line`, `req.not_ears`), and a write that would
+leave it so is refused; see
+[format 0.7, section 3.6](format-0.7.md#36-requirements-in-bodies). The
+built-in templates' headings:
 
 <!-- headings:start -->
 | Type | Recommended headings |
@@ -429,7 +435,7 @@ commits that node:
 
 ```console
 $ mdkg done "csv header"
-done task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe in 0f887ac5f4f4 (cs-1)
+done task-019173c2-bbe6-7550-b12d-9f33d09ccfbe in 0f887ac5f4f4 (cs-1)
 ```
 
 That commit is recorded as a changeset (`cs-1`). Work settles when it
@@ -728,7 +734,7 @@ titles, fields and bodies. Every word must match the start of a word:
 ```console
 $ mdkg search "csv reader"
 count: 1
-task-01a173c2-bc3f-718a-af20-3adfa30a85b3 | todo/p9 | Write the CSV reader
+task-019173c2-bc3f-718a-af20-3adfa30a85b3 | todo/p9 | Write the CSV reader
 ```
 
 The index behind it is a SQLite file in the git folder, one per worktree.

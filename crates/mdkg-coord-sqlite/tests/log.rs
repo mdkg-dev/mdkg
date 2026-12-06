@@ -1,5 +1,5 @@
 //! Every write that changes coordination state appends one record to the
-//! store's chain, in the same transaction (task-39).
+//! store's chain, in the same transaction.
 
 #[path = "common/temp.rs"]
 mod temp;
@@ -411,7 +411,7 @@ fn answers_shows_and_acks_record_their_latency() {
     s.verify_log().unwrap();
 }
 
-/// Lane 3's import (#22): one transaction, once per import id, with the
+/// The store's import: one transaction, once per import id, with the
 /// records' own times and actors after a `log.import` marker.
 #[test]
 fn an_import_lands_once_with_its_own_times() {
@@ -462,7 +462,7 @@ fn records_len(store: &Store) -> usize {
     store.log_texts().expect("log").len()
 }
 
-/// Lane 3's snapshot (#22): a copy `store snapshots` lists and `store
+/// The store's snapshot: a copy `store snapshots` lists and `store
 /// restore` takes.
 #[test]
 fn a_snapshot_is_a_copy_restore_takes() {
@@ -472,7 +472,7 @@ fn a_snapshot_is_a_copy_restore_takes() {
     drop(store);
     let copy = mdkg_coord_sqlite::snapshot(&dir.db(), "migrate").unwrap();
     assert!(
-        copy.ends_with("coord.sqlite.pre-8+msg5-to-migrate.sqlite"),
+        copy.ends_with("coord.sqlite.pre-9+msg5-to-migrate.sqlite"),
         "{copy:?}"
     );
     let listed = mdkg_coord_sqlite::backups(&dir.db()).unwrap();
@@ -493,9 +493,9 @@ fn a_snapshot_is_a_copy_restore_takes() {
     store.verify_log().unwrap();
 }
 
-/// Compaction (task-39): a `log.checkpoint` summarizes the records since
-/// the last one in at most 150 words, citing their first and last hashes;
-/// with nothing new there is nothing to write.
+/// Compaction: a `log.checkpoint` summarizes the records since the last one
+/// in at most 150 words, citing their first and last hashes; with nothing
+/// new there is nothing to write.
 #[test]
 fn a_checkpoint_summarizes_what_came_since_the_last() {
     let dir = Scratch::new("checkpoint");
@@ -561,9 +561,8 @@ fn a_0_7_node_is_named_by_its_id() {
     assert_eq!(records(&store)[2].subject[0], id);
 }
 
-/// Review of 2faa470: bodies purged under their retention are recorded
-/// (`msg.purge`) by whichever command found them due, and a failed record
-/// keeps the body.
+/// Bodies purged under their retention are recorded (`msg.purge`) by
+/// whichever command found them due, and a failed record keeps the body.
 #[test]
 fn retention_purges_are_recorded_with_the_deletion() {
     use mdkg_coord_sqlite::mail::InboxQuery;
@@ -604,9 +603,8 @@ fn retention_purges_are_recorded_with_the_deletion() {
     s.verify_log().unwrap();
 }
 
-/// Review of 2faa470: verify compares every journal entry with its record,
-/// and notices a record dropped from the end of the chain, a mail one
-/// included.
+/// Verify compares every journal entry with its record, and notices a
+/// record dropped from the end of the chain, a mail one included.
 #[test]
 fn verify_compares_the_journal_and_the_head() {
     let check = |name: &str, sql: &str| {
@@ -635,8 +633,7 @@ fn verify_compares_the_journal_and_the_head() {
     );
 }
 
-/// Review of 2faa470: snapshots taken at once each land whole, under
-/// their own names.
+/// Snapshots taken at once each land whole, under their own names.
 #[test]
 fn concurrent_snapshots_each_land_whole() {
     let dir = Scratch::new("snapshots");
@@ -671,7 +668,7 @@ fn concurrent_snapshots_each_land_whole() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
-/// The Sonnet review of 594da29: role and turn leases are named as such.
+/// Role and turn leases are named as such.
 #[test]
 fn role_and_turn_leases_are_named_as_such() {
     let dir = Scratch::new("roles");
@@ -681,7 +678,7 @@ fn role_and_turn_leases_are_named_as_such() {
     assert_eq!(r[1].subject[0], "role:reviewer");
 }
 
-/// Lane 3's rollback (#72): restore only while the chain still ends at
+/// The store's rollback: restore only while the chain still ends at
 /// the import's last record, decided under the restore's own lock.
 #[test]
 fn restore_if_head_refuses_once_the_head_moved() {
@@ -736,9 +733,9 @@ fn restore_if_head_refuses_once_the_head_moved() {
     assert_eq!(dir.store().journal().unwrap().len(), 1);
 }
 
-/// Spec-freeze finding 6: other kinds' bodies stay opaque. An imported
-/// record that happens to carry `journal` (even of a coordinator kind)
-/// doesn't count as one of this store's journal entries.
+/// Other kinds' bodies stay opaque. An imported record that happens to
+/// carry `journal` (even of a coordinator kind) doesn't count as one of
+/// this store's journal entries.
 #[test]
 fn imported_bodies_stay_opaque() {
     use mdkg_coord_sqlite::log::Imported;
@@ -773,9 +770,9 @@ fn imported_bodies_stay_opaque() {
     mdkg_log::bundle::verify_bundle(&bundle, None).unwrap();
 }
 
-/// Spec-freeze finding 7: once a record is cut from the chain's end, the
-/// next write refuses instead of moving the store's note past the gap,
-/// and verify still says so.
+/// Once a record is cut from the chain's end, the next write refuses
+/// instead of moving the store's note past the gap, and verify still says
+/// so.
 #[test]
 fn a_cut_tail_refuses_the_next_write() {
     let dir = Scratch::new("cut-then-write");
@@ -798,10 +795,10 @@ fn a_cut_tail_refuses_the_next_write() {
     assert!(matches!(store.verify_log(), Err(StoreError::Log(_))));
 }
 
-/// Orchestrator (2026-10-25), for unmerged branches migrated after main:
-/// a record whose migrate_digest the chain already holds is skipped, judged
-/// inside the import's own transaction, so a rollback of main before the
-/// branch's import means the branch imports them again.
+/// For unmerged branches migrated after main: a record whose migrate_digest
+/// the chain already holds is skipped, judged inside the import's own
+/// transaction, so a rollback of main before the branch's import means the
+/// branch imports them again.
 #[test]
 fn imports_skip_what_the_chain_already_holds() {
     use mdkg_coord_sqlite::log::Imported;

@@ -1,7 +1,6 @@
-//! The export receipt (docs/design/xcheck.md §6.1-6.2): a tree's digest,
-//! the receipt that names it, and its strict parse. One implementation,
-//! which both the export's producer and `xtask check --ci-env` call (root's
-//! D1 on task-01a21113-30d6).
+//! The export receipt: a tree's digest, the receipt that names it, and its
+//! strict parse. One implementation, which both the export's producer and
+//! `xtask check --ci-env` call.
 //!
 //! **A format freeze.** The digest's framing, its order and the receipt's
 //! bytes are pinned by the golden vectors V1 and V2 in this module's tests.
@@ -31,13 +30,13 @@
 //!
 //! **What the second `fstat` can't see.** A file's times move only at the
 //! filesystem's timestamp granularity. Linux stamps a write from its coarse
-//! clock, one scheduler tick (1-10 ms), so a same-size rewrite in the tick
-//! of the file's last change leaves size, mtime and ctime as they were.
-//! This walk can't see that rewrite; growth and truncation it always sees,
-//! through the reads. A caller that needs the tree unchanged compares the
-//! digest with a receipt and digests again before it relies on the tree
-//! (xtask's `--ci-env`, xcheck.md §6.4 steps 6 and 10). The bytes hashed are
-//! still the bytes handed on, whatever happened during the read.
+//! clock, one scheduler tick (1-10 ms), so a same-size rewrite in the tick of
+//! the file's last change leaves size, mtime and ctime as they were. This
+//! walk can't see that rewrite; growth and truncation it always sees, through
+//! the reads. A caller that needs the tree unchanged compares the digest with
+//! a receipt and digests again before it relies on the tree (xtask's
+//! `--ci-env`). The bytes hashed are still the bytes handed on, whatever
+//! happened during the read.
 //!
 //! **Cancelling** ([`Cancel`]): both passes take the caller's check and
 //! consult it before each system call that reads the tree, never inside
@@ -45,7 +44,7 @@
 //! [`Refusal::Cancelled`], no digest and no partial tree, and has closed
 //! every descriptor it opened.
 //!
-//! Designed against mistakes, not a hostile process (dec-01a2118b-1d00).
+//! Designed against mistakes, not a hostile process.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -534,10 +533,10 @@ fn root_refusal(kind: Special) -> Refusal {
 }
 
 /// The folder `dir` names, its last component never followed. A trailing
-/// slash makes `O_NOFOLLOW` follow a final link on Darwin, and a final `.`
-/// or `..` names a folder through its parent (review 1 F3): trailing
-/// slashes are dropped, a final `.` or `..` is refused, and the descriptor
-/// must be the folder an `lstat` of the same name sees.
+/// slash makes `O_NOFOLLOW` follow a final link on Darwin, and a final `.` or
+/// `..` names a folder through its parent: trailing slashes are dropped, a
+/// final `.` or `..` is refused, and the descriptor must be the folder an
+/// `lstat` of the same name sees.
 fn open_root(dir: &Path) -> Result<OwnedFd, Refusal> {
     let bytes = dir.as_os_str().as_bytes();
     let end = bytes.iter().rposition(|b| *b != b'/').map_or(0, |i| i + 1);
@@ -612,17 +611,15 @@ impl PrePass<'_> {
         let mut names: Vec<Vec<u8>> = Vec::new();
         let listing = rustix::fs::Dir::read_from(fd).map_err(|e| io_at(prefix, e))?;
         for entry in listing {
-            // Asked before each further step of the listing, any of which
-            // may read the next batch (review 1 F1); the first step is
-            // asked about above.
+            // Asked before each further step of the listing, any of which may
+            // read the next batch; the first step is asked about above.
             self.go_on()?;
             let entry = entry.map_err(|e| io_at(prefix, e))?;
             let name = entry.file_name().to_bytes();
             if name == b"." || name == b".." {
                 continue;
             }
-            // The caller's own root .git is left out before it's counted
-            // (review 1 F1).
+            // The caller's own root .git is left out before it's counted.
             if depth == 0 && self.is_own_git(fd, name) {
                 continue;
             }
@@ -832,8 +829,8 @@ impl Tree {
             }
             entries += 1;
         }
-        // A check that said stop during the last file's visit still wins:
-        // no digest for a cancelled walk (review 1 F2).
+        // A check that said stop during the last file's visit still wins: no
+        // digest for a cancelled walk.
         go_on(entries, bytes)?;
         Ok(Digested {
             hex: hasher.finish().hex().to_owned(),
@@ -852,7 +849,7 @@ fn changed(node: &Node, what: &'static str) -> Refusal {
 
 /// The file `node` in `parent`, read once: the descriptor's `fstat` and
 /// exactly its bytes. `go_on` is asked, with the bytes read so far, before
-/// each read (review 1 F2).
+/// each read.
 fn read_once(
     parent: &OwnedFd,
     node: &Node,

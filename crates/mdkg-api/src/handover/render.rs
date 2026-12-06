@@ -277,7 +277,7 @@ impl Section {
 
 fn pins(call: &Call) -> Section {
     let mut section = Section::new("Context pins");
-    let shown = crate::context::show(call, &ShowRequest {});
+    let shown = crate::context::show(call, &ShowRequest::default());
     let Some(data) = shown.data else {
         section.unavailable = shown
             .diagnostics

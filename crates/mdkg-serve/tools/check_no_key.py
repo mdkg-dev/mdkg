@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-derive and check enroll.rs's NO_KEY (Opus #7228).
+"""Re-derive and check enroll.rs's NO_KEY.
 
 NO_KEY is SHA-256 of b"mdkg-serve no-key stand-in <n>" for the first n
 whose 32 bytes decode to a canonical Ed25519 point of the prime-order
@@ -24,13 +24,13 @@ ENROLL_RS = pathlib.Path(__file__).resolve().parent.parent / "src" / "enroll.rs"
 
 
 def no_key_in_enroll_rs():
-    """The NO_KEY bytes as enroll.rs defines them (#7897, #7954)."""
+    """The NO_KEY bytes as enroll.rs defines them."""
     text = ENROLL_RS.read_text()
     m = re.search(r"const NO_KEY: \[u8; 32\] = \[(.*?)\];", text, re.S)
     if m is None:
         sys.exit("NO_KEY not found in " + str(ENROLL_RS))
     # Every element must be a two-digit hex literal and nothing else, so
-    # an expression such as `0x36 + 1` can't be misread (Terra 7 #8157).
+    # an expression such as `0x36 + 1` can't be misread.
     items = [i.strip() for i in m.group(1).split(",")]
     if items and items[-1] == "":
         items.pop()
@@ -75,7 +75,7 @@ def decode(enc):
         return None
     x = recover_x(y, 0)
     if x is None or (x == 0 and sign == 1):
-        # x = 0 with the sign bit set is a non-canonical encoding (#7897).
+        # x = 0 with the sign bit set is a non-canonical encoding.
         return None
     if x & 1 != sign:
         x = p - x
@@ -91,10 +91,10 @@ def main():
     if base is None or not full_order(base):
         sys.exit("the curve code fails on the base point")
     # x = 0 with the sign bit set (the identity, non-canonically) doesn't
-    # decode at all (#7897, Opus #8139, Terra 7 #8157).
+    # decode at all.
     if decode(bytes.fromhex("01" + "00" * 30 + "80")) is not None:
         sys.exit("the decoder accepts a non-canonical encoding")
-    # Small-order encodings are refused (#7897).
+    # Small-order encodings are refused.
     for bad in ["00" * 31 + "80", "ec" + "ff" * 30 + "7f"]:
         pt = decode(bytes.fromhex(bad))
         if pt is not None and full_order(pt):

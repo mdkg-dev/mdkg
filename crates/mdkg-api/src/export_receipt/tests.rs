@@ -1,13 +1,12 @@
-//! The format freeze (V1, V2, `to_json`), and docs/design/xcheck.md
-//! §6.6's XCHECK-E-1 cases: the walk's refusals, budgets and change
-//! checks, and the receipt's two-step parse.
+//! The format freeze (V1, V2, `to_json`), and the walk's refusals, budgets
+//! and change checks, and the receipt's two-step parse.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::*;
 
-/// V1 (xcheck.md §6.1): frozen. Changing it is schema v2.
+/// V1: frozen. Changing it is schema v2.
 const V1: &str = "a0de15d1f14c0963154ba9c7a7884fe605499c69497fb50e2cd601c15048fcba";
 /// V2, the ordering vector: frozen.
 const V2: &str = "0fea5f204ffbe0fa9f85338a1ea0752e839589c7ec9ca1504bfd161a01bbe415";
@@ -359,8 +358,8 @@ fn changed_during_read(change: impl Fn(&Path) + 'static) -> Refusal {
     let target = tree.path().join("README.md");
     // The file was just written. On Linux a write is stamped from the coarse
     // clock, so a same-size rewrite in the same tick would leave every time
-    // as it was (the module's "What the second fstat can't see"; wave kf100's
-    // Linux leg). Dated a day after the epoch, any later write moves mtime.
+    // as it was (the module's "What the second fstat can't see"). Dated a day
+    // after the epoch, any later write moves mtime.
     std::fs::OpenOptions::new()
         .write(true)
         .open(&target)
@@ -472,7 +471,7 @@ fn a_visitor_error_stops_the_walk() {
     assert!(matches!(refused, Refusal::Visit { path, .. } if path == b"README.md"));
 }
 
-// Cancelling (EXPORTCANCEL).
+// Cancelling.
 
 /// A check that says stop from its `n`th consultation on, counting them.
 fn cancel_at(n: usize) -> (std::rc::Rc<std::cell::Cell<usize>>, impl Fn() -> bool) {
@@ -529,7 +528,7 @@ fn a_cancel_stops_a_listing_between_its_batches() {
 /// The digest walk asks before each entry in digest order (README.md, bin,
 /// bin/tool, src, src/a.rs), before each file's payload read and before its
 /// EOF read, stops at once, and returns no digest: the files visited before
-/// the stop are all a caller sees (N3).
+/// the stop are all a caller sees.
 #[test]
 fn a_cancel_stops_the_digest_walk_between_entries() {
     let tree = v1_tree();
@@ -664,7 +663,7 @@ fn a_walk_that_saw_its_check_say_stop_returns_no_digest() {
 }
 
 /// A check that never cancels leaves both passes as they were: V1, and the
-/// same digest `digest` gives (R3).
+/// same digest `digest` gives.
 #[test]
 fn a_check_that_never_cancels_changes_nothing() {
     let tree = v1_tree();
@@ -680,9 +679,9 @@ fn a_check_that_never_cancels_changes_nothing() {
 }
 
 /// A walk cancelled at its deepest point, in either pass, closes every
-/// descriptor it opened before it returns (R2): in the pre-pass while it
-/// lists d8 (the root, eight folders and the listing's own descriptor),
-/// in the walk while it reads f (the root, eight folders and f).
+/// descriptor it opened before it returns: in the pre-pass while it lists d8
+/// (the root, eight folders and the listing's own descriptor), in the walk
+/// while it reads f (the root, eight folders and f).
 #[test]
 fn a_cancelled_walk_holds_no_descriptor() {
     use std::os::unix::fs::MetadataExt as _;
@@ -877,8 +876,8 @@ fn the_profile_raises_the_limits_both_sides_use() {
 
 // Review 1's findings (V1 at c5a60e0a0).
 
-/// F1: the caller's own `.git` takes no entry from the budget, so a tree
-/// exactly at its limit passes with or without it.
+/// The caller's own `.git` takes no entry from the budget, so a tree exactly
+/// at its limit passes with or without it.
 #[test]
 fn the_callers_own_git_takes_no_entry_from_the_budget() {
     // Every entry in the root's one listing, so the count reaches its limit
@@ -919,8 +918,8 @@ fn a_dot_export_root_explains_the_refusal() {
     }
 }
 
-/// F3: a trailing slash (or a final `.`) never lets the root's last
-/// component be followed as a link.
+/// A trailing slash (or a final `.`) never lets the root's last component be
+/// followed as a link.
 #[test]
 fn a_linked_root_is_refused_however_its_path_ends() {
     let top = Scratch::new();
@@ -954,8 +953,8 @@ fn a_linked_root_is_refused_however_its_path_ends() {
     }
 }
 
-/// F2: only a JSON object, valid UTF-8 throughout, can name an
-/// unsupported schema.
+/// Only a JSON object, valid UTF-8 throughout, can name an unsupported
+/// schema.
 #[test]
 fn only_a_well_formed_object_is_unsupported() {
     let array_v2 = b"[\"mdkg.export.receipt.v2\"]".to_vec();

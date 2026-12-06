@@ -6,7 +6,7 @@
 //! the index is updated to match, as git's commit with named paths does; no
 //! other path changes. The caller decides which paths may be named and
 //! which operations it authorizes (its check); this module commits, under
-//! KCOMMITCAS's contract (the B0 managed-turn contract, §6):
+//! this contract:
 //!
 //! - **The expected head binds.** [`commit_at`] commits only at the
 //!   [`ExpectedHead`] it's given: the repository (its common folder's
@@ -34,12 +34,11 @@
 //!   module `names`). Index entries the request doesn't name
 //!   keep their path, mode, object, stage and flags; only git's racy-clean
 //!   smudge of their size ([`smudge_racily_clean`]) may touch them.
-//! - **Resolve-undo is kept** (docs/design/resolve-undo.md): the index's
-//!   REUC records stay byte for byte, and a named path's conflict stages
-//!   the commit drops are recorded as git records them. TREE, UNTR and
-//!   FSMN are left out, for git to rebuild; any other extension, or index
-//!   bytes the walk finds malformed, is unsupported, and malformed REUC
-//!   data refuses with nothing written.
+//! - **Resolve-undo is kept**: the index's REUC records stay byte for byte,
+//!   and a named path's conflict stages the commit drops are recorded as
+//!   git records them. TREE, UNTR and FSMN are left out, for git to
+//!   rebuild; any other extension, or index bytes the walk finds malformed,
+//!   is unsupported, and malformed REUC data refuses with nothing written.
 //! - **Four outcomes, by type** ([`Stopped`]): refused before anything is
 //!   written (a typed [`Refusal`] for the checks that have one); failed
 //!   after the objects were published, with every ref, its reflogs and
@@ -1458,8 +1457,7 @@ fn commit_unscreened(
 
 /// The index file as read back under git's index lock. Bytes that are the
 /// original index are `Original` first, even when the new index is the
-/// same bytes (a commit that restages nothing): restored is restored
-/// (KCOMMITGAPS F4).
+/// same bytes (a commit that restages nothing): restored is restored.
 fn index_now(index: &Path, new: &[u8], old: Option<&[u8]>) -> IndexNow {
     match std::fs::read(index) {
         Ok(bytes) if Some(bytes.as_slice()) == old => IndexNow::Original,

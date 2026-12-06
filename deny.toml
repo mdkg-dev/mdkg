@@ -1,6 +1,6 @@
 # xtask check runs cargo-deny offline. Workspace edges are checked by
 # mdkg guard against guard/layers.toml, which owns the kernel layer rules.
-# Starting zero exceptions approved by dec-01a215d3-911a.
+# Starting zero exceptions, as a recorded decision approved.
 [graph]
 all-features = true
 

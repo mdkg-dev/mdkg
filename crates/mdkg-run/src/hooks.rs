@@ -57,8 +57,8 @@ impl Owner {
     /// Whether the owning process is gone: on this host, its pid not
     /// running or running with another start time (the launcher's own
     /// test, [`mdkg_session::host::holder_gone`]). With no start time recorded, a
-    /// pid found not running still proves it gone (review of 6090d38); a
-    /// process that can't be read never does.
+    /// pid found not running still proves it gone; a process that can't be read
+    /// never does.
     pub fn gone(&self) -> bool {
         if self.started.is_empty() {
             return mdkg_session::host::this_host().is_some_and(|h| h == self.host)
@@ -156,7 +156,7 @@ fn thread_file(common: &Path, harness: &str, session: &str) -> PathBuf {
 
 /// The one lock every thread record's write, removal and pruning takes: a
 /// stable file that's never removed, so no two writers can each hold a lock
-/// on a different copy of it (review of 6090d38).
+/// on a different copy of it.
 fn threads_lock(common: &Path) -> PathBuf {
     dir(common).join("threads.lock")
 }
@@ -260,7 +260,7 @@ const THREADS_KEPT: usize = 256;
 /// Drops the record of each thread no live attach owns that is older than
 /// [`THREAD_KEEP_MS`] or past the newest [`THREADS_KEPT`], under the threads'
 /// lock, so a session that just wrote is never dropped and a live attach's
-/// never is (review of b02b639). Best effort.
+/// never is. Best effort.
 fn prune_threads(common: &Path, now_ms: u64, keep: &Path) {
     let _ = locked(&threads_lock(common), || {
         let mut loose: Vec<(PathBuf, u64)> = std::fs::read_dir(threads_dir(common))
@@ -388,7 +388,7 @@ pub fn turn_actor(
 
 /// Claude's canonical hooks file, `.mdkg/hooks/claude/settings.json`: the
 /// fragment calling `bin`, as pretty JSON. The projection merges it into
-/// `.claude/settings.local.json` (lane 6's install; dec-01a18ee0 item 11).
+/// `.claude/settings.local.json` (see install).
 pub fn claude_canonical(bin: &str) -> String {
     let mut s = serde_json::to_string_pretty(&claude_fragment(bin)).unwrap_or_default();
     s.push('\n');
@@ -461,8 +461,8 @@ const EVENTS: &[&str] = &["start", "stop", "wait", "edit"];
 /// Whether a command is exactly one mdkg wrote: an mdkg binary (named
 /// `mdkg`, or `mdkg-` and more, by any path), then `hook <event> --harness
 /// claude`, and for `wait` its `--timeout <secs>`, with nothing else: no
-/// other word, operator or command (review of dc22004), so a command of
-/// the user's that also runs a hook is the user's.
+/// other word, operator or command, so a command of the user's that also
+/// runs a hook is the user's.
 fn is_our_command(command: &str) -> bool {
     let Some((program, rest)) = first_word(command) else {
         return false;
@@ -557,7 +557,7 @@ pub fn merge_claude(settings: Value, fragment: &Value) -> Value {
 }
 
 /// Where OpenCode loads mdkg's plugin from: a plugin is a folder, its entry
-/// `server.ts` (spike, 2026-10-25: plain files in `plugins/` are skipped).
+/// `server.ts` (OpenCode skips plain files in `plugins/`).
 pub const OPENCODE_PLUGIN_PATH: &str = ".opencode/plugins/mdkg/server.ts";
 
 /// OpenCode 2.1's plugin for [`OPENCODE_PLUGIN_PATH`], calling `bin`:
@@ -1210,10 +1210,9 @@ mod tests {
     }
 
     /// Hook writers and pruning racing an attach never cost the attach its
-    /// binding: every write, removal and prune takes one stable lock
-    /// (reviews of 6090d38 and 6d8e405). The old records are past
-    /// THREAD_KEEP_MS on the writers' clock, so pruning really runs while
-    /// the attach's session is written.
+    /// binding: every write, removal and prune takes one stable lock. The
+    /// old records are past THREAD_KEEP_MS on the writers' clock, so
+    /// pruning really runs while the attach's session is written.
     #[test]
     fn hooks_and_pruning_racing_an_attach_keep_its_binding() {
         let common = scratch("race");
@@ -1403,11 +1402,11 @@ mod tests {
 
     #[test]
     fn the_fragment_calls_the_binary_for_each_event() {
-        let f = claude_fragment("/opt/my bin/mdkg-next");
+        let f = claude_fragment("/opt/my bin/mdkg-beta");
         let start = f["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
             .expect("command");
-        assert_eq!(start, "'/opt/my bin/mdkg-next' hook start --harness claude");
+        assert_eq!(start, "'/opt/my bin/mdkg-beta' hook start --harness claude");
         let stop = &f["hooks"]["Stop"][0]["hooks"];
         assert_eq!(stop[1]["asyncRewake"], true);
         assert!(
@@ -1427,7 +1426,7 @@ mod tests {
         let entry = |c: &str| json!({"hooks": [{"type": "command", "command": c}]});
         assert!(is_ours(&entry("mdkg hook stop --harness claude")));
         assert!(is_ours(&entry(
-            "/usr/local/bin/mdkg-next hook edit --harness claude"
+            "/usr/local/bin/mdkg-beta hook edit --harness claude"
         )));
         assert!(is_ours(&entry("'/a b/mdkg' hook start --harness claude")));
         assert!(is_ours(&entry(
@@ -1548,7 +1547,7 @@ mod tests {
         assert!(p.contains("if (!r.ok) throw new Error(\"mdkg couldn't check this edit; inspect the plugin log before retrying\")"));
         assert!(!p.contains("r.why"));
         // The project's folder, not the server's; one failure doesn't end
-        // the event loop (review of bb0f8fb).
+        // the event loop.
         assert!(p.contains("ctx.location?.directory"));
         assert!(p.contains("        } catch {}\n      }\n    })()"));
     }

@@ -1,5 +1,4 @@
-//! Timings on a real graph (task-41's speed criterion): a cold build under
-//! 2 s, queries under 100 ms.
+//! Timings on a real graph: a cold build under 2 s, queries under 100 ms.
 //!
 //! Point `MDKG_BENCH_GRAPH` at a read-only copy of a graph (never a live
 //! repository) and run:

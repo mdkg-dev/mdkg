@@ -43,7 +43,7 @@ use crate::Report;
 /// The binary's own name, for the next steps it prints.
 use mdkg_format::program::BIN;
 
-/// Where the default orchestration names put agents (lane 5).
+/// Where the default orchestration names put agents.
 pub const DEFAULT_BRANCH: &str = "agent/{agent}";
 pub const DEFAULT_WORKTREE: &str = ".worktrees/{agent}";
 
@@ -443,8 +443,7 @@ fn init_observed(
     if let Some(setup) = args.setup {
         return init_setup(root, args, setup);
     }
-    // Ref mode: the graph is created on the graph ref, never in a checkout
-    // (edd-01a18867, "Creating a graph without a checkout").
+    // Ref mode: the graph is created on the graph ref, never in a checkout.
     if !args.in_checkout && in_git(root) {
         // Init may create `root`: ask git from the nearest folder that
         // exists, which is in the same repository.
@@ -550,7 +549,7 @@ fn init_observed(
     let mut next = vec![
         format!("{BIN} doctor"),
         format!("{BIN} new goal \"...\""),
-        format!("{BIN} new task \"...\" --status todo"),
+        format!("{BIN} new task \"...\""),
         format!("{BIN} next"),
     ];
     next.insert(1, format!("{BIN} install --enable <projections>"));
@@ -590,7 +589,7 @@ fn init_observed(
 }
 
 /// `node edit`'s copies stay out of git in ref mode, as `install --setup`
-/// leaves it (B18): adds the exclusion once, and a dry run says it would.
+/// leaves it: adds the exclusion once, and a dry run says it would.
 fn exclude_edit(top: &Path, dry_run: bool, notes: &mut Vec<String>) -> Result<(), GraphError> {
     use crate::setup;
     let common = crate::leases::graph::git::common_dir(top).map_err(crate::store::git_error)?;
@@ -713,18 +712,16 @@ fn init_setup(
         ));
     }
     // A graph below the root (checkout mode supports `sub/.mdkg`) would be
-    // read from the new root graph once the whole clone is in ref mode
-    // (Terra #20413). install --setup moves only a root graph, so the
-    // hint doesn't send the user there (Opus #20438).
+    // read from the new root graph once the whole clone is in ref mode.
+    // install --setup moves only a root graph, so the hint doesn't send the
+    // user there.
     let (nested, root_indexed) = checkout_graphs(&top)?;
-    // A staged root config still on disk for lstat is a dangling link,
-    // which restoring wouldn't bring back (Opus #20759): the next check
-    // names it.
+    // A staged root config still on disk for lstat is a dangling link, which
+    // restoring wouldn't bring back: the next check names it.
     let config_lstat = std::fs::symlink_metadata(top.join(CONFIG_PATH)).is_ok();
     if root_indexed && !config_lstat {
-        // Staged, then removed from disk: committing alone wouldn't
-        // bring the files back, and install --setup refuses their
-        // deletion (Terra #20666).
+        // Staged, then removed from disk: committing alone wouldn't bring the
+        // files back, and install --setup refuses their deletion.
         return Err(usage(
             Code::InitExists,
             format!(
@@ -732,8 +729,8 @@ fn init_setup(
                  the checkout), so init --setup starts no second one"
             ),
             // Only the deleted paths: a plain `git restore .mdkg` would
-            // discard unstaged edits beside them (Terra #20704), and each
-            // name is literal, never a glob (Terra #20738).
+            // discard unstaged edits beside them, and each name is literal,
+            // never a glob.
             format!(
                 "restore only its deleted files with `git ls-files -d -z -- .mdkg | xargs -0 git \
                  --literal-pathspecs restore --`, commit the graph, and `{BIN} install --setup {name}` moves it to \
@@ -744,8 +741,8 @@ fn init_setup(
     }
     if nested.iter().any(|p| p == CONFIG_PATH) {
         // The index may hold a regular config the link replaced on disk:
-        // unstaging that would lose it, so it's restored instead (Terra
-        // #20897). Only a staged link (mode 120000) is unstaged.
+        // unstaging that would lose it, so it's restored instead. Only a
+        // staged link (mode 120000) is unstaged.
         let staged_link = root_indexed && {
             let out = crate::leases::graph::git::command(&top)
                 .args(["ls-files", "-s", "-z", "--", CONFIG_PATH])
@@ -759,8 +756,8 @@ fn init_setup(
                 "{CONFIG_PATH} is in the checkout but isn't a readable file (a dangling link?), \
                  so init --setup starts no graph beside it"
             ),
-            // A staged link stays in the index once removed, and the
-            // rerun would call it a staged graph (Terra #20882).
+            // A staged link stays in the index once removed, and the rerun
+            // would call it a staged graph.
             if staged_link {
                 format!(
                     "remove {CONFIG_PATH} and unstage it (`git rm -q --cached {CONFIG_PATH}`), \
@@ -777,11 +774,11 @@ fn init_setup(
             },
         ));
     }
-    // Every other worktree shares the config init --setup changes, so a
-    // graph anywhere in one would be left unread once the clone is in ref
-    // mode (Terra #20633). Git lists one under an ignored folder only as
-    // `dir/`, and one outside the checkout not at all, so each worktree
-    // from the records gets the same scan as this one (Terra #20691).
+    // Every other worktree shares the config init --setup changes, so a graph
+    // anywhere in one would be left unread once the clone is in ref mode. Git
+    // lists one under an ignored folder only as `dir/`, and one outside the
+    // checkout not at all, so each worktree from the records gets the same
+    // scan as this one.
     let here = std::fs::canonicalize(&top).unwrap_or_else(|_| top.clone());
     let others = crate::leases::graph::git::worktrees(&top)
         .map_err(|e| graph_error("io.git_failed", e.to_string()))?;
@@ -799,8 +796,8 @@ fn init_setup(
         };
         let shown = mdkg_format::shell::hint_word(&wt.to_string_lossy());
         // The main checkout's git folder is the common one, whatever its
-        // `.git` is (a file with --separate-git-dir); `git worktree
-        // remove` takes only linked ones (Opus #20726).
+        // `.git` is (a file with --separate-git-dir); `git worktree remove`
+        // takes only linked ones.
         let primary = main_checkout(wt);
         return Err(usage(
             Code::InitExists,
@@ -841,13 +838,12 @@ fn init_setup(
                 .into(),
         ));
     }
-    // The setup's own graph destination: a fetched branch there is the
-    // team's graph (or something else), never one to start beside, even
-    // with --new-graph; it honours a hand-set mdkg.graph.remoteRef (Terra
-    // #20413).
+    // The setup's own graph destination: a fetched branch there is the team's
+    // graph (or something else), never one to start beside, even with
+    // --new-graph; it honours a hand-set mdkg.graph.remoteRef.
     if let Some(remote) = remote {
-        // The common config alone, as graph resolution reads it (Terra
-        // #20453): a worktree's own config never masks it.
+        // The common config alone, as graph resolution reads it: a worktree's
+        // own config never masks it.
         let common = crate::leases::graph::git::common_dir(&top)
             .map_err(|e| graph_error("graph.io", e.to_string()))?;
         let configured = mdkg_git::own_config_value(&common, "mdkg.graph.remoteRef")
@@ -870,7 +866,7 @@ fn init_setup(
                      --setup starts no new graph there"
                 ),
                 {
-                    // Every name a hint shows is one shell word (Terra #20453).
+                    // Every name a hint shows is one shell word.
                     let shown = mdkg_format::shell::hint_word(&fetched);
                     let setup_args = match args.graph_remote.as_deref() {
                         Some(r) if setup == install_setup::Setup::Professional => {
@@ -912,7 +908,7 @@ fn init_setup(
     // personal one), with nothing written.
     let preview = install_setup::setup(&top, &choice(true), no_projections)?;
     // A graph fetched from this setup's own graph remote would be adopted,
-    // which is install's, not a new graph, even with --new-graph (#20348).
+    // which is install's, not a new graph, even with --new-graph.
     if let Some(from) = &preview.adopts {
         return Err(usage(
             Code::InitGraphFetched,
@@ -968,8 +964,8 @@ fn init_setup(
         mdkg_graph::refwrite::identity::check_commit_identity(&top)
             .map_err(|e| graph_error(e.code(), e.to_string()))?;
     }
-    // The work choice comes first, so a prompt never runs after the keys
-    // are written, and the preview shows what the run does (#20348).
+    // The work choice comes first, so a prompt never runs after the keys are
+    // written, and the preview shows what the run does.
     let work = match args.work {
         Some(w) => w,
         None => args.work()?,
@@ -1076,8 +1072,8 @@ fn init_setup(
 
 /// Puts the setup keys back as `before` had them, after a failure that's
 /// already being reported; returns the git commands for the writes that
-/// didn't take, so the report names them (Terra #20413). Written
-/// in-process, as `git config --file` writes them.
+/// didn't take, so the report names them. Written in-process, as
+/// `git config --file` writes them.
 fn restore_keys(file: &Path, before: &[(&str, Option<String>)]) -> Vec<String> {
     let mut failed = Vec::new();
     // `mdkg.graph.ref` last: the clone leaves ref mode only once the rest
@@ -1178,7 +1174,7 @@ fn init_ref(
     let at = root.ancestors().find(|d| d.is_dir()).unwrap_or(root);
     let top = crate::leases::graph::git::toplevel(at).map_err(crate::store::git_error)?;
     // A creation that didn't finish (a crash, a failed write) resumes with
-    // its own id rather than minting another (g-core, Opus #8345).
+    // its own id rather than minting another.
     let pending = graph
         .pending_creation()
         .map_err(from_ref)?
@@ -1309,7 +1305,7 @@ fn init_ref(
         next: vec![
             format!("{BIN} doctor"),
             format!("{BIN} new goal \"...\""),
-            format!("{BIN} new task \"...\" --status todo"),
+            format!("{BIN} new task \"...\""),
             format!("{BIN} next"),
         ],
     });
@@ -2276,12 +2272,11 @@ fn linked(dir: &Path) -> Option<bool> {
     Some(real(&checkout.git_dir)? != real(&checkout.common)?)
 }
 
-/// The graph configs in one checkout: tracked, untracked, ignored (an
-/// ignored `sub/.mdkg/`), and on HEAD with only its removal staged
-/// (Terra #20453), by relative path, sorted. The flag says the root
-/// config is in the index or on HEAD. Reads trees and the index, never a
-/// blob, and a git failure is an error rather than an absent graph (Terra
-/// #20691).
+/// The graph configs in one checkout: tracked, untracked, ignored (an ignored
+/// `sub/.mdkg/`), and on HEAD with only its removal staged, by relative path,
+/// sorted. The flag says the root config is in the index or on HEAD. Reads
+/// trees and the index, never a blob, and a git failure is an error rather
+/// than an absent graph.
 fn checkout_graphs(dir: &Path) -> Result<(Vec<String>, bool), GraphError> {
     use crate::leases::graph::graph_error;
     const NESTED: &str = ":(glob)**/.mdkg/config.json";
@@ -2327,12 +2322,11 @@ fn checkout_graphs(dir: &Path) -> Result<(Vec<String>, bool), GraphError> {
                 ),
             ));
         }
-        // Only config files: the ignored listing also names ignored
-        // embedded repositories (a linked worktree under an ignored
-        // `.worktrees/`) as `dir/` entries, whatever they hold (Terra
-        // #20565). The root config counts too: one only in the index
-        // (staged, then removed from disk) is on neither disk nor HEAD
-        // (Opus #20627).
+        // Only config files: the ignored listing also names ignored embedded
+        // repositories (a linked worktree under an ignored `.worktrees/`) as
+        // `dir/` entries, whatever they hold. The root config counts too: one
+        // only in the index (staged, then removed from disk) is on neither
+        // disk nor HEAD.
         let listed = String::from_utf8_lossy(&out.stdout);
         let listed: Vec<&str> = listed.split('\0').collect();
         root_indexed |= (i == 0 || i == 3) && listed.contains(&CONFIG_PATH);
@@ -2418,7 +2412,7 @@ mod tests {
     }
 
     /// The dry run's next command keeps every option the run needs, and a
-    /// failed restore is named in the hint (Terra #20413).
+    /// failed restore is named in the hint.
     #[test]
     fn init_setup_reruns_with_its_options_and_names_a_failed_restore() {
         let args = parsed_init(&[
@@ -2449,10 +2443,10 @@ mod tests {
         assert!(e.diagnostic.hint.is_none());
     }
 
-    /// The setup keys go back as they were, written in-process with no
-    /// git started: a value restored, a key setup added unset, one never
-    /// set left alone, and a key with two values unset whole, as
-    /// `--unset-all` unsets it (review 1 F1).
+    /// The setup keys go back as they were, written in-process with no git
+    /// started: a value restored, a key setup added unset, one never set left
+    /// alone, and a key with two values unset whole, as `--unset-all` unsets
+    /// it.
     #[test]
     fn restore_keys_writes_the_common_config_in_process() {
         let dir = std::env::temp_dir().join(format!("mdkg-init-restore-{}", uuid::Uuid::now_v7()));
@@ -2486,8 +2480,8 @@ mod tests {
     }
 
     /// A main checkout whose `.git` is a file (--separate-git-dir, a git
-    /// folder name ending in a space) is still the main one; a failed
-    /// listing names git's reason (Opus #20759, Terra #20758).
+    /// folder name ending in a space) is still the main one; a failed listing
+    /// names git's reason.
     #[test]
     fn main_checkout_by_git_dir_and_listing_errors_say_why() {
         let base = std::env::temp_dir().join(format!(

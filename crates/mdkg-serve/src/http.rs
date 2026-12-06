@@ -1,5 +1,5 @@
 //! The parsed request and the response, as `mdkg-serve` sees them: the
-//! types are `mdkg-wire`'s codec's (L1), which does HTTP/1.1 framing and
+//! types are `mdkg-wire`'s codec's, which does HTTP/1.1 framing and
 //! TLS behind [`Codec`](mdkg_wire::codec::Codec); everything after
 //! parsing is here, through [`HeadExt`].
 
@@ -9,7 +9,7 @@ pub use mdkg_wire::codec::{RequestHead, Response};
 
 use crate::refusal::Refusal;
 
-/// What serve reads from a request's head (S21), before any body byte:
+/// What serve reads from a request's head, before any body byte:
 /// header values, the query, the resume cursor and the body length.
 pub trait HeadExt {
     /// Every value of the header `name` (lowercase).
@@ -70,16 +70,14 @@ impl HeadExt for RequestHead {
     /// Where a stream resumes: only the signed `after` query parameter,
     /// decoded. `Ok(None)` when it is absent, and each route then keeps its
     /// own start: `/v1/events` at the head, a turn's output from its
-    /// retained journal's start, `msg wait` with the unacked backlog
-    /// (#7213). A repeated `after`, or a malformed query, is refused rather
-    /// than read as absent, which would skip events. An empty `after` is
-    /// returned as it is, for the route's cursor reader to refuse:
-    /// `api.bad_cursor` with the head on `/v1/events` and a turn's output
-    /// (Terra 1 #6928), `usage.invalid_arguments` on `msg wait` (#8185,
-    /// Terra 2 #8457).
-    /// `Last-Event-ID` is never read, since the signing profile doesn't
-    /// cover it and a party in the path could move the cursor (Decided,
-    /// #6673; clients resume with `?after=<cursor>`).
+    /// retained journal's start, `msg wait` with the unacked backlog. A
+    /// repeated `after`, or a malformed query, is refused rather than read
+    /// as absent, which would skip events. An empty `after` is returned as
+    /// it is, for the route's cursor reader to refuse: `api.bad_cursor`
+    /// with the head on `/v1/events` and a turn's output,
+    /// `usage.invalid_arguments` on `msg wait`. `Last-Event-ID` is never
+    /// read, since the signing profile doesn't cover it and a party in the
+    /// path could move the cursor (clients resume with `?after=<cursor>`).
     fn stream_after(&self) -> Result<Option<String>, Refusal> {
         let cursor = || Refusal::new(Code::UsageInvalidArguments, ErrorKind::Usage, "cursor");
         let mut after = None;
@@ -191,7 +189,7 @@ mod tests {
         assert_eq!(after("after=%ff"), Err("query"));
         assert_eq!(after("kind=%"), Err("query"));
         // Empty is a cursor for the reader to refuse (api.bad_cursor with
-        // the head), never absent (Terra 1 #6928).
+        // the head), never absent.
         assert_eq!(after("after="), Ok(Some(String::new())));
         assert_eq!(after("after"), Ok(Some(String::new())));
         assert_eq!(after("after=&after=s1:2"), Err("cursor"));

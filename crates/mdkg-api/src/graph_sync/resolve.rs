@@ -54,12 +54,12 @@ pub struct ResolveData {
     pub cleared: usize,
 }
 
-/// The `graph.resolve` operation. The call's actor is the one whose own
-/// lease doesn't block the resolution. Several paths settle together, in
-/// one commit (a remote rename and a local edit are two paths of one
-/// change), and the result passes the same strict validation a sync's
-/// merge does before the graph moves (DECISION 18 (V)): a duplicate id or
-/// a broken definition is refused, and every conflict stays open.
+/// The `graph.resolve` operation. The call's actor is the one whose own lease
+/// doesn't block the resolution. Several paths settle together, in one commit
+/// (a remote rename and a local edit are two paths of one change), and the
+/// result passes the same strict validation a sync's merge does before the
+/// graph moves: a duplicate id or a broken definition is refused, and every
+/// conflict stays open.
 pub(crate) fn resolve_op(call: &Call, req: &ResolveRequest) -> Report<ResolveData> {
     let mut notices = Vec::new();
     let ran = resolve(call, req, &mut notices);
@@ -87,13 +87,13 @@ fn resolve(
     let (top, graph) = ref_mode(call, call.folder())?;
     call_outside_turn(call, &top, &graph, "graph.sync_in_turn")?;
     unbind();
-    // Held from reading the entries to clearing them, so no sync in
-    // between records or drops one (design review, Astra 2).
+    // Held from reading the entries to clearing them, so no sync in between
+    // records or drops one.
     let sync_lock = sync::lock(&graph.common).map_err(from_ref)?;
     let list = sync::conflicts(&graph.common, tip(&graph).as_deref()).map_err(from_ref)?;
-    // Each path as the conflict records it: one typed as `graph
-    // conflicts` shows it, hidden characters escaped, settles the same
-    // conflict as the original (Terra #19906).
+    // Each path as the conflict records it: one typed as `graph conflicts`
+    // shows it, hidden characters escaped, settles the same conflict as the
+    // original.
     let mut picked: Vec<&sync::Conflict> = req
         .paths
         .iter()
@@ -201,8 +201,8 @@ fn resolve(
             .map_err(|e| from_ref(e.into()))?;
         Some(receipt.commit)
     };
-    // All in one write (Terra #19565): a retry after a crash here selects
-    // the same entries and publishes nothing new.
+    // All in one write: a retry after a crash here selects the same entries
+    // and publishes nothing new.
     let cleared = sync::clear_conflicts(&graph.common, &sync_lock, &entries).map_err(from_ref)?;
     let took = match req.take {
         Take::Local => "local",
@@ -216,11 +216,10 @@ fn resolve(
     })
 }
 
-/// The one open conflict on `path` a resolution settles (DECISION 20,
-/// Terra #19640): the only one, or the one in `merge` (a commit id
-/// prefix). With several and no `merge`, it refuses and lists them, so a
-/// retry after an uncertain outcome never settles an older conflict in
-/// place of the one the person chose.
+/// The one open conflict on `path` a resolution settles: the only one, or the
+/// one in `merge` (a commit id prefix). With several and no `merge`, it
+/// refuses and lists them, so a retry after an uncertain outcome never
+/// settles an older conflict in place of the one the person chose.
 fn select<'a>(
     list: &'a [sync::Conflict],
     path: &str,
@@ -275,11 +274,11 @@ fn select<'a>(
     }
 }
 
-/// Refuses a resolution of a node someone else holds a lease on (Terra
-/// #17687): a worker's lease protects the graph version it works from,
-/// and a person's resolution would overwrite it. The lease is looked up
-/// by path and by the node's id in either version. A store that can't be
-/// read refuses too, as every lease-checking operation does.
+/// Refuses a resolution of a node someone else holds a lease on: a worker's
+/// lease protects the graph version it works from, and a person's resolution
+/// would overwrite it. The lease is looked up by path and by the node's id in
+/// either version. A store that can't be read refuses too, as every
+/// lease-checking operation does.
 fn not_leased<'a>(
     call: &Call,
     top: &Path,
@@ -341,8 +340,8 @@ fn not_leased<'a>(
 
 /// The ids a node file's front matter may name: what the format's parser
 /// reads (either lexical rule), and a tolerant scan beside it (CRLF lines,
-/// spaces around the key), so a lookup never misses a valid spelling
-/// (Terra #17986). Extra candidates only mean extra lease lookups.
+/// spaces around the key), so a lookup never misses a valid spelling. Extra
+/// candidates only mean extra lease lookups.
 fn frontmatter_ids(bytes: &[u8]) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Vec::new();
@@ -382,8 +381,8 @@ fn frontmatter_ids(bytes: &[u8]) -> Vec<String> {
 mod tests {
     use super::{ResolveRequest, frontmatter_ids};
 
-    /// P2CLI-GRAPH review 1 F1: a path is never split at a comma, from an
-    /// array (the CLI's positionals) or one text (an MCP tool's).
+    /// A path is never split at a comma, from an array (the CLI's
+    /// positionals) or one text (an MCP tool's).
     #[test]
     fn each_path_is_kept_whole() {
         let req = |v: serde_json::Value| -> Vec<String> {
@@ -403,7 +402,7 @@ mod tests {
 
     #[test]
     fn every_valid_spelling_of_the_id_is_found() {
-        let id = "task-01a1a432-0827-7632-851d-9a4435c3ef63";
+        let id = "task-0192f3a4-0000-7000-8000-00000000c109";
         for text in [
             format!("---\nid: {id}\ntype: task\n---\nbody\n"),
             format!("---\r\nid: {id}\r\ntype: task\r\n---\r\nbody\r\n"),

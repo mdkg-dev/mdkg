@@ -1,5 +1,4 @@
-//! The intent journal: `<common>/mdkg/graph/intents/<request-id>.json`
-//! (edd-01a18867, "Worktree-free writes" steps 5 to 8).
+//! The intent journal: `<common>/mdkg/graph/intents/<request-id>.json`.
 //!
 //! A writer records an intent after it prepares a commit and before the
 //! store records the request's changesets. Replay, under the exclusive
@@ -22,7 +21,7 @@ use crate::refwrite::{self, Change, GraphLock, Prepared, Receipt, RefWriter, Req
 pub const MAX_INTENT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The largest remembered request (its payload hex-encoded, so a file at
-/// the cache's 64 MiB limit fits, Terra #9366).
+/// the cache's 64 MiB limit fits).
 pub const MAX_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
 
 /// One prepared write, as journaled.
@@ -224,17 +223,17 @@ impl Journal {
         Ok(out)
     }
 
-    /// Remembers a request whole, base and payload, under its id
-    /// (orchestrator #8013), so a retry by id (a CLI `--request-id`, an MCP
-    /// call id) resends exactly the original and never refreshes its base.
-    /// Remembering the same request again is fine; a different request
-    /// under a remembered id is refused (`graph.request_reused`).
+    /// Remembers a request whole, base and payload, under its id, so a
+    /// retry by id (a CLI `--request-id`, an MCP call id) resends exactly
+    /// the original and never refreshes its base. Remembering the same
+    /// request again is fine; a different request under a remembered id is
+    /// refused (`graph.request_reused`).
     pub fn remember(&self, request: &Request) -> refwrite::Result<()> {
         let dir = self.requests()?;
         let name = file_name(&request.id)?;
         // A request already remembered is compared and made durable
-        // without writing anything new (Terra #10216): a full disk never
-        // fails a valid retry.
+        // without writing anything new: a full disk never fails a valid
+        // retry.
         if let Some(had) = self.request(&request.id)? {
             if had != *request {
                 return Err(refwrite::Error::RequestIdReused(request.id.clone()));
@@ -249,9 +248,9 @@ impl Journal {
                 "the request is over the journal's 256 MiB limit: split it".into(),
             ));
         }
-        // Created only where none exists (Terra #9366): a synced temporary
-        // file hard-linked into place, so two callers can't both win. Only
-        // the link's AlreadyExists means another caller won (Claude #10147).
+        // Created only where none exists: a synced temporary file
+        // hard-linked into place, so two callers can't both win. Only the
+        // link's AlreadyExists means another caller won.
         let (tmp, mut f) = temporary(&dir, &name)?;
         let linked = f
             .write_all(&bytes)
@@ -267,7 +266,7 @@ impl Journal {
                     return Err(refwrite::Error::RequestIdReused(request.id.clone()));
                 }
                 // Relied on only once durable: an earlier folder sync may
-                // have failed (Terra #9366).
+                // have failed.
                 File::open(dir.join(&name))?.sync_all()?;
                 mdkg_format::fs::sync_dir(&dir)?;
             }
@@ -510,8 +509,7 @@ fn file_name(id: &str) -> io::Result<String> {
 /// Replaces `dir/name` whole and durably: a private temporary file,
 /// fsynced, renamed over it, then the folder fsynced.
 pub(crate) fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    // Only a temporary file this call created is ever removed (Terra
-    // #8377).
+    // Only a temporary file this call created is ever removed.
     let (tmp, mut f) = temporary(dir, name)?;
     let result = (|| {
         f.write_all(bytes)?;
@@ -529,10 +527,10 @@ pub(crate) fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<
 pub(crate) static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A new temporary file for `name` in `dir`, `.<name>.<pid>-<n>.tmp`,
-/// created exclusively (Claude #10147, Opus #10313): a name a crashed
-/// process left (its pid reused) is skipped for the next, up to 1024 tries
-/// per call, and this target's own leftovers over an hour old, far longer
-/// than any write holds one, are swept first.
+/// created exclusively: a name a crashed process left (its pid reused) is
+/// skipped for the next, up to 1024 tries per call, and this target's own
+/// leftovers over an hour old, far longer than any write holds one, are
+/// swept first.
 fn temporary(dir: &Path, name: &str) -> io::Result<(PathBuf, File)> {
     sweep_temporaries(dir, name);
     for _ in 0..1024 {

@@ -379,14 +379,7 @@ fn unwritable_store_show_keeps_the_coordinator_overlay() {
     let _read_only = ReadOnlyFile::new(store(&repo));
     let out = ok(&wb, "b", 2, &["show", "task-1"]);
     assert_eq!(out["data"]["node"]["status"], "blocked", "{out}");
-    assert!(
-        out["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| { d["code"] == "store.read_only" && d["severity"] == "warning" }),
-        "{out}"
-    );
+    assert!(codes(&out).is_empty(), "{out}");
     same(&before, &untouched(&repo), "unwritable show");
 }
 
@@ -405,7 +398,7 @@ fn unwritable_store_graph_walks_keep_the_coordinator_overlay() {
     for walk in ["refs", "backrefs"] {
         let out = ok(&wb, "b", 2, &["graph", walk, "task-1"]);
         assert_eq!(out["data"]["node"]["status"], "blocked", "{out}");
-        assert_eq!(codes(&out), vec!["store.read_only"], "{out}");
+        assert!(codes(&out).is_empty(), "{out}");
     }
     same(&before, &untouched(&repo), "unwritable graph walks");
 }
@@ -692,8 +685,8 @@ fn mcp_call(
 }
 
 /// MCP's mail listings defer marking to after their reply, but stay normal
-/// reads: a body past its retention is purged, on an empty page too
-/// (#17186). Only `--no-mark` and `--read-only` read purely.
+/// reads: a body past its retention is purged, on an empty page too.
+/// Only `--no-mark` and `--read-only` read purely.
 #[test]
 fn mcp_mail_reads_still_purge_due_bodies() {
     let (_dir, repo, wa, wb) = repo();
@@ -728,7 +721,7 @@ fn mcp_mail_reads_still_purge_due_bodies() {
     );
 }
 
-/// `--read-only` is an allowlist (#17282): every command but `status`,
+/// `--read-only` is an allowlist: every command but `status`,
 /// `msg inbox`, `msg wait` and `msg thread` is refused with
 /// `store.read_only` before it runs. Servers too, which would otherwise run
 /// writing commands for their clients. Nothing in the store, the graph or
@@ -841,12 +834,11 @@ fn chmod_tree(dir: &Path, dirs: u32, files: u32) {
 }
 
 /// The graph reads `show`, `list`, `search` and `goal next` run under
-/// `--read-only` on a checkout and a store made read-only (READONLYREADS):
-/// each succeeds and nothing under the repository's git folder or the
-/// worktree is created or changed. `search` reads the kept index as it
-/// stands, saying how far behind the graph it is, and never syncs it;
-/// with no index kept, it builds one in memory and keeps none. A write
-/// still refuses with `store.read_only`.
+/// `--read-only` on a checkout and a store made read-only: each succeeds and
+/// nothing under the repository's git folder or the worktree is created or
+/// changed. `search` reads the kept index as it stands, saying how far behind
+/// the graph it is, and never syncs it; with no index kept, it builds one in
+/// memory and keeps none. A write still refuses with `store.read_only`.
 #[test]
 fn read_only_graph_reads_write_nothing_on_a_read_only_checkout() {
     let (_dir, repo, wa, wb) = repo();
@@ -920,7 +912,7 @@ fn read_only_graph_reads_write_nothing_on_a_read_only_checkout() {
 /// the coordinator, saying so in a `store.read_only` warning, and still
 /// give the graph, its leases left out (absent, never empty); `goal next`
 /// hands out work, so it refuses without the leases and holds. Nothing
-/// on disk changes, no side file included (RULINGS1118).
+/// on disk changes, no side file included.
 #[test]
 fn a_quiescent_read_only_copy_skips_the_coordinator_for_graph_reads() {
     let (_dir, repo, wa, wb) = repo();
@@ -933,8 +925,8 @@ fn a_quiescent_read_only_copy_skips_the_coordinator_for_graph_reads() {
     .expect("goal");
     sh(&wb, &["add", "."]);
     sh(&wb, &["commit", "-q", "-m", "goal"]);
-    ok(&wa, "a", 0, &["claim", "task-2"]);
     ok(&wb, "b", 0, &["search", "basic"]);
+    ok(&wa, "a", 0, &["claim", "task-2"]);
     assert_eq!(side_files(&repo), (false, false), "no process holds it");
     chmod_tree(&wb, 0o555, 0o444);
     chmod_tree(&repo.join(".git/mdkg"), 0o555, 0o444);
@@ -1030,7 +1022,7 @@ fn read_only_refuses_a_store_that_needs_an_upgrade() {
         same(&before, &untouched(&repo), &format!("{args:?}"));
     }
     // A report skips the store it can't read without upgrading it, saying
-    // why, and still shows the node (RULINGS1118).
+    // why, and still shows the node.
     let shown = ok(&wb, "b", DAY + 1, &["--read-only", "show", "task-1"]);
     assert_eq!(codes(&shown), vec!["store.read_only"], "{shown}");
     assert_eq!(shown["diagnostics"][0]["severity"], "warning", "{shown}");
@@ -1045,9 +1037,9 @@ fn read_only_refuses_a_store_that_needs_an_upgrade() {
 }
 
 /// `msg wait` and `msg thread` with the MCP server's `--defer-mark` purge a
-/// due body as a normal read does, but mark nothing: mail they listed
-/// can't be acked until it is listed normally (#17242). MCP's
-/// `inbox_wait` purges the same way.
+/// due body as a normal read does, but mark nothing: mail they listed can't
+/// be acked until it is listed normally. MCP's `inbox_wait` purges the same
+/// way.
 #[test]
 fn deferred_wait_and_thread_reads_purge_but_mark_nothing() {
     let (_dir, repo, wa, wb) = repo();
@@ -1238,8 +1230,8 @@ fn lease_stats_refuses_a_hot_journal_without_recovering_it() {
 }
 
 /// A graph in a folder inside its checkout: a refusal names that folder
-/// as the --root to write with, not the checkout's top, which has no graph
-/// (#17326). Both the upgrade and the recovery hints.
+/// as the --root to write with, not the checkout's top, which has no
+/// graph. Both the upgrade and the recovery hints.
 #[test]
 fn refusal_hints_name_a_nested_graph_root() {
     let (_dir, repo, wa, wb) = repo_with_graph_in("graph");
@@ -1255,7 +1247,7 @@ fn refusal_hints_name_a_nested_graph_root() {
         assert!(hint.contains(writer), "{args:?}: {out}");
         assert!(hint.contains(&named), "{args:?}: {out}");
         assert!(!hint.contains(&top), "{args:?}: {out}");
-        // Only the hint says what to run (#17360).
+        // Only the hint says what to run.
         let message = out["diagnostics"][0]["message"]
             .as_str()
             .unwrap_or_default();
@@ -1367,4 +1359,416 @@ fn holds_for_another_actor_reads_the_store_without_writing() {
         "{path}"
     );
     same(&before, &untouched(&repo), "holds --actor of a path");
+}
+
+/// Plain read commands in a store-less repository never create
+/// `.git/mdkg/coord.sqlite`, keeping older builds unblocked until an explicit
+/// write creates the store. Plain `msg inbox` (without `--no-mark`) is a
+/// writing command (it marks delivered mail shown and purges due bodies) and
+/// still creates the store.
+#[test]
+fn plain_reads_leave_a_storeless_repository_without_a_store() {
+    let dir = Scratch(common::temp::dir("mdkg-cli-read-only-storeless").canonical());
+    let repo = dir.0.join("v07-storeless");
+    fs::create_dir_all(&repo).expect("repo");
+    common::test_git::init(&repo, "main");
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    let init = ok(&repo, "b", 1_000, &["init", "--work", "shared"]);
+    assert_eq!(init["ok"], true, "{init}");
+    let v07_id = "task-0192f3a4-0000-7000-8000-00000000c113";
+    fs::create_dir_all(repo.join(".mdkg/work")).expect("work dir");
+    fs::write(
+        repo.join(".mdkg/work/task-v07-body-req.md"),
+        format!(
+            "---\nid: {v07_id}\ntype: task\ntitle: Body req task\nstatus: backlog\npriority: 2\n\
+             created: 2026-10-18\nupdated: 2026-10-18\n---\n\
+             # Overview\n\nCheck body requirements without a store.\n\n\
+             # Requirements\n\n- R1: The read path shall list body requirements without a store.\n"
+        ),
+    )
+    .expect("v07 task");
+    sh(&repo, &["add", ".mdkg"]);
+    sh(&repo, &["commit", "-q", "-m", "Start graph"]);
+    let db = store(&repo);
+    assert!(!db.exists(), "fixture starts store-less");
+
+    for args in [
+        &["list"][..],
+        &["show", v07_id],
+        &["search", "body"],
+        &["entry", "list"],
+        &["entry", "list", v07_id],
+        &["holds", "role:review", "--actor", "checker"],
+        &["goal", "current"],
+        &["validate"],
+        &["next"],
+        &["queue", "list"],
+        &["queue", "summary"],
+        &["session", "list"],
+        &["msg", "inbox", "--no-mark"],
+    ] {
+        let out = ok(&repo, "b", 1_000, args);
+        assert_eq!(out["ok"], true, "{args:?}: {out}");
+        if args == ["entry", "list", v07_id] {
+            let entries = out["data"]["entries"].as_array().expect("entries");
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e["id"] == "R1" && e["state"] == "unverified"),
+                "expected unverified body requirement R1 without a store: {out}"
+            );
+        }
+        assert!(
+            !db.exists(),
+            "{args:?} unexpectedly created {}",
+            db.display()
+        );
+    }
+
+    // Pagination cursor `--after` is preserved on the store-less `--no-mark` path.
+    let paged = ok(
+        &repo,
+        "b",
+        1_000,
+        &["msg", "inbox", "--no-mark", "--after", "42"],
+    );
+    assert_eq!(paged["data"]["cursor"], 42, "{paged}");
+    assert!(!db.exists(), "--no-mark --after created a store");
+
+    // Requesting an unheld role mailbox with `--no-mark` still refuses and
+    // creates no store.
+    let (code, refused) = run(
+        &repo,
+        "b",
+        1_000,
+        &["msg", "inbox", "--no-mark", "--mailbox", "role:review"],
+    );
+    assert_ne!(code, 0, "{refused}");
+    assert_eq!(codes(&refused), vec!["msg.not_holder"], "{refused}");
+    assert!(!db.exists(), "refused --no-mark inbox created a store");
+
+    // Plain `msg inbox` (without `--no-mark`) is a writing command and creates
+    // the store as documented.
+    let out = ok(&repo, "b", 1_000, &["msg", "inbox"]);
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(db.exists(), "plain msg inbox creates the store");
+}
+
+/// Plain read commands against a 0.7.6 schema-8 coordinator store never
+/// silently upgrade it to schema 9: each refuses via the non-upgrading read
+/// path (`ReadUpgradeRequired` -> `coord.store_failed`, exit 4), leaves
+/// `coord.sqlite` byte-identical, and creates zero `pre-*` backup copies.
+#[test]
+fn plain_reads_refuse_schema_8_store_without_upgrading() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    let db = store(&repo);
+    rusqlite::Connection::open(&db)
+        .expect("store")
+        .execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
+        .expect("schema 8");
+    let before_bytes = fs::read(&db).expect("before bytes");
+    let pre_copies = || {
+        fs::read_dir(db.parent().expect("dir"))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".pre-"))
+            .collect::<Vec<_>>()
+    };
+    assert!(pre_copies().is_empty(), "no pre-upgrade copies yet");
+
+    // `validate` never reads the coordinator store, so it succeeds on a
+    // schema-8 store without modifying it or creating backups.
+    for args in [&["validate"][..], &["--allow-store-upgrade", "validate"]] {
+        let out = ok(&wb, "b", DAY + 1, args);
+        assert_eq!(out["ok"], true, "{args:?}: {out}");
+        assert_eq!(
+            fs::read(&db).expect("after validate bytes"),
+            before_bytes,
+            "{args:?} modified schema-8 coord.sqlite bytes"
+        );
+        assert!(
+            pre_copies().is_empty(),
+            "{args:?} created pre-upgrade copy: {:?}",
+            pre_copies()
+        );
+    }
+
+    for args in [
+        &["list"][..],
+        &["show", "task-1"],
+        &["search", "basic"],
+        &["entry", "list"],
+        &["holds", "role:review", "--actor", "checker"],
+        &["goal", "current"],
+        &["next"],
+        &["queue", "list"],
+        &["queue", "summary"],
+        &["session", "list"],
+        &["msg", "inbox", "--no-mark"],
+    ] {
+        let mut with_allow = vec!["--allow-store-upgrade"];
+        with_allow.extend_from_slice(args);
+        let (code, out) = run(&wb, "b", DAY + 1, &with_allow);
+        assert_eq!(code, 4, "{args:?}: {out}");
+        assert_eq!(codes(&out), vec!["coord.store_failed"], "{args:?}: {out}");
+        let msg = out["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            msg.contains("8+msg5") && msg.contains("left it unchanged"),
+            "{args:?}: {out}"
+        );
+        let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("renew"), "{args:?}: {out}");
+        assert_eq!(
+            fs::read(&db).expect("after bytes"),
+            before_bytes,
+            "{args:?} modified schema-8 coord.sqlite bytes"
+        );
+        assert!(
+            pre_copies().is_empty(),
+            "{args:?} created pre-upgrade copy: {:?}",
+            pre_copies()
+        );
+    }
+
+    // Plain `msg inbox` (without `--no-mark`) is a writing command: under
+    // `MDKG_REFUSE_STORE_UPGRADE=1` it refuses with `store.upgrade_refused`
+    // and leaves `coord.sqlite` byte-identical.
+    let held_out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .env(mdkg_coord_sqlite::REFUSE_UPGRADE_ENV, "1")
+        .env("MDKG_NOW_MS", (DAY + 1).to_string())
+        .arg("--root")
+        .arg(&wb)
+        .args(["--as", "b", "msg", "inbox", "--json"])
+        .output()
+        .expect("held msg inbox");
+    assert_ne!(held_out.status.code(), Some(0));
+    let held_json: Value = serde_json::from_slice(&held_out.stdout).expect("json");
+    assert_eq!(
+        codes(&held_json),
+        vec!["store.upgrade_refused"],
+        "{held_json}"
+    );
+    assert_eq!(
+        fs::read(&db).expect("held bytes"),
+        before_bytes,
+        "held plain msg inbox modified schema-8 coord.sqlite bytes"
+    );
+    assert!(
+        pre_copies().is_empty(),
+        "held plain msg inbox created backup"
+    );
+
+    // Without the hold, marking `msg inbox` upgrades the schema-8 store and
+    // reports `coord.store_upgraded` with the backup path.
+    let upgraded = ok(&wb, "b", DAY + 1, &["msg", "inbox"]);
+    assert!(
+        upgraded["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == "coord.store_upgraded"
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("pre-8+msg5-to-9+msg5.sqlite"))
+        }),
+        "missing upgrade notice on unheld marking msg inbox: {upgraded}"
+    );
+    assert!(
+        db.with_file_name("coord.sqlite.pre-8+msg5-to-9+msg5.sqlite")
+            .exists(),
+        "expected pre-upgrade backup copy"
+    );
+
+    // Even if a later check fails (unheld role mailbox), the upgrade notice
+    // and backup path are still emitted.
+    let (_dir2, repo2, wa2, wb2) = self::repo();
+    two_messages(&wa2, &wb2);
+    let db2 = store(&repo2);
+    rusqlite::Connection::open(&db2)
+        .expect("store2")
+        .execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
+        .expect("schema 8");
+    let (code, failed) = run(
+        &wb2,
+        "b",
+        DAY + 1,
+        &["msg", "inbox", "--mailbox", "role:review"],
+    );
+    assert_ne!(code, 0, "{failed}");
+    let diag_codes = codes(&failed);
+    assert!(
+        diag_codes.contains(&"msg.not_holder".to_string()),
+        "{failed}"
+    );
+    assert!(
+        failed["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == "coord.store_upgraded"
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("pre-8+msg5-to-9+msg5.sqlite"))
+        }),
+        "missing upgrade notice when a later check failed: {failed}"
+    );
+}
+
+/// Damaged stores (malformed SQLite, invalid `meta.ttl`, and incomplete schema
+/// missing `entries`) defer from snapshot preflight to handlers: graph-backed
+/// reads still return graph data with a `coord.store_failed` warning, while
+/// store-only reads fail cleanly with `coord.store_failed`.
+#[test]
+fn damaged_stores_report_warning_for_graph_reads_and_fail_for_store_reads() {
+    for case in ["malformed_sqlite", "bad_meta_ttl", "missing_entries_table"] {
+        let (_dir, repo, wa, wb) = repo();
+        two_messages(&wa, &wb);
+        let db = store(&repo);
+        match case {
+            "malformed_sqlite" => {
+                for end in ["-wal", "-shm"] {
+                    let mut p = db.as_os_str().to_owned();
+                    p.push(end);
+                    let _ = fs::remove_file(p);
+                }
+                fs::write(&db, b"not a database").expect("corrupt");
+            }
+            "bad_meta_ttl" => {
+                rusqlite::Connection::open(&db)
+                    .expect("store")
+                    .execute("UPDATE meta SET value = 'nope' WHERE key = 'ttl'", [])
+                    .expect("bad ttl");
+            }
+            "missing_entries_table" => {
+                rusqlite::Connection::open(&db)
+                    .expect("store")
+                    .execute("DROP TABLE entries", [])
+                    .expect("drop entries");
+            }
+            _ => unreachable!(),
+        }
+
+        for args in [
+            &["show", "task-1"][..],
+            &["list"],
+            &["search", "basic"],
+            &["goal", "current"],
+        ] {
+            let out = ok(&wb, "b", DAY + 1, args);
+            assert_eq!(out["ok"], true, "{case} {args:?}: {out}");
+            let d = &out["diagnostics"][0];
+            assert_eq!(d["code"], "coord.store_failed", "{case} {args:?}: {out}");
+            assert_eq!(d["severity"], "warning", "{case} {args:?}: {out}");
+            assert!(
+                d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("coordinator was skipped")),
+                "{case} {args:?}: {out}"
+            );
+        }
+
+        for args in [
+            &["queue", "list"][..],
+            &["session", "list"],
+            &["entry", "list"],
+            &["status"],
+        ] {
+            let (code, out) = run(&wb, "b", DAY + 1, args);
+            assert_eq!(code, 4, "{case} {args:?}: {out}");
+            assert_eq!(
+                codes(&out),
+                vec!["coord.store_failed"],
+                "{case} {args:?}: {out}"
+            );
+        }
+    }
+}
+
+/// An empty (0-byte) or 0-table `coord.sqlite` (both rollback mode and WAL
+/// mode with a nonempty `-wal`) is refused consistently by store-backed plain
+/// reads (`msg inbox --no-mark`, `queue list`, `queue summary`, `session list`,
+/// `entry list`) with `coord.store_failed` (exit 4) instead of returning empty
+/// `ok: true`, and graph-backed reads warn that the coordinator was skipped.
+#[test]
+fn empty_or_zero_table_store_is_refused_by_store_reads() {
+    for case in ["zero_bytes", "zero_tables", "zero_tables_wal"] {
+        let (_dir, repo, wa, wb) = repo();
+        two_messages(&wa, &wb);
+        let db = store(&repo);
+        for end in ["-wal", "-shm"] {
+            let mut p = db.as_os_str().to_owned();
+            p.push(end);
+            let _ = fs::remove_file(p);
+        }
+        let _live_wal = match case {
+            "zero_bytes" => {
+                fs::write(&db, b"").expect("empty file");
+                None
+            }
+            "zero_tables" => {
+                fs::remove_file(&db).expect("remove db");
+                let conn = rusqlite::Connection::open(&db).expect("new empty sqlite");
+                conn.execute_batch("CREATE TABLE tmp(x); DROP TABLE tmp;")
+                    .expect("empty schema sqlite");
+                drop(conn);
+                None
+            }
+            "zero_tables_wal" => {
+                fs::remove_file(&db).expect("remove db");
+                let conn = rusqlite::Connection::open(&db).expect("wal empty sqlite");
+                conn.pragma_update(None, "journal_mode", "WAL")
+                    .expect("wal mode");
+                conn.execute_batch("CREATE TABLE tmp(x); DROP TABLE tmp;")
+                    .expect("empty wal schema sqlite");
+                let mut wal = db.as_os_str().to_owned();
+                wal.push("-wal");
+                assert!(
+                    fs::metadata(wal).expect("wal metadata").len() > 0,
+                    "expected nonempty -wal for zero_tables_wal"
+                );
+                Some(conn)
+            }
+            _ => unreachable!(),
+        };
+        let before_bytes = fs::read(&db).expect("before bytes");
+
+        for args in [
+            &["msg", "inbox", "--no-mark"][..],
+            &["queue", "list"],
+            &["queue", "summary"],
+            &["session", "list"],
+            &["entry", "list"],
+        ] {
+            let (code, out) = run(&wb, "b", DAY + 1, args);
+            assert_eq!(code, 4, "{case} {args:?}: {out}");
+            assert_eq!(
+                codes(&out),
+                vec!["coord.store_failed"],
+                "{case} {args:?}: {out}"
+            );
+            assert!(
+                out["diagnostics"][0]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("holds no schema")),
+                "{case} {args:?}: {out}"
+            );
+            assert_eq!(
+                fs::read(&db).expect("after bytes"),
+                before_bytes,
+                "{case} {args:?} modified uninitialized coord.sqlite"
+            );
+        }
+
+        for args in [&["show", "task-1"][..], &["list"]] {
+            let out = ok(&wb, "b", DAY + 1, args);
+            assert_eq!(out["ok"], true, "{case} {args:?}: {out}");
+            let d = &out["diagnostics"][0];
+            assert_eq!(d["code"], "coord.store_failed", "{case} {args:?}: {out}");
+            assert_eq!(d["severity"], "warning", "{case} {args:?}: {out}");
+            assert!(
+                d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("coordinator was skipped")),
+                "{case} {args:?}: {out}"
+            );
+        }
+    }
 }

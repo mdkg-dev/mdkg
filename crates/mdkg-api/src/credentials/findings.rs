@@ -66,8 +66,7 @@ pub(super) fn whole_key(value: &str) -> bool {
 }
 
 /// The findings in `text` that the exact `values` (each a [`whole_key`])
-/// don't account for, and for each value whether it accounted for one
-/// (docs/design/xcheck.md §4, D2).
+/// don't account for, and for each value whether it accounted for one.
 ///
 /// A value accounts for findings only at an exact occurrence: a place
 /// `text` holds it where one shape's whole match is that text, and every
@@ -395,7 +394,7 @@ mod tests {
         // A UUID-tailed id, a short body and a typed key with no
         // upper-case letter aren't keys.
         for text in [
-            "task-01a20a36-4cc8-77a2-8ba9-232f9e5cb169",
+            "task-0192f3a4-0000-7000-8000-00000000c125",
             "risk-assessment",
             "task-proj-migrate-the-coordinator-store-to-schema-three",
         ] {

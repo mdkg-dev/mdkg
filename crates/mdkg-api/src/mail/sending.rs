@@ -4,9 +4,9 @@
 //! its `--text-file` and `--data-file` files itself and gives their
 //! contents as `text` and `data`.
 //!
-//! A review request that names one node and a range opens the node's
-//! review round in the send's own transaction (A27 rule 8), subject to
-//! the round cap (K5): a refused round sends nothing.
+//! A review request that names one node and a range opens the node's review
+//! round in the send's own transaction, subject to the round cap: a refused
+//! round sends nothing.
 //!
 //! Over MCP, a call is an agent's own (the MCP rules, 2026-10-21): a
 //! channel post needs the actor itself to be a member, not a role it
@@ -211,9 +211,7 @@ fn not_a_member(legacy: bool) -> GraphError {
 
 fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), GraphError> {
     // Decision mail relays a person's answer from their own channel: never
-    // from an agent's MCP tools, and never over HTTP or a reach transport
-    // (dec-01a18dd9; the orchestrator, 2026-10-22, from the MCP audit's B2;
-    // REACH1 R3).
+    // from an agent's MCP tools, and never over HTTP or a reach transport.
     if req.kind.trim().eq_ignore_ascii_case("decision") {
         match call.transport() {
             Transport::Mcp => {
@@ -233,8 +231,8 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
     }
     // Over MCP a post names a node and a range only to withdraw a routing
     // request's round as its replacement opens, whose authority the send
-    // checks (REVIEWWITHDRAW): an agent's tools open no other review round
-    // and bind no other mail to a node, as before.
+    // checks: an agent's tools open no other review round and bind no other
+    // mail to a node, as before.
     if call.transport() == Transport::Mcp
         && (!req.node.is_empty() || req.range.is_some())
         && req.withdraw_round.is_none()
@@ -287,10 +285,10 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
     }
     let to = destination(&repo, channel, mailboxes)?;
     let agents = recipient_agents(&repo, &to)?;
-    // A person sends as themselves, unsigned, while no person is
-    // enforced here (DECISION 39, 2026-11-04); an agent as itself. A
-    // person is the exact lowercase `human:` and a well-formed name: any
-    // other human spelling is refused as no actor (`msg.human_actor`).
+    // A person sends as themselves, unsigned, while no person is enforced
+    // here; an agent as itself. A person is the exact lowercase `human:` and
+    // a well-formed name: any other human spelling is refused as no actor
+    // (`msg.human_actor`).
     let named = actor::name(call);
     if has_person_prefix(named) && !is_person(named) {
         check_actor(named)?;
@@ -370,9 +368,8 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
         }
         None => mint_id(now),
     };
-    // The nodes it's about (A23), and a review request's round (A27
-    // rule 8): refused whole, with nothing sent, before the store is
-    // written.
+    // The nodes it's about, and a review request's round:
+    // refused whole, with nothing sent, before the store is written.
     let (nodes, notes) = crate::entries::judge::send_nodes(&repo, &req.node)?;
     diagnostics.extend(notes);
     if req.range.is_some() && req.kind != "review_request" {
@@ -799,16 +796,15 @@ fn committed_agents(repo: &Repo) -> Result<CommittedAgents, GraphError> {
 
 // ------------------------------------------------------ a person's mail
 
-/// A person's unsigned send (DECISION 39, 2026-11-04): only as a
-/// well-formed lowercase `human:` name (the call's actor checks have
-/// already refused a `$MDKG_ACTOR` naming anyone else), of the kinds
-/// people and agents send each other, `resolution` (an answer) among them,
-/// and never from inside an agent's turn: the turn mark, a live turn's
-/// actor and the launcher ancestry ledger decisions check, but not their
-/// checkout rule, which would refuse every person send over the socket
-/// while any agent works in the served checkout. Like every turn check
-/// it's a guard rail, not a boundary: a process an agent detaches from its
-/// turn isn't caught, the accepted cost until a person is enforced
+/// A person's unsigned send: only as a well-formed lowercase `human:` name
+/// (the call's actor checks have already refused a `$MDKG_ACTOR` naming
+/// anyone else), of the kinds people and agents send each other, `resolution`
+/// (an answer) among them, and never from inside an agent's turn: the turn
+/// mark, a live turn's actor and the launcher ancestry ledger decisions
+/// check, but not their checkout rule, which would refuse every person send
+/// over the socket while any agent works in the served checkout. Like every
+/// turn check it's a guard rail, not a boundary: a process an agent detaches
+/// from its turn isn't caught, the accepted cost until a person is enforced
 /// ([`person_enforced`]).
 fn unsigned_person_send(call: &Call, person: &str, kind: &str) -> Result<(), GraphError> {
     let refuse = |message: &str| {
@@ -886,13 +882,13 @@ mod tests {
         assert_eq!(req.reply_to, ["m-1"]);
         assert_eq!(req.node_ref.as_deref(), Some("n"));
         assert_eq!(req.pack_budget, Some(100));
-        // F1: an explicit `null` is a data part; leaving `data` out is none.
+        // An explicit `null` is a data part; leaving `data` out is none.
         let null: SendRequest =
             serde_json::from_value(json!({"to": "a", "kind": "note", "data": null})).unwrap();
         assert_eq!(null.data, [Value::Null]);
         let none: SendRequest = serde_json::from_value(json!({"to": "a", "kind": "note"})).unwrap();
         assert!(none.data.is_empty());
-        // F4: `to` given empty is kept apart from `to` left out or null.
+        // `to` given empty is kept apart from `to` left out or null.
         let empty: SendRequest =
             serde_json::from_value(json!({"channel": "dev", "to": [], "kind": "note"})).unwrap();
         assert_eq!(empty.to, Some(Vec::new()));
@@ -912,12 +908,12 @@ mod tests {
         assert!(serde_json::from_value::<SendRequest>(json!({"to": "a"})).is_err());
     }
 
-    /// The enforcement hook (DECISION 39, 2026-11-04): no person is
-    /// enforced at this store schema, and once one is, a person's
-    /// unsigned send is refused with `person.proof_required` before the
-    /// store holds anything of it. Sent through [`send`] in a child
-    /// process with no turn mark and no `$MDKG_ACTOR`, so the turn this
-    /// test may run in doesn't refuse the send first.
+    /// The enforcement hook: no person is enforced at this store schema, and
+    /// once one is, a person's unsigned send is refused with
+    /// `person.proof_required` before the store holds anything of it. Sent
+    /// through [`send`] in a child process with no turn mark and no
+    /// `$MDKG_ACTOR`, so the turn this test may run in doesn't refuse the
+    /// send first.
     #[test]
     fn an_enforced_person_s_unsigned_send_is_refused_before_the_store() {
         let dir = std::env::temp_dir().join(format!(

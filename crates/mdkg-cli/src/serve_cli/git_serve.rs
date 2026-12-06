@@ -1,5 +1,5 @@
 //! `mdkg git-serve <machine_id>`: the receiving side of git between
-//! machines (the serve edd's S38, R85, R125 and R126).
+//! machines.
 //!
 //! sshd runs it as a key's forced command, as the repository owner. It
 //! cleans its environment, accepts exactly `git-upload-pack '<path>'` or
@@ -9,11 +9,11 @@
 //! git by absolute path with no shell. The receiving hooks are
 //! `git_hook`'s.
 //!
-//! **The fence outlives this process.** The fence's file descriptor is
-//! handed to git without close-on-exec, so git and every hook it runs hold
-//! the same lock. `machine revoke` and `agents retire`, which take it
-//! exclusively, wait for the process that moves the refs, even when
-//! `git-serve` itself died first (Terra 2 #6271).
+//! **The fence outlives this process.** The fence's file descriptor is handed
+//! to git without close-on-exec, so git and every hook it runs hold the same
+//! lock. `machine revoke` and `agents retire`, which take it exclusively,
+//! wait for the process that moves the refs, even when `git-serve` itself
+//! died first.
 //!
 //! The store's machine and placement rows and the graph-ref authority are
 //! the kernel's (`mdkg_api::serve::git`), and the secret scan is the
@@ -38,7 +38,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, wa
 use serde_json::Value;
 
 /// The only variables `git-serve` keeps from the environment sshd and the
-/// owner's shell gave it (S38 step 1).
+/// owner's shell gave it.
 pub const KEEP: [&str; 5] = [
     "HOME",
     "USER",
@@ -119,10 +119,10 @@ impl Service {
     }
 }
 
-/// `SSH_ORIGINAL_COMMAND`, parsed strictly (S38 step 2): exactly
-/// `git-upload-pack '<path>'` or `git-receive-pack '<path>'`, one space,
-/// one single-quoted path holding no quote, backslash, `!` or control
-/// character. Anything else is refused, never handed to a shell.
+/// `SSH_ORIGINAL_COMMAND`, parsed strictly: exactly
+/// `git-upload-pack '<path>'` or `git-receive-pack '<path>'`, one space, one
+/// single-quoted path holding no quote, backslash, `!` or control character.
+/// Anything else is refused, never handed to a shell.
 pub fn parse_command(command: &str) -> Result<(Service, String), Refusal> {
     let refuse = || {
         Refusal::new(
@@ -249,9 +249,8 @@ pub fn parse_host_config(value: &Value) -> Result<HostConfig, Refusal> {
     })
 }
 
-/// The listed repository the client's path names, by canonical path (S38
-/// step 3). A relative path or `~/...` is from `home`, as sshd's working
-/// folder is.
+/// The listed repository the client's path names, by canonical path. A
+/// relative path or `~/...` is from `home`, as sshd's working folder is.
 pub fn resolve_repo(path: &str, home: &Path, listed: &[PathBuf]) -> Result<PathBuf, Refusal> {
     let refuse = || {
         Refusal::new(
@@ -300,7 +299,7 @@ pub fn common_dir(repo: &Path) -> Result<PathBuf, Refusal> {
     ))
 }
 
-/// The graph's agents at the graph ref's tip (S39).
+/// The graph's agents at the graph ref's tip.
 pub trait AuthoritySource {
     fn agents(&self, git_dir: &Path) -> Result<Agents, Refusal>;
 }
@@ -312,7 +311,7 @@ pub struct Finding {
     pub path: String,
 }
 
-/// The secret.scan lane's scan over the commits a push adds (S34).
+/// The secret.scan lane's scan over the commits a push adds.
 pub trait Scanner {
     fn scan(
         &self,
@@ -353,11 +352,11 @@ impl AuthoritySource for GraphAuthority {
     }
 }
 
-/// `secret.scan`'s scan (`mdkg_api::credentials::scan::scan`), the same one git's
-/// own hooks run, with `credentials::looks_secret` its only detector. A
-/// scan that can't run refuses the push (orchestrator, 2026-10-30), and a
-/// finding never carries what matched. A blob over the scan's 16 MiB cap
-/// isn't read, and the pusher is warned which.
+/// `secret.scan`'s scan (`mdkg_api::credentials::scan::scan`), the same one
+/// git's own hooks run, with `credentials::looks_secret` its only detector. A
+/// scan that can't run refuses the push, and a finding never carries what
+/// matched. A blob over the scan's 16 MiB cap isn't read, and the pusher is
+/// warned which.
 struct SecretScan;
 
 impl Scanner for SecretScan {
@@ -370,7 +369,7 @@ impl Scanner for SecretScan {
         mdkg_api::credentials::scan::scan(git, git_dir, commits)
             .map(|scanned| {
                 // Blobs too large to read pass with a warning, which the
-                // hook's stderr carries to the pusher (orchestrator #11600).
+                // hook's stderr carries to the pusher.
                 if !scanned.skipped.is_empty() {
                     eprintln!(
                         "mdkg git-hook: {}",
@@ -394,7 +393,7 @@ impl Scanner for SecretScan {
     }
 }
 
-/// The machine's fence lock (S38 step 6).
+/// The machine's fence lock.
 pub fn fence_path(common: &Path, machine: &str) -> PathBuf {
     common
         .join("mdkg")
@@ -465,7 +464,7 @@ pub fn inherit_fence(file: &File) -> Result<(), Refusal> {
         .map_err(|e| Refusal::io("can't hand the git fence to git", e.into()))
 }
 
-/// The hook folder for the running build (S38 step 7):
+/// The hook folder for the running build:
 /// `<owner state>/mdkg/git-hooks/<version>-<hash of the mdkg path>/`.
 pub fn hook_dir(home: &Path, exe: &Path) -> PathBuf {
     // FNV-1a: a stable name per binary path, not a security boundary;
@@ -500,11 +499,10 @@ pub fn hook_scripts(exe: &Path) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Makes the hook folder hold exactly the generated scripts, executable
-/// and owner-only, rewriting any that differ by temp file and rename and
-/// removing every other entry (Opus r5 m6: git runs any hook it finds).
-/// Refuses if the folder can't be made to match (R126), or if another
-/// install still holds the lock at `deadline` (#11064: this connection
+/// Makes the hook folder hold exactly the generated scripts, executable and
+/// owner-only, rewriting any that differ by temp file and rename and removing
+/// every other entry. Refuses if the folder can't be made to match, or if
+/// another install still holds the lock at `deadline` (this connection
 /// already holds the fence, so it never waits unbounded).
 pub fn install_hooks(dir: &Path, exe: &Path, deadline: Instant) -> Result<(), Refusal> {
     let refuse = |what: String| {
@@ -514,9 +512,9 @@ pub fn install_hooks(dir: &Path, exe: &Path, deadline: Instant) -> Result<(), Re
         )
     };
     let scripts = hook_scripts(exe);
-    // One install at a time, so a connection never removes another's
-    // temp file or sees it in its check (Terra #10408). The lock sits
-    // beside the folder, never in it.
+    // One install at a time, so a connection never removes another's temp
+    // file or sees it in its check. The lock sits beside the folder, never in
+    // it.
     let lock_path =
         install_lock_path(dir).ok_or_else(|| refuse(format!("{} has no parent", dir.display())))?;
     if let Some(parent) = lock_path.parent() {
@@ -723,7 +721,7 @@ fn connect(
     asked.service = Some(service);
     let config = host_config(&home)?;
     // One limit for the whole connection, the fence's wait and git's run
-    // together (#11064).
+    // together.
     let deadline = Instant::now() + config.push_timeout;
     let repo = resolve_repo(&path, &home, &config.repositories)?;
     asked.repository = Some(repo.clone());
@@ -795,17 +793,16 @@ fn connect(
     Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
 }
 
-/// Keeps an exited git a zombie until [`GitRun`] reaps it. git-serve
-/// inherits its signal dispositions from whatever started it (sshd, or
-/// a launcher), and an inherited SIGCHLD set to SIG_IGN makes the kernel
-/// reap a child the moment it exits (Linux always; POSIX allows it). Its
-/// pid and group id would then be free for reuse while the run still
-/// means to signal them (review 1 F1). The workspace forbids unsafe code,
-/// so this can't call sigaction to restore SIG_DFL; a handler that does
-/// nothing has the same effect on reaping, since only SIG_IGN (or
-/// SA_NOCLDWAIT, which exec clears) reaps automatically. signal-hook's
-/// registration is safe and uses SA_RESTART. Refuses if it can't, before
-/// git starts. Once per process.
+/// Keeps an exited git a zombie until [`GitRun`] reaps it. git-serve inherits
+/// its signal dispositions from whatever started it (sshd, or a launcher),
+/// and an inherited SIGCHLD set to SIG_IGN makes the kernel reap a child the
+/// moment it exits (Linux always; POSIX allows it). Its pid and group id
+/// would then be free for reuse while the run still means to signal them. The
+/// workspace forbids unsafe code, so this can't call sigaction to restore
+/// SIG_DFL; a handler that does nothing has the same effect on reaping, since
+/// only SIG_IGN (or SA_NOCLDWAIT, which exec clears) reaps automatically.
+/// signal-hook's registration is safe and uses SA_RESTART. Refuses if it
+/// can't, before git starts. Once per process.
 fn keep_git_reapable() -> Result<(), Refusal> {
     static KEPT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     let kept = KEPT.get_or_init(|| {
@@ -828,11 +825,11 @@ fn keep_git_reapable() -> Result<(), Refusal> {
 /// group ids stay reserved until this run reaps it, and a group signal
 /// sent before then can't reach a reused id.
 ///
-/// While `armed` (until an ordinary exit status is accepted), dropping
-/// it (a refusal, an early return, a panic or an unwind) first signals
-/// git's whole group, hooks included, so none keeps the inherited fence
-/// and stalls a revoke (Terra #10408); then it reaps git and joins the
-/// observer. Drop ignores every result, so it never panics.
+/// While `armed` (until an ordinary exit status is accepted), dropping it (a
+/// refusal, an early return, a panic or an unwind) first signals git's whole
+/// group, hooks included, so none keeps the inherited fence and stalls a
+/// revoke; then it reaps git and joins the observer. Drop ignores every
+/// result, so it never panics.
 struct GitRun {
     child: std::process::Child,
     pid: Pid,
@@ -1267,7 +1264,7 @@ mod tests {
     use super::fakes::{Fixture, Tmp, commit, git, run_git, tempdir};
     use super::*;
 
-    pub(crate) const M: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d7";
+    pub(crate) const M: &str = "0192f3a4-0000-7000-8000-000000000c02";
 
     /// A deadline no test reaches unless an install is held.
     fn soon() -> Instant {
@@ -1370,8 +1367,8 @@ mod tests {
         for bad in [
             "",
             "../x",
-            "01A188D0-835C-77BE-B7FC-5BD4EB5D46D7",
-            "01a188d0835c77beb7fc5bd4eb5d46d7",
+            "0192F3A4-0000-7000-8000-000000000C02",
+            "0192f3a4000070008000000000000c02",
             "m1",
         ] {
             assert_eq!(
@@ -1439,11 +1436,10 @@ mod tests {
         }
     }
 
-    /// The production book at the CLI's boundary (R125, S38 steps 5 and
-    /// 6): no store is `api.unauthenticated` and a newer one
-    /// `coord.store_failed`, as git-serve prints them; on this build's
-    /// store, a revoke committed between two reads refuses the second with
-    /// `api.machine_revoked`.
+    /// The production book at the CLI's boundary: no store is
+    /// `api.unauthenticated` and a newer one `coord.store_failed`, as
+    /// git-serve prints them; on this build's store, a revoke committed
+    /// between two reads refuses the second with `api.machine_revoked`.
     #[test]
     fn the_production_book_refuses_and_sees_a_revoke() {
         use mdkg_coord_sqlite::serve;
@@ -1555,10 +1551,9 @@ mod tests {
         assert_eq!(read("pre-receive"), scripts[0].1);
     }
 
-    /// Terra #10408: connections installing at once never refuse each
-    /// other. Each one rewrites the scripts, since the two builds' texts
-    /// differ; the lock is on the open file description, so threads
-    /// contend as processes would.
+    /// Connections installing at once never refuse each other. Each one
+    /// rewrites the scripts, since the two builds' texts differ; the lock is
+    /// on the open file description, so threads contend as processes would.
     #[test]
     fn concurrent_installs_never_refuse_each_other() {
         let home = tempdir();
@@ -1650,9 +1645,9 @@ mod tests {
         assert_eq!(r.code, Code::ApiDraining);
     }
 
-    /// Terra 2 #6271: git-serve dies after the hooks pass, git lives on.
-    /// The fence stays held until git exits, so a revoke can't commit
-    /// before git moves the refs.
+    /// Git-serve dies after the hooks pass, git lives on. The fence stays
+    /// held until git exits, so a revoke can't commit before git moves the
+    /// refs.
     #[test]
     fn the_fence_outlives_git_serve_until_git_exits() {
         let dir = tempdir();
@@ -1855,14 +1850,14 @@ mod tests {
         let _ = git();
     }
 
-    /// The production authority reads g-core's graph ref tip (S39): the
-    /// agents defined there, the graph and main refs as protected, and
-    /// the graph's folders, a workspace's included. A clone with no graph
-    /// ref, and a bare repository, are refused.
+    /// The production authority reads g-core's graph ref tip: the agents
+    /// defined there, the graph and main refs as protected, and the graph's
+    /// folders, a workspace's included. A clone with no graph ref, and a bare
+    /// repository, are refused.
     #[test]
     fn the_agents_come_from_the_graph_refs_tip() {
         const ID: &str = "01a18a09-0804-7e91-b5a9-7c454dd43ccb";
-        // A nested graph at `docs`, with its own folder name (Terra #10862).
+        // A nested graph at `docs`, with its own folder name.
         const NESTED: &str = "01a18a09-0804-7e91-b5a9-7c454dd43ccd";
         let tmp = tempdir();
         let top = tmp.path().join("host");
@@ -1919,8 +1914,8 @@ mod tests {
             &top,
             &["config", &format!("mdkg.graph.{ID}.ref"), "mdkg-graph"],
         );
-        // mdkg.mainRef unset is `main`: under the `{agent}` pattern the
-        // agent named `main` still can't move it (#11064).
+        // mdkg.mainRef unset is `main`: under the `{agent}` pattern the agent
+        // named `main` still can't move it.
         let unset = GraphAuthority.agents(&git_dir).expect("authority");
         assert_eq!(
             unset.protected,
@@ -1953,7 +1948,7 @@ mod tests {
             ["refs/heads/mdkg-graph", "refs/heads/trunk"]
         );
         // A main ref that resolves to a remote-tracking ref still protects
-        // the local branch it stands for (Terra #11168).
+        // the local branch it stands for.
         let trunk = run_git(&top, &["rev-parse", "trunk"]);
         run_git(&top, &["update-ref", "refs/remotes/origin/main", &trunk]);
         run_git(&top, &["config", "mdkg.mainRef", "origin/main"]);
@@ -1994,9 +1989,9 @@ mod tests {
         .expect("exited");
     }
 
-    /// Terra #10408, CHILDEXIT: an armed run dropped by an unwind signals
-    /// git's whole group even when git itself has already exited (still
-    /// unreaped) and a hook it started lives on; then it reaps git.
+    /// An armed run dropped by an unwind signals git's whole group even when
+    /// git itself has already exited (still unreaped) and a hook it started
+    /// lives on; then it reaps git.
     #[test]
     fn an_unwinding_run_stops_the_group_of_an_exited_git() {
         use std::io::BufRead;
@@ -2099,8 +2094,8 @@ mod tests {
     /// The probe the ignored-SIGCHLD child asserts with, on SigIgn lines
     /// captured once on ubuntu:24.04 (CI's runner; Linux's SIGCHLD is 17):
     /// dash's `trap '' CHLD; exec` leaves the signal at its default (dash
-    /// always catches SIGCHLD itself), while bash's, and `env
-    /// --ignore-signal=CHLD`, pass SIG_IGN on (review 2 F3).
+    /// always catches SIGCHLD itself), while bash's, and
+    /// `env --ignore-signal=CHLD`, pass SIG_IGN on.
     #[test]
     fn the_sigign_probe_tells_an_ignored_sigchld() {
         let status = |mask: &str| {
@@ -2184,9 +2179,8 @@ mod tests {
         killed_by_a_signal_exits_1(&bin.join("killed").join("git"));
     }
 
-    /// CHILDEXIT: at the deadline git itself decides, not the observer's
-    /// channel: a git that exited before its observer spoke reports its
-    /// status.
+    /// At the deadline git itself decides, not the observer's channel: a git
+    /// that exited before its observer spoke reports its status.
     #[test]
     fn at_the_deadline_a_git_that_exited_reports_its_status() {
         let child = Command::new("/bin/sh")
@@ -2207,8 +2201,8 @@ mod tests {
         !fence_held(&fence_path(&h.repo.join(".git"), M)).expect("fence")
     }
 
-    /// CHILDEXIT: git's own exit code comes back as soon as git exits,
-    /// long before the limit.
+    /// Git's own exit code comes back as soon as git exits, long before the
+    /// limit.
     #[test]
     fn git_reports_its_exit_code_when_it_exits() {
         let bin = tempdir();
@@ -2231,7 +2225,7 @@ mod tests {
         assert!(fence_free(&h), "the fence is free");
     }
 
-    /// CHILDEXIT: a git killed by a signal has no exit code: 1, at once.
+    /// A git killed by a signal has no exit code: 1, at once.
     #[test]
     fn a_git_killed_by_a_signal_exits_1() {
         let bin = tempdir();
@@ -2254,8 +2248,8 @@ mod tests {
         assert!(fence_free(&h), "the fence is free");
     }
 
-    /// CHILDEXIT: a git that can't start is refused at once, and nothing
-    /// of the connection keeps the fence.
+    /// A git that can't start is refused at once, and nothing of the
+    /// connection keeps the fence.
     #[test]
     fn a_git_that_cannot_start_is_refused() {
         let bin = tempdir();
@@ -2276,8 +2270,8 @@ mod tests {
         assert!(fence_free(&h), "the fence is free");
     }
 
-    /// #11064: an install that never lets go of the lock can't hold this
-    /// connection, which already has the fence, past its deadline.
+    /// An install that never lets go of the lock can't hold this connection,
+    /// which already has the fence, past its deadline.
     #[test]
     fn a_held_install_lock_is_waited_on_only_until_the_deadline() {
         let home = tempdir();
@@ -2299,8 +2293,8 @@ mod tests {
         install_hooks(&dir, exe, soon()).expect("free again");
     }
 
-    /// #11064: the fence's wait and git's run share one limit, so a revoke
-    /// that holds the fence for most of it leaves git only the rest.
+    /// The fence's wait and git's run share one limit, so a revoke that holds
+    /// the fence for most of it leaves git only the rest.
     #[test]
     fn the_fence_wait_and_git_share_one_time_limit() {
         let bin = tempdir();
@@ -2338,8 +2332,8 @@ mod tests {
         );
     }
 
-    /// Terra #10408: the time limit stops git's whole group, so a hook
-    /// still running never keeps the inherited fence and stalls a revoke.
+    /// The time limit stops git's whole group, so a hook still running never
+    /// keeps the inherited fence and stalls a revoke.
     #[test]
     fn the_time_limit_stops_the_hooks_with_git() {
         // A loaded test run can keep the stand-in from starting its hook

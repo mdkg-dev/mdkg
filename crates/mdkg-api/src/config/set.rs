@@ -33,6 +33,7 @@ use crate::store::{git_error, store_error};
 use crate::{Call, Report};
 
 mod layout;
+pub(crate) mod projection;
 
 /// The project config, repository-relative at the graph root.
 pub const CONFIG: &str = ".mdkg/config.json";
@@ -61,11 +62,32 @@ pub struct At<'a> {
     pub graph_root: &'a str,
 }
 
-/// A [`Change::Compute`]: its commit message, and the value at the key
-/// from the committed config, or a refusal that writes nothing.
+/// Generated graph files to publish atomically with a computed setting.
+pub(crate) type Files<'a> =
+    dyn Fn(&At<'_>, &Repo, &Value) -> Result<Vec<projection::Edit>, GraphError> + 'a;
+
+pub(crate) type ComputeValue<'a> = dyn Fn(&At<'_>, &Value) -> Result<Value, GraphError> + 'a;
+
+pub(crate) use projection::{DirId, Redirect};
+
+/// Dynamic commit metadata (`(subject, trailers)`) resolved after `value` runs
+/// under the writer lock so a tip-advanced or retried write always records the
+/// exact subject and trailers matching the locked mutation.
+pub(crate) type CommitMeta<'a> = dyn Fn() -> (String, Vec<(String, String)>) + 'a;
+
+/// A [`Change::Compute`]: its single-line commit subject, optional trailers,
+/// optional locked-commit metadata provider, optional exact-parent guard (for
+/// whole-tree mutations such as `context prune` that must never silently CAS
+/// rebuild onto a newer tip), optional new value at the key (`None` publishes
+/// only generated files and preserves even an absent key), and optional
+/// generated graph files to publish in the same expected-base commit.
 pub struct Computed<'a> {
     pub message: String,
-    pub value: &'a dyn Fn(&At<'_>, &Value) -> Result<Value, GraphError>,
+    pub(crate) trailers: Vec<(String, String)>,
+    pub(crate) meta: Option<&'a CommitMeta<'a>>,
+    pub(crate) exact_parent: bool,
+    pub value: Option<&'a ComputeValue<'a>>,
+    pub(crate) files: Option<&'a Files<'a>>,
 }
 
 impl std::fmt::Debug for Computed<'_> {
@@ -439,7 +461,10 @@ pub(crate) fn apply(
             GraphError::failure(Code::UsageBadValue, e.to_string())
                 .with_hint("give a JSON value; quote a string that looks like a number")
         })?)?,
-        Change::Compute(computed) => set((computed.value)(at, &input.value)?)?,
+        Change::Compute(computed) => match computed.value {
+            Some(value) => set(value(at, &input.value)?)?,
+            None => input.value.clone(),
+        },
         Change::Unset => {
             if !known(&parts, &input.value, &defaults) {
                 return Err(unknown_error(&parts.join(".")));
@@ -586,6 +611,18 @@ fn shown_value(document: &Value, at: &str) -> Option<Value> {
 /// What the graph binding and the store raise goes after the report's own
 /// diagnostics, as the CLI prints its notices.
 pub(crate) fn run(call: &Call, key: &str, change: &Change<'_>, dry_run: bool) -> Report<SetData> {
+    run_at(call, None, key, change, dry_run)
+}
+
+/// [`run`] with an optional [`Redirect`] binding the target checkout's
+/// repository/worktree identity and preserving the caller's actor.
+pub(crate) fn run_at(
+    call: &Call,
+    redirect: Option<&Redirect>,
+    key: &str,
+    change: &Change<'_>,
+    dry_run: bool,
+) -> Report<SetData> {
     let mut notices = Vec::new();
     let result = (|| {
         // The pins change only through `context pin` and `unpin`, which
@@ -594,7 +631,10 @@ pub(crate) fn run(call: &Call, key: &str, change: &Change<'_>, dry_run: bool) ->
         if !matches!(change, Change::Compute(_)) && crate::context::reaches_pins(&parts(key)?) {
             return Err(crate::context::pins_by_command());
         }
-        let root = call.folder();
+        if let Some(target) = redirect {
+            projection::verify_redirect(target)?;
+        }
+        let root = redirect.map_or_else(|| call.folder(), |r| r.root.as_path());
         let ref_top = super::ref_mode_root(root)?;
         if let Some(top) = &ref_top {
             super::check_ref_root_folder(top)?;
@@ -602,7 +642,7 @@ pub(crate) fn run(call: &Call, key: &str, change: &Change<'_>, dry_run: bool) ->
         if dry_run {
             return preview(call, root, ref_top.as_deref(), key, change);
         }
-        record(call, root, key, change, &mut notices)
+        record(call, root, redirect, key, change, &mut notices)
     })();
     let mut report = result.unwrap_or_else(crate::op::failed);
     report.diagnostics.extend(notices);
@@ -667,7 +707,7 @@ fn preview(
         }
         None => {
             let repo = open_repo(call, root)?;
-            let (bytes, scope) = checkout_bytes(&repo, &authority)?;
+            let (bytes, scope) = checkout_bytes(&repo, &authority, false)?;
             (bytes, scope, repo.prefix.clone())
         }
     };
@@ -694,6 +734,7 @@ fn preview(
 fn checkout_bytes(
     repo: &Repo,
     authority: &mdkg_graph::graphref::Authority,
+    native: bool,
 ) -> Result<(Vec<u8>, String), GraphError> {
     use mdkg_coord_sqlite::git;
     let head = git::head(&repo.top).map_err(git_error)?;
@@ -711,7 +752,9 @@ fn checkout_bytes(
         )));
     }
     let scope = repo.leaf(CONFIG)?;
-    if let Some(flag) = index_flag(&repo.top, scope.as_str())? {
+    if native {
+        projection::require_clean_index(&repo.top, &[scope.as_str()])?;
+    } else if let Some(flag) = index_flag(&repo.top, scope.as_str())? {
         // The hint's command names the path only when it needs no shell
         // quoting (as coord's release hints do), and `<path>` otherwise;
         // the path is relative to the repository's top, where it runs.
@@ -730,8 +773,9 @@ fn checkout_bytes(
              `git update-index --no-{flag} -- {arg}`, then retry"
         )));
     }
-    if !git::unchanged_since_head(&repo.top, scope.as_str()).map_err(git_error)?
-        || !staged_as_head(&repo.top, scope.as_str())?
+    if !native
+        && (!git::unchanged_since_head(&repo.top, scope.as_str()).map_err(git_error)?
+            || !staged_as_head(&repo.top, scope.as_str())?)
     {
         return Err(GraphError::conflict(
             Code::ConfigInvalid,
@@ -1037,20 +1081,73 @@ fn check_authority_fields(
     outside().map_err(|why| authority_field_refused(&why))
 }
 
+fn file_lease(
+    repo: &Repo,
+    store: &mut mdkg_coord_sqlite::Store,
+    actor: &str,
+    session: Option<&str>,
+    scope: &mdkg_coord::Scope,
+    now: u64,
+) -> Result<(mdkg_coord::LeaseId, bool), GraphError> {
+    use crate::leases::cap::claim_within_cap;
+    use crate::leases::model::{covering_lease, refusal};
+    use mdkg_coord::{Command, Mode, Outcome};
+    let state = store.coordinator().map_err(store_error)?;
+    // The actor's lease covering the path, reused and then committed:
+    // refused when another session than the call's holds it, before
+    // anything is written (LEASESESSION).
+    let existing = covering_lease(&state, actor, scope);
+    if let Some(l) = existing {
+        crate::leases::engine::check_session(l, session)?;
+    }
+    let taken = existing.is_none();
+    let lease = if let Some(lease) = existing {
+        if &lease.scope != scope || lease.mode != Mode::Exclusive {
+            return Err(GraphError::conflict(
+                Code::CoordLeaseHeld,
+                "a config change needs an exclusive lease on each changed file",
+            )
+            .with_hint("release the covering or shared lease, then retry"));
+        }
+        lease.id.clone()
+    } else {
+        let claim = Command::Claim {
+            owner: actor.into(),
+            scope: scope.clone(),
+            mode: Mode::Exclusive,
+            now,
+            request: None,
+            node: None,
+            branch: None,
+        };
+        match claim_within_cap(repo, store, claim)? {
+            Outcome::Lease { lease } => lease,
+            Outcome::Refused { error } => return Err(refusal(&error)),
+            _ => {
+                return Err(GraphError::failure(
+                    Code::CoordLeaseHeld,
+                    "the config's lease wasn't granted",
+                ));
+            }
+        }
+    };
+    Ok((lease, taken))
+}
+
 /// The change, made under an exclusive lease on the config: published on
 /// the graph ref in ref mode, committed in checkout mode.
 fn record(
     call: &Call,
     root: &Path,
+    redirect: Option<&Redirect>,
     key: &str,
     change: &Change<'_>,
     notices: &mut Vec<Diagnostic>,
 ) -> Result<Report<SetData>, GraphError> {
-    use crate::leases::cap::claim_within_cap;
-    use crate::leases::model::{covering_lease, refusal};
+    use crate::leases::model::refusal;
     use crate::leases::repo::{check_scope_text, require_writable};
     use crate::record::publish::{Effects, Publish, RequestIds, Wrote, prepare_record_publish};
-    use mdkg_coord::{Command, Mode, Outcome};
+    use mdkg_coord::{Command, Outcome};
 
     if call.read_only() {
         return Err(GraphError::usage(
@@ -1059,6 +1156,8 @@ fn record(
         )
         .with_hint("run it on a call opened for writes"));
     }
+    let native = matches!(change, Change::Compute(Computed { files: Some(_), .. }));
+    let documents_only = matches!(change, Change::Compute(Computed { value: None, .. }));
     let clock = call.clock();
     let env = call.env();
     let now = clock.now_ms;
@@ -1075,6 +1174,9 @@ fn record(
     // Every store open, the replay's included, is under the call's own
     // store policy (its upgrade switch), never this process's.
     let opened = open_repo(call, root)?;
+    if let Some(target) = redirect {
+        projection::verify_opened_redirect(target, &opened.top)?;
+    }
     let store_path = mdkg_coord_sqlite::git::store_path(&opened.top).map_err(git_error)?;
     let open_store = || -> Result<mdkg_coord_sqlite::Store, GraphError> {
         crate::store::unreachable_store(&store_path)?;
@@ -1094,7 +1196,7 @@ fn record(
         &crate::record::publish::writer_lock,
         Some(&open_store),
         &mut fx,
-        None,
+        native.then_some(&call.inputs),
     );
     notices.append(&mut fx.notices);
     let repo = match bound? {
@@ -1102,11 +1204,21 @@ fn record(
         None => opened,
     };
     let ref_mode = repo.mode.clone();
-    require_writable(&repo.top, ref_mode.is_some())?;
+    if documents_only {
+        crate::graph_repair::require_writable_for_context_render_top(
+            &repo.top,
+            ref_mode.is_some(),
+        )?;
+    } else {
+        require_writable(&repo.top, ref_mode.is_some())?;
+    }
     // In the shared graph checkout the change is committed under the graph
     // writer's lock, from before the config is read to the commit: the
     // CLI's dispatch already holds it, and this call takes it otherwise.
     let _writer = match ref_mode {
+        None if documents_only => {
+            crate::graph_repair::lock_writer_unless_held_for_context_render(&repo.top)?
+        }
         None => mdkg_session::install::worktree::lock_graph_writer_unless_held(&repo.top)
             .map_err(mdkg_session::RunError::into_graph_error)?,
         Some(_) => None,
@@ -1114,7 +1226,10 @@ fn record(
     crate::record::edits::refuse_linked_folders(&repo.root, CONFIG)?;
     let scope = repo.leaf(CONFIG)?;
     check_scope_text(&scope)?;
-    let actor = repo.actor(call.actor().map(str::to_owned));
+    let actor = match redirect {
+        Some(target) => target.actor.clone(),
+        None => repo.actor(call.actor().map(str::to_owned)),
+    };
     crate::mail::check_actor_mailbox(&actor, true)?;
     // A human, role, turn or mdkg name is refused here, before anything
     // is written.
@@ -1125,7 +1240,7 @@ fn record(
         None => {
             let authority = mdkg_session::orchestration::config_authority(&repo.root)
                 .map_err(mdkg_session::RunError::into_graph_error)?;
-            let (bytes, _) = checkout_bytes(&repo, &authority)?;
+            let (bytes, _) = checkout_bytes(&repo, &authority, native)?;
             Some((authority, bytes))
         }
     };
@@ -1135,52 +1250,21 @@ fn record(
     let mut store = repo.configure_store(open_store()?);
     notices.extend(crate::store::upgrade_notices(&store));
     repo.observe(&mut store, now)?;
-    let state = store.coordinator().map_err(store_error)?;
-    // The actor's lease covering the config, reused and then committed:
-    // refused when another session than the call's holds it, before
-    // anything is written (LEASESESSION).
-    let existing = covering_lease(&state, &actor, &scope);
-    if let Some(l) = existing {
-        crate::leases::engine::check_session(l, env.session.as_deref())?;
-    }
-    let taken = existing.is_none();
-    let lease = if let Some(lease) = existing {
-        if lease.scope != scope || lease.mode != Mode::Exclusive {
-            return Err(GraphError::conflict(
-                Code::CoordLeaseHeld,
-                "a config change needs an exclusive lease on the config file",
-            )
-            .with_hint("release the covering or shared lease, then retry"));
-        }
-        lease.id.clone()
-    } else {
-        let claim = Command::Claim {
-            owner: actor.clone(),
-            scope: scope.clone(),
-            mode: Mode::Exclusive,
-            now,
-            request: None,
-            node: None,
-            branch: None,
-        };
-        match claim_within_cap(&repo, &mut store, claim)? {
-            Outcome::Lease { lease } => lease,
-            Outcome::Refused { error } => return Err(refusal(&error)),
-            _ => {
-                return Err(GraphError::failure(
-                    Code::CoordLeaseHeld,
-                    "the config's lease wasn't granted",
-                ));
-            }
-        }
-    };
-    let release = |store: &mut mdkg_coord_sqlite::Store| -> Result<(), GraphError> {
-        // `config-release` stands in for a release the store refuses.
-        call.fault("config-release")?;
+    let (lease, taken) = file_lease(
+        &repo,
+        &mut store,
+        &actor,
+        env.session.as_deref(),
+        &scope,
+        now,
+    )?;
+    let release_id = |store: &mut mdkg_coord_sqlite::Store,
+                      id: &mdkg_coord::LeaseId|
+     -> Result<(), GraphError> {
         let outcome = store
             .execute(&Command::Release {
                 owner: actor.clone(),
-                lease: lease.clone(),
+                lease: id.clone(),
                 now,
             })
             .map_err(store_error)?;
@@ -1189,10 +1273,66 @@ fn record(
         }
         Ok(())
     };
-    let message = match change {
-        Change::Set(_) => format!("config set {key}"),
-        Change::Unset => format!("config unset {key}"),
-        Change::Compute(computed) => computed.message.clone(),
+    let release = |store: &mut mdkg_coord_sqlite::Store| -> Result<(), GraphError> {
+        // `config-release` stands in for a release the store refuses.
+        call.fault("config-release")?;
+        release_id(store, &lease)
+    };
+    let commit_meta = || match change {
+        Change::Set(_) => (format!("config set {key}"), Vec::new()),
+        Change::Unset => (format!("config unset {key}"), Vec::new()),
+        Change::Compute(computed) => match computed.meta {
+            Some(build) => build(),
+            None => (computed.message.clone(), computed.trailers.clone()),
+        },
+    };
+    let files = |at: &At<'_>, after: &Value| match change {
+        Change::Compute(Computed {
+            files: Some(build), ..
+        }) => build(at, &repo, after),
+        _ => Ok(Vec::new()),
+    };
+    // A document-only publication preserves a caller's pre-existing leases and
+    // authority holds, settling only temporary leases it acquired for committed
+    // paths and releasing temporary leases on working-copy-only repairs.
+    let config_committed = std::cell::Cell::new(false);
+    let commit_leases = std::cell::RefCell::new(Vec::<(String, mdkg_coord::Scope)>::new());
+    let extra_taken = std::cell::RefCell::new(Vec::<(mdkg_coord::LeaseId, bool)>::new());
+    let extra_holds = std::cell::RefCell::new(Vec::new());
+    let file_notices = std::cell::RefCell::new(Vec::new());
+    let lease_files = |store: &mut mdkg_coord_sqlite::Store,
+                       config_changed: bool,
+                       edits: &[projection::Edit]|
+     -> Result<(), GraphError> {
+        if config_changed {
+            commit_leases
+                .borrow_mut()
+                .push((lease.to_string(), scope.clone()));
+        }
+        for edit in edits {
+            let leaf = repo.leaf(&edit.path)?;
+            check_scope_text(&leaf)?;
+            let held = crate::leases::holds::require_authority_hold(
+                &repo,
+                &actor,
+                &leaf,
+                None,
+                clock,
+                env,
+                &mut file_notices.borrow_mut(),
+            )?;
+            let (id, took) = file_lease(&repo, store, &actor, env.session.as_deref(), &leaf, now)?;
+            if edit.commit && (!documents_only || took) {
+                commit_leases
+                    .borrow_mut()
+                    .push((id.to_string(), leaf.clone()));
+                extra_holds.borrow_mut().push((leaf, held));
+            }
+            if took {
+                extra_taken.borrow_mut().push((id, edit.commit));
+            }
+        }
+        Ok(())
     };
     let result = (|| {
         let report = match &ref_mode {
@@ -1205,13 +1345,13 @@ fn record(
                     mode,
                     &mut store,
                     (&request, "config", &actor),
-                    |w, _| {
+                    |w, store| {
                         // The cache is at the tip, under the exclusive lock.
                         base = w.base().to_owned();
                         let at = At {
                             top: &repo.top,
                             commit: &base,
-                            graph_root: "",
+                            graph_root: repo.prefix.trim_end_matches('/'),
                         };
                         let applied =
                             apply(&at, &read_regular(&repo.root.join(CONFIG))?, key, change)?;
@@ -1222,16 +1362,47 @@ fn record(
                             &applied.before,
                             &applied.after,
                         )?;
-                        if applied.changed() {
+                        let config_changed = applied.changed();
+                        config_committed.set(config_changed);
+                        if config_changed {
                             w.write(scope.as_str(), &applied.bytes)?;
                         }
+                        let edits = files(&at, &applied.after)?;
+                        let graph_edits: Vec<_> = edits.into_iter().filter(|e| e.commit).collect();
+                        lease_files(store, config_changed, &graph_edits)?;
+                        let mut allowed = Vec::new();
+                        if config_changed {
+                            allowed.push(scope.clone());
+                        }
+                        for edit in graph_edits {
+                            let leaf = repo.leaf(&edit.path)?;
+                            allowed.push(leaf.clone());
+                            match edit.new {
+                                Some(bytes) => w.write(leaf.as_str(), &bytes)?,
+                                None => w.delete(leaf.as_str())?,
+                            }
+                        }
                         call.fault("config-written")?;
+                        let (message, mut trailers) = commit_meta();
+                        if matches!(
+                            change,
+                            Change::Compute(Computed {
+                                exact_parent: true,
+                                ..
+                            })
+                        ) {
+                            trailers.push(("Mdkg-Exact-Parent".to_owned(), "true".to_owned()));
+                        }
                         Ok((
                             Publish {
-                                message: message.clone(),
-                                leases: vec![lease.to_string()],
-                                allowed: vec![scope.clone()],
-                                trailers: Vec::new(),
+                                message,
+                                leases: commit_leases
+                                    .borrow()
+                                    .iter()
+                                    .map(|(id, _)| id.clone())
+                                    .collect(),
+                                allowed,
+                                trailers,
                             },
                             applied,
                         ))
@@ -1245,7 +1416,7 @@ fn record(
                             &repo,
                             store,
                             &actor,
-                            &[(lease.to_string(), scope.clone())],
+                            &commit_leases.borrow(),
                             &[],
                             &source,
                             now,
@@ -1258,20 +1429,28 @@ fn record(
                 );
                 notices.append(&mut fx.notices);
                 match wrote? {
-                    Wrote::Done(applied, Some(written)) => data(
-                        key,
-                        applied,
-                        base,
-                        Some((written.receipt.commit, changesets)),
-                        Some(graph),
-                        scope.to_string(),
-                        false,
-                    ),
+                    Wrote::Done(applied, Some(written)) => {
+                        if taken && !config_committed.get() {
+                            release(&mut store)?;
+                        }
+                        data(
+                            key,
+                            applied,
+                            base,
+                            Some((written.receipt.commit, changesets)),
+                            Some(graph),
+                            scope.to_string(),
+                            false,
+                        )
+                    }
                     Wrote::Done(applied, None) => {
                         // Only a lease this call took: one the actor held
                         // before stays theirs.
                         if taken {
                             release(&mut store)?;
+                        }
+                        for (id, _) in extra_taken.borrow_mut().drain(..) {
+                            release_id(&mut store, &id)?;
                         }
                         data(
                             key,
@@ -1303,9 +1482,51 @@ fn record(
                 let applied = apply(&at, &bytes, key, change)?;
                 check_authority_fields(call, &repo.top, &actor, &applied.before, &applied.after)?;
                 let path = repo.root.join(CONFIG);
-                if !applied.changed() {
+                let all_edits = files(&at, &applied.after)?;
+                let edits: Vec<_> = all_edits.iter().filter(|e| e.commit).cloned().collect();
+                let config_changed = applied.changed();
+                config_committed.set(config_changed);
+                if !config_changed && all_edits.is_empty() {
                     if taken {
                         release(&mut store)?;
+                    }
+                    return Ok(Report::ok(data(
+                        key,
+                        applied,
+                        authority.commit,
+                        None,
+                        None,
+                        scope.to_string(),
+                        false,
+                    )));
+                }
+                if native {
+                    let mut check_paths = Vec::new();
+                    let mut owned_leaves = Vec::new();
+                    for edit in &all_edits {
+                        owned_leaves.push(repo.leaf(&edit.path)?);
+                    }
+                    if config_changed {
+                        check_paths.push(scope.as_str());
+                    }
+                    for leaf in &owned_leaves {
+                        check_paths.push(leaf.as_str());
+                    }
+                    projection::require_clean_index(&repo.top, &check_paths)?;
+                }
+                lease_files(&mut store, config_changed, &all_edits)?;
+                if !config_changed && edits.is_empty() {
+                    // Working-copy-only repair (`context render` restoring
+                    // unstaged drift on generated scope docs whose committed
+                    // blobs already match): runs under the graph writer lock,
+                    // clean-index check, and coordinator leases, with no empty
+                    // Git commit and no pre-held caller lease settled.
+                    projection::Applied::write(&repo.root, &all_edits)?.keep();
+                    if taken {
+                        release(&mut store)?;
+                    }
+                    for (id, _) in extra_taken.borrow_mut().drain(..) {
+                        release_id(&mut store, &id)?;
                     }
                     return Ok(Report::ok(data(
                         key,
@@ -1321,37 +1542,37 @@ fn record(
                 // the commit would leave the config changed and freeze
                 // every graph writer: the journal lets the next one put it
                 // back. It goes when this command returns.
-                let _journal = mdkg_session::install::worktree::journal_graph_write(
-                    &repo.top,
-                    &[mdkg_session::install::worktree::JournalChange {
-                        path: &path,
-                        old: Some(bytes.as_slice()),
-                        new: Some(applied.bytes.as_slice()),
-                    }],
-                )
-                .map_err(mdkg_session::RunError::into_graph_error)?;
+                let journal_cfg = config_changed.then_some((
+                    path.as_path(),
+                    bytes.as_slice(),
+                    applied.bytes.as_slice(),
+                ));
+                let _journal = projection::journal(&repo, journal_cfg, &edits)?;
+                let mut projected = projection::Applied::write(&repo.root, &all_edits)?;
                 // `config-renamed` stands in for a failure after the
                 // rename (syncing the folder), so the restore is tested.
-                let written = crate::record::edits::atomic_write(&path, &applied.bytes)
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| {
-                        call.fault("config-renamed")
-                            .map_err(|e| e.diagnostic.message.clone())
-                    });
-                if let Err(e) = written {
-                    // The rename may have landed before a later step
-                    // (syncing the folder) failed: put the committed bytes
-                    // back whenever the file no longer holds them.
-                    let error = format!("writing the config: {e}");
-                    if read_regular(&path).ok().as_deref() != Some(bytes.as_slice())
-                        && let Err(restore) = crate::record::edits::atomic_write(&path, &bytes)
-                    {
-                        return Err(GraphError::failure(
-                            Code::IoWriteFailed,
-                            format!("{error}; restoring the config failed: {restore}"),
-                        ));
+                if config_changed {
+                    let written = crate::record::edits::atomic_write(&path, &applied.bytes)
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| {
+                            call.fault("config-renamed")
+                                .map_err(|e| e.diagnostic.message.clone())
+                        });
+                    if let Err(e) = written {
+                        // The rename may have landed before a later step
+                        // (syncing the folder) failed: put the committed bytes
+                        // back whenever the file no longer holds them.
+                        let error = format!("writing the config: {e}");
+                        if read_regular(&path).ok().as_deref() != Some(bytes.as_slice())
+                            && let Err(restore) = crate::record::edits::atomic_write(&path, &bytes)
+                        {
+                            return Err(GraphError::failure(
+                                Code::IoWriteFailed,
+                                format!("{error}; restoring the config failed: {restore}"),
+                            ));
+                        }
+                        return Err(GraphError::failure(Code::IoWriteFailed, error));
                     }
-                    return Err(GraphError::failure(Code::IoWriteFailed, error));
                 }
                 let mut committed = false;
                 let recorded = call.fault("config-written").and_then(|()| {
@@ -1368,17 +1589,36 @@ fn record(
                         stage_for_test(&repo.top, scope.as_str(), true);
                         return Err(e);
                     }
+                    let (message, trailers) = commit_meta();
+                    let checkout_message = projection::format_checkout_message(&message, &trailers);
+                    if native {
+                        let leases_now = commit_leases.borrow();
+                        let spec = projection::CommitSpec {
+                            call,
+                            repo: &repo,
+                            actor: &actor,
+                            base: &authority.commit,
+                            message: &checkout_message,
+                            leases: &leases_now,
+                            edits: &edits,
+                            config: config_changed.then_some(applied.bytes.as_slice()),
+                        };
+                        let (made, saved) = projection::commit(&spec, &mut store)?;
+                        committed = true;
+                        return saved.map(|changesets| (made, changesets));
+                    }
                     crate::record::edits::commit_and_record(
                         &repo,
                         &mut store,
                         &actor,
-                        &[(lease.to_string(), scope.clone())],
+                        &commit_leases.borrow(),
                         &[],
-                        &message,
+                        &checkout_message,
                         now,
                         None,
                         None,
                     )
+                    .map(|r| (r.commit, r.changesets))
                     .map_err(|(error, done)| {
                         // A commit is never undone, even when the store
                         // couldn't record it.
@@ -1389,7 +1629,7 @@ fn record(
                 // A commit that left HEAD where it was committed nothing
                 // (git didn't stage the file): never reported as made.
                 let recorded = recorded.and_then(|r| {
-                    if r.commit == authority.commit {
+                    if r.0 == authority.commit {
                         // Nothing landed, so the working file is restored.
                         Err(GraphError::failure(
                             Code::IoWriteFailed,
@@ -1399,24 +1639,37 @@ fn record(
                         Ok(r)
                     }
                 });
+                if recorded.is_ok() || committed {
+                    projected.keep();
+                }
                 match recorded {
-                    Ok(r) => data(
-                        key,
-                        applied,
-                        authority.commit,
-                        Some((r.commit, r.changesets)),
-                        None,
-                        scope.to_string(),
-                        false,
-                    ),
+                    Ok(r) => {
+                        if taken && !config_changed {
+                            release(&mut store)?;
+                        }
+                        for (id, was_committed) in extra_taken.borrow_mut().drain(..) {
+                            if !was_committed {
+                                release_id(&mut store, &id)?;
+                            }
+                        }
+                        data(
+                            key,
+                            applied,
+                            authority.commit,
+                            Some(r),
+                            None,
+                            scope.to_string(),
+                            false,
+                        )
+                    }
                     Err(error) => {
                         // Nothing may stay staged to slip into a later
                         // commit: the index held HEAD's entry before (the
                         // checks above), so it is put back to HEAD's.
                         // Both are tried, and both failures reported.
-                        if !committed {
+                        if !committed && config_changed {
                             let mut failed = Vec::new();
-                            if let Err(unstage) = unstage(&repo.top, scope.as_str()) {
+                            if !native && let Err(unstage) = unstage(&repo.top, scope.as_str()) {
                                 failed.push(format!("unstaging the config failed: {unstage}"));
                             }
                             if let Err(restore) = crate::record::edits::atomic_write(&path, &bytes)
@@ -1435,30 +1688,47 @@ fn record(
                 }
             }
         };
-        // The authority's lease is released only when the change was
-        // committed, as other recorded work releases it: a no-op leaves
-        // the actor holding it.
-        let released = if report.commit.is_some() {
+        // The authority's lease is released only when `.mdkg/config.json`
+        // itself was committed: a no-op or doc-only commit leaves the actor
+        // holding any pre-existing config authority hold.
+        let released = if report.commit.is_some() && config_committed.get() {
             crate::record::done::release_at_authority(&repo, &actor, &scope, held.as_ref(), env)
         } else {
             None
         };
         let mut report = Report::ok(report);
         report.diagnostics.extend(released);
+        if report.data.as_ref().is_some_and(|d| d.commit.is_some()) {
+            for (leaf, hold) in extra_holds.borrow().iter() {
+                report
+                    .diagnostics
+                    .extend(crate::record::done::release_at_authority(
+                        &repo,
+                        &actor,
+                        leaf,
+                        hold.as_ref(),
+                        env,
+                    ));
+            }
+        }
         Ok(report)
     })();
+    notices.append(&mut file_notices.borrow_mut());
     match result {
         // A lease that couldn't be released may still be held: named by
         // its id, which `status` lists. No release command is suggested:
         // beside a lease authority, a release by path reaches the
         // authority's lease, not this clone's.
-        Err(mut error) if taken => {
-            if let Err(release) = release(&mut store) {
+        Err(mut error) => {
+            if taken && let Err(release) = release(&mut store) {
                 error.diagnostic.message = format!(
                     "{}; releasing this command's lease {lease} on the config failed, so it \
                      may still be held in this clone's coordinator until it expires: {}",
                     error.diagnostic.message, release.diagnostic.message
                 );
+            }
+            for (id, _) in extra_taken.borrow().iter() {
+                let _ = release_id(&mut store, id);
             }
             Err(error)
         }
@@ -1913,6 +2183,268 @@ mod tests {
         assert_eq!(
             shown_value(&after, &format!("{at}/note")),
             Some(json!("[redacted]"))
+        );
+    }
+
+    #[test]
+    fn checkout_message_formats_single_line_and_trailer_block() {
+        assert_eq!(
+            projection::format_checkout_message("context pin a", &[]),
+            "context pin a"
+        );
+        assert_eq!(
+            projection::format_checkout_message(
+                "context pin a",
+                &[("Ruling".to_owned(), "Keep it.".to_owned())]
+            ),
+            "context pin a\n\nRuling: Keep it."
+        );
+        assert_eq!(
+            projection::format_checkout_message(
+                "context pin a",
+                &[
+                    ("Ruling".to_owned(), "Keep it.".to_owned()),
+                    ("Mdkg-Note".to_owned(), "Extra".to_owned()),
+                ]
+            ),
+            "context pin a\n\nRuling: Keep it.\nMdkg-Note: Extra"
+        );
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn computed_meta_callback_supplies_locked_subject_and_ruling_trailer_in_ref_mode() {
+        use std::cell::RefCell;
+        use std::process::Command;
+
+        let base = std::fs::canonicalize(std::env::temp_dir())
+            .expect("tmp")
+            .join(format!("mdkg-set-meta-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&base).expect("mkdir");
+        let _tmp = TempDir(base.clone());
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).expect("mkdir");
+        let git = |args: &[&str]| -> String {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Meta Test"]);
+        git(&["config", "user.email", "meta@example.invalid"]);
+        std::fs::write(repo.join("README.md"), "hi\n").expect("readme");
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "code"]);
+
+        let graph_ref = "refs/heads/mdkg-workspace";
+        git(&["config", "mdkg.graph.ref", graph_ref]);
+        let kernel = crate::Kernel::new(crate::Options::default());
+        let caller = crate::Caller {
+            actor: Some("lead".to_owned()),
+            cwd: Some(repo.clone()),
+            ..crate::Caller::this_process()
+        };
+        let init_call = kernel
+            .at(&repo, crate::OpenOptions::default())
+            .expect("at")
+            .call_as(caller.clone(), None)
+            .expect("call");
+        let init_report = init_call.run(
+            "graph.init",
+            &crate::Request {
+                op: "graph.init",
+                body: json!({ "work": "shared" }),
+            },
+        );
+        assert_eq!(init_report.failure, None, "{:?}", init_report.diagnostics);
+
+        // Start meta_cell with unlocked preview metadata (no Ruling trailer);
+        // under the writer lock, `value` updates it to reflect a newly pruned
+        // human ruling pin and its Ruling trailer.
+        let meta_cell = RefCell::new((
+            "context prune: preview-only (expired)".to_owned(),
+            Vec::<(String, String)>::new(),
+        ));
+        let value = |_at: &At<'_>, _cfg: &Value| {
+            *meta_cell.borrow_mut() = (
+                "context prune: preview-only (expired), dec-human (expired)".to_owned(),
+                vec![("Ruling".to_owned(), "Locked tip human ruling.".to_owned())],
+            );
+            Ok(json!({ "session": { "max_bytes": 4096, "pins": [] } }))
+        };
+        let commit_meta = || meta_cell.borrow().clone();
+        let computed = Computed {
+            message: String::new(),
+            trailers: Vec::new(),
+            meta: Some(&commit_meta),
+            exact_parent: true,
+            value: Some(&value),
+            files: None,
+        };
+        let call = kernel
+            .at(&repo, crate::OpenOptions::default())
+            .expect("at")
+            .call_as(caller, None)
+            .expect("call");
+        let report = run(&call, "context", &Change::Compute(&computed), false);
+        assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+        let data = report.data.expect("set data");
+        let commit = data.commit.expect("published commit");
+
+        let subject = git(&["log", "-1", "--format=%s", &commit]);
+        assert!(
+            subject.contains("context prune: preview-only (expired), dec-human (expired)"),
+            "expected locked subject, got: {subject}"
+        );
+        let ruling = git(&[
+            "log",
+            "-1",
+            "--format=%(trailers:key=Ruling,valueonly,unfold)",
+            &commit,
+        ]);
+        assert_eq!(ruling, "Locked tip human ruling.");
+    }
+
+    #[test]
+    fn run_at_refuses_same_path_repo_replacement_before_opening_store() {
+        use std::process::Command;
+
+        let root = std::fs::canonicalize(std::env::temp_dir())
+            .expect("tmp")
+            .join(format!("mdkg-set-redir-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let _tmp = TempDir(root.clone());
+        let repo_a = root.join("repo-a");
+        let init_repo = |dir: &Path| {
+            std::fs::create_dir_all(dir).expect("mkdir");
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "Test"],
+                &["config", "user.email", "t@example.invalid"],
+            ] {
+                let out = Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .args(args)
+                    .output()
+                    .expect("git");
+                assert!(out.status.success());
+            }
+            std::fs::write(dir.join("README.md"), "x\n").expect("readme");
+            for args in [&["add", "README.md"][..], &["commit", "-q", "-m", "init"]] {
+                let out = Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .args(args)
+                    .output()
+                    .expect("git");
+                assert!(out.status.success());
+            }
+        };
+        init_repo(&repo_a);
+        let wt_graph = repo_a.join(".worktrees/graph");
+        let add_wt = |dir: &Path| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args([
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "mdkg-sync",
+                    wt_graph.to_str().expect("utf-8"),
+                ])
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        };
+        add_wt(&repo_a);
+        let common_a = repo_a.join(".git");
+        let git_dir_graph = common_a.join("worktrees/graph");
+
+        // Capture Redirect at planning time with (dev, ino) DirIds.
+        let planned_redirect = Redirect {
+            root: wt_graph.clone(),
+            root_id: DirId::of_plain_dir(&wt_graph).expect("root_id"),
+            common_dir: common_a.clone(),
+            common_id: DirId::of_plain_dir(&common_a).expect("common_id"),
+            git_dir: git_dir_graph.clone(),
+            git_dir_id: DirId::of_plain_dir(&git_dir_graph).expect("git_dir_id"),
+            admin: "graph".to_owned(),
+            actor: "repo-a".to_owned(),
+        };
+
+        // Replace repo_a at the EXACT SAME PATHNAME with a brand-new repository + worktree!
+        let moved_a = root.join("repo-a-moved");
+        std::fs::rename(&repo_a, &moved_a).expect("move repo-a");
+        init_repo(&repo_a);
+        add_wt(&repo_a);
+
+        let kernel = crate::Kernel::new(crate::Options::default());
+        let caller = crate::Caller {
+            actor: Some("repo-a".to_owned()),
+            cwd: Some(repo_a.clone()),
+            ..crate::Caller::this_process()
+        };
+        let call = kernel
+            .at(&repo_a, crate::OpenOptions::default())
+            .expect("at")
+            .call_as(caller, None)
+            .expect("call");
+        let computed = Computed {
+            message: "Render scoped session context".to_owned(),
+            trailers: Vec::new(),
+            meta: None,
+            exact_parent: false,
+            value: None,
+            files: None,
+        };
+        let report = run_at(
+            &call,
+            Some(&planned_redirect),
+            "context",
+            &Change::Compute(&computed),
+            false,
+        );
+        assert!(
+            report.failure.is_some(),
+            "same-path replacement redirect must fail"
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Code::GraphIdentityMismatch),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(
+            !repo_a.join(".git/mdkg/coord.sqlite").exists(),
+            "replacement repo must never get a coordinator store created"
         );
     }
 }

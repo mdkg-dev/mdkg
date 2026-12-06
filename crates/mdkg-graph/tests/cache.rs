@@ -1,5 +1,5 @@
-//! The graph cache (edd-01a18867): read-only modes, ctime verification,
-//! rescue before rebuild, and write sessions.
+//! The graph cache: read-only modes, ctime verification, rescue before
+//! rebuild, and write sessions.
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1138,7 +1138,7 @@ fn an_incomplete_rescue_folder_is_never_visible() {
         std::fs::write(dir.join("DRIFT.json"), drift.to_string()).expect("drift");
         dir
     };
-    // A crash while a rescue was built (orchestrator #8066):
+    // A crash while a rescue was built:
     // - one whose copy matches the cache file now (the edit below is
     //   still in place) is redundant, removed;
     let redundant = partial(
@@ -1271,8 +1271,8 @@ fn a_retried_recovery_keeps_drift_made_after_the_first_attempt() {
     );
 }
 
-/// Terra #7173: a crash after an earlier attempt recorded an unclassified
-/// folder still keeps the session's own outputs as unfinished.
+/// A crash after an earlier attempt recorded an unclassified folder still
+/// keeps the session's own outputs as unfinished.
 #[test]
 fn a_retry_after_a_recorded_set_aside_keeps_session_outputs_unfinished() {
     let repo = Repo::new();
@@ -1317,8 +1317,8 @@ fn a_retry_after_a_recorded_set_aside_keeps_session_outputs_unfinished() {
     assert!(ended.unclassified.contains(&earlier), "still reported");
 }
 
-/// Terra #7173: a recorded temp name holding another target's output is
-/// set aside, never deleted as the session's.
+/// A recorded temp name holding another target's output is set aside, never
+/// deleted as the session's.
 #[test]
 fn a_temp_holding_another_targets_output_is_set_aside() {
     let repo = Repo::new();
@@ -1363,8 +1363,8 @@ fn a_temp_holding_another_targets_output_is_set_aside() {
     );
 }
 
-/// orchestrator #7290: a refresh over a link whose target isn't UTF-8 is
-/// refused, and the link stays.
+/// A refresh over a link whose target isn't UTF-8 is refused, and the link
+/// stays.
 #[test]
 fn a_link_with_a_non_utf8_target_refuses_the_refresh() {
     use std::os::unix::ffi::OsStrExt as _;
@@ -1399,8 +1399,8 @@ fn a_link_with_a_non_utf8_target_refuses_the_refresh() {
     );
 }
 
-/// orchestrator #7290 item 1: a temporary file is the session's only once
-/// this call created it; a write whose creation failed records none.
+/// A temporary file is the session's only once this call created it; a
+/// write whose creation failed records none.
 #[test]
 fn a_temp_this_call_never_created_is_never_recorded() {
     let repo = Repo::new();
@@ -1428,8 +1428,8 @@ fn a_temp_this_call_never_created_is_never_recorded() {
     session.abort().expect("abort");
 }
 
-/// Terra #8228 and #8551: a link where a session's file was never blocks
-/// crashed-session recovery; it's set aside as data.
+/// A link where a session's file was never blocks crashed-session recovery;
+/// it's set aside as data.
 #[test]
 fn a_link_in_a_crashed_sessions_drift_never_blocks_recovery() {
     let repo = Repo::new();
@@ -1464,9 +1464,9 @@ fn a_link_in_a_crashed_sessions_drift_never_blocks_recovery() {
     );
 }
 
-/// orchestrator #8013: a session collects every requested path as a
-/// preimage, unchanged ones included; an all-no-op session is a no-op
-/// write (`graph.write_noop`), not an empty batch.
+/// A session collects every requested path as a preimage, unchanged ones
+/// included; an all-no-op session is a no-op write (`graph.write_noop`),
+/// not an empty batch.
 #[test]
 fn a_sessions_unchanged_paths_stay_preimages() {
     let repo = Repo::new();
@@ -1502,10 +1502,10 @@ fn a_sessions_unchanged_paths_stay_preimages() {
     session.abort().expect("abort");
 }
 
-/// Terra #9366: a link in `rescued/` never lets a partial match itself; a
-/// partial holding only a link's target in its drift list isn't redundant
-/// while the cache no longer holds that link; orphans are reported on every
-/// refresh until settled.
+/// A link in `rescued/` never lets a partial match itself; a partial
+/// holding only a link's target in its drift list isn't redundant while the
+/// cache no longer holds that link; orphans are reported on every refresh
+/// until settled.
 #[test]
 fn partials_are_judged_without_links_and_metadata_counts() {
     let repo = Repo::new();
@@ -1551,7 +1551,7 @@ fn partials_are_judged_without_links_and_metadata_counts() {
     assert_eq!(again.orphaned, vec![lone_orphan, meta_orphan]);
 }
 
-/// Terra #10216: a partial is settled only by positive proof of the same
+/// A partial is settled only by positive proof of the same
 /// provenance: never through another rescue's linked `DRIFT.json`, never
 /// by a hand rescue for an unfinished session's bytes, and a deletion
 /// holds only while the cache path is provably absent.
@@ -1628,8 +1628,8 @@ fn partials_need_positive_proof_of_the_same_provenance() {
     );
 }
 
-/// Terra #10216: a crashed session's recorded rescue folder that is now a
-/// link is never relied on as already holding a copy.
+/// A crashed session's recorded rescue folder that is now a link is never
+/// relied on as already holding a copy.
 #[test]
 fn a_linked_recorded_rescue_is_never_already_kept() {
     let repo = Repo::new();

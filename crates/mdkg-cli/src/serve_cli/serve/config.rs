@@ -1,13 +1,11 @@
 //! `serve`'s settings (the serve edd's Configuration): read only from the
 //! machine-local and user layers, never the committed project file. A
-//! committed `serve` value is ignored, with a warning, as `run.wrapper`'s
-//! is (A19).
+//! committed `serve` value is ignored, with a warning, as `run.wrapper`'s is.
 //!
-//! The config trust rule (orchestrator, #11337, #11395):
-//! `<common>/mdkg/config.local.json` sits in the shared `.git` folder that
-//! every worker can write, so it isn't the operator's voice. What widens
-//! who can reach `serve` comes only from the user layer or the command
-//! line:
+//! The config trust rule: `<common>/mdkg/config.local.json` sits in the
+//! shared `.git` folder that every worker can write, so it isn't the
+//! operator's voice. What widens who can reach `serve` comes only from the
+//! user layer or the command line:
 //! - `serve.listen` from the machine-local layer is ignored, with a
 //!   warning; `--listen` wins over both layers;
 //! - `serve.limits` from the machine-local layer applies only where it's
@@ -16,10 +14,9 @@
 //! - `drain_grace_s` comes from either layer, the machine-local one
 //!   winning, within its bounds.
 //!
-//! serve-local (dec-01a18dd9) has no rates, origins, busy timeout or
-//! lease cap of its own: each operation is the CLI's, with the CLI's
-//! settings. Those keys were the networked design's, and are refused as
-//! unknown.
+//! serve-local has no rates, origins, busy timeout or lease cap of its own:
+//! each operation is the CLI's, with the CLI's settings. Those keys were the
+//! networked design's, and are refused as unknown.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,7 +28,7 @@ use mdkg_serve::limits::{Limits, LimitsConfig};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// `serve.drain_grace_s`'s default (S3).
+/// `serve.drain_grace_s`'s default.
 pub const DRAIN_GRACE_S: u64 = 120;
 /// The bounds `drain_grace_s` must be within.
 const DRAIN_GRACE_RANGE: std::ops::RangeInclusive<u64> = 0..=3_600;
@@ -52,9 +49,9 @@ pub struct Settings {
     pub listen: Option<String>,
     pub limits: Limits,
     pub drain_grace: Duration,
-    /// Whether the user layer names a `run.wrapper`, the only place it's
-    /// read from: without one no turn's reads are sandboxed, so a loopback
-    /// start warns that a turn could read the token (#12103).
+    /// Whether the user layer names a `run.wrapper`, the only place it's read
+    /// from: without one no turn's reads are sandboxed, so a loopback start
+    /// warns that a turn could read the token.
     pub wrapper: bool,
 }
 
@@ -372,10 +369,10 @@ mod tests {
         }
     }
 
-    /// #16620: in ref mode the checkout's .mdkg/config.json isn't the
-    /// graph's: a broken copy or a `serve` key in it neither refuses nor
-    /// warns, and the user and local layers still apply. A `serve` key in
-    /// the graph ref's committed config still warns (#16656).
+    /// In ref mode the checkout's .mdkg/config.json isn't the graph's: a
+    /// broken copy or a `serve` key in it neither refuses nor warns, and the
+    /// user and local layers still apply. A `serve` key in the graph ref's
+    /// committed config still warns.
     #[test]
     fn ref_mode_skips_the_checkouts_project_layer() {
         let f = Fixture::new();
@@ -400,9 +397,8 @@ mod tests {
         assert_eq!(s.listen, None);
     }
 
-    /// #16696: both hints name the user config this run reads: under a
-    /// custom XDG_CONFIG_HOME its path, and with no home at all, how to
-    /// get one.
+    /// Both hints name the user config this run reads: under a custom
+    /// XDG_CONFIG_HOME its path, and with no home at all, how to get one.
     #[test]
     fn hints_name_the_user_config_this_run_reads() {
         let f = Fixture::new();
@@ -449,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_local_layer_only_tightens_and_never_opens_a_network() {
-        // The config trust rule (#11337, #11395).
+        // The config trust rule.
         let f = Fixture::new();
         f.user(serde_json::json!({"serve": {
             "listen": "127.0.0.1:1",
@@ -537,7 +533,7 @@ mod tests {
 
     #[test]
     fn a_bad_value_names_the_layer_it_is_in() {
-        // #11385 item 2: a typo in the user layer, a valid local layer.
+        // A typo in the user layer, a valid local layer.
         let f = Fixture::new();
         f.user(serde_json::json!({"serve": {"listne": "127.0.0.1:1"}}));
         f.local(serde_json::json!({"serve": {"listen": "127.0.0.1:2"}}));
@@ -560,8 +556,7 @@ mod tests {
             "{}",
             e.diagnostic.message
         );
-        // The reverse: a good user layer, a typo in the local one (#11590
-        // item 2).
+        // The reverse: a good user layer, a typo in the local one (item 2).
         f.user(serde_json::json!({"serve": {"drain_grace_s": 60}}));
         f.local(serde_json::json!({"serve": {"drain_grase_s": 1}}));
         let e = read(&f.repo(), &f.env(), None).expect_err("local typo");

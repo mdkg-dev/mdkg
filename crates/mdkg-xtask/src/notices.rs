@@ -56,7 +56,7 @@ pub struct Bundled {
 
 /// The libraries the wheels bundle: none. The Linux wheels build without
 /// FIDO2, whose hidapi backend would bring in libudev and the system
-/// libraries it links (decided 2026-11-03, #17661). A library added here
+/// libraries it links (decided 2026-11-03). A library added here
 /// is listed in THIRD_PARTY_NOTICES.md (pypi.yml's `--check-wheel` reads
 /// that table), and needs its license texts and corresponding source
 /// arranged first.

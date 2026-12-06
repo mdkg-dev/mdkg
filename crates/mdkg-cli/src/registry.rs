@@ -286,7 +286,7 @@ mod tests {
             );
             if op.http.is_some() {
                 // Operator, decision, person-only, launcher and host
-                // operations aren't served over HTTP (dec-01a18dd9).
+                // operations aren't served over HTTP.
                 assert_eq!(op.class, Class::Any, "{} is served", op.name);
             }
         }

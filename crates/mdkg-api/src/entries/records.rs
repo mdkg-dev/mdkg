@@ -102,13 +102,13 @@ pub struct ShowData {
     pub history: Vec<EntryEvent>,
 }
 
-/// One entry as `list` and `show` print it (A27, "Fields"): the names and
-/// values [`Entry::to_json`] gives, typed. Each context key is present
-/// only when the entry holds it. A stored value that doesn't read back
-/// as its type here byte for byte stays in `other` as stored, so the
-/// output never loses or changes one. Such a value prints under its own
-/// key and doesn't fit that key's schema; no current writer stores one,
-/// and the sample-ledger test in tests/entry.rs fails on a new one.
+/// One entry as `list` and `show` print it: the names and values of its
+/// fields, typed. Each context key is present only when the entry holds
+/// it. A stored value that doesn't read back as its type here byte for
+/// byte stays in `other` as stored, so the output never loses or changes
+/// one. Such a value prints under its own key and doesn't fit that key's
+/// schema; no current writer stores one, and the sample-ledger test in
+/// tests/entry.rs fails on a new one.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct EntryRecord {
     /// The node's id.
@@ -195,9 +195,9 @@ pub struct EntryRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Attested")]
     pub attested: Option<Attested>,
-    /// A finding its fixer recorded by attesting its fix (ATTESTUNREC):
-    /// one a review reported that no one recorded, opened by the attester,
-    /// never by a reviewer.
+    /// A finding its fixer recorded by attesting its fix: one a review
+    /// reported that no one recorded, opened by the attester, never by a
+    /// reviewer.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Recorded")]
     pub recorded: Option<Recorded>,
@@ -239,9 +239,9 @@ pub struct EntryRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<Delegated>")]
     pub delegated: Option<Vec<Delegated>>,
-    /// A verify round's mark (`--verify`, VELOCITY1119): it judges only
-    /// the commits after `after`, the head of `round`, the node's newest
-    /// closed round when it opened, and the round cap doesn't count it.
+    /// A verify round's mark (`--verify`): it judges only the commits after
+    /// `after`, the head of `round`, the node's newest closed round when it
+    /// opened, and the round cap doesn't count it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "VerifyMark")]
     pub verify: Option<VerifyMark>,
@@ -347,10 +347,17 @@ pub struct Verified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub fix_commits: Option<Vec<String>>,
-    /// A finding's: the paths they changed.
+    /// A finding's: the paths they changed, or those its fix declared
+    /// for each, when the verifier confirmed a scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub fix_paths: Option<Vec<String>>,
+    /// A finding's, when its verifier confirmed a scope
+    /// (`confirm_fix_paths`): the paths it adds past `fix_paths`, whose
+    /// later edit re-flags the finding as theirs does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub watch_paths: Option<Vec<String>>,
 }
 
 /// A finding's or a requirement's attestation ([`EntryRecord::attested`]).
@@ -358,8 +365,8 @@ pub struct Verified {
 pub struct Attested {
     /// The head the attester says holds every fix commit.
     pub sha: String,
-    /// A requirement's fix commits, as the attestation names them (K6c);
-    /// a finding's are its `fix_commits`.
+    /// A requirement's fix commits, as the attestation names them; a
+    /// finding's are its `fix_commits`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub commits: Option<Vec<String>>,
@@ -458,9 +465,8 @@ pub struct EntryEvent {
 impl From<&Entry> for EntryRecord {
     fn from(e: &Entry) -> Self {
         let mut other = e.data.clone();
-        // The columns' names: `node` is in every entry's data, and no
-        // writer stores the others, which would print twice beside the
-        // columns (Terra's review of bfc039d0, nit).
+        // The columns' names: `node` is in every entry's data, and no writer
+        // stores the others, which would print twice beside the columns.
         for column in COLUMNS {
             other.shift_remove(*column);
         }
@@ -617,7 +623,7 @@ impl From<&entries::Event> for EntryEvent {
 }
 
 /// `review rounds`: a node's review rounds as the round cap counts them
-/// (`review.rounds`, P2CAP), the same answer `entry.round_cap` gives.
+/// (`review.rounds`), the same answer `entry.round_cap` gives.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct RoundsData {
     pub node: String,
@@ -651,22 +657,20 @@ pub struct GateData {
     pub upto: u64,
     pub failures: Vec<Value>,
     pub warnings: Vec<Value>,
-    /// The task's landings (GATELAND R1), each `{merge, first, side}`:
-    /// the merge that brought one of its closed rounds' heads into `at`,
-    /// its first parent and the parent that brought the head in. A
-    /// `not_covered` failure from the landing check names its uncovered
-    /// commits in its data (`uncovered`: `{commit, why, paths}`, with
-    /// `note` when `paths` is empty, `why` one of `residue`, `resolution`,
-    /// `main_unattributed`, `linear_landing` and `fast_forward`). A reviewed
-    /// head a fast-forward landed has no landing here: its walk's main base
-    /// bounds it instead (GATELINEAR D1).
+    /// The task's landings, each `{merge, first, side}`: the merge that
+    /// brought one of its closed rounds' heads into `at`, its first parent
+    /// and the parent that brought the head in. A `not_covered` failure from
+    /// the landing check names its uncovered commits in its data
+    /// (`uncovered`: `{commit, why, paths}`, with `note` when `paths` is
+    /// empty, `why` one of `residue`, `resolution`, `main_unattributed`,
+    /// `linear_landing` and `fast_forward`). A reviewed head a fast-forward
+    /// landed has no landing here: its walk's main base bounds it instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub landings: Vec<Value>,
-    /// The fixed findings an attestation settled for `fixes_unverified`
-    /// (K6), then the unmet requirements it settled for
-    /// `requirements_open` (K6c), each `{entry, by, sha, commits:
-    /// [{commit, by: "main", tip}]}`: attested and landed in a main tip,
-    /// neither verified nor met.
+    /// The fixed findings an attestation settled for `fixes_unverified`, then
+    /// the unmet requirements it settled for `requirements_open`, each
+    /// `{entry, by, sha, commits: [{commit, by: "main", tip}]}`: attested and
+    /// landed in a main tip, neither verified nor met.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attested: Vec<Value>,
     /// The gated node's final round by ancestry, identified by its ledger
@@ -736,8 +740,8 @@ pub enum GateReceiptVerdict {
     Landed,
 }
 
-/// `entry landing`'s answer (GATELAND R1): the task's landing check at
-/// `at`, the one the close gate's condition 2 runs.
+/// `entry landing`'s answer: the task's landing check at `at`, the one the
+/// close gate's condition 2 runs.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LandingData {
     pub node: String,
@@ -767,10 +771,10 @@ pub struct LandingRecord {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UncoveredRecord {
     pub commit: String,
-    /// `residue` (R2), `resolution` (R3), `main_unattributed` (R4),
-    /// `linear_landing` (R1: a fast-forward no walk anchored on main
-    /// bounds) or `fast_forward` (D1: a commit after a reviewed head a
-    /// fast-forward landed).
+    /// `residue`, `resolution`, `main_unattributed`, `linear_landing` (a
+    /// fast-forward that no review walk anchored on main bounds) or
+    /// `fast_forward` (a commit after a reviewed head that a fast-forward
+    /// landed).
     pub why: String,
     pub paths: Vec<String>,
     /// Why `paths` is empty, when it is.
@@ -820,7 +824,7 @@ mod tests {
     #[test]
     fn an_entry_record_keeps_values_its_types_dont_fit() {
         let data = json!({
-            "node": "task-01a1878e-3e6f-710b-9d01-68d002aed3e3",
+            "node": "task-0192f3a4-0000-7000-8000-00000000c104",
             "opened": {"by": "rev", "at": 5, "message": null, "turn": null},
             "anchor": "src/lib.rs:3",
             "fix": {"sha": "abc", "commits": [], "by": "wrk", "at": 6, "extra": 1},
@@ -830,7 +834,7 @@ mod tests {
             "state": "shadowed",
         });
         let e = Entry {
-            node: NodeLink::of("task-01a1878e-3e6f-710b-9d01-68d002aed3e3").expect("node"),
+            node: NodeLink::of("task-0192f3a4-0000-7000-8000-00000000c104").expect("node"),
             id: "F1".into(),
             kind: Kind::Finding,
             state: "fixed".into(),
@@ -855,22 +859,22 @@ mod tests {
         let mut expected = e.to_json();
         expected["state"] = json!("fixed");
         assert_eq!(serde_json::to_value(&record).expect("json"), expected);
-        // The CLI decodes the record from that JSON (TYPEDDERIVES review 1
-        // F1, F2): the unanchored round's null, the string anchor and the
-        // values that fit no type come back as they were, byte for byte.
+        // The CLI decodes the record from that JSON: the unanchored round's
+        // null, the string anchor and the values that fit no type come back
+        // as they were, byte for byte.
         let decoded: EntryRecord = serde_json::from_str(&printed).expect("decode");
         assert!(decoded.anchored == Some(None) && decoded.anchor.is_none());
         assert_eq!(serde_json::to_string(&decoded).expect("json"), printed);
     }
 
     /// An op's result as its registry handler answers it (the JSON every
-    /// interface gets) decodes back for the CLI's text, whether the
-    /// fields it skips when empty are there or not (P2ENTRIES review 1
-    /// F1: the CLI's entry writes print what the handler answers).
+    /// interface gets) decodes back for the CLI's text, whether the fields it
+    /// skips when empty are there or not (the CLI's entry writes print what
+    /// the handler answers).
     #[test]
     fn an_op_result_decodes_from_the_handler_s_json() {
         let full = UpdateData {
-            node: "task-01a1878e-3e6f-710b-9d01-68d002aed3e3".into(),
+            node: "task-0192f3a4-0000-7000-8000-00000000c104".into(),
             results: vec![OpResult {
                 line: 1,
                 ok: false,
@@ -898,7 +902,7 @@ mod tests {
         assert_eq!(r.changed[0].to, "fixed");
         assert_eq!(r.unverified[0].code, "entry.not_covered");
         let bare: UpdateData = serde_json::from_value(json!({
-            "node": "task-01a1878e-3e6f-710b-9d01-68d002aed3e3",
+            "node": "task-0192f3a4-0000-7000-8000-00000000c104",
             "results": [{"line": 1, "ok": true, "changed": []}]
         }))
         .expect("a result without its skipped fields decodes");

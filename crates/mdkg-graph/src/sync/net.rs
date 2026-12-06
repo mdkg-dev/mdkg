@@ -1,7 +1,7 @@
 //! The network side of graph sync: `ls-remote`, a fetch and a push of
 //! only `remoteRef`, each through one explicit refspec, on
 //! [`network_command`] (the user's git setup, hooks included, with nothing
-//! able to prompt; edd-01a18867, Sync, G9).
+//! able to prompt).
 //!
 //! What crosses the remote: `--no-tags`, no `--all` or `--mirror`,
 //! `--recurse-submodules=no`, no FETCH_HEAD, and only objects reachable
@@ -81,18 +81,17 @@ impl Git {
 
 /// A git command that talks to a remote, against the common folder:
 /// [`mdkg_git::network_command`] (the hardened runner with the user's own
-/// setup given back, as G9 asks: hooks run, the user's transports and ssh
-/// setup, nothing can prompt, `transfer.fsckObjects=true`), for the
-/// checkout `from` is in.
+/// setup given back: hooks run, the user's transports and ssh setup,
+/// nothing can prompt, `transfer.fsckObjects=true`), for the checkout
+/// `from` is in.
 ///
 /// It runs where a plain `git push` from `from` would: in the checkout
 /// `from` is in ([`checkout`], verified to be this clone's). So a relative
 /// `core.hooksPath` (`.githooks`) finds the same hooks, and a relative
-/// local remote URL the same repository (Terra #17687, #17986). No layout
-/// is guessed from the git folder. Git reads the checkout's own git folder
-/// (`--git-dir`), so a linked worktree's `config.worktree` and
-/// `includeIf.onbranch` apply as they do to that plain `git push`, hooks
-/// path included (Terra #18102).
+/// local remote URL the same repository. No layout is guessed from the git
+/// folder. Git reads the checkout's own git folder (`--git-dir`), so a
+/// linked worktree's `config.worktree` and `includeIf.onbranch` apply as
+/// they do to that plain `git push`, hooks path included.
 pub fn network_command(common: &Path, from: &Path) -> Result<mdkg_git::Git, Error> {
     let common = &canonical(common)?;
     let (top, git_dir) = checkout_dirs(common, from)?;
@@ -102,8 +101,7 @@ pub fn network_command(common: &Path, from: &Path) -> Result<mdkg_git::Git, Erro
 
 /// [`mdkg_git::user_config_command`] for the checkout `from` is in: the
 /// reader approval and the destination guard use for remote
-/// configuration, the same view the network command reads (Terra #18297,
-/// #18368).
+/// configuration, the same view the network command reads.
 pub fn config_command(common: &Path, from: &Path) -> Result<mdkg_git::Git, Error> {
     let common = &canonical(common)?;
     let (top, git_dir) = checkout_dirs(common, from)?;
@@ -131,8 +129,8 @@ fn canonical(common: &Path) -> Result<std::path::PathBuf, Error> {
 /// The checkout `from` is in, verified as git finds it (mdkg-git's
 /// trusted-worktree check, made fresh): its top folder, when its common
 /// git folder is `common`. Sync runs network git there, where the person
-/// or launcher started it, as a plain `git push` from there would (Terra
-/// #17986: deriving the checkout from the git folder guessed wrong for a
+/// or launcher started it, as a plain `git push` from there would
+/// (deriving the checkout from the git folder guesses wrong for a
 /// separate git folder). Anything else is `Err(graph.git)`; a bare clone
 /// has no checkout to sync from.
 pub fn checkout(common: &Path, from: &Path) -> Result<std::path::PathBuf, Error> {
@@ -286,7 +284,7 @@ impl Net for Git {
         // `--refmap=` so the remote's configured fetch refspecs update no
         // other ref (a mirror-style `refs/heads/*:refs/heads/*` would move
         // the graph ref past every check), and `--no-prune` so none is
-        // deleted: the one refspec is the only ref written (design review).
+        // deleted: the one refspec is the only ref written.
         let out = self.run(&[
             "fetch",
             "--refmap=",

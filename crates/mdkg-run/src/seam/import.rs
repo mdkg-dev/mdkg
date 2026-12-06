@@ -1,8 +1,8 @@
-//! `import` (the edd's turn.import): the turn's final message becomes the
+//! `import` (`turn.import`): the turn's final message becomes the
 //! agent's reply, and the mail it was shown is acked. `NO_REPLY` acks it as
 //! answered with nothing sent; a task-only turn (no mail shown) keeps the
 //! message in its report; a reply the store refuses for what it says is
-//! acked as refused, each message on its own (H36), and fails the turn.
+//! acked as refused, each message on its own, and fails the turn.
 
 use std::fs;
 use std::path::Path;
@@ -93,8 +93,8 @@ pub(crate) fn import(
     // findings to its sender, replying to it or in its context, by MCP or
     // the CLI): its final message isn't imported as a second reply, which
     // would wake the recipient twice. A question, note or other mail to the
-    // sender doesn't count. The shown mail is acked as answered,
-    // as for NO_REPLY, and the receipt says why (#20931).
+    // sender doesn't count. The shown mail is acked as answered, as for
+    // NO_REPLY, and the receipt says why.
     let already_mailed = match (newest, sent_before) {
         (Some(m), Some(before)) if !mdkg_session::digest::is_no_reply(&reply) => {
             mail.sent_to(name, m, before).is_ok_and(|top| top > before)
@@ -108,7 +108,7 @@ pub(crate) fn import(
     };
     match newest {
         // Nothing to say: no reply goes anywhere, and the mail shown is
-        // acked as answered (friction 83), so it doesn't come back.
+        // acked as answered, so it doesn't come back.
         Some(_) if already_mailed || mdkg_session::digest::is_no_reply(&reply) => {
             let outcome = if already_mailed {
                 "answered: the turn already mailed its recipient".to_string()
@@ -142,7 +142,7 @@ pub(crate) fn import(
                 // Not imported, so the mail filters never read it: the
                 // retained receipt never carries it either (it could hold
                 // what they would refuse). It's kept beside the receipt,
-                // as a refused reply is (review of 8a8ff4b8).
+                // as a refused reply is.
                 let reply_file = stem.with_extension("reply");
                 fs::write(&reply_file, &reply)
                     .map_err(|e| RunError::io("can't write the reply", e))?;
@@ -192,15 +192,14 @@ pub(crate) fn import(
                     to: &m.sender,
                     // Always direct: a reply to a channel post goes to its
                     // sender alone, so the channel's members aren't woken
-                    // by every member's answer (friction 83).
+                    // by every member's answer.
                     room: None,
                     // Never named: the store gives a direct reply to a
                     // direct message its context, and starts a new one for
                     // a direct reply to a room post. Named, a room post's
                     // `room:<name>` (or an older build's on a direct
                     // message) is refused as an id after the turn, and a
-                    // direct reply could join a room's conversation (merge
-                    // review of 5d9a828).
+                    // direct reply could join a room's conversation.
                     context: None,
                     file: &reply_file,
                 })
@@ -215,9 +214,9 @@ pub(crate) fn import(
                 Ok(id) => id,
                 Err(e) => match refused_reply(&e.code) {
                     // The store refused what the reply says, so another
-                    // turn would answer the same request again
-                    // (bug-01a17e86): it's acked as refused, naming the
-                    // filter but never the text it matched.
+                    // turn would answer the same request again: it's acked
+                    // as refused, naming the filter but never the text it
+                    // matched.
                     Some(filter) => {
                         // What the turn wrote was refused: its shows stand.
                         lifecycle.own_failure = true;
@@ -230,8 +229,7 @@ pub(crate) fn import(
                             e.code
                         );
                         // The receipt is retained and mailed: it never
-                        // carries what the store refused (review of
-                        // dfd9a4e).
+                        // carries what the store refused.
                         if let Some(receipt) = lifecycle.receipt.as_mut() {
                             receipt.summary = Some(format!("withheld: {outcome}"));
                         }
@@ -285,9 +283,9 @@ pub(crate) fn import(
                 receipt.reply_id = Some(id.clone());
                 receipt.reply_status = "imported; acknowledgements pending";
             }
-            // One at a time: M1 refuses a whole ack when any id isn't in the
-            // agent's mailboxes now (a role it no longer holds), and the rest
-            // must still be acked.
+            // One at a time: the mail CLI refuses a whole ack when any id
+            // isn't in the agent's mailboxes now (a role it no longer holds),
+            // and the rest must still be acked.
             let outcome = format!("replied {id}");
             for one in &shown {
                 match mail.ack(name, std::slice::from_ref(one), &outcome) {

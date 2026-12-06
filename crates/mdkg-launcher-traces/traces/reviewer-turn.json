@@ -3,7 +3,7 @@
   "scenario": "reviewer-turn",
   "summary": "A Claude reviewer's read-only turn: its argv allows only read tools and listed read commands, denies edits, and names the PreToolUse hook that refuses any other shell command; the hook is then run as Claude Code runs it, for a refused and an allowed command.",
   "oracle": {
-    "owner": "task-01a1f4db-f5b5-76d7-b847-3c1cdca26227",
+    "owner": "task-0192f3a4-0000-7000-8000-00000000c122",
     "expires": "2027-03-01",
     "recorded_from": "5b19170b9bb7d1364f508cefc189e9601c4b5436",
     "implementation": "mdkg-run, the frozen launcher, as `mdkg agents up`",

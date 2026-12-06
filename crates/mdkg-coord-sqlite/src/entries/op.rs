@@ -6,10 +6,10 @@ use super::{Anchor, EntryError, EntryRef, Kind, New, Override, ReqState, TEXT_MA
 use crate::ledger::check_entry_id;
 use mdkg_format::actor::is_person;
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One ledger op, in the form a ledger block, `mdkg entry update` and the
-/// MCP `entry_update` tool share (A32).
+/// MCP `entry_update` tool share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Opens a finding, an issue, a question (`ask`) or an accepted
@@ -29,28 +29,35 @@ pub enum Action {
     Fix {
         entry: EntryRef,
         sha: String,
-        /// Every commit of the fix; `[sha]` when none is named (A27).
+        /// Every commit of the fix; `[sha]` when none is named.
         commits: Vec<String>,
         /// On a reopened finding, by one of its fixers: these commits
         /// replace every one declared before (op `supersede`).
         supersede: bool,
         /// On a fixed or verified finding, by one of its fixers or a
         /// coordinator: the fix commit `sha` replaces, which has the same
-        /// tree, as an identity-only amend leaves it (op `repoint`,
-        /// ENTRYREPOINT).
+        /// tree, as an identity-only amend leaves it (op `repoint`).
         repoint: Option<String>,
+        /// The paths of `sha` that fix this finding, each one `sha` changed:
+        /// its narrowed scope, which counts only once a reviewer confirms it.
+        /// Empty: all of them.
+        paths: Vec<String>,
     },
     Verify {
         entry: EntryRef,
         at: String,
+        /// The verifier's watch scope, which holds every path the fix
+        /// declared and may add more: the paths whose later edit
+        /// re-flags it. Empty: every path its fix commits changed.
+        confirm_fix_paths: BTreeSet<String>,
     },
     /// An attestation, by one who may fix, that every fix commit of a
     /// finding, or `commits` of a requirement a review left `unmet`, is in
-    /// head `at` (K6 and K6c, REALIGN1117): under Rule::Fix, it never
-    /// verifies the finding nor marks the requirement met. With each fix
-    /// commit in a main tip, it satisfies the gate's `fixes_unverified`
-    /// for a finding, `requirements_open` for a requirement, and only
-    /// that ([`evaluate_gate`](super::gate::evaluate_gate)).
+    /// head `at`: under Rule::Fix, it never verifies the finding nor marks
+    /// the requirement met. With each fix commit in a main tip, it satisfies
+    /// the gate's `fixes_unverified` for a finding, `requirements_open` for a
+    /// requirement, and only that
+    /// ([`evaluate_gate`](super::gate::evaluate_gate)).
     Attest {
         entry: EntryRef,
         at: String,
@@ -58,7 +65,7 @@ pub enum Action {
         /// from its fixes, so it names none.
         commits: Vec<String>,
     },
-    /// `attest` naming no entry (ATTESTUNREC): records a finding a review
+    /// `attest` naming no entry: records a finding a review
     /// reported that no one recorded on the ledger, as one who may fix,
     /// fixed by `commits` (at least one, each after the head of the
     /// node's last closed review round) and attested at `at`, all at
@@ -87,15 +94,14 @@ pub enum Action {
         entry: EntryRef,
         text: String,
         /// For a verified finding that needs re-verify: the head whose
-        /// walk's final SHA the residual is bound to (A29, "Re-verify").
+        /// walk's final SHA the residual is bound to.
         at: Option<String>,
     },
     /// `residual` with a `range` (`<base>..<final>`, a walk's) and
     /// `paths` instead of an `entry`: accepts condition 2's content
     /// failure for those paths when no first-parent commit of the walk
-    /// touched them (`done --residual`; the orchestrator's ruling of
-    /// 2026-11-11 on merges of main). Its reason text never covers a
-    /// commit the walk made.
+    /// touched them (`done --residual`, for merges of main). Its reason
+    /// text never covers a commit the walk made.
     ResidualWalk {
         range: String,
         paths: Vec<String>,
@@ -116,10 +122,10 @@ pub enum Action {
     Close {
         entry: EntryRef,
     },
-    /// A person or a coordinator confirms that a review reported a
-    /// finding its fixer recorded by attesting (ATTESTUNREC, root's ruling
-    /// on V1 F1): until then its attestation settles nothing and its fix
-    /// commits cover nothing ([`unconfirmed`](super::gate::unconfirmed)).
+    /// A person or a coordinator confirms that a review reported a finding
+    /// its fixer recorded by attesting: until then its attestation settles
+    /// nothing and its fix commits cover nothing
+    /// ([`unconfirmed`](super::gate::unconfirmed)).
     Confirm {
         entry: EntryRef,
     },
@@ -162,11 +168,11 @@ pub enum Action {
         at: String,
         text: Option<String>,
     },
-    /// A coordinator's repair of a round opened before rounds were marked
-    /// for routing (REVIEWWITHDRAW R6): withdraws `round`, whose request
-    /// `request` went to `recipient` alone over `range`, for `successor`,
-    /// a later round already open over the same range. A round opened
-    /// since is withdrawn only by its successor's request
+    /// A coordinator's repair of a round opened before rounds were marked for
+    /// routing: withdraws `round`, whose request `request` went to
+    /// `recipient` alone over `range`, for `successor`, a later round already
+    /// open over the same range. A round opened since is withdrawn only by
+    /// its successor's request
     /// ([`replace_round_in`](super::withdraw::replace_round_in)).
     ReviewWithdraw {
         round: EntryRef,
@@ -176,14 +182,42 @@ pub enum Action {
         successor: EntryRef,
         text: Option<String>,
     },
-    /// A named reviewer completes a review round (A27, rule 8): the only
+    /// A named reviewer completes a review round: the only
     /// op that moves a round.
     ReviewComplete {
         round: EntryRef,
         base: String,
         sha: String,
         verdict: Verdict,
+        /// A clean verdict's watch scopes for the findings it verifies,
+        /// by finding id (`F3:<path>` each), as `verify`'s.
+        confirm_fix_paths: BTreeMap<String, BTreeSet<String>>,
     },
+}
+
+/// A scope path: one repository-relative path as Git names it,
+/// literally (commas, globs and tabs included), never absolute, empty,
+/// `.`/`..`-stepping or holding a NUL.
+pub(super) fn check_scope_path(path: &str, field: &str) -> Result<(), EntryError> {
+    let bad = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\0')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if bad {
+        return Err(Fields::bad(field));
+    }
+    Ok(())
+}
+
+fn scope_set(paths: Vec<String>, field: &str) -> Result<BTreeSet<String>, EntryError> {
+    let mut out = BTreeSet::new();
+    for p in paths {
+        check_scope_path(&p, field)?;
+        out.insert(p);
+    }
+    Ok(out)
 }
 
 impl Action {
@@ -222,8 +256,8 @@ impl Action {
     /// finding's verify, a review verdict and a round's completion. Such a
     /// checkout is the candidate's, whose tree may predate the node, so
     /// the op's node handles and folders are read on the graph authority
-    /// instead ([`Env::head_checked`](super::Env::head_checked),
-    /// ROUNDNODE); the head check itself stays exact.
+    /// instead ([`Env::head_checked`](super::Env::head_checked)); the head
+    /// check itself stays exact.
     pub fn checks_head(&self) -> bool {
         matches!(
             self,
@@ -357,7 +391,7 @@ impl<'a> Fields<'a> {
 }
 
 impl Op {
-    /// Parses one op object (A32's table). Unknown fields and wrong types
+    /// Parses one op object. Unknown fields and wrong types
     /// are refused, naming the field.
     pub fn from_object(obj: &Map<String, Value>) -> Result<Self, EntryError> {
         let mut f = Fields::new(obj);
@@ -443,12 +477,14 @@ impl Op {
                 commits: f.strs("commits")?,
                 supersede: f.bool("supersede")?,
                 repoint: f.str("repoint")?,
+                paths: scope_set(f.strs("paths")?, "paths")?.into_iter().collect(),
             },
             "verify" => Action::Verify {
                 entry: f.entry("entry")?,
                 at: f.need("at")?,
+                confirm_fix_paths: scope_set(f.strs("confirm_fix_paths")?, "confirm_fix_paths")?,
             },
-            // A title and no entry: the finding it records (ATTESTUNREC).
+            // A title and no entry: the finding it records.
             "attest" if obj.get("entry").is_none() && obj.get("title").is_some() => {
                 Action::AttestNew {
                     new: New {
@@ -615,11 +651,25 @@ impl Op {
                     "findings" => Verdict::Findings,
                     _ => return Err(Fields::bad("verdict")),
                 };
+                let mut confirm_fix_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                for given in f.strs("confirm_fix_paths")? {
+                    let bad = || Fields::bad("confirm_fix_paths");
+                    let (id, path) = given.split_once(':').ok_or_else(bad)?;
+                    if !id.starts_with('F') || check_entry_id(id).is_err() {
+                        return Err(bad());
+                    }
+                    check_scope_path(path, "confirm_fix_paths")?;
+                    confirm_fix_paths
+                        .entry(id.to_string())
+                        .or_default()
+                        .insert(path.to_string());
+                }
                 Action::ReviewComplete {
                     round,
                     base: base.to_string(),
                     sha: sha.to_string(),
                     verdict,
+                    confirm_fix_paths,
                 }
             }
             _ => return Err(Fields::bad("op")),
@@ -631,7 +681,7 @@ impl Op {
         };
         f.finish()?;
         // A head-checked op names its node only by its full id, never a
-        // handle another node could answer to (ROUNDNODE V4 F5).
+        // handle another node could answer to.
         if action.checks_head() {
             let named = match &action {
                 Action::Verify { entry, .. } => Some(("entry", entry)),
@@ -659,9 +709,9 @@ impl Op {
 
 /// Whether `handle` is a node's full canonical id, `<type>-<uuid>` as the
 /// node's `id` spells it: the only handle a head-checked op takes
-/// ([`Action::checks_head`]; ROUNDNODE V4 F5). A prefix, a qid, a legacy id
-/// or a title fragment could name another node on the graph than the one
-/// reviewed, so none is ever resolved for such an op.
+/// ([`Action::checks_head`]). A prefix, a qid, a legacy id or a title
+/// fragment could name another node on the graph than the one reviewed, so
+/// none is ever resolved for such an op.
 pub fn is_full_id(handle: &str) -> bool {
     crate::ledger::NodeLink::of(handle).is_ok_and(|l| l.id == handle)
 }
@@ -746,10 +796,13 @@ fn op_shape(op: &str) -> Option<(&'static [&'static str], usize)> {
             ],
             0,
         ),
-        "fix" => (&["entry", "sha", "commits", "supersede", "repoint"], 2),
-        "verify" => (&["entry", "at"], 2),
+        "fix" => (
+            &["entry", "sha", "commits", "supersede", "repoint", "paths"],
+            2,
+        ),
+        "verify" => (&["entry", "at", "confirm_fix_paths"], 2),
         // An entry's attestation, or (`title` and no `entry`) the finding
-        // it records with its fix commits (ATTESTUNREC).
+        // it records with its fix commits.
         "attest" => (
             &[
                 "at", "entry", "commits", "title", "text", "severity", "anchor",
@@ -785,7 +838,7 @@ fn op_shape(op: &str) -> Option<(&'static [&'static str], usize)> {
             ],
             5,
         ),
-        "review.complete" => (&["round", "range", "verdict"], 3),
+        "review.complete" => (&["round", "range", "verdict", "confirm_fix_paths"], 3),
         _ => return None,
     })
 }

@@ -1,6 +1,6 @@
 //! The name the running binary was invoked by, for hints, help and
 //! `--version`: `mdkg` as published, or the name a build is installed
-//! under beside another (`mdkg-next`, next to 0.6.0's `mdkg`). The binary
+//! under beside another (`mdkg-beta`, next to 0.6.0's `mdkg`). The binary
 //! sets it once from `argv[0]`; library code reads it.
 
 use std::borrow::Cow;
@@ -84,11 +84,11 @@ mod tests {
         assert_eq!(name(), DEFAULT);
         assert_eq!(localize("run `mdkg status`"), "run `mdkg status`");
         assert_eq!(
-            localize_as("run `mdkg status`, or `mdkg doctor`", "mdkg-next"),
-            "run `mdkg-next status`, or `mdkg-next doctor`"
+            localize_as("run `mdkg status`, or `mdkg doctor`", "mdkg-beta"),
+            "run `mdkg-beta status`, or `mdkg-beta doctor`"
         );
         // Paths and names that only contain mdkg stay as they are.
         let path = "see .mdkg/config.json and the mdkg-workflow skill";
-        assert_eq!(localize_as(path, "mdkg-next"), path);
+        assert_eq!(localize_as(path, "mdkg-beta"), path);
     }
 }

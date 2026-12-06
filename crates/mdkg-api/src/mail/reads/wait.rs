@@ -195,9 +195,9 @@ fn waited(
 ) -> Result<InboxData, GraphError> {
     let mut req = req.clone();
     let mcp = over_mcp(call);
-    // Completing a watch reads no mail, so no page or filter of the
-    // request is checked first: a holder's `done` is never refused for an
-    // argument it doesn't use (TWOM-U1K2 review 2 A5).
+    // Completing a watch reads no mail, so no page or filter of the request
+    // is checked first: a holder's `done` is never refused for an argument it
+    // doesn't use.
     if req.done {
         let mailbox = if mcp {
             Some(actor::name(call).to_owned())

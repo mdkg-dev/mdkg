@@ -86,8 +86,8 @@ fn host_checks(
     );
 }
 
-/// Every check, in order; `legacy` is set when the config has no
-/// projections key (H-M6).
+/// Every check, in order; `legacy` is set when the config has no projections
+/// key.
 fn all_checks(call: &crate::Call, repair: bool, legacy: &mut bool) -> Vec<Check> {
     let root = call.folder();
     let config_files = call.inputs.git_config_files.as_deref();
@@ -933,7 +933,7 @@ fn agents_check(root: &Path, projections: &Projections, graph: Option<&RefGraph>
     // with other content is the project's own additions.
     let rel = format!("{}/mdkg-workflow/SKILL.md", crate::skills::SKILLS_DIR);
     // Absent and unreadable are told apart, so neither is called this
-    // build's (Terra #19581).
+    // build's.
     let mut absent = false;
     let mut not_file = false;
     let text = match graph {
@@ -943,8 +943,7 @@ fn agents_check(root: &Path, projections: &Projections, graph: Option<&RefGraph>
             text
         }
         // The path itself first: a link (even a dangling one) or a folder
-        // there is neither absent nor something `skills add` replaces
-        // (Terra #19637).
+        // there is neither absent nor something `skills add` replaces.
         None => match std::fs::symlink_metadata(root.join(&rel)) {
             Err(e) => {
                 absent = e.kind() == std::io::ErrorKind::NotFound;

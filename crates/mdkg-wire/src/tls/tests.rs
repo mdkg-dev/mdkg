@@ -5,7 +5,7 @@ use std::thread;
 const T: Duration = Duration::from_secs(5);
 
 /// Joins a server thread within `d`, failing the test instead of hanging
-/// if a deadline regresses (Terra 2 #10025).
+/// if a deadline regresses.
 fn join_within<R>(h: thread::JoinHandle<R>, d: Duration) -> R {
     let until = Instant::now() + d;
     while !h.is_finished() {
@@ -134,8 +134,8 @@ fn spki_parsing_takes_only_an_ed25519_key() {
 
 #[test]
 fn the_pinned_key_without_its_signature_is_refused() {
-    // Claude #9799, Terra 1 #9853: a host presenting the pinned key but
-    // signing the handshake with another fails the TLS signature check.
+    // A host presenting the pinned key but signing the handshake with
+    // another fails the TLS signature check.
     let pinned = ServeKey::from_seed([3u8; 32]);
     let impostor = ServeKey::from_seed([5u8; 32]);
     let config =
@@ -191,8 +191,8 @@ fn client_hello() -> Vec<u8> {
 
 #[test]
 fn a_trickled_handshake_cant_outlast_its_timeout() {
-    // Claude #9799, Terra 1 #9853: each byte arriving just inside the
-    // socket timeout doesn't stretch the handshake.
+    // Each byte arriving just inside the socket timeout doesn't stretch the
+    // handshake.
     let (_key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, Duration::from_millis(300), |io| {
         io.err().map(|e| e.kind())
@@ -226,8 +226,8 @@ fn a_trickled_handshake_cant_outlast_its_timeout() {
 
 #[test]
 fn a_trickled_record_cant_outlast_a_codec_deadline() {
-    // Terra 1 #9853: after the handshake, a TLS record trickled a byte at
-    // a time doesn't keep a head read open past its timeout.
+    // After the handshake, a TLS record trickled a byte at a time doesn't
+    // keep a head read open past its timeout.
     use crate::codec::{Codec, HeadLimits, Http1, ReadError};
     let (key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, T, |io| {
@@ -325,9 +325,8 @@ fn session(end: End, answer: bool, before: impl FnOnce(&mut Box<dyn Io>)) -> Vec
 
 #[test]
 fn only_close_notify_or_a_close_between_exchanges_is_clean() {
-    // Orchestrator's call on Terra 1 #9945: an unclean TLS close is
-    // UnexpectedEof; the codec takes it as a clean close only before a
-    // head's first byte, between exchanges.
+    // An unclean TLS close is UnexpectedEof; the codec takes it as a clean
+    // close only before a head's first byte, between exchanges.
     let send = |io: &mut Box<dyn Io>| {
         io.write_all(b"GET /1 HTTP/1.1\r\n\r\n").unwrap();
         io.flush().unwrap();
@@ -361,8 +360,8 @@ fn only_close_notify_or_a_close_between_exchanges_is_clean() {
 
 #[test]
 fn a_tls_timeout_is_per_read_as_on_a_plain_socket() {
-    // Orchestrator's call on #9945: a client that sets a read timeout once
-    // and gets data more often than that never times out.
+    // A client that sets a read timeout once and gets data more often than
+    // that never times out.
     let (key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, T, |io| {
         let mut io = io.unwrap();
@@ -392,8 +391,8 @@ fn a_tls_timeout_is_per_read_as_on_a_plain_socket() {
 
 #[test]
 fn a_tls_response_to_a_silent_peer_fails_in_time() {
-    // Terra 1 #9908 #1: over TLS a write can need a read; a peer that
-    // neither reads nor sends can't hold a response past its timeout.
+    // Over TLS a write can need a read; a peer that neither reads nor sends
+    // can't hold a response past its timeout.
     use crate::codec::{Codec, HeadLimits, Http1, Response};
     let (key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, T, |io| {
@@ -407,7 +406,7 @@ fn a_tls_response_to_a_silent_peer_fails_in_time() {
             status: 200,
             headers: vec![],
             // Far more than loopback's kernel buffers hold, Linux's
-            // autotuned maximums included (Terra 2 #10352).
+            // autotuned maximums included.
             body: vec![b'x'; 64 << 20],
         };
         let started = Instant::now();
@@ -423,8 +422,8 @@ fn a_tls_response_to_a_silent_peer_fails_in_time() {
 
 #[test]
 fn a_tls_response_to_a_trickle_reader_fails_in_time() {
-    // Terra 1 #9908 #2: a peer draining a little at a time can't stretch
-    // a TLS write past its deadline either.
+    // A peer draining a little at a time can't stretch a TLS write past its
+    // deadline either.
     use crate::codec::{Codec, HeadLimits, Http1, Response};
     let (key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, T, |io| {
@@ -438,7 +437,7 @@ fn a_tls_response_to_a_trickle_reader_fails_in_time() {
             status: 200,
             headers: vec![],
             // Far more than loopback's kernel buffers hold, Linux's
-            // autotuned maximums included (Terra 2 #10352).
+            // autotuned maximums included.
             body: vec![b'x'; 64 << 20],
         };
         let started = Instant::now();
@@ -466,7 +465,7 @@ fn a_tls_response_to_a_trickle_reader_fails_in_time() {
 
 #[test]
 fn a_zero_timeout_is_refused_on_tls_as_on_a_plain_socket() {
-    // Terra 3 #10083: the same answer on every transport.
+    // The same answer on every transport.
     let (key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, T, |io| io.map(drop));
     let tcp = TcpStream::connect(addr).unwrap();
@@ -485,7 +484,7 @@ fn a_zero_timeout_is_refused_on_tls_as_on_a_plain_socket() {
         assert_eq!(tls.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert_eq!(std.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
-    // Only zero is refused, on both sides (Terra 1 #10307).
+    // Only zero is refused, on both sides.
     io.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
     io.set_read_timeout(None).unwrap();
     io.set_write_timeout(Some(Duration::from_millis(1)))
@@ -496,12 +495,11 @@ fn a_zero_timeout_is_refused_on_tls_as_on_a_plain_socket() {
 
 #[test]
 fn a_tls_write_by_sends_its_records_by_its_own_deadline() {
-    // Terra 3 #10182, Terra 2 #10361: `write_by` flushes its records
-    // under the caller's deadline. Against a peer that has stopped
-    // reading, every write that returns Ok has left nothing buffered in
-    // rustls (rustls's own write would return Ok with records unsent,
-    // its flush error swallowed), and the first that can't finish is
-    // TimedOut by its deadline.
+    // `write_by` flushes its records under the caller's deadline. Against a
+    // peer that has stopped reading, every write that returns Ok has left
+    // nothing buffered in rustls (rustls's own write would return Ok with
+    // records unsent, its flush error swallowed), and the first that can't
+    // finish is TimedOut by its deadline.
     let (key, acceptor) = host();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let (addr, server) = serve_one(acceptor, T, move |io| {
@@ -544,8 +542,8 @@ fn a_tls_write_by_sends_its_records_by_its_own_deadline() {
 
 #[test]
 fn a_tls_response_to_a_peer_that_stops_reading_mid_response_fails_at_the_deadline() {
-    // Orchestrator's call on Terra 3 #10083: the peer reads the start of
-    // the response, then stops; the write fails at its deadline.
+    // The peer reads the start of the response, then stops; the write fails
+    // at its deadline.
     use crate::codec::{Codec, HeadLimits, Http1, Response};
     let (key, acceptor) = host();
     let (addr, server) = serve_one(acceptor, T, |io| {
@@ -559,7 +557,7 @@ fn a_tls_response_to_a_peer_that_stops_reading_mid_response_fails_at_the_deadlin
             status: 200,
             headers: vec![],
             // Far more than loopback's kernel buffers hold, Linux's
-            // autotuned maximums included (Terra 2 #10352).
+            // autotuned maximums included.
             body: vec![b'x'; 64 << 20],
         };
         let started = Instant::now();

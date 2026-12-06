@@ -1,7 +1,6 @@
-//! Graph writers on the graph ref (edd-01a18867, lane L3): ref-mode
-//! `init` creates the graph as an orphan graph ref by a create
-//! compare-and-swap, with no file in any checkout and no code branch
-//! moved (R10, R30, C1).
+//! Graph writers on the graph ref: ref-mode `init` creates the graph as an
+//! orphan graph ref by a create compare-and-swap, with no file in any
+//! checkout and no code branch moved (R10, R30, C1).
 
 use std::fs;
 use std::path::PathBuf;
@@ -319,7 +318,7 @@ fn init_refuses_a_graph_ref_naming_another_clone_s_graph() {
     s.git(&["config", "--unset", &format!("mdkg.graph.{graph_id}.ref")]);
     s.git(&[
         "config",
-        "mdkg.graph.01a18900-0000-7000-8000-0000000000ff.ref",
+        "mdkg.graph.01918900-0000-7000-8000-0000000000ff.ref",
         GRAPH,
     ]);
     let (code, refused) = s.mdkg(&["init", "--json"]);
@@ -340,7 +339,7 @@ fn with_task_body(s: &Scratch, requirements: &str) -> String {
     s.ref_mode(true);
     let (code, out) = s.mdkg(&["init", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}");
-    let task = "task-01a18900-0000-7000-8000-0000000000aa";
+    let task = "task-01918900-0000-7000-8000-0000000000aa";
     let body = format!(
         "---\nid: {task}\ntype: task\ntitle: Graph task\nstatus: todo\ncreated: \
          2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n{requirements}"
@@ -485,12 +484,12 @@ fn sync_has_nothing_to_bring_in() {
     );
 }
 
-/// GATEGRAPH R1 and R2 (V1 F1), ref mode: the graph ref is the one place
-/// the gate looks, since a code checkout holds no graph to fall back to. A
-/// node on it is gated, and a miss names the ref.
+/// In ref mode the graph ref is the one place the gate looks, since a code
+/// checkout holds no graph to fall back to. A node on it is gated, and a miss
+/// names the ref.
 #[test]
 fn the_gate_reads_its_node_on_the_graph_ref_and_names_it_on_a_miss() {
-    const NOWHERE: &str = "task-01a21faf-9b42-7000-8000-0000000000fe";
+    const NOWHERE: &str = "task-01921faf-9b42-7000-8000-0000000000fe";
     let s = Scratch::new();
     let task = with_task(&s);
     let (code, out) = s.mdkg(&["--as", "human:tester", "entry", "gate", &task, "--json"]);
@@ -657,9 +656,9 @@ fn an_anchor_whose_publish_failed_is_published_by_the_next_command() {
 
 /// A recorded anchor whose file the graph then changed (a valid anchor,
 /// as another clone's would be) is stale; a fresh `anchor` still
-/// publishes, and the stale intent is kept (Terra #18107). Here the fresh
+/// publishes, and the stale intent is kept. Here the fresh
 /// command observes the changed tip, a new record, so its seq and request
-/// id are new; the same-seq retry (g-launcher #13274) is graph_git.rs's
+/// id are new; the same-seq retry is graph_git.rs's
 /// a_stale_anchor_intent_at_the_same_seq_retries_with_the_tip.
 #[test]
 fn a_stale_anchor_intent_does_not_block_the_next_anchor() {
@@ -751,9 +750,9 @@ fn status_reports_a_pending_intent_without_replay_beside_a_writer() {
     assert_ne!(s.git(&["rev-parse", GRAPH]), before);
 }
 
-/// `msg list` binds no graph: a pending intent stays pending, the graph
-/// ref doesn't move and the store's bytes don't change (edd-01a1a1f1 L3;
-/// Terra #17776 finding 1). Only an empty WAL may appear.
+/// `msg list` binds no graph: a pending intent stays pending, the graph ref
+/// doesn't move and the store's bytes don't change. Only an empty WAL may
+/// appear.
 #[test]
 fn msg_list_leaves_a_pending_intent_and_the_store_untouched() {
     let s = Scratch::new();
@@ -1284,7 +1283,7 @@ fn a_lane_saves_a_node_newer_than_its_branch_point_through_the_graph_ref() {
         "lane",
         lane.to_str().expect("UTF-8"),
     ]);
-    let task = "task-01a18900-0000-7000-8000-0000000000ab";
+    let task = "task-01918900-0000-7000-8000-0000000000ab";
     put_on_graph(
         &s,
         &format!(".mdkg/work/{task}.md"),
@@ -1663,10 +1662,10 @@ fn a_crash_before_the_rename_leaves_the_checkout_node_whole() {
     assert!(!copy.exists());
 }
 
-/// The e2e's N2 steps through the binary (#16893): ref-mode `init` keeps
-/// work local, so `new task` writes it under `.git/mdkg/work`; `node edit`
-/// and `node save` refuse it as a usage error (exit 1) naming its file, and
-/// leave no lease behind.
+/// End to end through the binary: ref-mode `init` keeps work local, so
+/// `new task` writes it under `.git/mdkg/work`; `node edit` and `node save`
+/// refuse it as a usage error (exit 1) naming its file, and leave no lease
+/// behind.
 #[test]
 fn node_edit_refuses_a_local_work_node_and_leaves_no_lease() {
     let s = Scratch::new();
@@ -1723,10 +1722,9 @@ fn node_edit_refuses_a_local_work_node_and_leaves_no_lease() {
     assert!(!s.repo().join(".mdkg-edit").exists(), "no copy folder");
 }
 
-/// #16701 item 1: in ref mode the lease policy is the committed config's on
-/// the graph ref (coord's `committed_lease_policy` via
-/// `msg::committed_config`), so a policy published there shares a path at
-/// once.
+/// In ref mode the lease policy is the committed config's on the graph ref
+/// (coord's `committed_lease_policy` via `msg::committed_config`), so a
+/// policy published there shares a path at once.
 #[test]
 fn a_lease_policy_committed_to_the_graph_ref_takes_effect() {
     let s = Scratch::new();
@@ -1767,7 +1765,7 @@ fn a_lease_policy_committed_to_the_graph_ref_takes_effect() {
 #[test]
 fn a_copy_save_retried_after_it_published_returns_its_receipt() {
     // A checkout folder a shell must quote, so the hint below runs only
-    // if its quoting is right (review of 38095201).
+    // if its quoting is right.
     let s = Scratch::named("my repo's");
     let task = with_task(&s);
     let (code, edit) = s.mdkg(&["node", "edit", &task, "--json"]);
@@ -1784,13 +1782,12 @@ fn a_copy_save_retried_after_it_published_returns_its_receipt() {
     assert_eq!(again["data"]["commit"], tip.as_str());
     assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
     // An id with no earlier save is still refused: there's no copy.
-    // Nothing to act on exits 3 (e2e B16), with a hint that runs as shown
-    // (Terra #15584).
+    // Nothing to act on exits 3, with a hint that runs as shown.
     let (code, other) = s.mdkg(&["node", "save", &task, "--request-id", "r2", "--json"]);
     assert_eq!(code, 3, "{other}");
     assert!(other.to_string().contains("no copy"), "{other}");
     // The hint names this save's graph and actor, so it runs from
-    // anywhere as the same actor (Terra #15805).
+    // anywhere as the same actor.
     let hint = other["diagnostics"][0]["hint"].as_str().unwrap_or_default();
     assert!(hint.starts_with("run `mdkg --root="), "{other}");
     // The checkout's name holds a space and a quote, so --root is quoted.
@@ -1800,9 +1797,9 @@ fn a_copy_save_retried_after_it_published_returns_its_receipt() {
         hint.ends_with(&format!(" node edit {task}` first")),
         "{other}"
     );
-    // It runs as shown, through a shell, from outside the checkout
-    // (e2e N1): its --root names the checkout, never ref mode's cache.
-    // The shell reads its quoting (review of e1045284).
+    // It runs as shown, through a shell, from outside the checkout: its
+    // --root names the checkout, never ref mode's cache. The shell reads its
+    // quoting.
     let command = hint
         .strip_prefix("run `mdkg ")
         .and_then(|h| h.strip_suffix("` first"))
@@ -1819,7 +1816,7 @@ fn a_copy_save_retried_after_it_published_returns_its_receipt() {
     let (code, out) = s.mdkg(&["node", "edit", &task, "--discard", "--json"]);
     assert_eq!(code, 0, "{out}");
     // A record whose copy is gone: exit 3 too, and the hint keeps `--dir`,
-    // attached, so a folder starting with `-` stays a value (#15805).
+    // attached, so a folder starting with `-` stays a value.
     fs::create_dir_all(s.repo().join("-temp")).expect("dir");
     let (code, edit) = s.mdkg(&["node", "edit", &task, "--dir=-temp", "--json"]);
     assert_eq!(code, 0, "{edit}");
@@ -2130,11 +2127,10 @@ fn local_and_committed_creates_share_request_ids() {
     }
 }
 
-/// LEASEREQ-STORENODE R1-R3: in a graph-ref room with local work, a lease
-/// request for a store-backed task asks its holder (and releases nothing
-/// for them), and the holder's release lets the requester claim it; an
-/// unheld one, open or done, answers `coord.no_lease`. Only a role or a
-/// turn is refused as one.
+/// In a graph-ref room with local work, a lease request for a store-backed
+/// task asks its holder (and releases nothing for them), and the holder's
+/// release lets the requester claim it; an unheld one, open or done, answers
+/// `coord.no_lease`. Only a role or a turn is refused as one.
 #[test]
 fn a_lease_request_for_a_store_task_reaches_its_holder() {
     let s = Scratch::new();
@@ -2256,7 +2252,7 @@ fn format_write_publishes_the_fix_on_the_graph_ref() {
     let s = Scratch::new();
     with_task(&s);
     // Keys out of their canonical order.
-    let task = "task-01a18900-0000-7000-8000-0000000000ab";
+    let task = "task-01918900-0000-7000-8000-0000000000ab";
     put_on_graph(
         &s,
         &format!(".mdkg/work/{task}.md"),
@@ -2384,7 +2380,7 @@ fn hint_of(v: &Value, code: &str) -> String {
         .to_owned()
 }
 
-/// Terra #16136: files set aside as unclassified are listed under
+/// Files set aside as unclassified are listed under
 /// graph.hand_edits (an op's own unfinished copies aren't), and the hint
 /// tells each source how it goes: a rescued copy is deleted, a checkout
 /// file restored, a branch commit reverted.
@@ -2435,7 +2431,7 @@ fn unclassified_rescues_are_listed_and_the_hint_fits_each_source() {
         );
     }
     // Doctor classifies each folder and gives each kind its own advice:
-    // an unfinished write is rerun, never saved by hand (Terra #16139).
+    // an unfinished write is rerun, never saved by hand.
     let (_, doctor) = s.mdkg(&["doctor", "--json"]);
     let check = doctor["data"]["checks"]
         .as_array()
@@ -2457,7 +2453,7 @@ fn unclassified_rescues_are_listed_and_the_hint_fits_each_source() {
     assert!(!lines[1].contains("node save"), "{doctored}");
 }
 
-/// Terra #16139: a tracked node edited in the checkout gets the same full
+/// A tracked node edited in the checkout gets the same full
 /// advice from status and doctor, and it puts the tracked file back with
 /// `git restore`, never a deletion.
 #[test]
@@ -2490,8 +2486,8 @@ fn a_checkout_edit_gets_the_same_advice_from_status_and_doctor() {
     assert!(!listed.contains("delete the edited file"), "{listed}");
 }
 
-/// Review #16176: `node edit` reads a non-UTF-8 `info/exclude` by bytes,
-/// finds the rule already there, and adds no second copy.
+/// `node edit` reads a non-UTF-8 `info/exclude` by bytes, finds the rule
+/// already there, and adds no second copy.
 #[test]
 fn node_edit_keeps_a_non_utf8_exclude_with_the_rule() {
     let s = Scratch::new();
@@ -2505,9 +2501,9 @@ fn node_edit_keeps_a_non_utf8_exclude_with_the_rule() {
     assert_eq!(fs::read(&exclude).unwrap(), original);
 }
 
-/// Review #16445: `node edit` uses install's writer, so a read-only
-/// exclude whose rule a later negation undoes is left alone, with the
-/// warning, never replaced or given another mode.
+/// `node edit` uses install's writer, so a read-only exclude whose rule a
+/// later negation undoes is left alone, with the warning, never replaced or
+/// given another mode.
 #[test]
 fn node_edit_leaves_a_read_only_exclude_alone() {
     use std::os::unix::fs::PermissionsExt;
@@ -2562,7 +2558,7 @@ fn hand_edit_reported_by_status() {
     assert_eq!(check["status"], "warning", "{doctor}");
     let doctored = check["hint"].as_str().unwrap_or_default().to_owned();
     // One advice, wherever it's given: the whole text after the folder
-    // prefix (Terra #16139).
+    // prefix.
     let advice = |h: &str| {
         h.strip_prefix("the files are at ")
             .and_then(|r| r.split_once("; ").map(|(_, a)| a))
@@ -2942,7 +2938,7 @@ fn init_at_a_hand_made_graph_worktree_names_init_setup() {
 
 /// A graph fetched from the setup's own graph remote is install's to
 /// adopt: init --setup refuses it, with --new-graph too, and starts no
-/// graph (#20348).
+/// graph.
 #[test]
 fn init_setup_refuses_a_graph_on_its_own_graph_remote_even_with_new_graph() {
     let s = Scratch::new();
@@ -2999,7 +2995,7 @@ fn init_setup_refuses_a_graph_on_its_own_graph_remote_even_with_new_graph() {
 }
 
 /// A nested checkout-mode graph is refused: ref mode is clone-wide, so
-/// `sub` would read the new root graph (Terra #20413).
+/// `sub` would read the new root graph.
 #[test]
 fn init_setup_refuses_a_nested_checkout_graph() {
     let s = Scratch::new();
@@ -3028,7 +3024,7 @@ fn init_setup_refuses_a_nested_checkout_graph() {
         s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
             .is_none()
     );
-    // Ignored, it's still found (Terra #20453).
+    // Ignored, it's still found.
     fs::write(s.repo().join(".gitignore"), "sub/.mdkg/\n").expect("ignore");
     let (code, out) = s.mdkg(&["init", "--setup", "local", "--json"]);
     assert_eq!(code, 1, "{out}");
@@ -3046,21 +3042,20 @@ fn init_setup_refuses_a_nested_checkout_graph() {
 }
 
 /// A root graph only in the index (staged, then removed from disk) is
-/// on neither disk nor HEAD, and is still refused (Opus #20627).
+/// on neither disk nor HEAD, and is still refused.
 #[test]
 fn init_setup_refuses_a_root_graph_only_in_the_index() {
     let s = Scratch::new();
     plain_clone(&s, true);
     let (code, out) = s.mdkg(&["init", "--in-checkout", "--json"]);
     assert_eq!(code, 0, "{out}");
-    // A deleted name that is also a glob matching the README (Terra
-    // #20738).
+    // A deleted name that is also a glob matching the README.
     let glob = s.repo().join(".mdkg/READM[E].md");
     fs::write(&glob, "glob-named\n").expect("glob file");
     s.git(&["add", ".mdkg"]);
     fs::remove_file(&glob).expect("remove glob file");
     // An unstaged edit beside the deleted config survives the hint's
-    // recovery (Terra #20704).
+    // recovery.
     let readme = s.repo().join(".mdkg/README.md");
     let edited = format!(
         "{}\nlocal edit\n",
@@ -3083,7 +3078,7 @@ fn init_setup_refuses_a_root_graph_only_in_the_index() {
             .is_none()
     );
     // The hint's recovery works: restore, commit, install --setup moves
-    // it (Terra #20666).
+    // it.
     let hint = out["diagnostics"][0]["hint"].as_str().expect("hint");
     assert!(!hint.contains("rm -r"), "{out}");
     let restore = hint
@@ -3114,8 +3109,7 @@ fn init_setup_refuses_a_root_graph_only_in_the_index() {
 }
 
 /// A root config that isn't a readable file (a dangling link), untracked
-/// or staged, is refused as that, not as a staged graph (Terra #20666,
-/// Opus #20759).
+/// or staged, is refused as that, not as a staged graph.
 #[cfg(unix)]
 #[test]
 fn init_setup_names_a_dangling_root_config_link() {
@@ -3137,8 +3131,7 @@ fn init_setup_names_a_dangling_root_config_link() {
     let message = out["diagnostics"][0]["message"].as_str().expect("message");
     assert!(message.contains("isn't a readable file"), "{out}");
     assert_eq!(mdkg_keys(&s), "", "{out}");
-    // The hint's recovery: remove and unstage, then init --setup runs
-    // (Terra #20882).
+    // The hint's recovery: remove and unstage, then init --setup runs.
     let hint = out["diagnostics"][0]["hint"].as_str().expect("hint");
     assert!(
         hint.contains("git rm -q --cached .mdkg/config.json"),
@@ -3147,7 +3140,7 @@ fn init_setup_names_a_dangling_root_config_link() {
     fs::remove_file(s.repo().join(".mdkg/config.json")).expect("remove link");
     s.git(&["rm", "-q", "--cached", ".mdkg/config.json"]);
     // A staged regular config whose working copy became a dangling link
-    // is restored, never unstaged (Terra #20897).
+    // is restored, never unstaged.
     let t = Scratch::named("staged-regular");
     plain_clone(&t, true);
     let (code, out) = t.mdkg(&["init", "--in-checkout", "--json"]);
@@ -3174,7 +3167,7 @@ fn init_setup_names_a_dangling_root_config_link() {
 }
 
 /// The setup's own destination follows a hand-set mdkg.graph.remoteRef:
-/// a fetched origin/team-graph is refused, --new-graph too (Terra #20413).
+/// a fetched origin/team-graph is refused, --new-graph too.
 #[test]
 fn init_setup_refuses_a_fetched_branch_at_its_configured_remote_ref() {
     let s = Scratch::new();
@@ -3212,7 +3205,7 @@ fn init_setup_refuses_a_fetched_branch_at_its_configured_remote_ref() {
 }
 
 /// A linked worktree under an ignored `.worktrees/` holds no graph, and
-/// init --setup isn't refused for it (Terra #20565).
+/// init --setup isn't refused for it.
 #[test]
 fn init_setup_ignores_an_ignored_linked_worktree_without_a_graph() {
     let s = Scratch::new();
@@ -3236,7 +3229,7 @@ fn init_setup_ignores_an_ignored_linked_worktree_without_a_graph() {
 
 /// A linked worktree, ignored or outside the checkout, whose branch has a
 /// checkout-mode graph refuses init --setup: the config it changes is
-/// shared (Terra #20633).
+/// shared.
 #[test]
 fn init_setup_refuses_a_linked_worktree_with_a_graph() {
     let s = Scratch::new();
@@ -3294,8 +3287,7 @@ fn init_setup_refuses_a_linked_worktree_with_a_graph() {
 
 /// A linked worktree outside the checkout gets the same scan as the
 /// checkout: a nested graph, and a root graph only in its index, refuse
-/// init --setup, and the hint warns before `git worktree remove` (Terra
-/// #20691).
+/// init --setup, and the hint warns before `git worktree remove`.
 #[test]
 fn init_setup_scans_an_outside_linked_worktree_like_the_checkout() {
     let s = Scratch::new();
@@ -3358,7 +3350,7 @@ fn init_setup_scans_an_outside_linked_worktree_like_the_checkout() {
 }
 
 /// Run from a linked worktree, a graph in the main checkout is named as
-/// the main checkout's, with no `git worktree remove` hint (Terra #20691).
+/// the main checkout's, with no `git worktree remove` hint.
 #[test]
 fn init_setup_from_a_linked_worktree_names_the_main_checkouts_graph() {
     let s = Scratch::new();
@@ -3407,7 +3399,7 @@ fn goal_next_reads_a_reviewed_head_as_merged_only_on_the_graph_ref() {
     // The code branch is the main ref, so a check against the main ref
     // would read the code commit below as merged.
     s.git(&["config", "mdkg.mainRef", "trunk"]);
-    let goal = "goal-01a18900-0000-7000-8000-0000000000bb";
+    let goal = "goal-01918900-0000-7000-8000-0000000000bb";
     put_on_graph(
         &s,
         &format!(".mdkg/work/{goal}.md"),
@@ -3473,13 +3465,12 @@ fn goal_next_reads_a_reviewed_head_as_merged_only_on_the_graph_ref() {
     );
 }
 
-/// READONLYREADS (RULINGS1118, review F2): a ref-mode clone whose graph
-/// ref holds a task and a goal over it, with `.git/mdkg` (the graph
-/// cache, lock, journal and store) made read-only for `run`; returns the
-/// task and the goal.
+/// A ref-mode clone whose graph ref holds a task and a goal over it, with
+/// `.git/mdkg` (the graph cache, lock, journal and store) made read-only for
+/// `run`; returns the task and the goal.
 fn read_only_clone(s: &Scratch) -> (String, String) {
     let task = with_task(s);
-    let goal = "goal-01a18900-0000-7000-8000-0000000000cc";
+    let goal = "goal-01918900-0000-7000-8000-0000000000cc";
     put_on_graph(
         s,
         &format!(".mdkg/work/{goal}.md"),
@@ -3599,7 +3590,7 @@ fn read_only_reads_a_current_graph_cache_and_writes_nothing() {
 /// A late task on the graph ref: the graph cache made before it is behind
 /// the tip by one file. Returns the task's id.
 fn put_late_task(s: &Scratch) -> &'static str {
-    let late = "task-01a18900-0000-7000-8000-0000000000dd";
+    let late = "task-01918900-0000-7000-8000-0000000000dd";
     put_on_graph(
         s,
         &format!(".mdkg/work/{late}.md"),
@@ -3611,9 +3602,9 @@ fn put_late_task(s: &Scratch) -> &'static str {
     late
 }
 
-/// READONLYREADS F4: show, list, search and goal next read the published
-/// tip past a stale cache. The temporary graph is removed and the cache,
-/// graph ref, coordinator and its side files stay as they were.
+/// Show, list, search and goal next read the published tip past a stale
+/// cache. The temporary graph is removed and the cache, graph ref,
+/// coordinator and its side files stay as they were.
 #[test]
 fn read_only_reads_the_tip_past_a_stale_graph_cache() {
     let s = Scratch::new();
@@ -3684,8 +3675,7 @@ fn read_only_without_a_graph_cache_reads_the_tip_and_goal_next_refuses() {
     let (code, found) = read_only(&s, &["search", "graph", "task"]);
     assert_eq!(code, 0, "{found}");
     assert!(found.to_string().contains(&task), "{found}");
-    // A temporary folder reached through a link, as macOS's /tmp is
-    // (review 2 F3).
+    // A temporary folder reached through a link, as macOS's /tmp is.
     let link = s.0.join("tmp-link");
     std::os::unix::fs::symlink(s.0.join("tmp"), &link).expect("link");
     let (code, linked) = read_only_in(&s, &link, &["show", &task]);
@@ -3753,14 +3743,14 @@ fn read_only_leaves_a_pending_intent_and_skips_a_quiescent_coordinator() {
     );
 }
 
-/// A graph made through room setup (an existing
-/// repository with a commit, then `init --setup=local --work=shared`: the
-/// graph on its own ref, no `.mdkg` and no graph worktree), read and
-/// written through the linked kernel as a host calls it (REFMODEREAD):
-/// opened at the checkout, a graph-files operation bound to the graph
-/// cache at the tip with no git process, every other operation unbound.
-/// The ledger read and a session's start both run, and neither starts git
-/// (no `rev-parse --show-toplevel` in the cache, which is no worktree).
+/// A graph made through room setup (an existing repository with a commit,
+/// then `init --setup=local --work=shared`: the graph on its own ref, no
+/// `.mdkg` and no graph worktree), read and written through the linked kernel
+/// as a host calls it: opened at the checkout, a graph-files operation bound
+/// to the graph cache at the tip with no git process, every other operation
+/// unbound. The ledger read and a session's start both run, and neither
+/// starts git (no `rev-parse --show-toplevel` in the cache, which is no
+/// worktree).
 #[test]
 fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_graph() {
     use mdkg_api::{Caller, Kernel, Mode, OpenOptions, Options, Request};
@@ -3857,7 +3847,7 @@ fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_grap
     };
     // A graph write holds the graph across the start and the launch: a
     // session with no leases to move takes neither the graph's binding
-    // nor its lock, so neither move waits or is refused (review 1 F1).
+    // nor its lock, so neither move waits or is refused.
     let common = s.repo().join(".git");
     let lock = mdkg_graph::refwrite::GraphLock::try_exclusive(
         &common,
@@ -3910,15 +3900,14 @@ fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_grap
     running(2);
 }
 
-/// REPOOPENPOLICY review 1 F1: pending-intent recovery on the record
-/// publish path (`publish::catch_up` with no store of the caller's, and
-/// `publish::replay_intents`) opens the store under the call's upgrade
-/// policy. A linked host whose graph refuses upgrades runs the recovery
-/// in its call, in a process that would upgrade: the schema-behind store,
-/// the pending intent and the graph ref stay as they were. Outside a call
-/// the process's own policy holds: the same recovery upgrades the store
-/// and publishes the intent. In a child process of its own, so the
-/// process-wide flag reaches no other test.
+/// Pending-intent recovery on the record publish path (`publish::catch_up`
+/// with no store of the caller's, and `publish::replay_intents`) opens the
+/// store under the call's upgrade policy. A linked host whose graph refuses
+/// upgrades runs the recovery in its call, in a process that would upgrade:
+/// the schema-behind store, the pending intent and the graph ref stay as they
+/// were. Outside a call the process's own policy holds: the same recovery
+/// upgrades the store and publishes the intent. In a child process of its
+/// own, so the process-wide flag reaches no other test.
 #[test]
 fn pending_intent_recovery_in_a_refusing_linked_call_never_upgrades_the_store() {
     const CHILD: &str = "MDKG_TEST_RECOVERY_UPGRADE_POLICY";
@@ -4065,7 +4054,7 @@ static RECOVERY_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
     });
 
 /// [`recovery`]'s row, registered as a host registers its launcher's
-/// operations: a call runs only a registry row (TYPEDPRIVATE F1).
+/// operations: a call runs only a registry row.
 fn recovery_op() -> &'static mdkg_api::OpSpec {
     &RECOVERY_OPS[0]
 }
@@ -4236,7 +4225,7 @@ fn store_holder() {
     let held = rusqlite::Connection::open(&store).expect("hold");
     // A commit as a live coordinator's last act (its value unchanged, so
     // nothing else reads differently): the next reader after it is the
-    // first, and must not take a read mark in the -shm (review 1 F1).
+    // first, and must not take a read mark in the -shm.
     let version: i64 = held
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("side files");
@@ -4248,24 +4237,24 @@ fn store_holder() {
     drop(held);
 }
 
-/// LINKEDTIPREAD (WAVETRAILERS F1): a ref-mode graph whose graph cache is
-/// behind the graph ref, read at the tip.
+/// A ref-mode graph whose graph cache is behind the graph ref, read at the
+/// tip.
 /// - `mdkg --read-only list`, a process that only reads, is the first
 ///   reader after the store holder's own commit ([`HeldStore`]): nothing
 ///   in the clone changes, the cache, its manifest and lock, the store and
 ///   its `-wal`/`-shm`, and the graph ref, byte for byte and by mtime
-///   (review 1 F1: its `-shm` is opened read-only).
+///   (its `-shm` is opened read-only).
 /// - A linked host opens the graph read-only and binds it with
 ///   `Graph::bind_tip_files`. `node.list` and `node.show` read the tip's
 ///   nodes from git objects in process, starting no git. A host may also
 ///   write the store, so its scoped read keeps SQLite's normal `-shm`
-///   and may take a read mark there (root's ruling on review 2 F6);
+///   and may take a read mark there;
 ///   everything else is unchanged, and no file is made.
 /// - An operation that needs the graph's files folder refuses at a tip
 ///   with `api.unsupported`; with the cache current, the same binding
 ///   binds the cache and every read runs.
 /// - A binding moved to another thread and dropped there ends it for the
-///   thread it was made on (review 1 F2).
+///   thread it was made on.
 #[test]
 fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
     use mdkg_api::{Caller, Kernel, Mode, OpenOptions, Options, Request};
@@ -4397,12 +4386,11 @@ fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
     drop(holder);
 }
 
-/// LINKEDTIPREAD review 1 F3 and F4: a ref-mode graph with local work
-/// (`work.location: local`), its cache behind the graph ref. A linked
-/// host's tip read and `--read-only list` both show the tip's committed
-/// nodes and the clone's local tasks; a local task added while the tip
-/// stays where it was shows at the next tip binding (the kept tip files
-/// aren't reused past a change to the local work).
+/// A ref-mode graph with local work (`work.location: local`), its cache
+/// behind the graph ref. A linked host's tip read and `--read-only list` both
+/// show the tip's committed nodes and the clone's local tasks; a local task
+/// added while the tip stays where it was shows at the next tip binding (the
+/// kept tip files aren't reused past a change to the local work).
 #[test]
 fn tip_reads_keep_the_clones_local_work() {
     use mdkg_api::{Caller, Kernel, OpenOptions, Options, Request};
@@ -4416,7 +4404,7 @@ fn tip_reads_keep_the_clones_local_work() {
     let (code, out) = s.mdkg(&["new", "goal", "Committed goal", "--json"]);
     assert_eq!(code, 0, "{out}");
     // A committed node published by another clone: the cache is behind.
-    let late = "goal-01a18900-0000-7000-8000-0000000000ee";
+    let late = "goal-01918900-0000-7000-8000-0000000000ee";
     put_on_graph(
         &s,
         &format!(".mdkg/work/{late}.md"),
@@ -4473,7 +4461,7 @@ fn tip_reads_keep_the_clones_local_work() {
         .into_iter()
         .find(|p| fs::read_to_string(p).is_ok_and(|t| t.contains(&local)))
         .expect("the local task's file");
-    let second = "task-01a18900-0000-7000-8000-0000000000ef";
+    let second = "task-01918900-0000-7000-8000-0000000000ef";
     let text = fs::read_to_string(&file)
         .expect("read")
         .replace(&local, second)
@@ -4526,17 +4514,16 @@ impl mdkg_coord_sqlite::entries::Env for NoMain {
     }
 }
 
-/// ROUNDNODE V4 F5, graph-ref mode: every node read is the graph ref's, so
-/// a handle short of a full id can't be confirmed anywhere. The graph
-/// renames task A and gives its old title to task B, and rounds on both
-/// name the reviewer at the checkout's head. A verdict by that title, as
-/// the call's node or the op's own, is refused with `entry.bad_op` asking
-/// for the full id, recording nothing; by A's full id it's recorded on A
-/// alone.
+/// In graph-ref mode every node read is the graph ref's, so a handle short of
+/// a full id can't be confirmed anywhere. The graph renames task A and gives
+/// its old title to task B, and rounds on both name the reviewer at the
+/// checkout's head. A verdict by that title, as the call's node or the op's
+/// own, is refused with `entry.bad_op` asking for the full id, recording
+/// nothing; by A's full id it's recorded on A alone.
 #[test]
 fn a_head_checked_op_takes_only_a_full_id_in_ref_mode() {
-    const A: &str = "task-01a20a55-1403-7000-8000-0000000000f1";
-    const B: &str = "task-01a20a55-1403-7000-8000-0000000000f2";
+    const A: &str = "task-01920a55-1403-7000-8000-0000000000f1";
+    const B: &str = "task-01920a55-1403-7000-8000-0000000000f2";
     let s = Scratch::new();
     s.ref_mode(true);
     let (code, out) = s.mdkg(&["init", "--work", "shared", "--json"]);

@@ -19,8 +19,8 @@ pub(super) fn layout(h: Harness) -> crate::harness::HookLayout {
     h.adapter().hook_layout()
 }
 
-/// Where Claude's hooks went before dec-01a18ee0 item 11 moved them to
-/// its per-user file: Claude Code's shared, usually committed, settings.
+/// Where Claude's hooks went before they moved to its per-user file: Claude
+/// Code's shared, usually committed, settings.
 pub const LEGACY_CLAUDE_TARGET: &str = ".claude/settings.json";
 
 /// The most read when inspecting an existing hook file without changing it.
@@ -29,7 +29,7 @@ pub const HOOK_FILE_CAP: u64 = 1 << 20;
 /// `path`'s text when it's a plain file of at most [`HOOK_FILE_CAP`]: what
 /// install only looks at to tell whether a hook is installed is read no
 /// further, since the repository could make it a link to a device, a FIFO
-/// or a huge file (#13434, #13893).
+/// or a huge file.
 fn read_capped(path: &Path) -> Option<String> {
     use std::io::Read as _;
     if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= HOOK_FILE_CAP) {
@@ -61,7 +61,7 @@ fn canonical_entries(source: &Path, h: Harness) -> Vec<Value> {
 /// Whether a settings file's `text` holds an entry that runs an mdkg hook:
 /// one with any command whose program is an mdkg binary, or any command
 /// of a `canonical` entry (an install with `--binary` named another
-/// program), beside the user's own commands too (#13893, #14098).
+/// program), beside the user's own commands too.
 fn holds_mdkg_hooks(text: &str, canonical: &[Value]) -> bool {
     let theirs: Vec<&str> = canonical.iter().flat_map(commands).collect();
     serde_json::from_str::<Value>(text)
@@ -101,7 +101,7 @@ pub fn legacy_claude_hooks(source: &Path, root: &Path) -> bool {
 
 /// A per-user hook file (Claude's `.claude/settings.local.json`) is never
 /// written through a link: one leading to the shared settings would put
-/// the user's hooks in the committed file (#13434).
+/// the user's hooks in the committed file.
 fn refuse_personal_link(
     root: &Path,
     l: &crate::harness::HookLayout,
@@ -511,8 +511,7 @@ fn runs_mdkg_hook(entry: &Value) -> bool {
 /// A simple command, one program and its words, whose program is an mdkg
 /// binary and whose first word is `hook`. A line with anything more (`&&`,
 /// a pipe, a redirection, a substitution) may hold the user's own command
-/// too, so it's mdkg's only when it's a canonical entry (review of
-/// 6af00f9).
+/// too, so it's mdkg's only when it's a canonical entry.
 fn is_mdkg_hook(command: &str) -> bool {
     let Some(words) = shell_words(command) else {
         return false;
@@ -610,9 +609,8 @@ case "$prev" in /*) ;; *) prev="$(pwd)/$prev" ;; esac
 /// mdkg can run, does every failure: a refusal (exit 1), no
 /// temporary file for the copy, a copy that fails partway, and mdkg
 /// failing or dying any other way, since then nothing checked the commit
-/// or push (task-01a1f11c). `post-commit` can't stop git, so there a
-/// failure warns and goes on. Every hook then runs the previous folder's
-/// own.
+/// or push. `post-commit` can't stop git, so there a failure warns and goes on.
+/// Every hook then runs the previous folder's own.
 pub fn git_hook_script(name: &str, bin: &str, previous: &str) -> String {
     let mut s = format!(
         "#!/bin/sh\n# Written by mdkg (hooks:git). It runs mdkg's rules for this hook, then\n\
@@ -1351,7 +1349,7 @@ mod tests {
         let trust = "[hooks.state.example]\ntrusted_hash = 'untouched'\n";
         fs::write(r.join(".codex/config.toml"), trust).expect("trust fixture");
         let server = Server {
-            command: "/opt/it's tools/mdkg-next",
+            command: "/opt/it's tools/mdkg-beta",
             args: &["mcp"],
             actor: None,
         };
@@ -1433,7 +1431,7 @@ mod tests {
         let f = CodexFixture::new();
         let r = f.root();
         let server = Server {
-            command: "/opt/it's tools/mdkg-next",
+            command: "/opt/it's tools/mdkg-beta",
             args: &["mcp"],
             actor: None,
         };
@@ -1450,7 +1448,7 @@ mod tests {
     #[test]
     fn mdkg_hook_commands_are_known_by_shape() {
         assert!(is_mdkg_hook("mdkg hook start --harness claude"));
-        assert!(is_mdkg_hook("'/opt/my tools/mdkg-next' hook stop"));
+        assert!(is_mdkg_hook("'/opt/my tools/mdkg-beta' hook stop"));
         assert!(is_mdkg_hook("/usr/local/bin/mdkg hook edit"));
         assert!(!is_mdkg_hook("mdkg status"));
         assert!(!is_mdkg_hook("./lint.sh hook"));

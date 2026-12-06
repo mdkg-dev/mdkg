@@ -1,6 +1,6 @@
 [package]
 name = "mdkg"
-version = "0.7.6"
+version = "0.7.7"
 description = "Shared memory and traffic control for coding agents"
 edition.workspace = true
 license.workspace = true
@@ -17,19 +17,19 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-mdkg-format = { path = "../mdkg-format", version = "0.7.6" }
-# The ref-mode probe reads a refused repository's common config through
-# its isolated config parser (orchestrator #11014).
-mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.7" }
+# The ref-mode probe reads a refused repository's common config through its
+# isolated config parser.
+mdkg-git = { path = "../mdkg-git", version = "0.7.7" }
 # The operation registry, and the backend trait serve runs requests through.
-mdkg-api = { path = "../mdkg-api", version = "0.7.6" }
-mdkg-ops = { path = "../mdkg-ops", version = "0.7.6" }
-mdkg-run = { path = "../mdkg-run", version = "0.7.6" }
-mdkg-session = { path = "../mdkg-session", version = "0.7.6" }
+mdkg-api = { path = "../mdkg-api", version = "0.7.7" }
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.7" }
+mdkg-run = { path = "../mdkg-run", version = "0.7.7" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.7" }
 # serve: its lock and state files and the socket's peer checks, and the
 # HTTP/1.1 codec it shares with the client.
-mdkg-serve = { path = "../mdkg-serve", version = "0.7.6", default-features = false }
-mdkg-wire = { path = "../mdkg-wire", version = "0.7.6" }
+mdkg-serve = { path = "../mdkg-serve", version = "0.7.7", default-features = false }
+mdkg-wire = { path = "../mdkg-wire", version = "0.7.7" }
 # migrate swaps the new .mdkg in with one rename call (RENAME_EXCHANGE / RENAME_SWAP);
 # `agents events --follow` asks `poll` whether its reader closed stdout;
 # git-serve waits on git's exit (waitid) and stops its group (CHILDEXIT,
@@ -48,22 +48,22 @@ uuid.workspace = true
 # build.rs prints `--version`'s build time with the shared RFC 3339
 # formatter (P2HELPERS D1); no default features, so no id minting.
 [build-dependencies]
-mdkg-format = { path = "../mdkg-format", version = "0.7.6", default-features = false }
+mdkg-format = { path = "../mdkg-format", version = "0.7.7", default-features = false }
 
 # FIDO2 person keys, on by default. The Linux PyPI wheels build without it
 # (--no-default-features), so they bundle no system libraries; their
-# --version says so (decided 2026-11-03, #17661).
+# --version says so (decided 2026-11-03).
 [features]
 default = ["fido2"]
 fido2 = ["mdkg-serve/fido2"]
 
 # Test-only dependencies for CLI integration and drift suites (moved from
-# [dependencies] under dec-01a2382d-b8d0 so product targets never link them).
+# [dependencies] so product targets never link them).
 [dev-dependencies]
-mdkg-coord = { path = "../mdkg-coord", version = "0.7.6" }
-mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.6" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.6" }
-mdkg-log = { path = "../mdkg-log", version = "0.7.6" }
+mdkg-coord = { path = "../mdkg-coord", version = "0.7.7" }
+mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.7" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.7" }
+mdkg-log = { path = "../mdkg-log", version = "0.7.7" }
 rusqlite.workspace = true
 toml_edit.workspace = true
 

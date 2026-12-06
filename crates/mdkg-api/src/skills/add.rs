@@ -262,15 +262,14 @@ fn added(
     let inputs = Inputs::of(call)?;
     let ref_mode = inputs.ref_context.is_some();
     // In ref mode, and in a checkout-mode git checkout, the skill is
-    // committed under an exact lease (orchestrator #19564 on #15168);
-    // outside git, or on a branch with no commit yet (fresh `init`), it's
-    // written in place, as init writes it.
+    // committed under an exact lease; outside git, or on a branch with no
+    // commit yet (fresh `init`), it's written in place, as init writes it.
     let committed = || inputs.repo(root).is_ok_and(|r| raw::head(&r.top).is_ok());
     if ref_mode || committed() {
         let repo = inputs.repo(root)?;
         if !ref_mode {
-            // Mirrors need the graph at the worktree's top: refused
-            // before anything is committed (Terra #19620).
+            // Mirrors need the graph at the worktree's top: refused before
+            // anything is committed.
             refuse_below_top(&repo)?;
         }
         // In the shared graph checkout the skill is committed, and the
@@ -421,9 +420,9 @@ fn record_graph_file<T>(
     let mut store = opened_store(call, repo, notices)?;
     repo.observe(&mut store, now)?;
     let state = store.coordinator().map_err(store_error)?;
-    // The actor's lease covering the file, reused and then committed:
-    // refused when another session than the call's holds it, before
-    // anything is written (LEASESESSION).
+    // The actor's lease covering the file, reused and then committed: refused
+    // when another session than the call's holds it, before anything is
+    // written.
     let existing = covering_lease(&state, &actor, &scope);
     if let Some(l) = existing {
         crate::leases::engine::check_session(l, env.session.as_deref())?;
@@ -608,12 +607,12 @@ fn opened_store(
 
 /// [`record_graph_file`] in checkout mode: `rel` written in place under the
 /// lease, then committed and recorded; the earlier bytes are put back when
-/// the commit fails before it's made (a made commit is never undone).
-/// Whether to commit is judged against `HEAD`'s copy, not the working
-/// copy, so a retry after a stop between the write and the commit still
-/// commits (Terra #19620). A staged change of the path is refused, never
-/// replaced. On `Err`, the flag says a commit was made (the caller then
-/// keeps the lease, and the error names the commit).
+/// the commit fails before it's made (a made commit is never undone). Whether
+/// to commit is judged against `HEAD`'s copy, not the working copy, so a
+/// retry after a stop between the write and the commit still commits. A
+/// staged change of the path is refused, never replaced. On `Err`, the flag
+/// says a commit was made (the caller then keeps the lease, and the error
+/// names the commit).
 #[allow(clippy::too_many_arguments)]
 fn record_checkout_file<T>(
     call: &Call,
@@ -753,7 +752,7 @@ const FILE_WRITTEN: &str = "file_written";
 
 /// Writes `bytes` to `path` through a temporary file staged a folder up
 /// (beside the file's own folder), so a stop never leaves a stray file in
-/// that folder, where a skill's mirror would copy it (Terra #19620).
+/// that folder, where a skill's mirror would copy it.
 fn staged_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = path
@@ -876,10 +875,10 @@ mod tests {
         }
     }
 
-    /// A read-only call writes nothing (V1 F2): `skills sync` touches no
-    /// mirror (a dry run still answers), and `skills add` on a checkout
-    /// with no commit yet, which writes in place, writes no skill. The
-    /// same calls opened for writes do write, so the refusal is the guard.
+    /// A read-only call writes nothing: `skills sync` touches no mirror (a
+    /// dry run still answers), and `skills add` on a checkout with no commit
+    /// yet, which writes in place, writes no skill. The same calls opened for
+    /// writes do write, so the refusal is the guard.
     #[test]
     fn a_read_only_call_writes_no_mirror_and_no_skill() {
         let f = Fixture::new("read-only", false);
@@ -909,9 +908,9 @@ mod tests {
         assert!(shipped.is_file(), "a writable call adds in place");
     }
 
-    /// The reads need no actor (V1 F3): a graph outside git has no default
-    /// one, and list, show and validate use none, as before the move. Nor
-    /// do they open the coordinator store (V1 F4): none is made.
+    /// The reads need no actor: a graph outside git has no default one, and
+    /// list, show and validate use none, as before the move. Nor do they open
+    /// the coordinator store: none is made.
     #[test]
     fn the_reads_run_for_a_call_naming_no_actor() {
         let f = Fixture::new("no-actor", true);

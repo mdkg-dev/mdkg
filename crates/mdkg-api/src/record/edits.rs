@@ -105,11 +105,10 @@ pub struct Edit {
     pub changes: Vec<Change>,
     /// The digest of the node's bytes as the caller read them before the
     /// lease, when `content` was computed from that read (`done`'s ledger
-    /// section): a compare-and-swap on the node's blob. The edit is
-    /// refused (`graph.write_stale`, a conflict, nothing written) when the
-    /// file under the lease, or in the write session at the graph tip,
-    /// holds anything else, so a change made since the read is never
-    /// overwritten (NODEDONERACE).
+    /// section): a compare-and-swap on the node's blob. The edit is refused
+    /// (`graph.write_stale`, a conflict, nothing written) when the file under
+    /// the lease, or in the write session at the graph tip, holds anything
+    /// else, so a change made since the read is never overwritten.
     pub expect: Option<Digest>,
 }
 
@@ -661,15 +660,14 @@ fn record_edits_checked_with(
     Ok((recorded, names))
 }
 
-/// [`record_edits_checked`] in ref mode (edd-01a18867, "Worktree-free
-/// writes"): the leases and `check` as in checkout mode; then one write
-/// session in which the edits are written to the cache; the commit
-/// prepared on the graph tip; every changeset of the request recorded with
-/// source `{commit: P, branch: graph.ref}` (`done`'s mark and settle in the
-/// first lease's transaction, as a-flow's settling transaction has them);
-/// then the publish. Local work (profile C) is written in place, as
-/// before, and never reaches the graph ref. `created` paths are already on
-/// the graph ref (ref mode's `create` publishes its file).
+/// [`record_edits_checked`] in ref mode: the leases and `check` as in
+/// checkout mode; then one write session in which the edits are written to
+/// the cache; the commit prepared on the graph tip; every changeset of the
+/// request recorded with source `{commit: P, branch: graph.ref}` (`done`'s
+/// mark and settle in the first lease's transaction, as the settling
+/// transaction has them); then the publish. Local work (profile C) is written
+/// in place, as before, and never reaches the graph ref. `created` paths are
+/// already on the graph ref (ref mode's `create` publishes its file).
 #[allow(clippy::too_many_arguments)]
 pub fn record_edits_ref(
     repo: &Repo,
@@ -895,11 +893,11 @@ fn record_edits_ref_with(
     }
 }
 
-/// Records a ref-mode request's changesets, one per lease, at `source`
-/// (the prepared commit). With a `mark` (`done`), the one lease's
-/// changeset, the mark and the settle check share one transaction, as
-/// a-flow's settling transaction requires; otherwise every changeset of
-/// the request is recorded in one transaction (R11).
+/// Records a ref-mode request's changesets, one per lease, at `source` (the
+/// prepared commit). With a `mark` (`done`), the one lease's changeset, the
+/// mark and the settle check share one transaction, as a-flow's settling
+/// transaction requires; otherwise every changeset of the request is recorded
+/// in one transaction.
 #[allow(clippy::too_many_arguments)]
 pub fn record_changesets(
     repo: &Repo,
@@ -1009,7 +1007,15 @@ pub fn record_changesets(
             _ => Ok(Vec::new()),
         };
     }
-    let mut rest = commands.clone().into_iter().skip(1);
+    record_commit_chain(store, &commands)
+}
+
+/// Record all named file leases together after a native checkout commit.
+pub(crate) fn record_commit_chain(
+    store: &mut Store,
+    commands: &[Command],
+) -> Result<Vec<String>, GraphError> {
+    let mut rest = commands.iter().skip(1).cloned();
     let Some(first) = commands.first() else {
         return Ok(Vec::new());
     };
@@ -1020,7 +1026,10 @@ pub fn record_changesets(
     for outcome in &chain.outcomes {
         match outcome {
             Outcome::Committed { changeset } => ids.push(changeset.to_string()),
-            Outcome::Refused { error } => return Err(refused(error)),
+            Outcome::Refused { error } => {
+                return Err(refusal(error)
+                    .with_hint("the graph changed under your lease: re-read the node and retry"));
+            }
             _ => {}
         }
     }
@@ -1033,11 +1042,11 @@ pub fn record_changesets(
     Ok(ids)
 }
 
-/// Takes (or reuses) a lease for each edited node. Leases taken are pushed
-/// to `taken` as they're granted, so a caller can release them on failure.
-/// A lease of the actor's that another session than the caller's
-/// (`session`) holds is never reused: the edit is refused with
-/// `coord.held_by_session` before anything is written (LEASESESSION).
+/// Takes (or reuses) a lease for each edited node. Leases taken are pushed to
+/// `taken` as they're granted, so a caller can release them on failure. A
+/// lease of the actor's that another session than the caller's (`session`)
+/// holds is never reused: the edit is refused with `coord.held_by_session`
+/// before anything is written.
 fn take_leases(
     repo: &Repo,
     store: &mut Store,

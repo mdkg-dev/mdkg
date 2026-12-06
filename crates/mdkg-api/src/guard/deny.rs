@@ -251,7 +251,7 @@ mod tests {
                 "[bans]\ndeny = [{{ crate = \"banned\", wrappers = [\"shim\"], reason = \"{reason}\" }}]"
             )
         };
-        let owner = "task-01a2119e-ad38-7183-8317-495d8012c8be";
+        let owner = "task-0192f3a4-0000-7000-8000-00000000c127";
         let exceptions = |text: &str| {
             Baseline::parse(
                 Check::DenyExceptions,

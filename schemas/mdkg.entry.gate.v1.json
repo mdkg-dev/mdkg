@@ -70,12 +70,12 @@
           "items": true
         },
         "landings": {
-          "description": "The task's landings (GATELAND R1), each `{merge, first, side}`:\nthe merge that brought one of its closed rounds' heads into `at`,\nits first parent and the parent that brought the head in. A\n`not_covered` failure from the landing check names its uncovered\ncommits in its data (`uncovered`: `{commit, why, paths}`, with\n`note` when `paths` is empty, `why` one of `residue`, `resolution`,\n`main_unattributed`, `linear_landing` and `fast_forward`). A reviewed\nhead a fast-forward landed has no landing here: its walk's main base\nbounds it instead (GATELINEAR D1).",
+          "description": "The task's landings, each `{merge, first, side}`: the merge that\nbrought one of its closed rounds' heads into `at`, its first parent\nand the parent that brought the head in. A `not_covered` failure from\nthe landing check names its uncovered commits in its data\n(`uncovered`: `{commit, why, paths}`, with `note` when `paths` is\nempty, `why` one of `residue`, `resolution`, `main_unattributed`,\n`linear_landing` and `fast_forward`). A reviewed head a fast-forward\nlanded has no landing here: its walk's main base bounds it instead.",
           "type": "array",
           "items": true
         },
         "attested": {
-          "description": "The fixed findings an attestation settled for `fixes_unverified`\n(K6), then the unmet requirements it settled for\n`requirements_open` (K6c), each `{entry, by, sha, commits:\n[{commit, by: \"main\", tip}]}`: attested and landed in a main tip,\nneither verified nor met.",
+          "description": "The fixed findings an attestation settled for `fixes_unverified`, then\nthe unmet requirements it settled for `requirements_open`, each\n`{entry, by, sha, commits: [{commit, by: \"main\", tip}]}`: attested and\nlanded in a main tip, neither verified nor met.",
           "type": "array",
           "items": true
         },
@@ -299,6 +299,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -661,6 +662,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

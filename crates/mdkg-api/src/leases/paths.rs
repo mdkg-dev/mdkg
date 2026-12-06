@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 /// The worktree's own commits, newest first, from its HEAD reflog: each
 /// `commit:`, `commit (amend):` or `commit (initial):` entry (never a
-/// fast-forward, merge, pull, rebase, cherry-pick or reset: what those
-/// bring in is someone else's work, or the holder's replayed, #16988),
-/// with the entry's time in milliseconds. `None` when git can't say.
+/// fast-forward, merge, pull, rebase, cherry-pick or reset: what those bring
+/// in is someone else's work, or the holder's replayed), with the entry's
+/// time in milliseconds. `None` when git can't say.
 pub fn own_commits(top: &Path) -> Option<Vec<OwnCommit>> {
     let out = git::command(top)
         .args([
@@ -72,21 +72,20 @@ pub fn own_commits(top: &Path) -> Option<Vec<OwnCommit>> {
 }
 
 /// Whether the commit `sha`, recorded in the reflog second that began at
-/// `at`, was made at or after `since_ms` (LEASEPARKSCAN R2). A commit
-/// recorded in a later second was, and one in an earlier second wasn't.
-/// The reflog can't order a commit in `since_ms`'s own second, so its
-/// object's write time decides, to the millisecond: `git commit` writes
-/// the commit object just before the reflog entry, and a loose object's
-/// modified time is when it was written. Written at or after `since_ms`,
-/// it counts (a commit in the same second as its lease grant, after it);
-/// written before, it doesn't (a claim made just after a commit keeps its
-/// protection). A write time that can't be the commit's (more than a
-/// second from its reflog entry: a dated commit, or an object written
-/// again later) or none (the object was packed since) leaves the tie
-/// unordered, and an unordered tie doesn't count, as before. That is
-/// deliberately conservative (review 1 F3): it keeps a clean lease held,
-/// never frees one whose commit might predate it, and git has no other
-/// sub-second record of the commit to read in-process.
+/// `at`, was made at or after `since_ms`. A commit recorded in a later second
+/// was, and one in an earlier second wasn't. The reflog can't order a commit
+/// in `since_ms`'s own second, so its object's write time decides, to the
+/// millisecond: `git commit` writes the commit object just before the reflog
+/// entry, and a loose object's modified time is when it was written. Written
+/// at or after `since_ms`, it counts (a commit in the same second as its
+/// lease grant, after it); written before, it doesn't (a claim made just
+/// after a commit keeps its protection). A write time that can't be the
+/// commit's (more than a second from its reflog entry: a dated commit, or an
+/// object written again later) or none (the object was packed since) leaves
+/// the tie unordered, and an unordered tie doesn't count, as before. That is
+/// deliberately conservative: it keeps a clean lease held, never frees one
+/// whose commit might predate it, and git has no other sub-second record of
+/// the commit to read in-process.
 pub fn made_since(top: &Path, sha: &str, at: u64, since_ms: u64) -> bool {
     if at >= since_ms {
         return true;
@@ -272,15 +271,14 @@ impl StrictRead {
 }
 
 /// Whether `scope` has nothing uncommitted in the worktree at `top` by a
-/// stricter test than [`Changes::of`] (#16983, #17070), for `release
-/// --clean` and `--committed` and for status's and holds' `clean`: git
-/// status with submodules and ignored files must find nothing under it (an
-/// ignored draft is open work, #17073), and no index entry
-/// under it may be assume-unchanged or skip-worktree (git status can't see
-/// edits to those) or a submodule (edits inside one aren't this index's to
-/// see). Every entry is matched to the scope by [`Scope`] alone, the
-/// comparison claims use (any letter case, #18144): git is never asked to
-/// match the scope. `None` when git can't say.
+/// stricter test than [`Changes::of`], for `release --clean` and
+/// `--committed` and for status's and holds' `clean`: git status with
+/// submodules and ignored files must find nothing under it (an ignored draft
+/// is open work), and no index entry under it may be assume-unchanged or
+/// skip-worktree (git status can't see edits to those) or a submodule (edits
+/// inside one aren't this index's to see). Every entry is matched to the
+/// scope by [`Scope`] alone, the comparison claims use (any letter case):
+/// git is never asked to match the scope. `None` when git can't say.
 pub fn strictly_clean(top: &Path, scope: &Scope, read: &StrictRead) -> Option<bool> {
     let exists = || top.join(scope.as_str()).symlink_metadata().is_ok();
     let mut around = Vec::new();
@@ -289,9 +287,9 @@ pub fn strictly_clean(top: &Path, scope: &Scope, read: &StrictRead) -> Option<bo
         if scope.contains(&path) {
             return Some(false);
         }
-        // An untracked or ignored folder around the scope: what's in it
-        // is read file by file, below. A sibling's folder isn't open work
-        // under the scope (#18021).
+        // An untracked or ignored folder around the scope: what's in it is
+        // read file by file, below. A sibling's folder isn't open work under
+        // the scope.
         if *folder && path.contains(scope) {
             around.push(raw.as_str());
         }
@@ -299,18 +297,18 @@ pub fn strictly_clean(top: &Path, scope: &Scope, read: &StrictRead) -> Option<bo
     for dir in around {
         for (raw, folder) in status_entries(top, Some(dir))? {
             let path = Scope::new(raw.as_str());
-            // A folder git won't list inside (an untracked nested
-            // repository) is open work under the scope only when the
-            // scope's path is there (#17125).
+            // A folder git won't list inside (an untracked nested repository)
+            // is open work under the scope only when the scope's path is
+            // there.
             if scope.contains(&path) || (folder && path.contains(scope) && exists()) {
                 return Some(false);
             }
         }
     }
-    // A hidden entry under the scope, or a submodule around it (the scope
-    // is inside a submodule, whose edits this index can't see).
-    // A hidden file above the scope (a sparse checkout's skipped file over
-    // a `--new` path) isn't (#18265).
+    // A hidden entry under the scope, or a submodule around it (the scope is
+    // inside a submodule, whose edits this index can't see). A hidden file
+    // above the scope (a sparse checkout's skipped file over a `--new` path)
+    // isn't.
     let hidden = read.index.iter().any(|(raw, hidden, submodule)| {
         let path = Scope::new(raw.as_str());
         (*hidden && scope.contains(&path)) || (*submodule && path.contains(scope))
@@ -318,17 +316,16 @@ pub fn strictly_clean(top: &Path, scope: &Scope, read: &StrictRead) -> Option<bo
     Some(!hidden)
 }
 
-/// [`strictly_clean`] answered in process (LEASECLEAN), from the worktree's
-/// own index read (`tracked`, [`mdkg_git::tracked`]) and the checkout
-/// walker over the scope's folders ([`mdkg_git::walk`]), with no `git`
-/// started: a change git sees, an assume-unchanged or skip-worktree entry,
-/// or anything the index doesn't list (an untracked or ignored file, an
-/// ignored folder, a nested repository) under the scope, or a nested
-/// repository around the scope that holds its path (#17125). Every path is
-/// matched to the scope by [`Scope`] alone, as there. A layout the walk
-/// doesn't read is [`mdkg_git::Refusal::Unanswered`], which [`StrictRead`]
-/// then reads; any other refusal (its budget, a moved checkout) is the
-/// caller's "can't say".
+/// [`strictly_clean`] answered in process, from the worktree's own index read
+/// (`tracked`, [`mdkg_git::tracked`]) and the checkout walker over the
+/// scope's folders ([`mdkg_git::walk`]), with no `git` started: a change git
+/// sees, an assume-unchanged or skip-worktree entry, or anything the index
+/// doesn't list (an untracked or ignored file, an ignored folder, a nested
+/// repository) under the scope, or a nested repository around the scope that
+/// holds its path. Every path is matched to the scope by [`Scope`] alone, as
+/// there. A layout the walk doesn't read is
+/// [`mdkg_git::Refusal::Unanswered`], which [`StrictRead`] then reads; any
+/// other refusal (its budget, a moved checkout) is the caller's "can't say".
 pub fn strictly_clean_here(
     top: &Path,
     scope: &Scope,
@@ -378,8 +375,8 @@ pub fn strictly_clean_here(
         &mut |entry| {
             let found = match (entry.place, entry.class) {
                 (Place::Under, _) => Ok(true),
-                // A nested repository around the scope: open work only
-                // when the scope's own path is in it (#17125).
+                // A nested repository around the scope: open work only when
+                // the scope's own path is in it.
                 (Place::Above, Class::Nested) => {
                     let depth = entry.path.components().count();
                     let below: PathBuf =
@@ -456,15 +453,15 @@ pub fn merge_tree_conflicts(
 }
 
 /// Whether git config, in any scope, defines a merge driver
-/// (`merge.<name>.driver`) other than mdkg's own node-file driver exactly
-/// as install and init write it for this binary, or makes mdkg's driver
-/// the default (`merge.default`): then a merge-tree probe could run it, so
-/// the advisory check doesn't run (#17101). mdkg's driver is selected only
-/// by the graph's committed `.mdkg/.gitattributes`, which mdkg's own git
-/// never reads (its attributes come from the empty tree), so the probe
-/// starts no driver. Another command under that driver's name could be
-/// selected by `info/attributes`, and counts as any other driver. True too
-/// when git can't say.
+/// (`merge.<name>.driver`) other than mdkg's own node-file driver exactly as
+/// install and init write it for this binary, or makes mdkg's driver the
+/// default (`merge.default`): then a merge-tree probe could run it, so the
+/// advisory check doesn't run. mdkg's driver is selected only by the graph's
+/// committed `.mdkg/.gitattributes`, which mdkg's own git never reads (its
+/// attributes come from the empty tree), so the probe starts no driver.
+/// Another command under that driver's name could be selected by
+/// `info/attributes`, and counts as any other driver. True too when git can't
+/// say.
 pub fn merge_drivers_configured(top: &Path, own: Option<&str>) -> bool {
     let Ok(out) = git::command(top)
         .args([
@@ -504,12 +501,11 @@ pub fn other_merge_driver(listing: &[u8], own: Option<&str>) -> bool {
         })
 }
 
-/// The shared-lease merge advisory (#16942): for `l`, a shared or
-/// branch-held path lease of `actor`'s, each co-holder whose worktree is
-/// found and whose branch head conflicts with this worktree's under the
-/// lease.
-/// Committed content only; a co-holder whose worktree isn't found, or a
-/// merge git can't judge, is left out.
+/// The shared-lease merge advisory: for `l`, a shared or branch-held path
+/// lease of `actor`'s, each co-holder whose worktree is found and whose
+/// branch head conflicts with this worktree's under the lease. Committed
+/// content only; a co-holder whose worktree isn't found, or a merge git can't
+/// judge, is left out.
 pub fn lease_merge_conflicts(
     repo: &Repo,
     actor: &str,
@@ -518,7 +514,7 @@ pub fn lease_merge_conflicts(
     changes: &mut Changes,
 ) -> Vec<MergeConflict> {
     // `git merge-tree --write-tree` writes objects: never under
-    // `--read-only`, which changes nothing in git (#18694).
+    // `--read-only`, which changes nothing in git.
     if !co_holdable(l)
         || !is_path_lease(l)
         || is_named_scope(&l.scope)
@@ -539,7 +535,7 @@ pub fn lease_merge_conflicts(
     let Some(ours) = head_commit(&repo.top) else {
         return Vec::new();
     };
-    // Never run a configured merge driver to give advice (#17101).
+    // Never run a configured merge driver to give advice.
     if merge_drivers_configured(&repo.top, repo.own_merge_driver.as_deref()) {
         return Vec::new();
     }
@@ -662,8 +658,8 @@ pub fn path_state(
         return PathState::default();
     };
     let clean = changes.strictly_clean(&top, l);
-    // `release --committed` runs only in the holder's own worktree
-    // (#18021): no promise where another actor works.
+    // `release --committed` runs only in the holder's own worktree: no
+    // promise where another actor works.
     let committed = clean == Some(true)
         && (l.owner != actor || owns_worktree(repo, actor))
         && changes.committed_since(&top, &l.scope, granted_at(state, l), now) == Some(true);
@@ -695,18 +691,17 @@ pub fn clean_in_every_worktree(repo: &Repo, l: &Lease, changes: &mut Changes) ->
 }
 
 pub fn owns_worktree(repo: &Repo, actor: &str) -> bool {
-    // Not `$MDKG_ACTOR`: a local authority wrapper inherits the client's
-    // (#17066). An actor named otherwise keeps the first-quarter rule.
+    // Not `$MDKG_ACTOR`: a local authority wrapper inherits the client's. An
+    // actor named otherwise keeps the first-quarter rule.
     repo.folder_actor().eq_ignore_ascii_case(actor)
 }
 
 /// The tracked paths with changes git can see in the worktree at `top`,
-/// relative to the top: staged or unstaged. Untracked and ignored files
-/// are [`strictly_clean`]'s to find, file by file: an untracked folder
-/// listed as itself would make a missing path in it look dirty for a
-/// sibling's sake (#18021). `None` when git can't say. Read by git only
-/// for a layout the in-process index read leaves to it
-/// ([`Changes::in_worktree`]).
+/// relative to the top: staged or unstaged. Untracked and ignored files are
+/// [`strictly_clean`]'s to find, file by file: an untracked folder listed as
+/// itself would make a missing path in it look dirty for a sibling's sake.
+/// `None` when git can't say. Read by git only for a layout the in-process
+/// index read leaves to it ([`Changes::in_worktree`]).
 pub fn changed_paths(top: &Path) -> Option<Vec<Scope>> {
     let out = git::command(top)
         .args([
@@ -737,15 +732,15 @@ pub fn has_changes(l: &Lease, changed: &[Scope]) -> bool {
     changed.iter().any(|p| l.scope.overlaps(p))
 }
 
-/// Each worktree's changed paths, read once a command. A file lease
-/// protects uncommitted edits only (decided 2026-10-30, #11980).
+/// Each worktree's changed paths, read once a command. A file lease protects
+/// uncommitted edits only (decided 2026-10-30).
 #[derive(Debug, Default)]
 pub struct Changes {
     pub read: std::collections::HashMap<PathBuf, Option<Vec<Scope>>>,
     pub worktrees: Option<Vec<PathBuf>>,
     /// Each worktree's own commits ([`own_commits`]), read once.
     pub commits: std::collections::HashMap<PathBuf, Option<Vec<OwnCommit>>>,
-    /// Each commit's paths ([`commit_paths`]), read once (#17074).
+    /// Each commit's paths ([`commit_paths`]), read once.
     pub paths: std::collections::HashMap<String, Option<Vec<Scope>>>,
     /// Each worktree's index read in process ([`mdkg_git::tracked`]),
     /// read once; `None` for a layout it leaves to git.
@@ -764,12 +759,12 @@ pub struct Changes {
 
 impl Changes {
     /// Whether the worktree at `top` committed to `scope` since `since_ms`
-    /// itself (#16988): one of its own commits ([`own_commits`]), made at
-    /// or after `since_ms` ([`made_since`]) and recorded not after `now`,
-    /// whose own change touches the scope. Every entry in the window
-    /// counts, in any order (#17074: a backdated commit can be recorded
-    /// after a later one). One dated in the future (a skewed clock)
-    /// doesn't. `None` when git can't say.
+    /// itself: one of its own commits ([`own_commits`]), made at or after
+    /// `since_ms` ([`made_since`]) and recorded not after `now`, whose own
+    /// change touches the scope. Every entry in the window counts, in any
+    /// order (a backdated commit can be recorded after a later one). One
+    /// dated in the future (a skewed clock) doesn't. `None` when git can't
+    /// say.
     pub fn committed_since(
         &mut self,
         top: &Path,
@@ -794,8 +789,8 @@ impl Changes {
             if at > now || !made_since(top, &sha, at, since_ms) {
                 continue;
             }
-            // An amend counts only what it changed: a path it carries
-            // over was settled by the commit it replaced (Terra #21577 F2).
+            // An amend counts only what it changed: a path it carries over
+            // was settled by the commit it replaced.
             let key = match &replaced {
                 Some(r) => format!("{r}..{sha}"),
                 None => sha.clone(),
@@ -809,8 +804,8 @@ impl Changes {
                 })
                 .as_deref()?;
             // A path the lease contains: never an ancestor file, which a
-            // lease on a path beneath it (one about to replace the file
-            // with a folder) hasn't been committed to (#17128).
+            // lease on a path beneath it (one about to replace the file with
+            // a folder) hasn't been committed to.
             if paths.iter().any(|p| scope.contains(p)) {
                 return Some(true);
             }
@@ -870,9 +865,8 @@ impl Changes {
     }
 
     /// [`Self::of`] then [`strictly_clean`], in `top` and in the worktree
-    /// `of` judged the path in when `top` lacks it (#17070): whether `l`'s
-    /// paths are clean enough for `release --clean` and `--committed` and for
-    /// `clean`.
+    /// `of` judged the path in when `top` lacks it: whether `l`'s paths are
+    /// clean enough for `release --clean` and `--committed` and for `clean`.
     pub fn strictly_clean(&mut self, top: &Path, l: &Lease) -> Option<bool> {
         match self.of(top, l) {
             Some(false) => {}
@@ -919,8 +913,8 @@ impl Changes {
 
     /// Whether `l`'s path has tracked changes, judged in the worktree at
     /// `top`. A path `top` doesn't have is judged in the worktree that has
-    /// it, as a claim finds it there (#11980); a path no worktree has (a
-    /// `--new` file not written yet) has none. `None` when git can't say.
+    /// it, as a claim finds it there; a path no worktree has (a `--new` file
+    /// not written yet) has none. `None` when git can't say.
     pub fn of(&mut self, top: &Path, l: &Lease) -> Option<bool> {
         if has_changes(l, self.in_worktree(top)?) {
             return Some(true);
@@ -975,7 +969,7 @@ pub fn idle_leases(
             continue;
         };
         for l in leases {
-            // As renew and `release --clean` judge it (#17125).
+            // As renew and `release --clean` judge it.
             if changes.strictly_clean(&top, l) == Some(true) {
                 idle.insert(l.id.clone());
             }
@@ -1002,10 +996,10 @@ pub fn with_path_state(
     }
 }
 
-/// LEASECLEAN R2's parity cases: each layout's scopes judged by the
-/// in-process strict test and by git's own status and index listing
-/// (GITPARITY's rule: the answer is git's, or a declared fallback to
-/// git), with the answer each case must give.
+/// The parity cases: each layout's scopes judged by the in-process strict
+/// test and by git's own status and index listing (the rule: the answer is
+/// git's, or a declared fallback to git), with the answer each case must
+/// give.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1212,12 +1206,11 @@ mod tests {
         assert_eq!(here, Some(git), "inside it, as git reads it");
     }
 
-    /// Review 1 F1: a folder whose name the disk spells decomposed (NFD),
-    /// which git on macOS precomposes under `core.precomposeUnicode`, while
-    /// the lease names it precomposed (NFC). The walk precomposes as git
-    /// does, on macOS only, where git honours the setting (wave kf117's
-    /// Linux leg), so an untracked draft in it is never read as clean, and
-    /// each answer is git's on either platform.
+    /// A folder whose name the disk spells decomposed (NFD), which git on
+    /// macOS precomposes under `core.precomposeUnicode`, while the lease
+    /// names it precomposed (NFC). The walk precomposes as git does, on macOS
+    /// only, where git honours the setting, so an untracked draft in it is
+    /// never read as clean, and each answer is git's on either platform.
     #[test]
     fn a_decomposed_name_is_read_as_git_reads_it() {
         let r = Repo::new();
@@ -1315,22 +1308,21 @@ mod tests {
             &[("doc/a.md", false), ("doc", false), ("src", true)],
             &[],
         );
-        // A skip-worktree file above a path under it (a sparse
-        // checkout's skipped file over a `--new` path) isn't (#18265).
+        // A skip-worktree file above a path under it (a sparse checkout's
+        // skipped file over a `--new` path) isn't.
         r.expect("above a hidden file", &[("doc/a.md/new.rs", true)], &[]);
     }
 
-    /// An intent-to-add entry (CHANGES-A R2), a nested repository, a name
-    /// that isn't ASCII and one the index lists in another case under
-    /// `core.ignoreCase`, each answered in process as git answers it (since
-    /// 1a04). git's answer stands, through [`Changes`].
+    /// An intent-to-add entry, a nested repository, a name that isn't ASCII
+    /// and one the index lists in another case under `core.ignoreCase`, each
+    /// answered in process as git answers it (since 1a04). git's answer
+    /// stands, through [`Changes`].
     #[test]
     fn rare_layouts_are_read_as_git_reads_them() {
         let r = Repo::new();
         r.write("src/ita.rs", "ita\n");
         r.git(&["add", "--intent-to-add", "src/ita.rs"]);
-        // Answered in process now, as git answers it (CHANGES-A R2): an
-        // unstaged change.
+        // Answered in process now, as git answers it: an unstaged change.
         r.expect(
             "intent-to-add",
             &[("src/ita.rs", false), ("src", false), ("src/lib.rs", true)],
@@ -1415,10 +1407,9 @@ mod tests {
         });
     }
 
-    /// CHANGES-A review 1 F4: a refusal that isn't a layout's (here a link
-    /// in the index's place, which the read refuses as unreadable) is
-    /// "can't say": neither strict-clean nor the changed paths ask git
-    /// (design note §7).
+    /// A refusal that isn't a layout's (here a link in the index's place,
+    /// which the read refuses as unreadable) is "can't say": neither
+    /// strict-clean nor the changed paths ask git (design note §7).
     #[test]
     fn a_refusal_other_than_a_layout_s_never_asks_git() {
         let r = Repo::new();

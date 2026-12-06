@@ -1,9 +1,9 @@
 //! Each named-path commit is compared with `git commit -- <file>...` made
 //! on a twin repository: the same tree, the same index, the same status
-//! after it, and a repository `git fsck` passes. Then the contract
-//! KCOMMITCAS adds (B0 §6): the expected head binds repository, worktree,
-//! branch and commit; every named operation reaches the check; three
-//! outcomes by type; and `settle` after a crash.
+//! after it, and a repository `git fsck` passes. Then the module's
+//! contract: the expected head binds repository, worktree, branch and
+//! commit; every named operation reaches the check; three outcomes by type;
+//! and `settle` after a crash.
 
 use super::*;
 use crate::plumbing::{
@@ -304,13 +304,13 @@ fn refusals_change_nothing() {
     assert_eq!(state(&dir), before);
 }
 
-/// R5: each layout the module lists as one it doesn't write returns the
+/// Each layout the module lists as one it doesn't write returns the
 /// typed `Unsupported`, with nothing changed, never a hand-off to git.
 #[test]
 fn each_unsupported_layout_returns_unsupported_and_changes_nothing() {
     type Setup = fn(&Path);
     let cases: [(&str, Setup, &[&str]); 10] = [
-        // F7: the reader dissolves the link; the split is seen first.
+        // The reader dissolves the link; the split is seen first.
         (
             "a split index",
             |d| {
@@ -318,7 +318,7 @@ fn each_unsupported_layout_returns_unsupported_and_changes_nothing() {
             },
             &[".mdkg/work/a.md"],
         ),
-        // F8: a staged file where the named path's folder now is.
+        // A staged file where the named path's folder now is.
         (
             "a staged file where a folder above goes",
             |d| {
@@ -330,7 +330,7 @@ fn each_unsupported_layout_returns_unsupported_and_changes_nothing() {
             },
             &[".mdkg/new/c.md"],
         ),
-        // F8: HEAD's file where the named path's folder now is.
+        // HEAD's file where the named path's folder now is.
         (
             "HEAD's file where a folder above goes",
             |d| {
@@ -408,10 +408,10 @@ fn each_unsupported_layout_returns_unsupported_and_changes_nothing() {
     assert!(why.contains("unborn"), "{why}");
 }
 
-/// The R1 oracle, and each other way the head can fail to bind: another
-/// repository, another worktree, a detached HEAD, another branch at the
-/// same tip, a moved tip. Each refuses before anything is written: every
-/// ref, index, log and object is byte-identical after.
+/// The expected-head oracle, and each other way the head can fail to bind:
+/// another repository, another worktree, a detached HEAD, another branch at
+/// the same tip, a moved tip. Each refuses before anything is written:
+/// every ref, index, log and object is byte-identical after.
 #[test]
 fn an_expected_head_that_does_not_bind_refuses_and_writes_nothing() {
     let named = |dir: &Path| ops(dir, &[".mdkg/work/a.md"]);
@@ -480,9 +480,9 @@ fn an_expected_head_that_does_not_bind_refuses_and_writes_nothing() {
     assert_eq!(ok(&dir, &["rev-parse", "HEAD"]), moved);
 }
 
-/// The R2 oracle: a tracked file deleted with no lease is refused
-/// through the check, which sees the delete with HEAD's copy; nothing is
-/// written.
+/// The checked-operation oracle: a tracked file deleted with no lease is
+/// refused through the check, which sees the delete with HEAD's copy;
+/// nothing is written.
 #[test]
 fn an_unleased_tracked_file_deletion_is_refused_through_the_check() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -532,7 +532,7 @@ fn an_unleased_tracked_file_deletion_is_refused_through_the_check() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R2: a missing path not named a delete is refused, and so is a delete
+/// A missing path not named a delete is refused, and so is a delete
 /// of a file still on disk; neither reaches the check.
 #[test]
 fn a_delete_must_be_named_and_a_named_delete_must_be_gone() {
@@ -565,7 +565,7 @@ fn a_delete_must_be_named_and_a_named_delete_must_be_gone() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R2: a change of mode alone reaches the check as one, and commits.
+/// A change of mode alone reaches the check as one, and commits.
 #[test]
 fn a_mode_only_change_reaches_the_check() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -614,7 +614,7 @@ fn a_mode_only_change_reaches_the_check() {
     );
 }
 
-/// R3: the bytes committed are the bytes the check saw; a file that
+/// The bytes committed are the bytes the check saw; a file that
 /// changes after it was read, before the commit is written, refuses.
 #[test]
 fn a_file_changed_while_it_was_read_refuses() {
@@ -682,7 +682,7 @@ fn named_files_over_the_byte_limit_refuse() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R4: a path in a nested git folder, or with a `.git` component, is
+/// A path in a nested git folder, or with a `.git` component, is
 /// refused before it's read.
 #[test]
 fn a_path_in_a_nested_git_folder_is_refused() {
@@ -713,7 +713,7 @@ fn a_path_in_a_nested_git_folder_is_refused() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R4: index entries the request doesn't name keep their path, mode,
+/// Index entries the request doesn't name keep their path, mode,
 /// object, stage and flags: a staged change, a staged add, a
 /// skip-worktree bit, an assume-unchanged bit. (An intent to add is a
 /// layout the index reader leaves out: unsupported.)
@@ -765,7 +765,7 @@ fn unnamed_index_entries_stay_as_they_were() {
     );
 }
 
-/// The R5 oracle: a fault after the objects are published is `Failed`,
+/// The outcome oracle: a fault after the objects are published is `Failed`,
 /// not a refusal: the objects are there, every ref and the index as they
 /// were, and the message says objects may remain.
 #[test]
@@ -804,8 +804,8 @@ fn a_fault_after_publication_fails_with_refs_and_index_unchanged() {
     };
     assert!(e.contains("injected"), "{e}");
     assert!(e.contains("objects may remain"), "{e}");
-    // F5: git's index lock was still held with the new index in place,
-    // so no git writer could stage anything the rollback then overwrote.
+    // Git's index lock was still held with the new index in place, so no
+    // git writer could stage anything the rollback then overwrote.
     assert_eq!(INDEX_LOCK_AT_SWAP.with(std::cell::Cell::get), Some(true));
     let git_dir = checkout_for(&dir).unwrap().git_dir;
     assert!(!git_dir.join("index.lock").exists(), "released at the end");
@@ -852,7 +852,7 @@ fn the_hook_before_publication_can_refuse() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R6: `settle` after a commit that landed: applied.
+/// `settle` after a commit that landed: applied.
 #[test]
 fn settle_answers_applied_for_a_commit_that_landed() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -892,7 +892,7 @@ fn settle_answers_applied_for_a_commit_that_landed() {
     );
 }
 
-/// R6: `settle` when nothing happened: the tip is still the expected one.
+/// `settle` when nothing happened: the tip is still the expected one.
 #[test]
 fn settle_answers_not_applied_for_an_unmoved_tip() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -906,7 +906,7 @@ fn settle_answers_not_applied_for_an_unmoved_tip() {
     assert_eq!(git_files(&dir), before, "settle reads only");
 }
 
-/// R6: `settle` when the branch moved some other way: moved. A worktree
+/// `settle` when the branch moved some other way: moved. A worktree
 /// of another repository refuses.
 #[test]
 fn settle_answers_moved_for_any_other_tip() {
@@ -1158,7 +1158,7 @@ fn write_of(path: &str) -> [Named; 1] {
     }]
 }
 
-/// F1: a path that isn't plain and relative, or that goes through a
+/// A path that isn't plain and relative, or that goes through a
 /// linked folder, is refused before any attribute or file is read for it.
 #[test]
 fn a_path_not_plain_and_relative_is_refused_before_any_read() {
@@ -1193,7 +1193,7 @@ fn a_path_not_plain_and_relative_is_refused_before_any_read() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// F2: an update of the index alone (the named file is HEAD's copy, over
+/// An update of the index alone (the named file is HEAD's copy, over
 /// a staged change) still checks the branch under its lock: a branch that
 /// moved meanwhile refuses, and the index stays as it was.
 #[test]
@@ -1236,7 +1236,7 @@ fn an_index_only_update_refuses_a_branch_that_moved() {
     assert_eq!(ok(&dir, &["rev-parse", "HEAD"]), moved);
 }
 
-/// F3: the last look before publication sees a late `chmod`, a save that
+/// The last look before publication sees a late `chmod`, a save that
 /// puts the old modification time back, and a deleted file come back.
 #[test]
 fn a_late_change_of_mode_times_or_absence_refuses() {
@@ -1302,7 +1302,7 @@ fn a_late_change_of_mode_times_or_absence_refuses() {
     }
 }
 
-/// F3: with nothing to commit, the named file is still checked again
+/// With nothing to commit, the named file is still checked again
 /// before the answer: one changed after it was read refuses.
 #[test]
 fn a_no_change_answer_rechecks_the_files_read() {
@@ -1324,7 +1324,7 @@ fn a_no_change_answer_rechecks_the_files_read() {
     assert!(e.contains("changed while it was read"), "{e}");
 }
 
-/// F6: a HEAD naming a branch whose name isn't UTF-8 refuses, typed, and
+/// A HEAD naming a branch whose name isn't UTF-8 refuses, typed, and
 /// no git process is started to read it.
 #[test]
 fn a_non_utf8_branch_name_refuses_without_starting_git() {
@@ -1356,7 +1356,7 @@ fn a_non_utf8_branch_name_refuses_without_starting_git() {
     );
 }
 
-/// F10: a tracked link deleted, or replaced by a file, reaches the check
+/// A tracked link deleted, or replaced by a file, reaches the check
 /// with HEAD's copy (its target) and its mode.
 #[test]
 fn the_check_sees_head_s_link_target_and_mode() {
@@ -1398,7 +1398,7 @@ fn the_check_sees_head_s_link_target_and_mode() {
     );
 }
 
-/// F11: the racy-clean recheck of unnamed files reads within the commit's
+/// The racy-clean recheck of unnamed files reads within the commit's
 /// byte limit and never through a linked folder; what it can't read so is
 /// smudged unread (git hashes it again), its object and mode kept.
 #[test]
@@ -1448,7 +1448,7 @@ fn the_racy_recheck_stays_within_the_budget_and_off_links() {
     assert_eq!([entry("src/x.rs"), entry(".mdkg/work/b.md")], kept);
 }
 
-/// F12: `settle` compares the branch before reading any object: a branch
+/// `settle` compares the branch before reading any object: a branch
 /// still at the expected commit is NotApplied even when that object can't
 /// be read, and a tip that can't be read is an error, never Moved.
 #[test]
@@ -1502,8 +1502,8 @@ fn settle_compares_the_ref_before_reading_objects() {
     );
 }
 
-// KCOMMITGAPS (docs/design/kcommitgaps.md): R1 require_changed_tree, R2
-// the failed swap classified and settled, R3 one spelling only.
+// Later checks: an unchanged tree refused (`require_changed_tree`), a
+// failed swap classified and settled, and one spelling only per path.
 
 /// The typed reason a commit refused.
 fn refusal_of(result: Result<Committed, Stopped>) -> Refusal {
@@ -1586,7 +1586,7 @@ fn after_release(writer: impl FnOnce() + 'static) {
 
 const BRANCH: &str = "refs/heads/mdkg-graph";
 
-/// R1: an unchanged file refuses TreeUnchanged, writing nothing.
+/// An unchanged file refuses TreeUnchanged, writing nothing.
 #[test]
 fn require_changed_tree_refuses_an_unchanged_file() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -1600,7 +1600,7 @@ fn require_changed_tree_refuses_an_unchanged_file() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R1: a staged-only file named a delete leaves HEAD's tree, so it
+/// A staged-only file named a delete leaves HEAD's tree, so it
 /// refuses before git's index lock is tried (a sentinel lock stays as it
 /// was) and before `before_publish`; off, the index alone changes.
 #[test]
@@ -1628,7 +1628,7 @@ fn require_changed_tree_refuses_a_staged_only_delete_before_the_index_lock() {
     assert_eq!(ok(&dir, &["ls-files", "--", ".mdkg/work/new.md"]), "");
 }
 
-/// R2: a swap the transaction is known to have made (its commit returned
+/// A swap the transaction is known to have made (its commit returned
 /// success) is the commit, whatever is reported after it.
 #[test]
 fn a_swap_known_made_returns_the_commit() {
@@ -1645,7 +1645,7 @@ fn a_swap_known_made_returns_the_commit() {
     assert_eq!(ok(&dir, &["status", "--porcelain=v1"]), "");
 }
 
-/// R2/B1: a branch log this commit created is removed again when the swap
+/// A branch log this commit created is removed again when the swap
 /// fails with the branch unmoved: every file but the objects as it was.
 #[test]
 fn a_failed_swap_removes_a_branch_log_it_created() {
@@ -1667,7 +1667,7 @@ fn a_failed_swap_removes_a_branch_log_it_created() {
     assert_eq!(not_objects(&dir), files);
 }
 
-/// R2: a failed swap whose old index can't be put back either is
+/// A failed swap whose old index can't be put back either is
 /// Unsettled, read back: the branch at the expected commit, the new index
 /// in place, the reflogs as they were, and each path's entries before.
 #[test]
@@ -1723,7 +1723,7 @@ fn a_failed_swap_and_restore_is_unsettled_as_read_back() {
     assert!(!checkout.git_dir.join("index.lock").exists());
 }
 
-/// B1: a second writer that moves the branch away and back after the
+/// A second writer that moves the branch away and back after the
 /// failed transaction released its locks: its lines survive in the log
 /// this commit created, which is kept; the index goes back.
 #[test]
@@ -1769,7 +1769,7 @@ fn a_second_writer_s_lines_survive_in_a_created_log() {
     );
 }
 
-/// B1: a second writer through an intermediate symbolic ref (HEAD ->
+/// A second writer through an intermediate symbolic ref (HEAD ->
 /// alias -> branch): every ref lock is taken again before any log is
 /// judged, and that writer's lines in the alias's log survive.
 #[test]
@@ -1827,7 +1827,7 @@ fn an_intermediate_symbolic_ref_s_log_is_judged_under_its_lock() {
     );
 }
 
-/// B2: another writer that puts the branch on this very commit after the
+/// Another writer that puts the branch on this very commit after the
 /// failed transaction released its locks: not taken as this commit's
 /// success, but Unsettled at the prepared commit, nothing more touched.
 #[test]
@@ -1859,7 +1859,7 @@ fn the_same_target_from_another_writer_is_unsettled() {
     assert_eq!(left.restore, None);
 }
 
-/// B1: a writer that moves the branch elsewhere: Unsettled, its line
+/// A writer that moves the branch elsewhere: Unsettled, its line
 /// kept, the new index left in place.
 #[test]
 fn a_branch_moved_elsewhere_is_unsettled_and_left_alone() {
@@ -1888,7 +1888,7 @@ fn a_branch_moved_elsewhere_is_unsettled_and_left_alone() {
     );
 }
 
-/// B1: removing a log this commit created fails: reported, never dropped.
+/// Removing a log this commit created fails: reported, never dropped.
 #[test]
 fn a_cleanup_failure_on_a_created_log_is_unsettled() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -1911,7 +1911,7 @@ fn a_cleanup_failure_on_a_created_log_is_unsettled() {
     assert!(log.exists());
 }
 
-/// B3: a reflog append that writes half its line, before the transaction
+/// A reflog append that writes half its line, before the transaction
 /// commits: the appends are taken back under the transaction's own locks
 /// and the index put back (Failed, every file but the objects as it was);
 /// with the restore failing too, Unsettled.
@@ -1964,7 +1964,7 @@ fn stage_only(dir: &Path, path: &str, text: &str) {
     ok(dir, &["update-index", "--add", "--cacheinfo", &info]);
 }
 
-// Resolve-undo (REUC) kept and recorded (docs/design/resolve-undo.md).
+// Resolve-undo (REUC) kept and recorded.
 
 /// `git <args>` in `dir`, reading `input`.
 fn ok_input(dir: &Path, args: &[&str], input: &str) -> String {
@@ -2137,7 +2137,7 @@ fn staged_conflict(d: &Path, name: &str) {
     );
 }
 
-/// R1: a commit of an unrelated named path keeps git's resolve-undo
+/// A commit of an unrelated named path keeps git's resolve-undo
 /// record byte for byte, and leaves out the caches git rebuilds.
 #[test]
 fn unrelated_resolve_undo_survives_a_named_path_commit() {
@@ -2202,7 +2202,7 @@ fn a_git_add_during_the_commit_is_kept_and_the_retry_keeps_its_record() {
     assert!(f.ends_with(" 0\tf.txt") && f.lines().count() == 1, "{f}");
 }
 
-/// R2: a named path's conflict stages the commit drops are recorded as
+/// A named path's conflict stages the commit drops are recorded as
 /// `git commit -- <path>` records them, byte for byte, for a write, a
 /// delete and a path whose record keeps a slot; `git checkout -m` brings
 /// the stages back.
@@ -2221,7 +2221,7 @@ fn a_dropped_conflict_is_recorded_as_git_records_it() {
             staged_conflict(d, "g.txt");
             std::fs::remove_file(d.join("g.txt")).unwrap();
         }),
-        // B7: a record for g.txt, then stages 2 and 3 only.
+        // A record for g.txt, then stages 2 and 3 only.
         ("one slot kept", |d| {
             resolved(d, "g.txt");
             ok(d, &["update-index", "--force-remove", "--", "g.txt"]);
@@ -2377,7 +2377,7 @@ fn an_index_without_its_checksum_is_unsupported() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// B6: with a quiet fsmonitor hook (git runs `/usr/bin/true` itself, no
+/// With a quiet fsmonitor hook (git runs `/usr/bin/true` itself, no
 /// daemon), the commit leaves FSMN out, so a change git's next status
 /// makes is seen, and git writes FSMN again.
 #[test]
@@ -2435,7 +2435,7 @@ fn indexes_with_extended_flags_eoie_ieot_or_an_empty_reuc_commit() {
     );
 }
 
-/// F1: a conflict stage of mode zero is recorded as git records it: `0`
+/// A conflict stage of mode zero is recorded as git records it: `0`
 /// and no object, so the record after it still reads. Byte-equal to
 /// `git commit -- g.txt` on a twin.
 #[test]
@@ -2492,7 +2492,7 @@ fn a_zero_mode_conflict_stage_is_recorded_as_git_records_it() {
     );
 }
 
-/// F2: malformed REUC data refuses, with the index left as it was and no
+/// Malformed REUC data refuses, with the index left as it was and no
 /// hand-off to git, when its size field is cut short and when the index
 /// has no checksum. A new blob is named, and nothing is written.
 #[test]
@@ -2514,8 +2514,8 @@ fn malformed_reuc_refuses_with_no_checksum_or_a_cut_size() {
                 Trailer::Zero,
             );
         }),
-        // V2 F2: the original checksum kept over a damaged record, so
-        // gix's own read fails on it.
+        // The original checksum kept over a damaged record, so gix's own
+        // read fails on it.
         ("a record cut short under its old checksum", |d| {
             retouch_sealed(
                 d,
@@ -2556,10 +2556,10 @@ fn malformed_reuc_refuses_with_no_checksum_or_a_cut_size() {
     }
 }
 
-/// V2 F1: conflict stages all of mode zero write no record, as git's
-/// reader refuses the whole extension when such a record comes last.
-/// With the path sorting first and last, git still lists every other
-/// record, and the REUC is the one there before.
+/// Conflict stages all of mode zero write no record, as git's reader
+/// refuses the whole extension when such a record comes last. With the path
+/// sorting first and last, git still lists every other record, and the REUC
+/// is the one there before.
 #[test]
 fn all_zero_dropped_stages_write_no_record_first_or_last() {
     for name in ["a.txt", "z.txt"] {
@@ -2579,8 +2579,8 @@ fn all_zero_dropped_stages_write_no_record_first_or_last() {
     }
 }
 
-/// V2 F4: a conflict stage whose raw mode gix would change (100664 read
-/// as 100644) is unsupported, before anything is written.
+/// A conflict stage whose raw mode gix would change (100664 read as 100644)
+/// is unsupported, before anything is written.
 #[test]
 fn a_stage_mode_gix_would_change_is_unsupported() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -2597,7 +2597,7 @@ fn a_stage_mode_gix_would_change_is_unsupported() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// V3 F2: malformed REUC data refuses ahead of every unsupported layout,
+/// Malformed REUC data refuses ahead of every unsupported layout,
 /// config-driven ones included (index.skipHash, core.symlinks off), from
 /// the head read and from the commit, so the commit is never handed to
 /// git, which would drop the data.
@@ -2665,8 +2665,8 @@ fn commit_one(dir: &Path, name: &str) -> Result<Committed, Stopped> {
     commit_req(dir, &expected, &ops(dir, &[name]), false, &mut |_| Ok(()))
 }
 
-/// R3, on every host: the index holding both `README.md` and
-/// `README.MD` refuses `README.md` (all spellings, not one match).
+/// On every host: the index holding both `README.md` and `README.MD`
+/// refuses `README.md` (all spellings, not one match).
 #[test]
 fn an_index_holding_two_spellings_refuses_either() {
     let (_s, dir) = case_fixture(true);
@@ -2684,7 +2684,7 @@ fn an_index_holding_two_spellings_refuses_either() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R3: a staged file `DOCS` refuses `docs/new.md` (a file where a folder
+/// A staged file `DOCS` refuses `docs/new.md` (a file where a folder
 /// above the named path goes, spelled otherwise).
 #[test]
 fn a_staged_file_folding_onto_a_folder_refuses() {
@@ -2704,7 +2704,7 @@ fn a_staged_file_folding_onto_a_folder_refuses() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R3: `README.MD` named with `README.md` in HEAD refuses (HEAD first).
+/// `README.MD` named with `README.md` in HEAD refuses (HEAD first).
 #[test]
 fn a_name_folding_onto_head_refuses() {
     let (_s, dir) = case_fixture(true);
@@ -2721,7 +2721,7 @@ fn a_name_folding_onto_head_refuses() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R3: with core.ignoreCase on, a non-ASCII name refuses before any read.
+/// With core.ignoreCase on, a non-ASCII name refuses before any read.
 #[test]
 fn a_non_ascii_name_refuses_with_ignore_case_on() {
     let (_s, dir) = case_fixture(true);
@@ -2736,7 +2736,7 @@ fn a_non_ascii_name_refuses_with_ignore_case_on() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R3: tracked `README.MD` renamed on the disk to `README.md`, then named
+/// Tracked `README.MD` renamed on the disk to `README.md`, then named
 /// a delete as `README.MD`: the disk's other spelling refuses (on a
 /// case-sensitive disk the name is truly gone; on a folding one it's
 /// found as the other spelling).
@@ -2765,10 +2765,10 @@ fn a_delete_of_a_name_the_disk_spells_otherwise_refuses() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// R3: an invalid core.ignoreCase refuses any commit, as git refuses
-/// one. An include that could set it (which the in-process read doesn't
-/// follow) leaves it unknown: a non-ASCII name refuses, the alias checks
-/// run with core.ignoreCase off, and a plain ASCII name commits.
+/// An invalid core.ignoreCase refuses any commit, as git refuses one. An
+/// include that could set it (which the in-process read doesn't follow)
+/// leaves it unknown: a non-ASCII name refuses, the alias checks run with
+/// core.ignoreCase off, and a plain ASCII name commits.
 #[test]
 fn a_case_setting_that_can_t_be_read_is_never_taken_as_off() {
     let (_s, dir) = case_fixture(true);
@@ -2808,7 +2808,7 @@ fn a_case_setting_that_can_t_be_read_is_never_taken_as_off() {
     );
 }
 
-/// B6: on a case-sensitive host with core.ignoreCase off, tracked `A.md`
+/// On a case-sensitive host with core.ignoreCase off, tracked `A.md`
 /// doesn't block a new `a.md` (no fold check runs).
 #[cfg(not(target_vendor = "apple"))]
 #[test]
@@ -2829,7 +2829,7 @@ fn a_case_sensitive_checkout_keeps_names_apart() {
     );
 }
 
-/// R3 on Apple, under each core.ignoreCase: `README.MD` named with only
+/// On Apple, under each core.ignoreCase: `README.MD` named with only
 /// `README.md` on the disk (untracked) refuses the disk's spelling.
 #[cfg(target_vendor = "apple")]
 #[test]
@@ -2854,7 +2854,7 @@ fn on_apple_a_name_the_disk_spells_otherwise_refuses() {
     }
 }
 
-/// R3 on Apple with core.ignoreCase off, under each precomposeUnicode:
+/// On Apple with core.ignoreCase off, under each precomposeUnicode:
 /// names with more than one Unicode spelling refuse Precomposition; `K.md`
 /// with the Kelvin sign's `\u{212a}.md` in HEAD refuses FoldsOnto; `文.md`
 /// (one spelling) and an ASCII name commit.
@@ -2911,7 +2911,7 @@ fn on_apple_names_with_two_unicode_spellings_refuse() {
     }
 }
 
-/// B5 on Apple: combining marks in another canonical order alias: HEAD
+/// On Apple: combining marks in another canonical order alias: HEAD
 /// tracks `q\u{301}\u{323}.md`, and `q\u{323}\u{301}.md` (its canonical
 /// order, which passes the name's own check) refuses FoldsOnto.
 #[cfg(target_vendor = "apple")]
@@ -2938,7 +2938,7 @@ fn on_apple_reordered_combining_marks_fold_onto_head() {
     assert_eq!(git_files(&dir), files);
 }
 
-/// B1: a log is taken back only while it's the very file appended to and
+/// A log is taken back only while it's the very file appended to and
 /// ends with exactly this commit's line. Another writer that rewrites
 /// that line in place (same length), or puts a byte-identical copy in the
 /// log's place (another file), leaves it as it is, reported.
@@ -2982,7 +2982,7 @@ fn a_log_rewritten_or_replaced_by_another_writer_is_left_alone() {
     }
 }
 
-/// V4 F2: every truncation point of git's REUC extension, its size field
+/// Every truncation point of git's REUC extension, its size field
 /// kept or adjusted to what is left, under index.skipHash on and off, in a
 /// version 2, 3 and 4 index of both hash formats: the head read never
 /// answers Unsupported, and the commit refuses with the REUC refusal (the
@@ -3069,11 +3069,11 @@ fn every_truncation_of_reuc_refuses_the_commit() {
     }
 }
 
-/// B1, the ruling of 2026-11-27: when a ref lock the failed transaction held
-/// can't be taken again (another holder keeps it), the branch isn't read
-/// or judged and nothing is undone: Unsettled with the branch unread, the
-/// new index left in place (no restore tried), every log kept, and the
-/// other holder's lock untouched.
+/// When a ref lock the failed transaction held can't be taken again
+/// (another holder keeps it), the branch isn't read or judged and nothing
+/// is undone: Unsettled with the branch unread, the new index left in place
+/// (no restore tried), every log kept, and the other holder's lock
+/// untouched.
 #[test]
 fn a_contended_ref_lock_leaves_the_swap_unjudged() {
     let (_a, dir) = fixture("sha1", "ours");
@@ -3116,10 +3116,10 @@ fn a_contended_ref_lock_leaves_the_swap_unjudged() {
     }
 }
 
-/// KCOMMITGAPS F4 (review 1): a commit whose new index is the very bytes
-/// of the old one (its file already staged as committed, the branch moved
-/// back to the parent), with a failed swap and a successful restore, is
-/// Failed: restored is restored, not Unsettled.
+/// A commit whose new index is the very bytes of the old one (its file
+/// already staged as committed, the branch moved back to the parent), with
+/// a failed swap and a successful restore, is Failed: restored is restored,
+/// not Unsettled.
 #[test]
 fn a_restored_index_that_matches_the_new_one_is_failed() {
     let (_a, dir) = fixture("sha1", "ours");

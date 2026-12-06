@@ -1,17 +1,16 @@
-//! The one kernel behind the CLI, MCP and HTTP (the serve edd, S15 and S16).
+//! The one kernel behind the CLI, MCP and HTTP.
 //!
 //! Every API operation is one entry in [`OPS`], run as `plan`, `apply` and
 //! `notes` over an explicit [`Ctx`] instead of process-wide state. In local
 //! mode all three run in one process; in client mode `apply` is one HTTP
 //! request, which the coordinator answers by running the same `apply`.
 //!
-//! This crate holds the shared types the serve lanes build on: the
+//! This crate holds the shared types the serve crates build on: the
 //! registry's [`OpSpec`], the context, the [`wire`] traits that `mdkg-wire`
 //! and `mdkg-serve` implement, and the [`codes`] serve adds. The registry
 //! lists every CLI operation; in 0.7.1 `serve` runs each as its CLI
-//! command (dec-01a18dd9). The operations themselves move here later:
-//! every served write as a store operation that takes an open transaction
-//! (S16).
+//! command. The operations themselves move here later: every served write
+//! as a store operation that takes an open transaction.
 
 pub mod caller;
 pub mod codes;

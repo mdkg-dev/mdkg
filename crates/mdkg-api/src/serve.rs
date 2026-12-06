@@ -1,9 +1,8 @@
-//! What `serve` and `git-serve` read of the graph, its config and its
-//! store (KERNELFIRST P2CLI-SERVE): the kernel side of the two servers'
-//! lifecycles, which are no registry operations of their own (`serve` and
-//! `git-serve` are lifecycles, as the op registry's `NOT_OPS` has them).
-//! The servers themselves, their sockets, locks, fences, hooks and git
-//! children, are their interfaces'.
+//! What `serve` and `git-serve` read of the graph, its config and its store:
+//! the kernel side of the two servers' lifecycles, which are no registry
+//! operations of their own (`serve` and `git-serve` are lifecycles, as the op
+//! registry's `NOT_OPS` has them). The servers themselves, their sockets,
+//! locks, fences, hooks and git children, are their interfaces'.
 //!
 //! - [`common_dir`]: the git folder serve's lock, `serve.json` and local
 //!   socket live in.
@@ -52,11 +51,11 @@ pub fn graph_id(root: &Path, committed: Option<&str>) -> Result<String, GraphErr
     })
 }
 
-/// Refuses to serve, in ref mode, the graph `graph_id` when it's nested
-/// below the checkout top: served calls bind a ref-mode clone's root
-/// graph, so a nested graph's requests would reach that one instead. A
-/// root nobody can place is refused too: started under this graph's id,
-/// served calls could reach the root graph (#15491).
+/// Refuses to serve, in ref mode, the graph `graph_id` when it's nested below
+/// the checkout top: served calls bind a ref-mode clone's root graph, so a
+/// nested graph's requests would reach that one instead. A root nobody can
+/// place is refused too: started under this graph's id, served calls could
+/// reach the root graph.
 pub fn ref_mode_root(root: &Path, graph_id: &str) -> Result<(), GraphError> {
     let refused = |message: String| {
         GraphError::usage(Code::ApiUnsupported, message)
@@ -99,11 +98,11 @@ fn nested_root(root: &Path, graph_id: &str) -> Result<Option<String>, String> {
 mod tests {
     use mdkg_format::Code;
 
-    /// Review #15621: when git can't name the checkout top (here, a
-    /// repository marked bare, where `--show-toplevel` fails), the nested
-    /// check is an error, never "not nested". The authority reader runs
-    /// the same lookup first, so this fails there; the later lookup can
-    /// only fail on a transient fault after it.
+    /// When git can't name the checkout top (here, a repository marked bare,
+    /// where `--show-toplevel` fails), the nested check is an error, never
+    /// "not nested". The authority reader runs the same lookup first, so this
+    /// fails there; the later lookup can only fail on a transient fault after
+    /// it.
     #[test]
     fn an_unknown_checkout_top_is_an_error() {
         let dir =

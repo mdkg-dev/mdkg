@@ -1,8 +1,7 @@
-//! `msg.ack` in process (MSGACKINPROC): a linked host acks
-//! through the registry's handler, the same function the CLI, MCP and
-//! serve run, with no mdkg process. An ack is the same on every
-//! interface; a repeat is a no-op; an unknown id and another actor's
-//! mail are refused with their codes.
+//! `msg.ack` in process: a linked host acks through the registry's handler,
+//! the same function the CLI, MCP and serve run, with no mdkg process. An ack
+//! is the same on every interface; a repeat is a no-op; an unknown id and
+//! another actor's mail are refused with their codes.
 
 use std::path::{Path, PathBuf};
 
@@ -93,8 +92,8 @@ impl Fixture {
     }
 
     /// The operation `name` on `req` through the registry's handler, in a
-    /// library call as `actor`, its data decoded (TYPEDPRIVATE: the
-    /// registry is the only public entry).
+    /// library call as `actor`, its data decoded (the registry is the only
+    /// public entry).
     fn ran<D: serde::de::DeserializeOwned>(
         &self,
         actor: &str,
@@ -198,8 +197,8 @@ impl Fixture {
             .run(op.name, &Request { op: op.name, body })
     }
 
-    /// Whether this process keeps `mailbox`'s watch `name` between arms
-    /// (TWOM-U1K2): its lease's arm is marked kept.
+    /// Whether this process keeps `mailbox`'s watch `name` between arms: its
+    /// lease's arm is marked kept.
     fn kept(&self, mailbox: &str, name: &str) -> bool {
         rusqlite::Connection::open(self.store())
             .expect("store")
@@ -523,8 +522,8 @@ fn mail_events_wait_confirms_only_the_recipients_full_delivery() {
     assert_eq!(f.ack("w1", &ids(&["m-event"])).failure, None);
 }
 
-/// R1: the registry binds msg.ack to its handler, which the CLI, MCP,
-/// serve and a linked host all run.
+/// The registry binds msg.ack to its handler, which the CLI, MCP, serve and a
+/// linked host all run.
 #[test]
 fn msg_ack_has_its_handler_in_the_registry() {
     let op = mdkg_api::find("msg.ack").expect("ack's row");
@@ -533,8 +532,8 @@ fn msg_ack_has_its_handler_in_the_registry() {
     assert!(op.idempotent, "an ack is safe to retry");
 }
 
-/// R1: the same ack in process (typed, from a linked host), through the
-/// JSON handler (serve) and over MCP gives the same data.
+/// The same ack in process (typed, from a linked host), through the JSON
+/// handler (serve) and over MCP gives the same data.
 #[test]
 fn an_ack_is_the_same_on_every_interface() {
     let f = Fixture::new();
@@ -696,13 +695,12 @@ fn an_ack_names_ids_or_through() {
     }
 }
 
-/// TWOM-U1K2 R1, R2 (review 2 F6, A2, A5) & TWOM-U2-HUB: a timeout leaves
-/// the watch's lease with this process between arms. A request refused
-/// before it arms (an invalid signal, or a cursor past the newest message
-/// checked atomically before taking the lease) never touched it, so it
-/// releases nothing; a cancelled arm releases its own lease as it ends; a
-/// page keeps it, and `done` releases it, however the rest of the request
-/// reads.
+/// A timeout leaves the watch's lease with this process between arms. A
+/// request refused before it arms (an invalid signal, or a cursor past the
+/// newest message checked atomically before taking the lease) never touched
+/// it, so it releases nothing; a cancelled arm releases its own lease as it
+/// ends; a page keeps it, and `done` releases it, however the rest of the
+/// request reads.
 #[test]
 fn only_the_arm_or_done_releases_a_kept_watch() {
     let f = Fixture::new();
@@ -752,7 +750,7 @@ fn only_the_arm_or_done_releases_a_kept_watch() {
     );
     assert_eq!(done.failure, None, "{:?}", done.diagnostics);
     assert!(!f.kept("w1", "loop"));
-    // A1: a role's watch is completed only by the role's holder.
+    // A role's watch is completed only by the role's holder.
     let foreign = f.wait(
         "w1",
         CallInputs::default(),
@@ -761,8 +759,8 @@ fn only_the_arm_or_done_releases_a_kept_watch() {
     assert!(foreign.failure.is_some(), "{:?}", foreign.diagnostics);
 }
 
-/// TWOM-U1K2 review 1 F5: a wait that doesn't complete its watch sends no
-/// `done`, so a hub that predates it still takes the request.
+/// A wait that doesn't complete its watch sends no `done`, so a hub that
+/// predates it still takes the request.
 #[test]
 fn a_wait_request_omits_done_unless_it_completes() {
     let plain = mdkg_api::mail::reads::WaitRequest {
@@ -882,3 +880,99 @@ fn through_takes_a_whole_valued_double() {
 
 #[path = "../../mdkg-git/tests/support/git.rs"]
 mod test_git;
+
+/// A remote `msg.ack` with its attempt token that overlaps its sender's
+/// supersession answers `skipped`, reason `superseded`, never a bare `acked`,
+/// on every retry and interface; mail the recipient acked before its sender
+/// superseded it still answers `acked`.
+#[test]
+fn an_ack_overlapping_its_senders_supersession_is_skipped_not_acked() {
+    let f = Fixture::new();
+    f.send("w2", "w1", "m-keep");
+    f.read("w1");
+    assert_eq!(f.ack("w1", &ids(&["m-keep"])).failure, None);
+    f.send("w2", "w1", "m-old");
+    let given = f
+        .wait(
+            "w1",
+            CallInputs::default(),
+            json!({"watch":"loop","timeout":600}),
+        )
+        .data
+        .expect("delivered");
+    assert_eq!(given["messages"][0]["messageId"], "m-old");
+    // The sender replaces both while w1's ack of m-old is in flight.
+    let sent = f.ran::<Value>(
+        "w2",
+        "msg.send",
+        &json!({"to": ["w1"], "kind": "note", "id": "m-new", "text": "new",
+                "supersedes": ["m-old", "m-keep"]}),
+    );
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    let skipped = json!({"acked": [], "purged": [], "skipped": [{
+        "messageId": "m-old", "seq": given["messages"][0]["seq"], "mailbox": "w1",
+        "kind": "note", "reason": "superseded"}]});
+    for transport in [Transport::Mcp, Transport::Http, Transport::Library] {
+        let fenced = f.ack_json(
+            "w1",
+            transport,
+            json!({"ids": ["m-old"], "attempt": given["attempt"]}),
+        );
+        assert_eq!(fenced.failure, None, "{:?}", fenced.diagnostics);
+        assert_eq!(fenced.data.expect("data"), skipped);
+        let by_id = f.ack_json("w1", transport, json!({"ids": ["m-old"]}));
+        assert_eq!(by_id.data.expect("data"), skipped);
+    }
+    let again = f.ack("w1", &ids(&["m-keep"])).data.expect("again");
+    assert_eq!(again.acked.len(), 1);
+    assert_eq!(again.acked[0].message_id, "m-keep");
+    assert!(again.skipped.is_empty());
+}
+
+/// A delivery replaced by its sender's `--slot` after a watch handed it out
+/// answers its attempt-token ack `skipped`, reason `superseded`, never a bare
+/// `acked`, on every retry; and a failure report on it counts nothing and
+/// says so the same way, never a `failed` entry.
+#[test]
+fn a_slot_replaced_delivery_skips_its_attempt_ack_and_failure_report() {
+    let f = Fixture::new();
+    let slot = |id: &str| {
+        let sent = f.ran::<Value>(
+            "w2",
+            "msg.send",
+            &json!({"to": ["w1"], "kind": "note", "id": id, "text": id, "slot": "brief"}),
+        );
+        assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    };
+    slot("m-brief-1");
+    let given = f
+        .wait(
+            "w1",
+            CallInputs::default(),
+            json!({"watch":"loop","timeout":600}),
+        )
+        .data
+        .expect("delivered");
+    assert_eq!(given["messages"][0]["messageId"], "m-brief-1");
+    slot("m-brief-2");
+    let skipped = json!([{"messageId": "m-brief-1", "seq": given["messages"][0]["seq"],
+        "mailbox": "w1", "kind": "note", "reason": "superseded"}]);
+    let fenced = |extra: Value| {
+        let mut body = json!({"ids": ["m-brief-1"], "attempt": given["attempt"]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let r = f.ack_json("w1", Transport::Mcp, body);
+        assert_eq!(r.failure, None, "{:?}", r.diagnostics);
+        r.data.expect("data")
+    };
+    for _ in 0..2 {
+        let acked = fenced(json!({}));
+        assert_eq!(acked["acked"], json!([]), "{acked}");
+        assert_eq!(acked["skipped"], skipped, "{acked}");
+        let failed = fenced(json!({"disposition": "failed"}));
+        assert_eq!(failed["skipped"], skipped, "{failed}");
+        assert!(failed.get("failed").is_none(), "{failed}");
+        assert_eq!(failed["acked"], json!([]), "{failed}");
+    }
+}

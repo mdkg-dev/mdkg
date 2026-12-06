@@ -13,8 +13,8 @@
 //!    One exact title among several matches wins.
 //!
 //! An ambiguous handle returns every match, so the caller can list them.
-//! The lookups sit behind [`HandleIndex`]: lane 4 backs it with the derived
-//! index, and [`MemoryIndex`] backs it with a list.
+//! The lookups sit behind [`HandleIndex`]: mdkg-index backs it with the
+//! derived index, and [`MemoryIndex`] backs it with a list.
 
 use crate::id::{IdPrefix, NodeId, NodeRef, Uuid7};
 use crate::ids;

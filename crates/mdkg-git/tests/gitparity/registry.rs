@@ -1,4 +1,4 @@
-//! R2: the list of mdkg-git's public functions, each classified. The scan
+//! The list of mdkg-git's public functions, each classified. The scan
 //! reads the crate's source: every `pub` function (`const`, `async`,
 //! `unsafe` and `extern` ones too; never `pub(crate)` and the like) at
 //! module level, in inline modules and in `impl` blocks, plus methods of
@@ -106,6 +106,10 @@ pub const REGISTRY: &[(&str, Kind)] = &[
     (
         "history::strict::bounded_blob",
         Not("requires a blob object and enforces a caller-supplied byte cap"),
+    ),
+    (
+        "history::strict::blob_prefix",
+        Not("reads a bounded prefix from a blob without inflating oversized loose objects"),
     ),
     ("lib::minimum_version", Not("a version string")),
     ("lib::upgrade_hint", Not("a hint string")),
@@ -222,6 +226,36 @@ pub const REGISTRY: &[(&str, Kind)] = &[
     ),
     ("refs::commit_of", Parity),
     ("refs::head", Parity),
+    (
+        "refs::is_reftable_git_dir",
+        Not("checks for a reftable directory under a git dir or its commondir"),
+    ),
+    (
+        "refs::list_refs_with_prefix",
+        Not("lists ref/oid pairs by prefix via plumbing::answer with common_command fallback"),
+    ),
+    (
+        "refs::ref_direct_oid",
+        Not("reads a direct ref OID refusing symbolic refs via plumbing::ref_is"),
+    ),
+    (
+        "refs::ref_name_conflicts",
+        Not(
+            "checks loose, packed and reftable D/F namespace conflicts via plumbing::name_conflicts",
+        ),
+    ),
+    (
+        "refs::set_symbolic_ref_cas",
+        Not("lockfile-based expected-target CAS on symbolic HEAD; refuses reftable"),
+    ),
+    (
+        "refs::sync_ref_parent_dir",
+        Not("fsyncs parent ref directories on disk; no git command"),
+    ),
+    (
+        "refs::update_ref_no_deref",
+        Not("no-deref CAS ref update/delete via plumbing::update_ref with parent-dir sync"),
+    ),
     ("source::SourceRepo::of_checkout", Not("a constructor")),
     ("source::SourceRepo::at_checkout_root", Not("a constructor")),
     ("source::SourceRepo::open", Not("a constructor")),
@@ -291,6 +325,13 @@ pub const REGISTRY: &[(&str, Kind)] = &[
         Not("walks a whole tree, which has no index and no ignore rules: no git command"),
     ),
     (
+        "status::walk::open_dir_at",
+        Not(
+            "steps component-by-component into a relative subfolder from a held folder, never through a link",
+        ),
+    ),
+    ("status::walk::visit_names", Not("lists child names")),
+    (
         "status::walk::open_tree",
         Not("opens a whole tree's top folder, never through a link"),
     ),
@@ -330,6 +371,10 @@ pub const REGISTRY: &[(&str, Kind)] = &[
     ("config::write::unset", Parity),
     ("config::write::unset_all", Parity),
     ("config::write::check_set", Parity),
+    (
+        "config::write::set_batch_cas",
+        Not("atomic multi-key expected-value CAS batch over config::write::set's parser/editor"),
+    ),
     ("config_files::EnvOverlay::set", OVERLAY),
     ("config_files::EnvOverlay::remove", OVERLAY),
     (
@@ -358,7 +403,7 @@ pub const REGISTRY: &[(&str, Kind)] = &[
     // A new repository written from bytes the caller read (xtask's
     // `check --ci-env`). Its commit is pinned to the one git wrote for the
     // same tree, and git's own fsck and status accept the result
-    // (commit/fresh/tests.rs; root's D2 (a) on task-01a21113-30d6).
+    // (commit/fresh/tests.rs).
     (
         "commit::fresh::init",
         Not("claims .git through the caller's held folder and writes git init's layout"),
@@ -395,6 +440,12 @@ pub const REGISTRY: &[(&str, Kind)] = &[
     ("tracking::branch_tracked_in_process", Parity),
     ("plumbing::ident::Stamp::now", Parity),
     ("plumbing::ident::configured", Parity),
+    (
+        "plumbing::ident::caller_config_path",
+        Not(
+            "joins a relative config path to the caller's worktree top, which no git command prints",
+        ),
+    ),
     (
         "plumbing::ident::Stamp::render",
         Not("formats a date as git prints it"),

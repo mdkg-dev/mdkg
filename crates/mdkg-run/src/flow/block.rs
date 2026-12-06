@@ -1,5 +1,5 @@
-//! Ledger blocks (edd-01a1878e, A32): how a turn's final message changes
-//! ledger entries, and how quoted text is kept from doing so.
+//! Ledger blocks: how a turn's final message changes ledger entries, and
+//! how quoted text is kept from doing so.
 //!
 //! A block counts only when it is the turn's own words:
 //! - it opens with a fence carrying this turn's nonce, which the launcher
@@ -10,7 +10,7 @@
 //!
 //! Anything else that looks like a block is refused whole and reported,
 //! never applied. This module only finds and parses the block; whether each
-//! op is allowed (A27) is decided where ops are applied.
+//! op is allowed is decided where ops are applied.
 
 use std::io::Read;
 
@@ -166,8 +166,7 @@ fn is_opener(line: &str) -> bool {
 pub fn find(message: &str, nonce: &Nonce, shown: &[&str]) -> Found {
     let lines: Vec<&str> = message.split('\n').collect();
     // Openers at the top level, and openers inside another fence (quoted
-    // examples, review of 4e8bee7e..1afc3d3a finding 2), in one pass that
-    // tracks the fence open at each line.
+    // examples), in one pass that tracks the fence open at each line.
     let mut openers: Vec<usize> = Vec::new();
     let mut quoted: Vec<usize> = Vec::new();
     let mut open: Option<(u8, usize)> = None;
@@ -217,7 +216,7 @@ pub fn find(message: &str, nonce: &Nonce, shown: &[&str]) -> Found {
         given if given != nonce.as_str() => return refused(Refusal::WrongNonce),
         _ => {}
     }
-    // Each line's size counts before trimming (finding 8).
+    // Each line's size counts before trimming.
     let body: Vec<&str> = lines[start + 1..end]
         .iter()
         .copied()

@@ -52,7 +52,7 @@ pub struct Options {
     /// The launcher's read of a committed agent definition's
     /// launcher-owned section, which the kernel's readers of committed
     /// definitions run ([`crate::agents::definition::LauncherRead`]): the
-    /// entry ops' class read (A27 rule 4) refuses every class when it
+    /// entry ops' class read refuses every class when it
     /// refuses one, and `goal current` and `goal next` take each agent's
     /// goal from it. `None` (the default): the kernel checks only its
     /// record, and reads no agent's goal.
@@ -1197,13 +1197,23 @@ impl GraphState {
                         Some((opened, std::time::Instant::now()));
                     Ok(None)
                 }
-                Err(error) if self.skips_unreadable && needs_a_write(&error) => Ok(Some(
-                    crate::store::OpenFailure::new(error, Some(&self.root)).into_error(),
-                )),
-                Err(error) => match crate::store::OpenFailure::new(error, Some(&self.root)) {
-                    crate::store::OpenFailure::Unavailable(error) => Ok(Some(error)),
-                    crate::store::OpenFailure::Refused(error) => Err(error),
-                },
+                Err(error) if self.skips_unreadable && needs_a_write(&error) => {
+                    Ok(Some(snapshot_error(error, &self.root)))
+                }
+                Err(error) => {
+                    let damaged = is_damaged_store(&error);
+                    match crate::store::OpenFailure::mapped(error, |e| {
+                        snapshot_error(e, &self.root)
+                    }) {
+                        crate::store::OpenFailure::Unavailable(error) => Ok(Some(error)),
+                        crate::store::OpenFailure::Refused(error)
+                            if damaged && error.diagnostic.code == Code::CoordStoreFailed =>
+                        {
+                            Ok(None)
+                        }
+                        crate::store::OpenFailure::Refused(error) => Err(error),
+                    }
+                }
             });
         }
         match self.guarded(|| mdkg_coord_sqlite::check_on_open(store)) {
@@ -1391,6 +1401,11 @@ fn needs_a_write(e: &StoreError) -> bool {
     )
 }
 
+fn is_damaged_store(e: &StoreError) -> bool {
+    matches!(e, StoreError::BadMeta(_))
+        || matches!(e, StoreError::Sqlite(e) if !matches!(e, rusqlite::Error::SqliteFailure(c, _) if c.extended_code == rusqlite::ffi::SQLITE_BUSY_RECOVERY))
+}
+
 /// [`GraphState::checked`]'s slot, taken: the file, if it was found
 /// within [`CHECK_STANDS`]; the slot is empty after.
 fn take_checked(slot: &Mutex<Option<(CheckedStore, std::time::Instant)>>) -> Option<CheckedStore> {
@@ -1423,15 +1438,11 @@ pub(crate) fn open_store(
 }
 
 impl GraphState {
-    /// The store for a read, as [`GraphState::open_store`] opens it, except
-    /// that a store this process can't write is opened read-only, with
-    /// `store.read_only`'s notice, so a read keeps the coordinator's leases
-    /// and states (as the CLI's own opener did). `None` while there's no
-    /// store: a read never creates one. The store's upgrade notices go to
-    /// `notices` too.
+    /// The store for a read, opened read-only without creating, upgrading,
+    /// or recovering it (`None` while there is no store yet).
     pub(crate) fn open_store_for_read(
         &self,
-        notices: &mut Vec<Diagnostic>,
+        snapshot: Option<Option<Store>>,
     ) -> Result<Option<Store>, GraphError> {
         let path = self.store()?;
         match path.try_exists() {
@@ -1449,25 +1460,45 @@ impl GraphState {
             }
         }
         if self.options.read_only {
-            return self.open_store();
+            return snapshot.map_or_else(|| self.open_store(), Ok);
         }
-        // A store file with no schema is never made again by a read: its
-        // records may be lost (READYHOLD F2).
-        match crate::store::uninitialized(path) {
-            Ok(false) => {}
-            Ok(true) => return Err(crate::store::uninitialized_error(path)),
-            Err(e) => return Err(store_error(e, &self.root)),
+        let opened = match snapshot {
+            Some(store) => store,
+            None => self.guarded(|| {
+                Store::open_read_only(path).map_err(|e| snapshot_error(e, &self.root))
+            })?,
+        };
+        if opened.is_none() {
+            // A store file with no schema (0-byte or 0-table, even with a
+            // nonempty WAL) is never treated as absent or made again by a read:
+            // its records may be lost (READYHOLD F2).
+            match path.try_exists() {
+                Ok(false) => {
+                    crate::store::unreachable_store(path)?;
+                    return Ok(None);
+                }
+                Ok(true) => return Err(crate::store::uninitialized_error(path)),
+                Err(e) => {
+                    return Err(GraphError::failure(
+                        Code::CoordStoreFailed,
+                        format!("can't read the coordinator store {}: {e}", path.display()),
+                    )
+                    .with_hint("check the permissions of the git folder's mdkg/ folder"));
+                }
+            }
         }
-        let (store, writable) = self.open_store_or_read_only()?;
-        if !writable {
-            notices.push(crate::store::read_only_notice(
-                "store initialization and upgrade writes",
-            ));
-        }
-        if let Some(store) = &store {
-            notices.extend(crate::store::upgrade_notices(store));
-        }
-        Ok(store)
+        Ok(opened)
+    }
+}
+
+/// Maps a snapshot read-only open error: preserves [`store_error`]'s
+/// future-schema diagnostic while keeping `ReadUpgradeRequired` on
+/// `store_error_in`.
+pub(crate) fn snapshot_error(e: StoreError, root: &Path) -> GraphError {
+    if matches!(e, StoreError::Schema(_)) {
+        store_error(e, root)
+    } else {
+        crate::store::store_error_in(e, Some(root))
     }
 }
 

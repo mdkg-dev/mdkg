@@ -1,12 +1,11 @@
-//! A command's binding to the graph ref (edd-01a18867, "Worktree-free
-//! writes"): in ref mode (`mdkg.graph.ref` set) a command runs against the
-//! graph cache, `<common>/mdkg/graph/cache/`, never a checkout. [`bind`]
-//! checks the graph ref and its identity, replays pending intents, brings
-//! the cache to the tip, and binds this thread to it ([`super::graph`]'s
-//! [`set_bound`]); [`bind_read_only`] binds a read that writes nothing.
-//! The interface that runs the command passes what the kernel reads from
-//! no environment ([`Host`]: its git config files, temporary folder and
-//! probe time limit), and its write effects and notice list.
+//! A command's binding to the graph ref: in ref mode (`mdkg.graph.ref` set) a
+//! command runs against the graph cache, `<common>/mdkg/graph/cache/`, never
+//! a checkout. [`bind`] checks the graph ref and its identity, replays
+//! pending intents, brings the cache to the tip, and binds this thread to it
+//! ([`super::graph`]'s [`set_bound`]); [`bind_read_only`] binds a read that
+//! writes nothing. The interface that runs the command passes what the kernel
+//! reads from no environment ([`Host`]: its git config files, temporary
+//! folder and probe time limit), and its write effects and notice list.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -112,10 +111,9 @@ pub fn bind(
     Ok(Some(root))
 }
 
-/// [`bind`] for a `--read-only` read (RULINGS1118, review F2;
-/// LINKEDTIPREAD), which writes nothing in the clone: no cache refresh, no
-/// intent replay, no lock file created, no graph folder made or re-moded.
-/// It reads what every read that writes nothing reads
+/// [`bind`] for a `--read-only` read, which writes nothing in the clone: no
+/// cache refresh, no intent replay, no lock file created, no graph folder
+/// made or re-moded. It reads what every read that writes nothing reads
 /// ([`publish::read_only_files`], a linked host's `bind_tip_files` too):
 /// - a cache current at the tip, under the shared lock taken read-only;
 /// - otherwise the graph ref's tip: a cache behind it, absent, holding
@@ -232,23 +230,22 @@ impl Drop for MaterializedGuard {
     }
 }
 
-/// The repository a binding opens at `checkout`: the same checked open
-/// every command makes (#53: once per command). `None` where there's
-/// none git can open and no graph ref is named: checkout mode, and the
-/// command goes on and reports what it finds.
+/// The repository a binding opens at `checkout`: the same checked open every
+/// command makes (once per command). `None` where there's none git can open
+/// and no graph ref is named: checkout mode, and the command goes on and
+/// reports what it finds.
 fn open_repo(checkout: &Path, host: &Host<'_>) -> Result<Option<Repo>, GraphError> {
     match Repo::open(checkout, host.config_files, None) {
         Ok(repo) => Ok(Some(repo)),
         // A refused open (a skipped `.git` that may hold the store, an
-        // untrusted worktree link, an old git) can still be a ref-mode
-        // clone git opens: never fall back to its checkout's `.mdkg` then
-        // (Terra #10293). The probe uses g-core's own git layer, and runs
-        // only on this path, so a normal open costs nothing more (#53).
+        // untrusted worktree link, an old git) can still be a ref-mode clone
+        // git opens: never fall back to its checkout's `.mdkg` then. The
+        // probe uses the graph crate's own git layer, and runs only on this
+        // path, so a normal open costs nothing more.
         Err(e) => match mdkg_git::probe::probe_graph_ref(checkout, host.probe_limit) {
             Some(false) => Ok(None),
-            // Named, or the config can't be read: fail closed (Terra
-            // #10551). Outside any repository git opens (`None`), the
-            // command goes on as before.
+            // Named, or the config can't be read: fail closed. Outside any
+            // repository git opens (`None`), the command goes on as before.
             Some(true) => Err(e),
             None => Ok(None),
         },

@@ -39,7 +39,7 @@
       "type": "object",
       "properties": {
         "event_cursor": {
-          "description": "The event stream's head, read with this snapshot: `msg watch\n--after` it to see every change since (A10). Absent without a store.",
+          "description": "The event stream's head, read with this snapshot: `msg watch\n--after` it to see every change since. Absent without a store.",
           "type": [
             "string",
             "null"
@@ -272,7 +272,7 @@
           ]
         },
         "state": {
-          "description": "What a client needs to re-attach (API v1 A18): `stopped`, `idle`,\n`running`, `draining` or `paused` (an open set).",
+          "description": "What a client needs to re-attach: `stopped`, `idle`,\n`running`, `draining` or `paused` (an open set).",
           "type": "string"
         },
         "supervisor": {
@@ -2477,6 +2477,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -2839,6 +2840,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

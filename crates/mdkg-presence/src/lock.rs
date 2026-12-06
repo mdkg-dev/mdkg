@@ -1,4 +1,4 @@
-//! The person-key lock: one per OS user (orchestrator, #8674).
+//! The person-key lock: one per OS user.
 //!
 //! Every enclave creator and opener, every FIDO2 credential creation
 //! (makeCredential and the handle's save, [`crate::fido2::enrol_credential`]),
@@ -14,29 +14,27 @@
 //! Support/dev.mdkg` on macOS (which, unlike `Library/Caches`, macOS
 //! never purges), `.local/state/mdkg-lock` elsewhere.
 //!
-//! The path is pinned (Terra #9305, #9326): the home is resolved once, and
-//! it and every folder above it must be root's or this user's, and sticky
-//! if others may write it. From a descriptor of the home, each component
-//! is opened with `O_NOFOLLOW`, so no link anywhere on the path is
-//! followed, and each must be this user's and writable by no one else;
-//! the lock folder itself is 0700. The lock file is opened from the lock
-//! folder's descriptor, without following a link and without
-//! blocking, and must be a regular file. After the lock is taken, the
-//! name must still be the locked file (Claude #9255): a waiter whose file
-//! was removed or replaced before it got the lock takes it again, on the
-//! file the name now holds. A lock file deleted while someone holds it is
-//! not caught: the next process would lock a new file. That is why the
-//! folder is one macOS never purges, and it is a residual of deleting
-//! files in a 0700 folder by hand.
+//! The path is pinned: the home is resolved once, and it and every folder
+//! above it must be root's or this user's, and sticky if others may write
+//! it. From a descriptor of the home, each component is opened with
+//! `O_NOFOLLOW`, so no link anywhere on the path is followed, and each must
+//! be this user's and writable by no one else; the lock folder itself
+//! is 0700. The lock file is opened from the lock folder's descriptor, without
+//! following a link and without blocking, and must be a regular file. After
+//! the lock is taken, the name must still be the locked file: a waiter
+//! whose file was removed or replaced before it got the lock takes it
+//! again, on the file the name now holds. A lock file deleted while someone
+//! holds it is not caught: the next process would lock a new file. That is
+//! why the folder is one macOS never purges, and it is a residual of
+//! deleting files in a 0700 folder by hand.
 //!
-//! The passwd home path is trusted (orchestrator, #9466 call): it is
-//! the trust root, a named residual. Someone who controls the path to it
-//! can usually read or replace what is under it, but not always: if the
-//! home is reached through a link they control, they could point it at
-//! one of this user's private folders and then another, splitting the
-//! lock between processes without access to the keychain or a shared
-//! state folder (Terra #9624). No lock check can fix that either, since
-//! every check runs on the path the link gives. The one check kept:
+//! The passwd home path is trusted: it is the trust root, a named residual.
+//! Someone who controls the path to it can usually read or replace what is
+//! under it, but not always: if the home is reached through a link they
+//! control, they could point it at one of this user's private folders and
+//! then another, splitting the lock between processes without access to the
+//! keychain or a shared state folder. No lock check can fix that either,
+//! since every check runs on the path the link gives. The one check kept:
 //! the resolved home is a folder owned by this user. So a home that is
 //! legitimately root's (an SFTP chroot, a managed or kiosk account) is
 //! refused, on purpose, with a hint saying so.
@@ -184,10 +182,9 @@ impl UserLock {
     }
 
     /// Whether another open of the lock file holds it now, by a
-    /// non-blocking attempt, for tests that must observe the lock held
-    /// (Terra #10099). flock conflicts between separate opens, in one
-    /// process too. Plain std, so every platform's tests build (Terra
-    /// #10276).
+    /// non-blocking attempt, for tests that must observe the lock held;
+    /// flock conflicts between separate opens, in one process too. Plain
+    /// std, so every platform's tests build.
     #[cfg(test)]
     pub(crate) fn is_held(&self) -> bool {
         let file = fs::OpenOptions::new()
@@ -242,7 +239,7 @@ impl UserLock {
         #[expect(clippy::disallowed_methods, reason = "serializes person-key updates")]
         file.lock()
             .map_err(|e| device::io_error(Code::IoWriteFailed, "can't lock", &path, &e))?;
-        // The name must still be the locked file (Claude #9255).
+        // The name must still be the locked file.
         let held = rustix::fs::fstat(&file).map_err(io)?;
         let named = rustix::fs::statat(&dir, LOCK_FILE, AtFlags::SYMLINK_NOFOLLOW);
         Ok(named
@@ -295,7 +292,7 @@ fn user_home() -> Result<PathBuf, Box<Diagnostic>> {
 }
 
 /// The passwd home `dir`, resolved, and checked to be a folder this user
-/// owns (#9466 call).
+/// owns.
 #[cfg(unix)]
 fn resolve_home(dir: &Path) -> Result<PathBuf, Box<Diagnostic>> {
     let home = fs::canonicalize(dir)
@@ -304,15 +301,15 @@ fn resolve_home(dir: &Path) -> Result<PathBuf, Box<Diagnostic>> {
     Ok(home)
 }
 
-/// The resolved home must be a folder this user owns (#9466 call); the
-/// path to it is trusted, a named residual.
+/// The resolved home must be a folder this user owns; the path to it is
+/// trusted, a named residual.
 #[cfg(unix)]
 fn check_home(home: &Path) -> Result<(), Box<Diagnostic>> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::symlink_metadata(home)
         .map_err(|e| device::io_error(Code::IoReadFailed, "can't read", home, &e))?;
-    // Its own message and hint: the lock folder isn't what's wrong
-    // (Claude #9610), and nothing was written.
+    // Its own message and hint: the lock folder isn't what's wrong, and
+    // nothing was written.
     let home_refused = |why: &str| {
         Box::new(
             Diagnostic::error(Code::IoReadFailed, format!("{} {why}", home.display())).with_hint(
@@ -412,7 +409,7 @@ mod tests {
     fn the_user_lock_is_under_the_passwd_home() {
         // The location for_user uses, checked against the user database
         // independently, so a regression to $HOME or the old cache folder
-        // fails here (Terra #9347).
+        // fails here.
         let (base, parts) = user_location().expect("location");
         let home = nix::unistd::User::from_uid(nix::unistd::Uid::current())
             .expect("lookup")
@@ -449,7 +446,7 @@ mod tests {
     }
 
     /// A waiter whose file is replaced while it waits takes the lock
-    /// again, on the file the name now holds (Claude #9255).
+    /// again, on the file the name now holds.
     #[cfg(unix)]
     #[test]
     fn a_waiter_whose_file_is_replaced_locks_the_new_one() {
@@ -512,7 +509,7 @@ mod tests {
         let tmp = TempDir::new("home-check");
         check_home(tmp.path()).expect("a folder of ours");
         // Through resolve_home, which user_home calls with the passwd home:
-        // a folder of ours resolves, a file and / are refused (Claude #9610).
+        // a folder of ours resolves, a file and / are refused.
         assert_eq!(
             resolve_home(tmp.path()).expect("ours"),
             fs::canonicalize(tmp.path()).expect("real")

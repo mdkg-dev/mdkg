@@ -131,9 +131,9 @@ pub fn mirror_check(
         Err(_) => return diags,
     };
     // In ref mode `root` is the graph cache, which holds the sources; the
-    // mirrors are in the checkout, and install refreshes them.
-    // In ref mode, install's own plan for this setup: the verdicts on each
-    // mirror's content come from it (f-adopt #15953).
+    // mirrors are in the checkout, and install refreshes them. In ref mode,
+    // install's own plan for this setup: the verdicts on each mirror's
+    // content come from it.
     let plan = mode.map(|m| skill_mirror_plan(&m.checkout, root));
     let planned_under = |prefix: &str| matches!(&plan, Some(Ok(p)) if p.changes.iter().any(|c| c.path.starts_with(prefix)));
     let base = mode.map_or(root, |m| m.checkout.as_path());
@@ -252,7 +252,7 @@ pub fn mirror_check(
                         let shown = rel(base, &dir.join(&slug));
                         // A retired skill the plan removes is reported from
                         // the plan; one it can't remove (it holds a link)
-                        // still is, here (Terra #19770).
+                        // still is, here.
                         if is_slug(&slug)
                             && !sources.iter().any(|s| s.slug == slug)
                             && has_dir(&dir.join(&slug))
@@ -285,7 +285,7 @@ pub fn mirror_check(
 
 /// Whether an install planner note is about the skill `slug`: it names the
 /// skill's source folder `.mdkg/skills/<slug>` as a whole path component, so
-/// `workflow` never matches `mdkg-workflow`'s notes (reviews #19792, #19831).
+/// `workflow` never matches `mdkg-workflow`'s notes.
 fn note_names_skill(note: &str, slug: &str) -> bool {
     let folder = format!("{SKILLS_DIR}/{slug}");
     note.match_indices(&folder).any(|(at, _)| {
@@ -319,8 +319,8 @@ fn planned_verdicts(
             ];
         }
     };
-    // One skill's files: those in its folder right below a mirror root
-    // (Terra #19770), never a path that only mentions the slug.
+    // One skill's files: those in its folder right below a mirror root, never
+    // a path that only mentions the slug.
     let wanted = |path: &str| {
         only.is_none_or(|slug| {
             plan.mirrors
@@ -355,7 +355,7 @@ fn planned_verdicts(
         );
     }
     // What the planner skips and why (a secret-named file, a link), so a
-    // clean verdict never hides a file left out (Terra #19770).
+    // clean verdict never hides a file left out.
     for note in plan
         .notes
         .iter()
@@ -380,10 +380,10 @@ fn planned_verdicts(
     diags
 }
 
-/// What install would do to the skill mirrors of the ref-mode clone at
-/// `top`, from its graph cache `cache`, for the projections listed at the
-/// tip and with the setup's own keep rule: the plan install itself runs,
-/// for `skills validate` (f-adopt #15953).
+/// What install would do to the skill mirrors of the ref-mode clone at `top`,
+/// from its graph cache `cache`, for the projections listed at the tip and
+/// with the setup's own keep rule: the plan install itself runs, for
+/// `skills validate`.
 fn skill_mirror_plan(
     top: &Path,
     cache: &Path,
@@ -438,9 +438,9 @@ fn linked_on_the_way(top: &Path, path: &Path) -> bool {
 /// case-folding disk makes `readme.md` `README.md`.
 pub fn tracked(top: &Path, path: &Path) -> Result<bool, GraphError> {
     let rel = path.strip_prefix(top).unwrap_or(path);
-    // The filesystem may take another spelling for the same file than
-    // git's case folding does (`ſ` for `s` on APFS, #14119): the name the
-    // file is stored under is asked about too.
+    // The filesystem may take another spelling for the same file than git's
+    // case folding does (`ſ` for `s` on APFS): the name the file is stored
+    // under is asked about too.
     match stored_name(top, rel) {
         Err(()) => return Ok(true),
         Ok(Some(stored)) if stored != rel && tracked_as(top, &stored)? => return Ok(true),
@@ -453,9 +453,8 @@ pub fn tracked(top: &Path, path: &Path) -> Result<bool, GraphError> {
 /// the folder lists it: the entry that's the same file (device and
 /// inode). `None` when it's not there, or can't be read.
 #[cfg(unix)]
-/// `Err` when it can't be told (a read failed, or no entry is the file):
-/// the caller then takes the file for tracked, never for untracked
-/// (#14264).
+/// `Err` when it can't be told (a read failed, or no entry is the file): the
+/// caller then takes the file for tracked, never for untracked.
 #[cfg(unix)]
 fn stored_name(top: &Path, rel: &Path) -> Result<Option<PathBuf>, ()> {
     use std::os::unix::fs::MetadataExt as _;
@@ -489,9 +488,9 @@ fn stored_name(_top: &Path, _rel: &Path) -> Result<Option<PathBuf>, ()> {
 }
 
 fn tracked_as(top: &Path, rel: &Path) -> Result<bool, GraphError> {
-    // Always without case: no setting is read (a failed read must never
-    // make a tracked file look untracked, #13895), and on a case-sensitive
-    // disk a case alias only leaves a file alone.
+    // Always without case: no setting is read (a failed read must never make
+    // a tracked file look untracked), and on a case-sensitive disk a case
+    // alias only leaves a file alone.
     let out = git::command(top)
         .args(["ls-files", "--error-unmatch", "--"])
         .arg(format!(":(literal,icase){}", rel.to_string_lossy()))

@@ -1,4 +1,4 @@
-//! The work-state commands end to end (task-39): `anchor` commits the
+//! The work-state commands end to end: `anchor` commits the
 //! store's chain head, `export --work` writes a bundle, and `verify`
 //! checks a bundle with no repository, or the store, against an anchor.
 
@@ -477,7 +477,7 @@ fn a_restored_store_contradicts_its_anchor() {
     assert_eq!((code, codes(&out)), (0, vec![]), "{out}");
 }
 
-/// `goal done` anchors the chain and says so (edd-6 W2).
+/// `goal done` anchors the chain and says so.
 #[test]
 fn a_goal_done_anchors_the_chain() {
     let dir = scratch();

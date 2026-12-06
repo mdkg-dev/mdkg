@@ -87,9 +87,9 @@ fn the_export_ships_kept_paths_less_drops_and_dropped_cases() {
     );
 }
 
-/// F1 (review 1): a file or a link standing where a dropped folder or
-/// case would be is dropped too, as the old export's removal did, since
-/// the listing and the archive now both come from these rules.
+/// A file or a link standing where a dropped folder or case would be is
+/// dropped too, as the old export's removal did, since the listing and the
+/// archive now both come from these rules.
 #[test]
 fn a_file_at_a_dropped_folders_path_is_dropped() {
     let listed = set(&[
@@ -110,9 +110,9 @@ fn a_drop_without_its_slash_naming_a_folder_and_an_empty_export_are_refused() {
     assert!(empty.contains("refusing an empty export"), "{empty}");
 }
 
-const BASELINE: &str = "# Keep rows sorted by path.\n# The initial inventory.\n\n[[script]]\npath = \"a/private.sh\"\nowner = \"task-01a2268d-50b8-7076-b14d-b01e58eb3563\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"b/kept.py\"\nowner = \"task-01a2268d-50b8-7076-b14d-b01e58eb3563\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"c/private.py\"\nreason = \"fixture\"\n\n[[script]]\npath = \"d/kept.sh\"\nowner = \"task-01a2268d-50b8-7076-b14d-b01e58eb3563\"\nexpires = 2099-02-28\n";
+const BASELINE: &str = "# Keep rows sorted by path.\n# The initial inventory.\n\n[[script]]\npath = \"a/private.sh\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"b/kept.py\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"c/private.py\"\nreason = \"fixture\"\n\n[[script]]\npath = \"d/kept.sh\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n";
 
-const PROJECTED: &str = "# Keep rows sorted by path.\n# The initial inventory.\n\n[[script]]\npath = \"b/kept.py\"\nowner = \"task-01a2268d-50b8-7076-b14d-b01e58eb3563\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"d/kept.sh\"\nowner = \"task-01a2268d-50b8-7076-b14d-b01e58eb3563\"\nexpires = 2099-02-28\n";
+const PROJECTED: &str = "# Keep rows sorted by path.\n# The initial inventory.\n\n[[script]]\npath = \"b/kept.py\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"d/kept.sh\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n";
 
 #[test]
 fn the_projection_keeps_only_rows_naming_shipped_paths() {
@@ -250,8 +250,8 @@ fn links_in_the_export_are_never_followed() {
     assert_eq!(fs::read_to_string(&target).unwrap(), BASELINE);
 }
 
-/// F6 (review 1): an OUT that is itself a link is refused, so a direct
-/// call can't rewrite the baseline in the folder it points at.
+/// An OUT that is itself a link is refused, so a direct call can't rewrite
+/// the baseline in the folder it points at.
 #[test]
 fn an_export_folder_that_is_a_link_is_refused() {
     let real = export_folder("real-out");
@@ -300,8 +300,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// The committed policy and tree decide, never the working tree's, and a
-/// depth-one clone (F3, review 1: the strict history reader refused it)
-/// reads the same export.
+/// depth-one clone (the strict history reader once refused it) reads the
+/// same export.
 #[test]
 fn the_committed_policy_decides_and_a_shallow_clone_reads_it() {
     let scratch = Scratch::new("repo");

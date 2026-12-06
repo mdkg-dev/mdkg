@@ -9,7 +9,7 @@ use super::{
 use crate::ledger::{NodeLink, check_entry_id};
 use rusqlite::Connection;
 
-/// Which ops each class may make (A27, rule 4's table).
+/// Which ops each class may make.
 pub(super) fn allowed(class: Class, rule: Rule) -> bool {
     use Class::*;
     match rule {
@@ -22,7 +22,7 @@ pub(super) fn allowed(class: Class, rule: Rule) -> bool {
     }
 }
 
-/// The rows of A27's "Who may do what".
+/// The authorization rules applied to ledger operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rule {
     /// `ask`, `answer`, `withdraw`, `close` a question: everyone, on
@@ -86,7 +86,7 @@ pub(super) fn reviewed_here(
     head: &str,
 ) -> Result<(), EntryError> {
     // The ops whose nodes the interfaces resolve on the graph authority
-    // are exactly those checked here (ROUNDNODE).
+    // are exactly those checked here.
     debug_assert!(c.op.action.checks_head(), "{}", c.op.action.name());
     if c.class != Class::Reviewer {
         return Ok(());
@@ -173,7 +173,7 @@ pub(super) fn check_req_id(id: &str) -> Result<(), EntryError> {
     }
 }
 
-/// The actor's class on `node` (A27 rule 4, R52), judged in the op's
+/// The actor's class on `node`, judged in the op's
 /// transaction from the definitions [`Env::definitions`] reads now and
 /// the lease state this transaction reads: a coordinator on a node whose
 /// worker (the owner of its live work lease, else of its most recent)
@@ -233,16 +233,15 @@ pub(super) fn class_of(
     if leases.iter().any(|l| live(l) && l.owner == who.actor) {
         return Ok(base);
     }
-    // Never its own work, wherever its lease is keyed: by the node's id
-    // or UUID in any folder, the actor's own live lease, or the actor as
-    // the owner of the node's live lease, else of its most recent, makes
-    // it no coordinator. A key split from the gate's folder (a checkout
-    // that moved the node's file to another workspace folder, or a
-    // workspace list that changed since the claim) then only ever takes
-    // the class away, never grants it (Terra's code review #10490; A27
-    // rule 4, "Never its own work"). Format 0.7 ids carry the node's
-    // UUID, so another node matches only through a copied file, the
-    // stated UUID residual, and that too refuses.
+    // Never its own work, wherever its lease is keyed: by the node's id or
+    // UUID in any folder, the actor's own live lease, or the actor as the
+    // owner of the node's live lease, else of its most recent, makes it no
+    // coordinator. A key split from the gate's folder (a checkout that moved
+    // the node's file to another workspace folder, or a workspace list that
+    // changed since the claim) then only ever takes the class away, never
+    // grants it ("Never its own work"). Format 0.7 ids carry the node's UUID,
+    // so another node matches only through a copied file, the stated UUID
+    // residual, and that too refuses.
     if own_work(&state, who.actor, node, who.now_ms) {
         return Ok(base);
     }
@@ -268,8 +267,8 @@ pub(super) fn class_of(
 
 /// Whether `node` is `actor`'s own work, wherever its lease is keyed (by
 /// the node's id or UUID in any folder): the actor holds a live lease on
-/// it, or owns its live lease, else its most recent (A27 rule 4, "Never
-/// its own work"). [`class_of`] reads it for a coordinator, and
+/// it, or owns its live lease or, in the absence of a live lease, its
+/// most recent lease. [`class_of`] reads it for a coordinator, and
 /// [`replace_round_in`](super::withdraw::replace_round_in) for a routing mailbox's withdrawal.
 pub(super) fn own_work(
     state: &mdkg_coord::Coordinator,
@@ -323,7 +322,7 @@ pub(super) fn find(
 
 /// Whether `s` is a full commit id as git prints one: 40 (SHA-1) or 64
 /// (SHA-256) lowercase hex digits. A review round's range is stored only
-/// so (Terra's code review #10220, major 4).
+/// so.
 pub(crate) fn full_oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

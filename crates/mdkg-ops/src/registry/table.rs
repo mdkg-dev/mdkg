@@ -55,18 +55,18 @@ pub(super) static NOT_OPS: &[NotOp] = &[
         &["agents", "up"],
         "the supervisor's lifecycle: a long-running process, not a request",
     ),
-    NotOp::new(&["room"], "the deprecated spelling of `channel` (A21)"),
+    NotOp::new(&["room"], "the deprecated spelling of `channel`"),
     NotOp::new(
         &["machine", "show"],
         "this machine's harnesses, asked locally: no graph and no store",
     ),
     NotOp::new(
         &["person"],
-        "networked serve, parked unwired until the later design (dec-01a18dd9)",
+        "networked serve, parked unwired until the later design",
     ),
     NotOp::new(
         &["remote"],
-        "networked serve, parked unwired until the later design (dec-01a18dd9)",
+        "networked serve, parked unwired until the later design",
     ),
     NotOp::new(
         &["refs"],

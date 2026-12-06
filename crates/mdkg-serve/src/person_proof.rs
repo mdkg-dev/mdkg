@@ -1,5 +1,5 @@
-//! A person enrolment's proof of possession (S41, orchestrator #8046):
-//! `POST /persons/{pending_id}:prove`.
+//! A person enrolment's proof of possession: `POST
+//! /persons/{pending_id}:prove`.
 //!
 //! The candidate key signed the first `POST /persons:enroll`, and the host
 //! answered with the pending id and `Ns`. The candidate then proves it
@@ -9,7 +9,7 @@
 //! as the pairing codes are. The host verifies the proof and records the
 //! pending row as proved, in the one transaction that checks the row is
 //! still pending; `person approve` refuses a row that isn't proved
-//! (serve-store's).
+//! (the store's check).
 //!
 //! The request itself is an approved machine's ([`Authenticated`]), the
 //! machine the person enrols from. The challenge and the check of the
@@ -42,14 +42,14 @@ pub struct PersonPendingRow {
     pub person: String,
     pub kind: PersonKeyKind,
     pub public_key: Vec<u8>,
-    /// The presence policy the request named, `up` or `uv` (serve-store's
+    /// The presence policy the request named, `up` or `uv` (the store's
     /// `policy` column): a FIDO2 key under `uv` proves with the "user
     /// verified" flag too. Read from the row at every proof, so a restart
-    /// can't weaken a `uv` enrolment (Terra 6 #8275, orchestrator #8279).
+    /// can't weaken a `uv` enrolment.
     pub policy: String,
     pub ns: [u8; 32],
     pub commitment: [u8; 32],
-    /// When the proof verified (serve-store's `proved_ms`); `None` until it
+    /// When the proof verified (the store's `proved_ms`); `None` until it
     /// has.
     pub proved_ms: Option<u64>,
 }
@@ -65,8 +65,8 @@ pub enum Proved {
     Invalid,
     /// `nc` doesn't open the row's commitment: a store that checks it
     /// before running the verifier answers this, not `NotPending`, so the
-    /// endpoint's `commitment` refusal is the same whichever checks it
-    /// (Terra 1 #8887). Nothing was recorded.
+    /// endpoint's `commitment` refusal is the same whichever checks it.
+    /// Nothing was recorded.
     WrongNc,
     /// The acting machine is no longer approved, as the transaction read
     /// it: its state, never `Approved`.
@@ -77,18 +77,16 @@ pub enum Proved {
 /// `person_prove`).
 pub trait PersonPendingStore: Send + Sync {
     /// In one transaction: reads the coordinator's clock with `now` once
-    /// the transaction is held, and judges expiry by that reading (Terra
-    /// 1 #8585, orchestrator #8601); checks `machine_id` is still
-    /// approved; finds the unexpired request `pending_id` it made; runs
-    /// `verify` on that row; and records `proved_ms` and the revealed `nc`
-    /// together only if it passes (orchestrator #8788), so
-    /// the row verified is the row marked, whatever happened since the
-    /// request was authenticated (Terra 3 #8363). `verify` runs on every
-    /// call that finds the machine's eligible row and an `nc` that opens
-    /// its commitment, an already-proved row's included, and `Proved`
-    /// needs it to pass; proving a proved row again records nothing (Opus
-    /// #8547). A store may answer `WrongNc` or `NotPending` without
-    /// running it (Terra 1 #8967).
+    /// the transaction is held, and judges expiry by that reading; checks
+    /// `machine_id` is still approved; finds the unexpired request
+    /// `pending_id` it made; runs `verify` on that row; and records
+    /// `proved_ms` and the revealed `nc` together only if it passes, so the
+    /// row verified is the row marked, whatever happened since the request
+    /// was authenticated. `verify` runs on every call that finds the
+    /// machine's eligible row and an `nc` that opens its commitment, an
+    /// already-proved row's included, and `Proved` needs it to pass;
+    /// proving a proved row again records nothing. A store may answer
+    /// `WrongNc` or `NotPending` without running it.
     fn prove(
         &self,
         pending_id: &str,
@@ -131,13 +129,13 @@ impl PersonProofs {
 
     /// `POST /persons/{pending_id}:prove`, body `{alg, proof, nc}` (both
     /// base64url): the proof, and the candidate's `Nc`, revealed here
-    /// because the bootstrap path has no reveal route of its own (Terra 6
-    /// #8558, orchestrator #8788). `nc` must match the row's commitment,
-    /// checked with the proof. From the approved machine `auth`, whose body already
-    /// matched its digest. A row that doesn't exist, has expired, or
-    /// belongs to another machine is refused alike (`not_pending`), so a
-    /// machine learns nothing of others' requests; a machine revoked since
-    /// its request was authenticated is refused as revoked.
+    /// because the bootstrap path has no reveal route of its own. `nc` must
+    /// match the row's commitment, checked with the proof. From the approved
+    /// machine `auth`, whose body already matched its digest. A row that
+    /// doesn't exist, has expired, or belongs to another machine is refused
+    /// alike (`not_pending`), so a machine learns nothing of others' requests;
+    /// a machine revoked since its request was authenticated is refused as
+    /// revoked.
     pub fn prove(
         &self,
         auth: &Authenticated,
@@ -160,7 +158,7 @@ impl PersonProofs {
             .and_then(|b| b.try_into().ok())
             .ok_or_else(|| Refusal::new(Code::UsageInvalidArguments, ErrorKind::Usage, "nc"))?;
         // The proof is checked inside the store's transaction, over the
-        // row it marks (Terra 3 #8363).
+        // row it marks.
         let (mut unreadable, mut wrong_nc) = (false, false);
         let mut verify = |row: &PersonPendingRow| {
             if !mdkg_wire::pair::reveal_matches(&row.commitment, &nc) {
@@ -200,7 +198,7 @@ impl PersonProofs {
         match found {
             Proved::Proved => {}
             _ if unreadable => return Err(store_failed(StoreFailed::Failed)),
-            // As a machine's reveal refuses a mismatch (S6).
+            // As a machine's reveal refuses a mismatch.
             Proved::WrongNc => return Err(changed("commitment")),
             _ if wrong_nc => return Err(changed("commitment")),
             Proved::Invalid => return Err(Refusal::unauthenticated("bad_proof")),
@@ -220,7 +218,7 @@ impl PersonProofs {
                 ));
             }
             // A store that calls an approved machine unapproved is broken:
-            // not reported as a revocation (Opus #8547).
+            // not reported as a revocation.
             Proved::Machine(MachineState::Approved) => {
                 return Err(store_failed(StoreFailed::Failed));
             }

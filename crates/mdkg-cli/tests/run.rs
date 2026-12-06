@@ -269,7 +269,7 @@ fn a_launched_agent_replies_through_the_real_mail_commands() {
 }
 
 /// A NO_REPLY turn's text summary says nothing was sent: no "replied ?",
-/// and no bare NO_REPLY line after it (e2e B17).
+/// and no bare NO_REPLY line after it.
 #[test]
 fn no_reply_turn_summary() {
     let (_dir, repo, lane) = repo();
@@ -1261,7 +1261,7 @@ fn codex_and_opencode_run_in_either_role() {
 }
 
 /// Every role's Claude and Codex agent may call the mdkg MCP server's
-/// `pack`, a read tool the workflow recommends (RC1 audit U4).
+/// `pack`, a read tool the workflow recommends.
 #[test]
 fn every_role_may_call_the_pack_tool() {
     let (_dir, repo, lane) = repo();
@@ -1330,7 +1330,7 @@ fn an_unknown_actor_waits_but_headless_and_reserved_invocations_are_refused() {
     // Use public argv here: the `turn` fixture marker translates to this
     // interactive-capable command rather than a separate headless command.
     // One pass over a name nothing defines, saves or registers is a typo:
-    // it fails as not found, where a watch would wait (e2e B12).
+    // it fails as not found, where a watch would wait.
     let (code, out) = mdkg(
         &graph(&repo),
         "launcher",
@@ -1469,7 +1469,7 @@ fn a_binary_that_isnt_utf8_is_refused_before_anything_runs() {
     }
     assert!(!lane.join("claude.args").exists(), "no agent started");
     // `--undo` and `--checkout-mode` ignore `--binary`, as they always
-    // have: no MCP config is written (TYPEDDISPATCH V1 F2).
+    // have: no MCP config is written.
     for mode in ["--undo", "--checkout-mode"] {
         let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
             .current_dir(graph(&repo))
@@ -2234,8 +2234,7 @@ fn run_worktree_gives_a_worker_its_own_and_the_main_checkout_is_refused() {
     assert!(branches.stdout.is_empty(), "no branch made");
     // The plan makes the real run's branch checks: a branch another
     // worktree has checked out (the lane holds agent/lane-agent), and a
-    // protected one, are refused, as the real run would be (review of
-    // b9bc3d0).
+    // protected one, are refused, as the real run would be.
     for args in [
         &[
             "turn",
@@ -2263,8 +2262,7 @@ fn run_worktree_gives_a_worker_its_own_and_the_main_checkout_is_refused() {
             "--prompt",
             "x",
         ][..],
-        // With no mail and no prompt, before the turn could return idle
-        // (review of 92f3ef5).
+        // With no mail and no prompt, before the turn could return idle.
         &[
             "turn",
             "lane-agent",
@@ -2703,7 +2701,7 @@ fn a_refused_worktree_run_makes_nothing_and_a_linked_name_is_refused() {
 
 /// A plain `run` that changes an existing agent keeps the change even when
 /// the turn is idle, so the next wake runs with it; a dry run changes
-/// nothing (RC1 audit O3).
+/// nothing.
 #[test]
 fn an_idle_run_still_saves_the_agents_new_role() {
     let (_dir, repo, _lane) = repo();
@@ -2767,8 +2765,8 @@ fn an_idle_run_still_saves_the_agents_new_role() {
 }
 
 /// The operator's standing instructions come before the mail on every
-/// turn, a person's own `run` and `run --watch` too, not only `agents up`
-/// (RC1 audit O2).
+/// turn, a person's own `run` and `run --watch` too, not only
+/// `agents up`.
 #[test]
 fn a_manual_run_shows_the_agents_standing_instructions() {
     let (_dir, repo, _lane) = repo();
@@ -3020,8 +3018,8 @@ fn install_and_undo_wait_for_an_agents_turn_in_the_worktree() {
 
 #[test]
 fn a_turn_that_starts_while_install_holds_it_is_refused_and_says_why() {
-    // Review of d0a0f84: install holds `run:<agent>` from before it reads
-    // until it's done, as `<actor>@install-<pid>`, with a lease record.
+    // Install holds `run:<agent>` from before it reads until it's done, as
+    // `<actor>@install-<pid>`, with a lease record.
     let (_dir, repo, lane) = repo();
     let cwd = lane.to_str().expect("utf-8");
     let first = [
@@ -3277,8 +3275,8 @@ fn dead_record(holder: &str) -> Vec<u8> {
 
 #[test]
 fn install_takes_back_a_turn_lease_whose_holder_is_gone_and_names_a_live_one() {
-    // Review of c99eb3b: an install stopped with Ctrl-C, or a launcher that
-    // died, blocked install until the lease ran out.
+    // An install stopped with Ctrl-C, or a launcher that died, blocked
+    // install until the lease ran out.
     let (_dir, repo, lane) = repo();
     let run = repo.join(".git/mdkg/run");
     fs::create_dir_all(&run).expect("mkdir");
@@ -3340,8 +3338,8 @@ fn install_takes_back_a_turn_lease_whose_holder_is_gone_and_names_a_live_one() {
 
 #[test]
 fn a_watcher_waits_for_install_instead_of_stopping() {
-    // Review of c99eb3b: an idle watcher that got mail while install held
-    // the turn exited with 5.
+    // An idle watcher that got mail while install held the turn exited with
+    // 5.
     let (_dir, repo, lane) = repo();
     let cwd = lane.to_str().expect("utf-8");
     ok(
@@ -3672,8 +3670,8 @@ fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
 
 #[test]
 fn a_marker_left_by_a_gone_install_never_blocks_a_turn() {
-    // Review of 08ff0f9: a marker from a host name that changed since (or
-    // a Ctrl-C'd install) refused turns for good. Nothing holds its lock.
+    // A marker from a host name that changed since (or a Ctrl-C'd install)
+    // refused turns for good. Nothing holds its lock.
     let (_dir, repo, lane) = repo();
     let cwd = lane.to_str().expect("utf-8");
     let first = [
@@ -3711,8 +3709,8 @@ fn a_marker_left_by_a_gone_install_never_blocks_a_turn() {
 
 #[test]
 fn install_mirrors_many_skills_with_few_file_descriptors() {
-    // Review of 2d679cd: a handle kept per skill ran out under
-    // `ulimit -n 256` with 300 skills, and install said ok with 50 missing.
+    // A handle kept per skill ran out under `ulimit -n 256` with 300 skills,
+    // and install said ok with 50 missing.
     let (_dir, _repo, lane) = repo();
     for i in 0..120 {
         let d = lane.join(format!(".mdkg/skills/s{i:03}"));
@@ -3750,14 +3748,13 @@ fn install_mirrors_many_skills_with_few_file_descriptors() {
     }
 }
 
-/// The orchestrator's fail-closed rule (2026-10-25): an allow rule that
-/// can't be read is named in the turn's report and never reaches the
-/// harness's settings.
+/// Fail closed: an allow rule that can't be read is named in the turn's
+/// report and never reaches the harness's settings.
 #[test]
 fn an_unreadable_allow_rule_is_reported_and_never_passed_on() {
     let (_dir, repo, _lane) = repo();
     let graph = graph(&repo);
-    let bad = "Bash('/opt/rc builds/mdkg-next *)";
+    let bad = "Bash('/opt/rc builds/mdkg-beta *)";
     let out = ok(
         &graph,
         "launcher",
@@ -3821,14 +3818,14 @@ fn an_unreadable_allow_rule_is_reported_and_never_passed_on() {
             "--prompt",
             "x",
             "--allow",
-            "Bash(mdkg-next *)",
+            "Bash(mdkg-beta *)",
             "--dry-run",
         ],
     );
     assert_eq!(code, 0, "{err}");
     assert!(
-        err.contains("allow rule Bash(mdkg-next *) isn't passed to the agent")
-            && err.contains("`Bash(mdkg-next validate *)`")
+        err.contains("allow rule Bash(mdkg-beta *) isn't passed to the agent")
+            && err.contains("`Bash(mdkg-beta validate *)`")
             && err.contains("the mdkg MCP server"),
         "{err}"
     );
@@ -4285,10 +4282,10 @@ fn a_template_copy_names_its_own_folder_and_refuses_a_database_that_names_the_bu
     );
 }
 
-/// H-M6 (0.7.2): a config with no `projections` key gets the legacy
-/// default from install, which 0.7.6 drops. install and doctor warn and
-/// name the key; once the key is listed, neither does. Nothing else
-/// changes: install still writes the AGENTS.md block.
+/// A config with no `projections` key gets the legacy default from install,
+/// which 0.7.6 drops. install and doctor warn and name the key; once the key
+/// is listed, neither does. Nothing else changes: install still writes the
+/// AGENTS.md block.
 #[test]
 fn install_and_doctor_warn_about_the_legacy_projections_default() {
     let (_dir, _repo, lane) = repo();

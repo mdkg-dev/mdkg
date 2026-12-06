@@ -1,4 +1,4 @@
-//! The graph ref: mdkg's only source of authority (edd-01a18867).
+//! The graph ref: mdkg's only source of authority.
 //!
 //! - [`resolve`] reads the clone-local keys from the common git config file
 //!   only (never `config.worktree`, the global or system files, or the
@@ -16,9 +16,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::{GraphError, committed, refwrite};
+use crate::{committed, refwrite};
 
 mod lookup;
+pub mod migrate;
 use lookup::lookup_with;
 pub use lookup::{CommittedGraphConfig, lookup_config_file_in};
 
@@ -45,22 +46,6 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-impl From<std::io::Error> for Error {
-    fn from(e: std::io::Error) -> Self {
-        Self::new("graph.io", e.to_string())
-    }
-}
-impl From<refwrite::Error> for Error {
-    fn from(e: refwrite::Error) -> Self {
-        Self::new(e.code(), e.to_string())
-    }
-}
-impl From<GraphError> for Error {
-    fn from(e: GraphError) -> Self {
-        Self::new("graph.authority_invalid", e.to_string())
-    }
-}
-
 /// `graph.remote`'s settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -75,7 +60,7 @@ pub struct Remote {
 }
 
 /// A remote's normalized effective destinations, as pinned, with the
-/// remote's name and `remoteRef` they were pinned for (G23): a renamed
+/// remote's name and `remoteRef` they were pinned for: a renamed
 /// remote or another `remoteRef` is a changed destination.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Destination {
@@ -87,8 +72,8 @@ pub struct Destination {
     pub fetch: Vec<String>,
     pub push: Vec<String>,
     /// The agent-writable git setup a push runs with
-    /// ([`crate::sync::guard::setup`], DECISION 10): empty in a pin made
-    /// before it was pinned, which matches no current setup.
+    /// ([`crate::sync::guard::setup`]): empty in a pin made before it was
+    /// pinned, which matches no current setup.
     pub setup: BTreeMap<String, String>,
 }
 
@@ -126,14 +111,14 @@ pub struct GraphRef {
     pub graph_roots: BTreeMap<String, String>,
     /// Ids recorded only the 0.7.0 way (`.worktree`, no `.ref` or
     /// `.root`): readable at the nested root holding them, and kept by
-    /// every writer wherever the graph held them (Terra #8551).
+    /// every writer wherever the graph held them.
     pub legacy_ids: Vec<String>,
     /// Each recorded id's graph folder name, when it isn't `.mdkg`
-    /// (`mdkg.graph.<graph_id>.dir`, orchestrator #8321).
+    /// (`mdkg.graph.<graph_id>.dir`).
     pub graph_dirs: BTreeMap<String, String>,
     /// Each explicitly bound root's effective folder, as `dir_for` judges
-    /// it from every record there, partial `.root` records included (Terra
-    /// #10216); a conflict is kept as its message, so any change shows.
+    /// it from every record there, partial `.root` records included; a
+    /// conflict is kept as its message, so any change shows.
     root_folders: BTreeMap<String, String>,
 }
 
@@ -148,10 +133,10 @@ pub fn normalize_root(root: &str) -> String {
 
 /// A graph root as given by a caller: normalized, and refused when it
 /// leaves the repository (`..`) or holds a backslash, which 0.7.1 doesn't
-/// support in a graph-root folder name (orchestrator #7846).
+/// support in a graph-root folder name.
 pub fn checked_root(graph_root: &str) -> Result<String, Error> {
-    // Repository-relative only (Terra #7885): an absolute root never
-    // becomes a relative one.
+    // Repository-relative only: an absolute root never becomes a relative
+    // one.
     if graph_root.starts_with('/') || graph_root.contains('\0') {
         return Err(Error::new(
             "graph.config_invalid",
@@ -264,7 +249,7 @@ impl GraphRef {
     }
 
     /// Each explicitly bound root's effective graph folder name, from every
-    /// record at that root (Terra #10216).
+    /// record at that root.
     pub(crate) fn root_dirs(&self) -> BTreeMap<String, String> {
         self.root_folders.clone()
     }
@@ -293,8 +278,7 @@ impl GraphRef {
     }
 
     /// A writer that creates the graph ref (init and install) for a new
-    /// graph `graph_id` at `graph_root`, recoverable across a crash
-    /// (orchestrator, on Terra #6791):
+    /// graph `graph_id` at `graph_root`, recoverable across a crash:
     /// - `graph_id` must be a UUID that no record names yet;
     /// - a durable creation intent (`<common>/mdkg/graph/creating.json`)
     ///   is written before the create, and the writer refuses a created
@@ -309,8 +293,8 @@ impl GraphRef {
     /// Any other existing ref is refused (`graph.ref_exists`), and so is a
     /// second creation while one is pending; [`GraphRef::abandon_creation`]
     /// retires an abandoned one. The intent is read, written and completed
-    /// under the exclusive graph lock (orchestrator #7290), which this call
-    /// takes and releases itself: call it without holding the lock.
+    /// under the exclusive graph lock, which this call takes and releases
+    /// itself: call it without holding the lock.
     pub fn creator(
         &self,
         repo: &Path,
@@ -329,7 +313,7 @@ impl GraphRef {
 
     /// [`GraphRef::creator`] for a graph whose folder under its root is
     /// `dir` (a 0.7.0 workspace's `mdkg_dir`); completion records it as
-    /// `mdkg.graph.<id>.dir` when it isn't `.mdkg` (orchestrator #8321).
+    /// `mdkg.graph.<id>.dir` when it isn't `.mdkg`.
     pub fn creator_dir(
         &self,
         repo: &Path,
@@ -339,8 +323,7 @@ impl GraphRef {
         dir: &str,
     ) -> Result<refwrite::RefWriter, Error> {
         let root = checked_root(graph_root)?;
-        // The committed reader's rules, so what's created can be read
-        // (Terra #9366).
+        // The committed reader's rules, so what's created can be read.
         let dir = committed::check_dir(dir).map_err(|e| {
             Error::new(
                 "graph.config_invalid",
@@ -359,7 +342,7 @@ impl GraphRef {
             ));
         }
         // One clone: the writer's repository shares this graph ref's
-        // common folder (Terra #8377).
+        // common folder.
         if mdkg_git::common_dir(repo)?.canonicalize()? != self.common.canonicalize()? {
             return Err(Error::new(
                 "graph.identity_mismatch",
@@ -369,13 +352,13 @@ impl GraphRef {
         check_all_folders(&common_config(repo, &self.common)?)?;
         let lock = refwrite::GraphLock::exclusive(&self.common, lock_mode)?;
         let intent = read_creation(&self.common)?;
-        // The folder is part of a creation's identity (Terra #9366).
+        // The folder is part of a creation's identity.
         let ours = intent
             .as_ref()
             .is_some_and(|(i, r, n)| i == graph_id && *r == root && *n == self.name)
             && read_creation_dir(&self.common)? == dir;
         // A new id must be absent from every record, whatever ref or
-        // checkout it names (orchestrator #7290).
+        // checkout it names.
         let prefix = format!("mdkg.graph.{graph_id}.");
         if !ours
             && common_config(repo, &self.common)?
@@ -407,10 +390,8 @@ impl GraphRef {
                 format!("{} already exists; use GraphRef::writer", self.name),
             ));
         }
-        // A root another recorded graph is bound to is refused (Terra
-        // #8754).
-        // Any `.root` record counts, a partial one (no `.ref`) included
-        // (Terra #9366).
+        // A root another recorded graph is bound to is refused. Any `.root`
+        // record counts, a partial one (no `.ref`) included.
         let keys = common_config(repo, &self.common)?;
         let bound_elsewhere = keys.iter().find_map(|(k, v)| {
             let id = k.strip_prefix("mdkg.graph.")?.strip_suffix(".root")?;
@@ -427,9 +408,9 @@ impl GraphRef {
                 format!("graph {other} is already recorded at {root:?}"),
             ));
         }
-        // One creation at a time (Opus #7225): the intent is created only
-        // where none exists, so a second creator is refused instead of
-        // replacing it. A rerun of this very creation reuses its own.
+        // One creation at a time: the intent is created only where none
+        // exists, so a second creator is refused instead of replacing it. A
+        // rerun of this very creation reuses its own.
         if let Some((i, r, n)) = &intent
             && !ours
         {
@@ -461,9 +442,8 @@ impl GraphRef {
     /// root, `.root`) to the common config and drops the creation intent.
     /// The pending creation's `(graph id, root)`, if one is recorded: an
     /// `init` that failed before it published resumes with these rather
-    /// than minting a new id (Opus #8345).
-    /// Returns `(graph id, root, folder)`; the folder is part of the
-    /// creation (Terra #9366).
+    /// than minting a new id. Returns `(graph id, root, folder)`; the
+    /// folder is part of the creation.
     pub fn pending_creation(&self) -> Result<Option<(String, String, String)>, Error> {
         let dir = read_creation_dir(&self.common)?;
         Ok(read_creation(&self.common)?
@@ -471,8 +451,8 @@ impl GraphRef {
             .map(|(id, root, _)| (id, root, dir)))
     }
 
-    /// Refuses a repository that isn't this graph ref's clone (Terra
-    /// #9366): recovery never inspects one clone and changes another.
+    /// Refuses a repository that isn't this graph ref's clone: recovery
+    /// never inspects one clone and changes another.
     fn same_clone(&self, repo: &Path) -> Result<(), Error> {
         if mdkg_git::common_dir(repo)?.canonicalize()? != self.common.canonicalize()? {
             return Err(Error::new(
@@ -499,7 +479,7 @@ impl GraphRef {
         let Some((graph_id, root, name)) = read_creation(&self.common)? else {
             return Ok(());
         };
-        // The pending creation's own graph folder (orchestrator #8321).
+        // The pending creation's own graph folder.
         let dirs = std::iter::once((root.clone(), read_creation_dir(&self.common)?)).collect();
         let writer = refwrite::RefWriter::open(repo, &name, None, refwrite::LockMode::Local)?
             .with_dirs(dirs)
@@ -519,7 +499,7 @@ impl GraphRef {
         lock.require_exclusive(&self.common, "completing a graph creation")?;
         let Some((graph_id, root, name)) = read_creation(&self.common)? else {
             // No intent: success only when already complete. A graph ref
-            // whose root graph no record names fails closed (Opus #8328).
+            // whose root graph no record names fails closed.
             if let Some(current) = resolve(repo)? {
                 let writer = refwrite::RefWriter::open(
                     repo,
@@ -542,8 +522,8 @@ impl GraphRef {
             }
             return Ok(());
         };
-        // The configuration as it is now, under the lock (orchestrator
-        // #7290): a changed graph ref keeps the intent, never acknowledged.
+        // The configuration as it is now, under the lock: a changed graph
+        // ref keeps the intent, never acknowledged.
         let current = resolve(repo)?.ok_or_else(|| {
             Error::new(
                 "graph.ref_missing",
@@ -556,7 +536,7 @@ impl GraphRef {
                 "the creation intent names another graph ref than the one configured; the intent is kept",
             ));
         }
-        // The pending creation's own graph folder (orchestrator #8321).
+        // The pending creation's own graph folder.
         let dirs = std::iter::once((root.clone(), read_creation_dir(&self.common)?)).collect();
         let writer = refwrite::RefWriter::open(repo, &self.name, None, refwrite::LockMode::Local)?
             .with_dirs(dirs)
@@ -571,20 +551,20 @@ impl GraphRef {
             ));
         }
         // Each record is written in-process under git's `config.lock` and
-        // flushed, with the folder, before the next (GITCONFIGW).
+        // flushed, with the folder, before the next.
         let file = self.common.join("config");
         let set = |key: String, value: &str| -> Result<(), Error> {
             mdkg_git::config::set(&file, &key, value)
                 .map_err(|e| Error::new("graph.io", format!("couldn't record {key}: {e}")))
         };
         // `.dir` and `.root` first: the id is only ever registered with its
-        // folder and root (orchestrator #8321).
+        // folder and root.
         let dir = read_creation_dir(&self.common)?;
         if dir != committed::DEFAULT_DIR {
             set(format!("mdkg.graph.{graph_id}.dir"), &dir)?;
         }
-        // `.root` first: the id is only ever registered with its root
-        // (Opus #7225); a crash between the two leaves an unregistered id.
+        // `.root` first: the id is only ever registered with its root; a
+        // crash between the two leaves an unregistered id.
         if !root.is_empty() {
             set(format!("mdkg.graph.{graph_id}.root"), &root)?;
         }
@@ -608,8 +588,8 @@ impl GraphRef {
     }
 
     /// [`GraphRef::check_identity`] for the graph at `graph_root`: the id
-    /// must be recorded against that root (orchestrator, on Terra #6651),
-    /// so another recorded graph's config moved there is refused.
+    /// must be recorded against that root, so another recorded graph's
+    /// config moved there is refused.
     pub fn check_identity_at(&self, graph_id: &str, graph_root: &str) -> Result<(), Error> {
         if self.graph_ids.is_empty() {
             return Err(Error::new(
@@ -621,8 +601,8 @@ impl GraphRef {
             ));
         }
         let root = normalize_root(graph_root);
-        // One graph per root (Terra #6917): two ids bound to one root,
-        // such as two records with no `.root`, let either replace the other.
+        // One graph per root: two ids bound to one root, such as two records
+        // with no `.root`, let either replace the other.
         let at_root: Vec<&String> = self
             .graph_roots
             .iter()
@@ -676,7 +656,7 @@ impl GraphRef {
             return Ok(());
         }
         if self.graph_roots.get(graph_id).is_some_and(|r| *r == root) {
-            // One graph per root here too (Terra #7776).
+            // One graph per root here too.
             return self.check_identity_at(graph_id, &root);
         }
         Err(Error::new(
@@ -701,8 +681,7 @@ fn create_intent(dir: &Path, bytes: &[u8]) -> Result<(), Error> {
         std::process::id(),
         &mdkg_format::Uuid7::now().to_string()[24..]
     ));
-    // Only a temporary file this call created is ever removed (Terra
-    // #8377).
+    // Only a temporary file this call created is ever removed.
     let mut created = false;
     let result = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
@@ -777,11 +756,12 @@ pub(crate) fn read_creation(common: &Path) -> Result<Option<(String, String, Str
 pub fn resolve(repo: &Path) -> Result<Option<GraphRef>, Error> {
     let common = mdkg_git::common_dir(repo)?;
     let keys = common_config(repo, &common)?;
+    migrate::ensure_not_migrating_for(&common, keys.contains_key("mdkg.graph.ref"))?;
     resolve_from(repo, common, &keys)
 }
 
 /// [`resolve`] from a config snapshot already read, so one lookup reads
-/// the common config once (orchestrator #7376).
+/// the common config once.
 fn resolve_from(
     repo: &Path,
     common: PathBuf,
@@ -936,7 +916,7 @@ fn common_config(_repo: &Path, common: &Path) -> Result<BTreeMap<String, String>
     let mut keys = BTreeMap::new();
     for record in parsed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         // Filtered before decoding: another tool's non-UTF-8 value (a
-        // legacy-encoded `user.name`) never blocks resolution (Terra #7173).
+        // legacy-encoded `user.name`) never blocks resolution.
         let (key, value) = match record.iter().position(|b| *b == b'\n') {
             Some(at) => (&record[..at], &record[at + 1..]),
             None => (record, &b""[..]),
@@ -952,8 +932,7 @@ fn common_config(_repo: &Path, common: &Path) -> Result<BTreeMap<String, String>
         };
         let key = key.to_ascii_lowercase();
         // A key given twice with different values is a conflict, never
-        // the last one silently (Terra #7807): two records for one graph
-        // must refuse.
+        // the last one silently: two records for one graph must refuse.
         if let Some(had) = keys.get(&key)
             && had != value
         {
@@ -968,8 +947,8 @@ fn common_config(_repo: &Path, common: &Path) -> Result<BTreeMap<String, String>
 }
 
 /// The common config file's bytes, read once through a descriptor opened
-/// with `O_NOFOLLOW` (D12's rule): a regular file of at most 1 MiB, never
-/// a link. Git then parses that snapshot, never the path again.
+/// with `O_NOFOLLOW`: a regular file of at most 1 MiB, never a link. Git
+/// then parses that snapshot, never the path again.
 fn config_snapshot(file: &Path) -> Result<Vec<u8>, Error> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -1005,7 +984,7 @@ fn config_snapshot(file: &Path) -> Result<Vec<u8>, Error> {
 }
 
 /// A configured graph ref as the authority reader names it: a short name
-/// is under `refs/heads/`, never a same-named tag (#16207).
+/// is under `refs/heads/`, never a same-named tag.
 pub fn graph_ref_name(value: &str) -> Result<String, Error> {
     full_ref(value, "mdkg.graph.ref")
 }
@@ -1152,8 +1131,8 @@ pub fn pin_destination(common: &Path, destination: &Destination) -> Result<(), E
     });
     let bytes =
         serde_json::to_vec_pretty(&value).map_err(|e| Error::new("graph.io", e.to_string()))?;
-    // The reader's cap (Terra #18946): a pin it couldn't read back is
-    // refused, and the existing one stays.
+    // The reader's cap: a pin it couldn't read back is refused, and the
+    // existing one stays.
     if bytes.len() > PIN_CAP {
         return Err(Error::new(
             "graph.remote_invalid",
@@ -1228,8 +1207,8 @@ pub fn authority(repo: &Path) -> Result<Authority, Error> {
 /// `<graph_root>/.mdkg/config.json` and `<graph_root>/.mdkg/agents/`.
 pub fn authority_in(repo: &Path, graph_root: &str) -> Result<Authority, Error> {
     let root = checked_root(graph_root)?;
-    // One snapshot of the common config for the whole lookup (orchestrator
-    // #7376): the mode and the checkout records come from the same read.
+    // One snapshot of the common config for the whole lookup: the mode and
+    // the checkout records come from the same read.
     let common = mdkg_git::common_dir(repo)?;
     let keys = common_config(repo, &common)?;
     authority_with(repo, &root, &common, &keys, Read::Whole)
@@ -1251,9 +1230,8 @@ enum Read {
     /// The config and every agent definition.
     Whole,
     /// The config only, for runtime settings (the mail and lease
-    /// settings): an unrelated invalid definition doesn't refuse them
-    /// (orchestrator, 2026-11-02, #15433). Commit selection and identity
-    /// checks are the same.
+    /// settings): an unrelated invalid definition doesn't refuse them.
+    /// Commit selection and identity checks are the same.
     ConfigOnly,
     /// The config, with each agent's name and `reports_to` but no checked
     /// definition: mail's recipient check, which a broken definition must
@@ -1276,12 +1254,11 @@ fn authority_with(
             if let Err(e) = graph.check_identity_at(&found.graph_id, graph_root) {
                 // A 0.7.0 nested record (`.worktree` only, no `.ref` or
                 // `.root`) binds the nested root its graph sits at, never a
-                // copy of the root graph (orchestrator #7376, #7556).
-                // An explicit binding at this root always wins (orchestrator
-                // #8573).
+                // copy of the root graph. An explicit binding at this root
+                // always wins.
                 let root = normalize_root(graph_root);
                 // Any `.root` record at this root counts, a partial one
-                // with no `.ref` included (Terra #9366).
+                // with no `.ref` included.
                 let partial = keys.iter().any(|(k, v)| {
                     k.starts_with("mdkg.graph.")
                         && k.ends_with(".root")
@@ -1306,8 +1283,7 @@ fn authority_with(
                 Some(found) => found,
                 None => {
                     // The invoking HEAD (no checkout records): a graph id
-                    // explicitly bound to another root is refused here too
-                    // (Terra #8686).
+                    // explicitly bound to another root is refused here too.
                     let found = read_at_dir(repo, &commit, graph_root, &dir, read)?;
                     let root = normalize_root(graph_root);
                     let id = &found.graph_id;
@@ -1332,8 +1308,7 @@ fn authority_with(
     }
 }
 
-/// Why a checkout has no authority to read (decided 2026-10-29: option
-/// (a) of the hook question).
+/// Why a checkout has no authority to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Absent {
     /// The invoking checkout has no commit yet.
@@ -1417,7 +1392,7 @@ fn fresh_tip(repo: &Path, graph: &GraphRef) -> Result<String, Error> {
 /// Whether HEAD is a symbolic ref to a branch with no ref yet.
 fn unborn(repo: &Path) -> Result<bool, Error> {
     // Detached: not unborn. The exact name: a name that isn't UTF-8 is
-    // refused rather than altered (Terra #7885).
+    // refused rather than altered.
     let Some(branch) = mdkg_git::symbolic_ref(repo, "HEAD")
         .map_err(|e| Error::new("graph.io", format!("git couldn't read HEAD ({e})")))?
     else {
@@ -1428,8 +1403,8 @@ fn unborn(repo: &Path) -> Result<bool, Error> {
     if !branch.starts_with("refs/heads/") {
         return Ok(false);
     }
-    // Read with ref paranoia: a torn or garbage ref is an error (Opus
-    // #7843), and a descendant like `<branch>/x` isn't the branch itself.
+    // Read with ref paranoia: a torn or garbage ref is an error, and a
+    // descendant like `<branch>/x` isn't the branch itself.
     let exists = mdkg_git::ref_exists(repo, &branch).map_err(|e| {
         Error::new(
             "graph.io",
@@ -1440,8 +1415,8 @@ fn unborn(repo: &Path) -> Result<bool, Error> {
 }
 
 /// The commit `name` resolves to, or `None` only when the name provably
-/// doesn't exist (Terra #7266): a name that exists but whose object git
-/// can't read as a commit is an error, never absence.
+/// doesn't exist: a name that exists but whose object git can't read as a
+/// commit is an error, never absence.
 fn rev(repo: &Path, name: &str) -> Result<Option<String>, Error> {
     let resolve = |spec: &str| {
         mdkg_git::rev_verify(repo, spec)
@@ -1486,8 +1461,8 @@ fn checkout_head(
         .collect();
     // A `.root` binding with no `.worktree` record is a partial install or
     // repair: a lookup at that root is refused, never read as the invoking
-    // HEAD (Terra #6917). Lookups at other roots aren't affected (Opus
-    // #7736): the partial record can't bind them.
+    // HEAD. Lookups at other roots aren't affected: the partial record
+    // can't bind them.
     for (key, value) in keys.iter() {
         if let Some(id) = key
             .strip_prefix("mdkg.graph.")
@@ -1507,7 +1482,7 @@ fn checkout_head(
         // A clone that used a graph ref (an identity `.ref` record) and has
         // no graph checkout yet, as a rollback can leave it, never reads
         // the invoking HEAD: that checkout's `.mdkg` is whatever the code
-        // branch last held (#16207).
+        // branch last held.
         if let Some((key, name)) = keys.iter().find(|(k, _)| {
             k.strip_prefix("mdkg.graph.")
                 .and_then(|k| k.strip_suffix(".ref"))
@@ -1533,16 +1508,16 @@ fn checkout_head(
     // Explicit records bind the root their `.root` names. A legacy 0.7.0
     // record (no `.root`) binds whichever root its checkout holds its id
     // at: the repository root when the root config carries it, else the
-    // nested root that does (orchestrator #6947, checkout mode only; G19).
-    // An id with `.root` or `.ref` is explicitly bound (a `.ref` without
-    // `.root` binds the repository root); only a `.worktree`-only record is
-    // 0.7.0's legacy shape (Terra #8551).
+    // nested root that does (checkout mode only). An id with `.root` or
+    // `.ref` is explicitly bound (a `.ref` without `.root` binds the
+    // repository root); only a `.worktree`-only record is 0.7.0's legacy
+    // shape.
     let explicit = |id: &str| {
         keys.contains_key(&format!("mdkg.graph.{id}.root"))
             || keys.contains_key(&format!("mdkg.graph.{id}.ref"))
     };
-    // One graph per root (Terra #7776): two ids explicitly bound to this
-    // root would let either replace the other in a shared checkout.
+    // One graph per root: two ids explicitly bound to this root would let
+    // either replace the other in a shared checkout.
     let bound_here: Vec<&String> = records
         .iter()
         .map(|(id, _)| id)
@@ -1562,12 +1537,10 @@ fn checkout_head(
         ));
     }
     // Candidates are the checkouts with a record that can bind this root,
-    // each read once and by its committed graph id alone (orchestrator
-    // #6859). A checkout explicitly recorded only for other roots isn't a
-    // candidate here (Opus #6894, orchestrator #6947).
-    // An explicit binding at this root always wins: legacy records are
-    // candidates only where no id is explicitly bound (orchestrator #8573,
-    // Terra #8754).
+    // each read once and by its committed graph id alone. A checkout
+    // explicitly recorded only for other roots isn't a candidate here. An
+    // explicit binding at this root always wins: legacy records are
+    // candidates only where no id is explicitly bound.
     let relevant = |id: &str| {
         if explicit(id) {
             record_root(keys, id) == root
@@ -1600,8 +1573,8 @@ fn checkout_head(
             .any(|id| explicit(id) && record_root(keys, id) == root);
         let name = format!("worktrees/{admin}/HEAD");
         // Any relevant candidate that can't be read refuses the whole
-        // lookup (orchestrator, on Terra #6651): authority never falls
-        // through to another registered graph.
+        // lookup: authority never falls through to another registered
+        // graph.
         registered(common, admin)?;
         let commit = rev(repo, &name)?.ok_or_else(|| gone(admin))?;
         let graph_id = if bound_here {
@@ -1660,10 +1633,9 @@ fn committed_graph_id(
     let file = committed::config_file_dir(repo, commit, graph_root, dir)?;
     let config = parse_object(&file.path, &file.bytes)?;
     // Only the identity fields: the full config is validated for the
-    // single match (orchestrator #7628). Three cases (orchestrator #8608):
-    // a legacy config with no graph_id is no candidate; a graph_id that's
-    // present but malformed fails closed; an unreadable config fails
-    // closed (above).
+    // single match. Three cases: a legacy config with no graph_id is no
+    // candidate; a graph_id that's present but malformed fails closed; an
+    // unreadable config fails closed (above).
     match crate::config::read_identity(&config) {
         Ok((_, Some(id))) => Ok(Some(id.to_string())),
         Ok((_, None)) => Ok(None),
@@ -1710,13 +1682,12 @@ fn committed_graph_id_if_present(
 }
 
 /// The graph folder's name at `graph_root`: the `.dir` of the graph
-/// explicitly bound there (orchestrator #8321), else `.mdkg`.
+/// explicitly bound there, else `.mdkg`.
 fn dir_for(keys: &BTreeMap<String, String>, graph_root: &str) -> Result<String, Error> {
     let root = normalize_root(graph_root);
     // Every graph explicitly bound to this root, each with its effective
-    // folder: a missing or empty `.dir` is `.mdkg` (orchestrator #9719,
-    // Opus #9671). Differing folders are a conflict, never settled by key
-    // order (Opus #9270).
+    // folder: a missing or empty `.dir` is `.mdkg`. Differing folders are a
+    // conflict, never settled by key order.
     let mut dirs: Vec<(String, String)> = explicit_ids(keys)
         .into_iter()
         .filter(|id| record_root(keys, id) == root)
@@ -1734,9 +1705,8 @@ fn dir_for(keys: &BTreeMap<String, String>, graph_root: &str) -> Result<String, 
         && first != last
     {
         // `doctor --repair` only adds missing records, so the fix is named
-        // exactly (Terra #9705): the whole stale record, since removing
-        // only its `.root` would rebind it at the repository root (Opus
-        // #10313).
+        // exactly: the whole stale record, since removing only its `.root`
+        // would rebind it at the repository root.
         return Err(Error::new(
             "graph.identity_mismatch",
             format!(
@@ -1752,7 +1722,7 @@ fn dir_for(keys: &BTreeMap<String, String>, graph_root: &str) -> Result<String, 
 }
 
 /// Every id explicitly bound to a root (a `.root` or `.ref` record), less
-/// those whose `.ref` names another graph ref (Terra #9366).
+/// those whose `.ref` names another graph ref.
 fn explicit_ids(keys: &BTreeMap<String, String>) -> Vec<String> {
     let mut ids: Vec<String> = keys
         .keys()
@@ -1779,8 +1749,8 @@ fn explicit_ids(keys: &BTreeMap<String, String>) -> Vec<String> {
     ids
 }
 
-/// Refuses while any recorded root has conflicting folder records
-/// (orchestrator #9719): a writer never starts beside one.
+/// Refuses while any recorded root has conflicting folder records: a writer
+/// never starts beside one.
 fn check_all_folders(keys: &BTreeMap<String, String>) -> Result<(), Error> {
     let mut roots: Vec<String> = explicit_ids(keys)
         .iter()
@@ -1801,40 +1771,25 @@ fn gone(admin: &str) -> Error {
     )
 }
 
+mod worktree;
+
 /// A registered worktree whose admin folder and checkout still point at
-/// each other: `<common>/worktrees/<admin>/gitdir` names `<checkout>/.git`,
-/// and that `.git` file names the admin folder back.
+/// each other without crossing any symlinked ancestor: `<common>/worktrees/<admin>/gitdir`
+/// names `<checkout>/.git`, and that `.git` file names the admin folder back.
 fn registered(common: &Path, admin: &str) -> Result<(), Error> {
-    let admin_dir = common.join("worktrees").join(admin);
-    let read = |p: &Path| -> Option<String> {
-        let meta = std::fs::symlink_metadata(p).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        // Line endings only: a path may end in a space (Terra #6994).
-        mdkg_git::read_small(p)
-            .ok()
-            .map(|s| s.trim_end_matches(['\n', '\r']).to_owned())
-    };
-    // Either link may be relative (git 2.48's worktree.useRelativePaths):
-    // the forward one from the admin folder, the back one from the folder
-    // holding the checkout's `.git` file.
-    let gitdir = read(&admin_dir.join("gitdir")).ok_or_else(|| gone(admin))?;
-    let dot_git = admin_dir.join(&gitdir);
-    // Only a checkout's `.git` file is ever opened: the record must name
-    // one, and it must point back with git's own `gitdir: ` form.
-    if dot_git.file_name().is_none_or(|n| n != ".git") {
-        return Err(gone(admin));
-    }
-    let back = read(&dot_git).ok_or_else(|| gone(admin))?;
-    let back = back.strip_prefix("gitdir: ").ok_or_else(|| gone(admin))?;
-    let checkout = dot_git.parent().ok_or_else(|| gone(admin))?;
-    let same =
-        std::fs::canonicalize(checkout.join(back)).ok() == std::fs::canonicalize(&admin_dir).ok();
-    if !same {
-        return Err(gone(admin));
-    }
-    Ok(())
+    worktree::registered_checkout(common, admin).map(drop)
+}
+
+/// [`config_at_dir`], also listing committed agent names and `reports_to` at
+/// `commit` so locked mutations verify coordinator authority at the exact
+/// commit they read the index and config from.
+pub fn config_agents_at_dir(
+    repo: &Path,
+    commit: &str,
+    graph_root: &str,
+    dir: &str,
+) -> Result<Authority, Error> {
+    read_at_dir(repo, commit, graph_root, dir, Read::ConfigAndAgents)
 }
 
 /// The authority at `commit`, a full commit id.
@@ -1848,7 +1803,7 @@ pub fn authority_at_in(repo: &Path, commit: &str, graph_root: &str) -> Result<Au
 }
 
 /// [`authority_at_in`] for a graph whose folder under its root is `dir`
-/// (`mdkg.graph.<id>.dir`, orchestrator #8321).
+/// (`mdkg.graph.<id>.dir`).
 pub fn authority_at_dir(
     repo: &Path,
     commit: &str,
@@ -1860,7 +1815,7 @@ pub fn authority_at_dir(
 
 /// [`authority_at`] reading only the config: no agent definition is read
 /// (they're left empty), for callers that need only the settings and the
-/// graph id (orchestrator #15706).
+/// graph id.
 pub fn config_at(repo: &Path, commit: &str) -> Result<Authority, Error> {
     config_at_dir(repo, commit, "", committed::DEFAULT_DIR)
 }
@@ -1884,7 +1839,7 @@ fn read_at_dir(
 ) -> Result<Authority, Error> {
     // A config-only read never looks at `agents/`, and a config-and-agents
     // read checks nothing there: one oversized, linked or malformed
-    // definition file can't refuse either (Terra #15629).
+    // definition file can't refuse either.
     let mut listed = Vec::new();
     let (config_file, files) = match read {
         Read::Whole => {
@@ -2035,14 +1990,13 @@ pub fn graph_paths(config: &Config) -> Result<Vec<String>, Error> {
     graph_paths_dir(config, committed::DEFAULT_DIR)
 }
 
-/// [`graph_paths`] for a root graph whose folder is `dir` (orchestrator
-/// #8321).
+/// [`graph_paths`] for a root graph whose folder is `dir`.
 pub fn graph_paths_dir(config: &Config, dir: &str) -> Result<Vec<String>, Error> {
     let dir = committed::check_dir(dir)?;
     let mut paths: Vec<(String, String)> = vec![("root".into(), dir.clone())];
     for ws in &config.workspaces {
-        // The root workspace's folder is the graph folder itself (Terra
-        // #10216), never an implicit `.mdkg` beside it.
+        // The root workspace's folder is the graph folder itself, never an
+        // implicit `.mdkg` beside it.
         if ws.path.split('/').all(|c| c.is_empty() || c == ".") {
             continue;
         }

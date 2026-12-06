@@ -105,9 +105,8 @@ pub fn store_id(root: &Path) -> Option<String> {
         .ok()
 }
 
-/// Where a ref-mode graph's committed config lives, from the resolver
-/// every command uses, so a manual change targets exactly that
-/// (Terra #15782).
+/// Where a ref-mode graph's committed config lives, from the resolver every
+/// command uses, so a manual change targets exactly that.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct GraphData {
     /// The repository's common git folder: pass it as `git --git-dir`.
@@ -173,14 +172,13 @@ fn has_project(root: &Path) -> Result<bool, GraphError> {
     Ok(true)
 }
 
-/// The ref-mode root graph's folder. Ref mode keeps the repository-root
-/// graph at `.mdkg` (graph_git's bind, `graphref::graph_paths`;
-/// orchestrator #19410 on #16095): no mdkg writer records a root
-/// `mdkg.graph.<id>.dir`, so only a hand-set key names another folder. So
-/// doctor, config show, every bound command and the setup move into ref
-/// mode refuse one naming another folder, saying where the graph's config
-/// is on `tip` when there is one, and which key to unset.
-/// Records that disagree keep `GraphRef::folder`'s own refusal.
+/// The ref-mode root graph's folder. Ref mode keeps the repository-root graph
+/// at `.mdkg` (graph_git's bind, `graphref::graph_paths`): no mdkg writer
+/// records a root `mdkg.graph.<id>.dir`, so only a hand-set key names another
+/// folder. So doctor, config show, every bound command and the setup move
+/// into ref mode refuse one naming another folder, saying where the graph's
+/// config is on `tip` when there is one, and which key to unset. Records that
+/// disagree keep `GraphRef::folder`'s own refusal.
 pub fn root_graph_folder(
     top: &Path,
     graph: &mdkg_graph::graphref::GraphRef,
@@ -269,8 +267,7 @@ pub fn unsupported_root_folder(
         ),
     )
     .with_hint(match (has(dir), has(default)) {
-        // The move is done on the ref: only the record is left (Terra
-        // #16224).
+        // The move is done on the ref: only the record is left.
         (Some(false), Some(true)) => format!(
             "the graph is already in `{default}` on {graph_ref}, so remove the key: {unset}; or \
              stay in checkout mode (`{BIN} install --checkout-mode` moves back)"
@@ -452,7 +449,7 @@ pub fn layered(
     let ref_root = ref_mode_root(root)?;
     if let Some(top) = &ref_root {
         // Before any authority read, so a graph kept in another folder is
-        // named rather than reported missing from `.mdkg` (#16095).
+        // named rather than reported missing from `.mdkg`.
         check_ref_root_folder(top)?;
     }
     let project_root = ref_root.as_deref().unwrap_or(root);
@@ -654,11 +651,10 @@ pub fn ref_mode_probe(root: &Path, git_config_files: Option<&[PathBuf]>) -> RefP
 
 /// The coordinator refused a repository git found (an old git, a worktree
 /// link it doesn't trust, a skipped `.git`). Its common config, read through
-/// git's isolated parser, says whether ref mode may be configured
-/// (orchestrator #11014): a graph ref named, or a config that can't be read
-/// or parsed, refuses with the open's error, so no checkout copy stands in.
-/// No config, or no graph ref named, is checkout mode, and the command's own
-/// checks report the refusal.
+/// git's isolated parser, says whether ref mode may be configured: a graph
+/// ref named, or a config that can't be read or parsed, refuses with the
+/// open's error, so no checkout copy stands in. No config, or no graph ref
+/// named, is checkout mode, and the command's own checks report the refusal.
 fn refused_open(common: &Path, open: GraphError) -> RefProbe {
     const CAP: u64 = 1 << 20;
     let bytes = match mdkg_git::read_capped(&common.join("config"), CAP + 1) {

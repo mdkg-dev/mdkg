@@ -1,9 +1,9 @@
 //! The launcher trace corpus: what the frozen launcher (mdkg-run, run as
 //! `mdkg agents up`) did in each scenario, recorded once at a pinned commit
 //! against the fake harness (`mdkg-fake-harness`). The replacement launcher
-//! must reproduce it. It is a migration oracle (DKERNELFIRST): frozen,
-//! owned by one task, with an expiry, and deleted with mdkg-run at the
-//! cutover. No test ever runs mdkg-run against it.
+//! must reproduce it. It is a migration oracle: frozen, owned by one task,
+//! with an expiry, and deleted with mdkg-run at the cutover. No test ever
+//! runs mdkg-run against it.
 //!
 //! A trace ([`Trace`]) holds:
 //! - the launcher invocations and what they printed ([`Step`]);
@@ -28,8 +28,7 @@
 //! The recorder, and the debug-build call journal it read the launcher's
 //! reads and send inputs from, ran once at the pinned commit
 //! (`oracle.recorded_from`) and were then deleted: an oracle has no
-//! product caller (P3TRACE amendment 2). They stay in that commit's
-//! history.
+//! product caller. They stay in that commit's history.
 
 #![deny(dead_code, unused)]
 
@@ -51,10 +50,10 @@ use serde_json::{Map, Value, json};
 pub const SCHEMA: &str = "mdkg.launcher-trace.v1";
 
 /// The task that owns the corpus, and deletes it at the cutover.
-pub const OWNER: &str = "task-01a1f4db-f5b5-76d7-b847-3c1cdca26227";
+pub const OWNER: &str = "task-0192f3a4-0000-7000-8000-00000000c122";
 
-/// The day the corpus expires (DECISION in its task): the replay test
-/// fails from then on, so the oracle can't outlive its migration unseen.
+/// The day the corpus expires: the replay test fails from then on, so the
+/// oracle can't outlive its migration unseen.
 pub const EXPIRES: &str = "2027-03-01";
 
 /// A mail read's kind in a trace: one of the store's inbox reads (a wake
@@ -140,7 +139,7 @@ pub struct Trace {
     pub summary: String,
     pub oracle: Oracle,
     /// What the scenario could not drive through the fake harness, each
-    /// with its DECISION.
+    /// with its `DECISION:` note.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<String>,
     /// The graph's agents config and the store's lease TTL.
@@ -158,8 +157,8 @@ pub struct Trace {
     pub launcher_state: Value,
 }
 
-/// The oracle's terms (DKERNELFIRST): what it records, who owns it, when
-/// it expires, and what replaces it.
+/// The oracle's terms: what it records, who owns it, when it expires, and
+/// what replaces it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Oracle {

@@ -549,9 +549,8 @@ fn abandon_in(
         )
         .with_hint(format!("see open changesets with `{BIN} status`")));
     }
-    // Ref mode: a recorded changeset is published, and the graph ref
-    // holding its commit or its content can't be taken back by abandoning
-    // it (edd-01a18867, Settlement).
+    // Ref mode: a recorded changeset is published, and the graph ref holding
+    // its commit or its content can't be taken back by abandoning it.
     if let Some(mode) = &repo.mode {
         for id in &ids {
             if let Some(c) = state.changeset(*id)
@@ -740,8 +739,8 @@ mod tests {
         assert!(data.up_to_date && data.stacked.is_empty() && data.files.is_empty());
     }
 
-    /// A config this build can't read is refused before any store is
-    /// opened, whether or not the sync names a target (V1 F1).
+    /// A config this build can't read is refused before any store is opened,
+    /// whether or not the sync names a target.
     #[test]
     fn sync_refuses_an_unreadable_config_before_opening_the_store() {
         let f = Fixture::new("version");
@@ -769,7 +768,7 @@ mod tests {
     }
 
     /// A present `null` is no target: it's refused as usage, never read as
-    /// the whole graph (V1 F2).
+    /// the whole graph.
     #[test]
     fn a_null_names_nothing() {
         for (body, ok) in [
@@ -799,10 +798,10 @@ mod tests {
         assert_eq!(report.diagnostics[0].code, Code::CoordUnknownChangeset);
     }
 
-    /// Abandon judges the call's caller, not the process it runs in: a
-    /// caller carrying a turn's mark is refused before any store is opened
-    /// (V1 F3). A request naming both a changeset and a branch, or neither,
-    /// or no changeset id, is refused as usage, opening nothing either.
+    /// Abandon judges the call's caller, not the process it runs in: a caller
+    /// carrying a turn's mark is refused before any store is opened. A
+    /// request naming both a changeset and a branch, or neither, or no
+    /// changeset id, is refused as usage, opening nothing either.
     #[test]
     fn abandon_refuses_before_opening_the_store() {
         let f = Fixture::new("turn");

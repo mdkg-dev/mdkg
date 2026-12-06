@@ -1,6 +1,6 @@
-//! The pipeline's verifiers over mdkg-wire's (orchestrator #9489): strict
-//! Ed25519 for machine signatures, and wire's person verifier, whose
-//! grade becomes the gate's `machine_grade`.
+//! The pipeline's verifiers over mdkg-wire's: strict Ed25519 for machine
+//! signatures, and wire's person verifier, whose grade becomes the gate's
+//! `machine_grade`.
 
 use mdkg_ops::wire::KeyDirectory;
 use mdkg_wire::keys::Ed25519;
@@ -23,7 +23,7 @@ where
             person::PersonCheck::Verified(v) => PersonCheck::Verified(PersonKey {
                 key_id: v.key_id,
                 human: v.human,
-                // Anything but Present is machine grade (S41).
+                // Anything but Present is machine grade.
                 machine_grade: v.grade != Grade::Present,
             }),
             person::PersonCheck::Unknown => PersonCheck::Unknown,
@@ -50,7 +50,7 @@ mod tests {
         let v: &dyn Verifier = &Ed25519;
         assert!(v.verify(&key.public_key(), b"base", &sig));
         assert!(!v.verify(&key.public_key(), b"other", &sig));
-        // The all-zero key is small-order: never verifies (#6951).
+        // The all-zero key is small-order: never verifies.
         assert!(!v.verify(&[0; 32], b"base", &sig));
     }
 
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn the_gate_verifies_what_wire_s_client_signs() {
-        // #10448's vector: the signature base wire's client signs
+        // The signature base wire's client signs
         // (`sign::sign_machine`, `sign::sign_person`) is the one the Gate's
         // own RFC 9421 parser rebuilds, byte for byte, or the real Ed25519
         // checks below would fail. Every covered component is exercised:

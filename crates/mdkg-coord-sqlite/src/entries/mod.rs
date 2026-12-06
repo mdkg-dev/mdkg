@@ -1,6 +1,5 @@
-//! The ledger (edd-01a1878e, "mdkg flow", A27 and A29's gate): small,
-//! durable, typed entries on a node, each with a lifecycle tied to git
-//! SHAs.
+//! The ledger: small, durable, typed entries on a node, each with a lifecycle
+//! tied to git SHAs.
 //!
 //! - **Entries.** Questions, decisions, findings, issues, review rounds and
 //!   requirement states, keyed by the node's UUID, so a retype or a move of
@@ -134,7 +133,7 @@ impl Kind {
         Self::ALL.into_iter().find(|k| k.letter() == letter)
     }
 
-    /// Whether `state` is one of this kind's terminal states (A27, rule 1).
+    /// Whether `state` is one of this kind's terminal states.
     pub fn is_terminal(self, state: &str) -> bool {
         match self {
             Kind::Question => matches!(state, "closed" | "withdrawn" | "moved"),
@@ -156,8 +155,7 @@ impl std::fmt::Display for Kind {
     }
 }
 
-/// An actor's class for "Who may do what" (A27, rule 4), from what agent
-/// definitions already hold.
+/// An actor's ledger authorization class, derived from the agent definitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// An agent whose definition has `role: "worker"`.
@@ -168,7 +166,7 @@ pub enum Class {
     Person,
     /// On node N: an actor that isn't `human:*`, named as the
     /// `reports_to` of N's worker, an agent other than itself, and holding
-    /// no live lease on N (A27 rule 4, R52). Judged per node, inside the
+    /// no live lease on N. Judged per node, inside the
     /// op's write transaction ([`Env::definitions`]).
     Coordinator,
     Other,
@@ -185,7 +183,7 @@ impl Class {
         }
     }
 
-    /// The A27 ledger write classes this actor class can use where it
+    /// The ledger write classes this actor class can use where it
     /// applies. Individual operations also check node and entry state.
     pub fn write_classes(self) -> impl Iterator<Item = &'static str> {
         rules::Rule::ALL
@@ -253,7 +251,7 @@ pub enum EntryError {
     BadOp(String),
     /// A head-checked op ([`op::Action::checks_head`]) names its node, in
     /// the field given, by a handle other than the node's full canonical
-    /// id (ROUNDNODE V4 F5): refused before any node is read.
+    /// id: refused before any node is read.
     ShortHandle(String),
     /// A title or text out of bounds; names which.
     BadText(&'static str),
@@ -263,13 +261,13 @@ pub enum EntryError {
     NoNode,
     /// A node handle that doesn't resolve.
     NodeNotFound(String),
-    /// The entry's state doesn't allow this op (A27, rule 1).
+    /// The entry's state doesn't allow this op.
     BadTransition {
         entry: String,
         state: String,
         op: String,
     },
-    /// The actor's class may not make this op (A27, rule 4).
+    /// The actor's class may not make this op.
     NotAllowed {
         class: Class,
         op: String,
@@ -284,48 +282,47 @@ pub enum EntryError {
     RoundCapNeedsPerson,
     /// A requirement's attestation naming commit `commit` that the head
     /// `at` where a review last judged it unmet already holds, or, with
-    /// `at` none, after an unmet verdict that names no head (K6c): only a
+    /// `at` none, after an unmet verdict that names no head: only a
     /// fix made after the verdict can answer it.
     FixBeforeVerdict {
         entry: String,
         commit: String,
         at: Option<String>,
     },
-    /// A finding recorded by its fixer's attestation (ATTESTUNREC) naming
-    /// fix commit `commit` that head `at` of `round`, the node's last
-    /// closed review round, already holds, or, with `round` none, on a
-    /// node with no closed round: a fix answers a review it came after.
+    /// A finding recorded by its fixer's attestation naming fix commit
+    /// `commit` that head `at` of `round`, the node's last closed review
+    /// round, already holds, or, with `round` none, on a node with no closed
+    /// round: a fix answers a review it came after.
     FixBeforeReview {
         node: String,
         commit: Option<String>,
         round: Option<(String, String)>,
     },
-    /// A reopen whose reviewed SHA doesn't hold the fix (A27, rule 2).
+    /// A reopen whose reviewed SHA doesn't hold the fix.
     FixAfterRange {
         entry: String,
         fix: String,
         at: String,
     },
-    /// A verify whose SHA doesn't hold the fix (A27, rule 3).
+    /// A verify whose SHA doesn't hold the fix.
     NotCovered {
         entry: String,
         fix: String,
         at: String,
     },
     /// A verify at a SHA where the fix is undone: some fix commit's paths
-    /// all read there as at that commit's first parent (A27, rule 3).
+    /// all read there as at that commit's first parent.
     FixAbsent {
         entry: String,
         commit: String,
         at: String,
     },
-    /// A `review.complete` whose range isn't its round's (A27, rule 8).
+    /// A `review.complete` whose range isn't its round's.
     RangeMismatch {
         entry: String,
     },
     /// A `findings` verdict with no finding the completing reviewer
-    /// opened, reopened or seconded on the node since the round opened
-    /// (A27 rule 8, "A `findings` verdict is backed").
+    /// opened, reopened or seconded on the node since the round opened.
     VerdictUnbacked {
         entry: String,
     },
@@ -337,18 +334,18 @@ pub enum EntryError {
         request: String,
         checkout: String,
     },
-    /// A SHA that isn't in the repository, or isn't unique (A27, rule 5).
+    /// A SHA that isn't in the repository, or isn't unique.
     UnknownCommit(String),
     /// Git couldn't answer.
     Git(String),
-    /// The actor's class can't be judged, so the op is refused (A27 rule
-    /// 4, failing closed): the graph ref is missing or holds a definition
+    /// The actor's class can't be judged, so the op is refused. The graph
+    /// ref is missing or holds a definition
     /// that doesn't validate, a running agent's saved launcher spec
     /// differs from its committed `role` or `reports_to` (names the
     /// `<agent>.<field>`s), or a turn record can't be read.
     Unclassed(String),
-    /// More walks of review rounds than are judged (Terra's code review
-    /// #6548): coverage is refused rather than computed without a bound.
+    /// More walks of review rounds than are judged: coverage is refused
+    /// rather than computed without a bound.
     WalkLimit(usize),
     /// A review round past the node's cap ([`RoundCount`](rounds::RoundCount): the graph's
     /// cap of code rounds, abandoned, withdrawn and verify rounds not
@@ -364,17 +361,16 @@ pub enum EntryError {
         /// The graph's cap ([`Env::round_cap`]).
         cap: usize,
     },
-    /// A review request marked `verify` whose round isn't a verify round
-    /// (VELOCITY1119 A): `why` says which condition it misses, in fixed
-    /// words ([`check_verify`](rounds::check_verify)).
+    /// A review request marked `verify` whose round isn't a verify round:
+    /// `why` says which condition it misses, in fixed words
+    /// ([`check_verify`](rounds::check_verify)).
     VerifyRefused {
         node: String,
         why: &'static str,
     },
-    /// A review round that can't be withdrawn (`review.withdraw`,
-    /// REVIEWWITHDRAW): not a routing request's round, no longer untaken,
-    /// or a successor that doesn't match it; `why` says which, in fixed
-    /// words.
+    /// A review round that can't be withdrawn (`review.withdraw`): not a
+    /// routing request's round, no longer untaken, or a successor that
+    /// doesn't match it; `why` says which, in fixed words.
     NotWithdrawable {
         entry: String,
         why: &'static str,
@@ -387,14 +383,24 @@ pub enum EntryError {
         /// The request of the round it went to.
         successor: Option<String>,
     },
-    /// A re-point of a finding's fix (`fix` with `repoint`,
-    /// ENTRYREPOINT) that would change what was fixed.
+    /// A re-point of a finding's fix (`fix` with `repoint`) that would
+    /// change what was fixed.
     RepointRefused(Box<RepointRefusal>),
+    /// A fix's declared path its commit `commit` didn't change (`fix`
+    /// `paths`); a verify's watch scope (`confirm_fix_paths`) leaving out
+    /// a path the fix declared, or adding one head `commit` doesn't hold;
+    /// or a fix commit no path of the scope names (`fix_paths`).
+    ScopeRefused {
+        entry: String,
+        field: &'static str,
+        path: String,
+        commit: Option<String>,
+    },
 }
 
 /// [`EntryError::RepointRefused`]'s facts: finding `entry`'s fix commit
 /// `from` and the commit `to` it was to move to. `why` is
-/// [`REPOINT_NOT_FIX`], [`REPOINT_SAME`] or [`REPOINT_TREE`], with
+/// [`REPOINT_NOT_FIX`], [`REPOINT_SAME`], [`REPOINT_TREE`] or [`REPOINT_SCOPE`], with
 /// `trees` (`from`'s, then `to`'s) for the last.
 #[derive(Debug)]
 pub struct RepointRefusal {
@@ -410,14 +416,18 @@ pub struct RepointRefusal {
 pub const REPOINT_NOT_FIX: &str = "not_a_fix_commit";
 pub const REPOINT_SAME: &str = "same_commit";
 pub const REPOINT_TREE: &str = "tree_differs";
+/// `to` doesn't change every path the finding declared for `from`, or
+/// the finding's verification holds a narrowed scope and `to` changes
+/// other paths than `from`: it's reopened and verified again.
+pub const REPOINT_SCOPE: &str = "scope_differs";
 
 impl EntryError {
-    /// The diagnostic code (A27); `None` for a store failure, which the
+    /// The diagnostic code; `None` for a store failure, which the
     /// caller reports as it reports any.
     pub fn code(&self) -> Option<&'static str> {
         Some(match self {
             Self::Store(_) => return None,
-            Self::BadOp(_) | Self::ShortHandle(_) => "entry.bad_op",
+            Self::BadOp(_) | Self::ShortHandle(_) | Self::ScopeRefused { .. } => "entry.bad_op",
             Self::BadText(_) => "entry.bad_text",
             Self::NotFound(_) => "entry.not_found",
             Self::NoNode => "entry.no_node",
@@ -503,6 +513,12 @@ impl EntryError {
             Self::RoundWithdrawn { entry, successor } => {
                 json!({"entry": entry, "successor_request": successor})
             }
+            Self::ScopeRefused {
+                entry,
+                field,
+                path,
+                commit,
+            } => json!({"entry": entry, "field": field, "path": path, "commit": commit}),
             Self::RepointRefused(r) => json!({
                 "entry": r.entry, "from": r.from, "to": r.to, "why": r.why,
                 "from_tree": r.trees.as_ref().map(|t| &t.0),
@@ -554,7 +570,7 @@ impl std::fmt::Display for EntryError {
             Self::Store(e) => write!(f, "{e}"),
             Self::BadOp(field) if field == "op" => write!(f, "not a ledger op"),
             // A missing or malformed field names the field, never reads
-            // as an unknown op (e2e N5).
+            // as an unknown op.
             Self::BadOp(field) => write!(
                 f,
                 "the op's {field} is missing, not valid, or not one this op takes"
@@ -694,6 +710,41 @@ impl std::fmt::Display for EntryError {
                 f,
                 "{entry} was withdrawn: it takes no reply, completion, relay or other withdrawal"
             ),
+            Self::ScopeRefused {
+                entry,
+                field: "fix_paths",
+                commit: Some(commit),
+                ..
+            } => write!(
+                f,
+                "{entry}'s fix scope names no path its fix commit {commit} changed: declare its \
+                 paths again"
+            ),
+            Self::ScopeRefused {
+                entry,
+                field: "confirm_fix_paths",
+                path,
+                commit: Some(at),
+            } => write!(
+                f,
+                "{path:?} isn't a file entry in {at}'s tree: a watch path {entry}'s verify adds \
+                 is a blob, symlink or submodule the verified head holds"
+            ),
+            Self::ScopeRefused {
+                entry,
+                path,
+                commit: Some(commit),
+                ..
+            } => write!(
+                f,
+                "{commit} doesn't change {path:?}: {entry}'s fix declares only paths its commit \
+                 changed"
+            ),
+            Self::ScopeRefused { entry, path, .. } => write!(
+                f,
+                "the watch paths leave out {path:?}, which {entry}'s fix declared: a verify \
+                 confirms the declared paths and may add more"
+            ),
             Self::RepointRefused(r) => {
                 let RepointRefusal {
                     entry, from, to, ..
@@ -705,6 +756,11 @@ impl std::fmt::Display for EntryError {
                          fix keeps its tree"
                     ),
                     (REPOINT_SAME, _) => write!(f, "{entry}'s fix is already {to}"),
+                    (REPOINT_SCOPE, _) => write!(
+                        f,
+                        "{to} doesn't change the paths {entry}'s narrowed fix scope names for \
+                         {from}: reopen it, fix it at {to} and have it verified again"
+                    ),
                     _ => write!(f, "{from} isn't one of {entry}'s fix commits"),
                 }
             }
@@ -734,7 +790,7 @@ impl From<serde_json::Error> for EntryError {
 
 /// What the ledger needs from outside the store: node handles resolved
 /// against the graph index, and SHAs checked against the repository's
-/// pinned common directory, never an agent's checkout (A27, rule 5).
+/// pinned common directory, never an agent's checkout.
 /// A range's commits, each with its parents' full ids, the first parent
 /// first ([`Env::range_commits`]).
 pub type RangeCommits = Vec<(String, Vec<String>)>;
@@ -751,8 +807,8 @@ pub trait Env {
     fn commit(&self, sha: &str) -> Result<String, EntryError>;
     /// Whether `ancestor` is `head` or in its history (both full).
     fn contains(&self, ancestor: &str, head: &str) -> Result<bool, EntryError>;
-    /// [`Self::contains`] for an optional search, GATEWALK's gate-time
-    /// starts: answered in-process only, so it never starts git. `None`
+    /// [`Self::contains`] for an optional search, the gate-time starts':
+    /// answered in-process only, so it never starts git. `None`
     /// when this env can't say that way (grafts, replace refs, a `head`
     /// that names no commit here); the search then finds nothing, and the
     /// gate stands as its stored starts give it.
@@ -764,7 +820,7 @@ pub trait Env {
     /// The actor's class by its own definition, and the agents whose
     /// definitions name it as their `reports_to`, read when called: the
     /// store calls it inside the op's write transaction, so no definition
-    /// read earlier stands in (A27 rule 4, "When it's judged"). `None`
+    /// read earlier stands in. `None`
     /// keeps the change's own class, with no subordinates.
     fn definitions(&self, _actor: &str) -> Result<Option<(Class, Vec<String>)>, EntryError> {
         Ok(None)
@@ -775,20 +831,19 @@ pub trait Env {
     /// marked as some turn's (`MDKG_RUN_TURN`, or the D6 record of the
     /// agent `MDKG_ACTOR` names). A coordinator-class op through the CLI or
     /// MCP gets only the actor's own class then, and a person op is
-    /// refused: inside a turn an agent acts only through its ledger block
-    /// (A27 rule 4, A32).
+    /// refused: inside a turn an agent acts only through its ledger block.
     fn in_turn(&self, _actor: &str) -> Result<bool, EntryError> {
         Ok(false)
     }
     /// The node folder holding `node`, as lease keys spell it
     /// (`<folder>#<id>`, lowercase), read from the graph ref, never the
-    /// invoking checkout (the orchestrator on Terra's #6919, call 2).
+    /// invoking checkout.
     fn node_folder(&self, _node: &NodeLink) -> Result<NodeFolder, EntryError> {
         Ok(NodeFolder::Any)
     }
     /// The mailboxes the graph designates as routing mailboxes
-    /// (`coordination.reviews.routing_mailboxes` in its committed config,
-    /// REVIEWWITHDRAW): a review request whose sole recipient is one of
+    /// (`coordination.reviews.routing_mailboxes` in its committed
+    /// config): a review request whose sole recipient is one of
     /// them opens a round marked `routing`, which that mailbox or the
     /// node's coordinator may withdraw as a named reviewer's round opens
     /// in its place ([`replace_round_in`](withdraw::replace_round_in)). Read from trusted graph
@@ -818,10 +873,9 @@ pub trait Env {
         Err(EntryError::Git("this env can't tell a graph range".into()))
     }
     /// The main ref's tip and its upstream's (full SHAs), read-only;
-    /// `None` only when the main ref positively doesn't resolve (A27 rule
-    /// 8, anchoring). The git reads below default to an error, so an env
-    /// that doesn't implement them refuses rather than anchors or passes
-    /// (Terra's code review #6548).
+    /// `None` only when the main ref is known not to resolve. The Git
+    /// reads below default to an error, so an env
+    /// that doesn't implement them refuses rather than anchors or passes.
     fn main_tips(&self) -> Result<Option<Vec<String>>, EntryError> {
         Err(EntryError::Git("this env doesn't read the main ref".into()))
     }
@@ -842,19 +896,17 @@ pub trait Env {
     fn clean_remerge(&self, _merge: &str, _paths: &[String]) -> Result<bool, EntryError> {
         Ok(false)
     }
-    /// Of `heads` (full SHAs), the ones that are `at` or in its history
-    /// and that no other such head descends from (`at` itself when it is
-    /// one), in one walk of `at`'s history and one `merge-base
-    /// --independent`, never a check per pair (Terra's code review #9504,
-    /// major 5). A head not present locally is in no history here.
+    /// Of `heads` (full SHAs), the ones that are `at` or in its history and
+    /// that no other such head descends from (`at` itself when it is one), in
+    /// one walk of `at`'s history and one `merge-base --independent`, never a
+    /// check per pair. A head not present locally is in no history here.
     fn latest_heads(&self, _heads: &[String], _at: &str) -> Result<Vec<String>, EntryError> {
         Err(EntryError::Git("this env doesn't walk history".into()))
     }
-    /// The commits `head` has and `base` hasn't, each with its parents'
-    /// full ids, the first parent first, newest first; with
-    /// `first_parent`, only those on `head`'s first-parent line. Read
-    /// in-process (GATELAND). `None` when this env can't say, which
-    /// covers nothing.
+    /// The commits `head` has and `base` hasn't, each with its parents' full
+    /// ids, the first parent first, newest first; with `first_parent`, only
+    /// those on `head`'s first-parent line. Read in-process. `None` when this
+    /// env can't say, which covers nothing.
     fn range_commits(
         &self,
         _base: &str,
@@ -901,18 +953,17 @@ pub trait Env {
     }
     /// The graph store's folder from the repository's top (`.mdkg/`, or
     /// `sub/dir/.mdkg/`), ending in `/`: a commit that changed only paths
-    /// under it is a graph write (GATELAND R4). `None` when this env reads
-    /// no graph, so no commit is one.
+    /// under it is a graph write. `None` when this env reads no graph, so no
+    /// commit is one.
     fn graph_root(&self) -> Option<String> {
         None
     }
     /// The main ref's reflog (the ref the anchoring reads, never its
     /// upstream), newest first, among its newest 10,000 entries, read
-    /// in-process: each entry's old id (`None` where it created the ref)
-    /// and the commit it moved the ref to. The landing check reads the tip
-    /// a fast-forwarded head arrived on from it (GATELINEAR F1). `None`
-    /// when there's no main ref or no reflog, or this env can't say, which
-    /// bounds no fast-forward.
+    /// in-process: each entry's old id (`None` where it created the ref) and
+    /// the commit it moved the ref to. The landing check reads the tip a
+    /// fast-forwarded head arrived on from it. `None` when there's no main
+    /// ref or no reflog, or this env can't say, which bounds no fast-forward.
     fn main_reflog(&self) -> Result<Option<ReflogMoves>, EntryError> {
         Ok(None)
     }
@@ -951,12 +1002,11 @@ pub trait Env {
         Err(EntryError::Git("this env doesn't read trees".into()))
     }
     /// The id of commit `c`'s tree (`rev-parse <c>^{tree}`), read
-    /// in-process: what a re-point compares (ENTRYREPOINT).
+    /// in-process: what a re-point compares.
     fn commit_tree(&self, _c: &str) -> Result<String, EntryError> {
         Err(EntryError::Git("this env doesn't read trees".into()))
     }
-    /// A blob's bytes by object id, for the node file's own comparison
-    /// (A29, "The node's own file").
+    /// A blob's bytes by object id, used to compare revisions of the node file.
     fn blob(&self, _oid: &str) -> Result<Vec<u8>, EntryError> {
         Err(EntryError::Git("this env doesn't read blobs".into()))
     }
@@ -975,8 +1025,8 @@ pub trait Env {
     /// node handles ([`Env::node`]) and node folders ([`Env::node_folder`])
     /// where such an op's node is read. A head-checked op is given from
     /// the candidate's checkout, whose tree and config may predate the
-    /// node, so the CLI's env reads both on the graph authority
-    /// (ROUNDNODE); every other op keeps its own lookup.
+    /// node, so the CLI's env reads both on the graph authority; every
+    /// other op keeps its own lookup.
     fn head_checked(&self, _yes: bool) {}
 }
 
@@ -1121,8 +1171,8 @@ impl Override {
     }
 }
 
-/// One entry, as the store holds it. `data` holds the rest of its fields
-/// (A27): `node` (its id when opened), `opened`, `anchor`, `requirement`,
+/// One entry as stored. `data` holds the remaining fields, including
+/// `node` (its id when opened), `opened`, `anchor`, `requirement`,
 /// `asked_of`, `range`, `reviewers`, `answered_by`, `fix`, `verified`,
 /// `attested`, `answer`, `refs`, `duplicate_of`, `superseded_by`,
 /// `moved_to`, a decision's `evidence` and, for a proposed decision,
@@ -1235,7 +1285,7 @@ impl Entry {
 
     /// The commits a review round's reviewer judged, `(base, sha)`: its
     /// range, or for a verify round only those after the head it was
-    /// marked to judge after (`verify.after`, P2CAP C). What every
+    /// marked to judge after (`verify.after`). What every
     /// coverage read takes: walks, `entry verify`, the fixes a clean
     /// completion verifies, and another task's clean round as a cover.
     pub fn reviewed_range(&self) -> Option<(String, String)> {
@@ -1262,12 +1312,12 @@ impl Entry {
         self.data.get("abandoned").is_some_and(|a| !a.is_null())
     }
 
-    /// Its state after the change, without its texts (A27, "Records"):
+    /// Its state after the change, without its texts:
     /// what `entry.open` and `entry.change` records carry.
     pub fn snapshot(&self) -> Value {
         let field = |k: &str| self.data.get(k).cloned().unwrap_or(Value::Null);
         let list = |k: &str| self.data.get(k).cloned().unwrap_or_else(|| json!([]));
-        json!({
+        let mut snapshot = json!({
             "kind": self.kind.as_str(),
             "state": self.state,
             "severity": self.severity,
@@ -1301,11 +1351,17 @@ impl Entry {
             "predecessor": field("predecessor"),
             "title_digest": crate::log::text_digest(&self.title),
             "text_digest": self.text.as_deref().map(crate::log::text_digest),
-        })
+        });
+        // A fix's declarations, kept with the event that made them
+        // across later re-points and supersedes; absent where none were.
+        if let Some(declared) = self.data.get("fix_declared_paths") {
+            snapshot["fix_declared_paths"] = declared.clone();
+        }
+        snapshot
     }
 
     /// The whole entry for a read: identity, classification, content,
-    /// context and transitions (A27, "Fields"), with times as ms.
+    /// context and transitions, with times as ms.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();
         out.insert("node".into(), self.node.id.clone().into());
@@ -1368,7 +1424,7 @@ pub struct Change<'a> {
     pub actor: &'a str,
     pub class: Class,
     /// The node implied when the op names none: a CLI's `<node>`
-    /// argument, or a turn's single card (A32).
+    /// argument, or a turn's single card.
     pub node: Option<&'a NodeLink>,
     /// The message the op came in, if any (a reply's import).
     pub message: Option<&'a str>,
@@ -1407,8 +1463,7 @@ impl Changed {
 }
 
 /// What an op did: the entries it changed, in order, or, for an `add`
-/// that repeats an open finding, the finding it named instead (A32,
-/// "Duplicates").
+/// that repeats an open finding, the existing finding.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Applied {
     pub changed: Vec<Changed>,

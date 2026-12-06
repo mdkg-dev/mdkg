@@ -170,13 +170,13 @@ fn checked(s: &Scratch, start: Option<&[u8]>, key: &str) -> &'static str {
     verdict
 }
 
-const GID: &str = "01a1febb-0236-72c7-97e1-3afdffaa7445";
-const ID: &str = "mdkg.graph.01a1febb-0236-72c7-97e1-3afdffaa7445";
+const GID: &str = "0192f3a4-0000-7000-8000-000000000c06";
+const ID: &str = "mdkg.graph.0192f3a4-0000-7000-8000-000000000c06";
 
 /// The layouts: git's own (`git init`'s, git-written records) and the
 /// ones a hand edit leaves.
 fn layouts() -> Vec<(&'static str, Option<Vec<u8>>)> {
-    let sub = "[mdkg \"graph.01a1febb-0236-72c7-97e1-3afdffaa7445\"]";
+    let sub = "[mdkg \"graph.0192f3a4-0000-7000-8000-000000000c06\"]";
     let dotted = format!("[mdkg.graph \"{GID}\"]");
     let raw: Vec<(&str, String)> = vec![
         ("empty", String::new()),
@@ -209,7 +209,7 @@ fn layouts() -> Vec<(&'static str, Option<Vec<u8>>)> {
         ("crlf empty section", format!("[core]\r\n{sub}\r\n[x]\r\n")),
         ("crlf empty before", format!("[core]\r\n{sub}\r\n\troot = sub\r\n[x]\r\n")),
         ("crlf comment", format!("[core]\r\n{sub}\r\n\troot = sub ; c\r\n# n\r\n[x]\r\n")),
-        ("legacy header", "[core]\n\tbare = false\n[mdkg.graph.01A1FEBB-0236-72c7-97e1-3afdffaa7445]\n\troot = sub\n".into()),
+        ("legacy header", "[core]\n\tbare = false\n[mdkg.graph.0192F3A4-0000-7000-8000-000000000c06]\n\troot = sub\n".into()),
         ("multiple values", format!("{sub}\n\troot = a\n\troot = b\n")),
         // Several values, for --unset-all: each removed, a section left
         // empty with them (git's maybe_remove_section over later matches).
@@ -230,14 +230,14 @@ fn layouts() -> Vec<(&'static str, Option<Vec<u8>>)> {
         ("quoted", format!("{sub}\n\troot = \"a # b\" ; c\n\tref = r\n")),
         ("implicit true", format!("{sub}\n\troot\n\tref = r\n")),
         ("key before a section", format!("k = v\n{sub}\n\troot = sub\n")),
-        ("other case", "[MDKG \"graph.01a1febb-0236-72c7-97e1-3afdffaa7445\"]\n\tROOT = sub\n".into()),
-        ("other subsection case", "[mdkg \"graph.01A1FEBB-0236-72c7-97e1-3afdffaa7445\"]\n\troot = sub\n".into()),
+        ("other case", "[MDKG \"graph.0192f3a4-0000-7000-8000-000000000c06\"]\n\tROOT = sub\n".into()),
+        ("other subsection case", "[mdkg \"graph.0192F3A4-0000-7000-8000-000000000c06\"]\n\troot = sub\n".into()),
         ("plain mdkg", "[mdkg]\n\tmainRef = main\n[core]\n\tbare = false\n".into()),
         // A dotted section name with a quoted subsection names the same
         // section (review 1 F1).
         ("dotted section", format!("[core]\n\tbare = false\n{dotted}\n\troot = sub\n[x]\n")),
         ("dotted, upper case", format!("[MDKG.Graph \"{GID}\"]\n\troot = sub\n")),
-        ("dotted, other subsection case", "[mdkg.graph \"01A1FEBB-0236-72c7-97e1-3afdffaa7445\"]\n\troot = sub\n".into()),
+        ("dotted, other subsection case", "[mdkg.graph \"0192F3A4-0000-7000-8000-000000000c06\"]\n\troot = sub\n".into()),
         ("both spellings", format!("{dotted}\n\troot = a\n{sub}\n\tdir = d\n")),
         ("both spellings, one key", format!("{dotted}\n\troot = a\n{sub}\n\troot = b\n")),
         ("both spellings, reversed", format!("{sub}\n\troot = a\n{dotted}\n\tdir = d\n[x]\n")),

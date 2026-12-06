@@ -178,8 +178,8 @@ fn the_last_id_is_kept_for_resuming() {
 
 #[test]
 fn an_id_for_an_event_that_never_ended_isnt_resumed_from() {
-    // Terra 2 #10460: the id commits at the event's blank line, so a cut
-    // after `id: 2` resumes from 1 and event 2 is sent again.
+    // The id commits at the event's blank line, so a cut after `id: 2`
+    // resumes from 1 and event 2 is sent again.
     for cut in [
         &b"id: 1\ndata: a\n\nid: 2\n"[..],
         b"id: 1\ndata: a\n\nid: 2\nevent: x\ndata: b\n",
@@ -206,7 +206,7 @@ fn an_id_for_an_event_that_never_ended_isnt_resumed_from() {
 
 #[test]
 fn an_event_may_carry_exactly_its_limit() {
-    // Terra 2 #10460 #2: the LF after the last data line isn't data.
+    // The LF after the last data line isn't data.
     let read = |data: &[u8]| {
         let bytes = [b"data: ", data, b"\n\n"].concat();
         SseReader::with_limits(&bytes[..], 64, 16).next_event()
@@ -232,8 +232,8 @@ fn an_event_may_carry_exactly_its_limit() {
 
 #[test]
 fn a_long_line_read_in_small_pieces_is_whole() {
-    // Terra 2 #10460 #3: scanned once, moved rarely, and still correct
-    // across many reads, with lines either side of it.
+    // Scanned once, moved rarely, and still correct across many reads, with
+    // lines either side of it.
     let long = vec![b'z'; MAX_LINE - 6];
     let bytes = [
         b"data: a\n\ndata: ".as_slice(),

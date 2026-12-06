@@ -1,6 +1,5 @@
 //! `mdkg node edit` and `mdkg node save`: their arguments, stdin and text.
-//! The operations are `mdkg_api::record::copy`'s (edd-01a18867, "Editing a
-//! node body").
+//! The operations are `mdkg_api::record::copy`'s.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

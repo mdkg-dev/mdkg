@@ -23,34 +23,41 @@ pub fn run_bounded(
     max: u64,
     limit: Duration,
 ) -> std::io::Result<std::process::Output> {
-    // Tracked, so a SIGTERM or SIGINT to mdkg reaches it and what it starts
-    // (a `git worktree add` an install runs, say) before mdkg exits.
-    let child = mdkg_git::children::spawn(
-        command
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )?;
-    let (stdin, out, err) = {
-        let mut c = child.child();
-        (c.stdin.take(), c.stdout.take(), c.stderr.take())
-    };
-    if let (Some(data), Some(mut stdin)) = (input, stdin) {
-        let data = data.to_vec();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
-        });
-    }
-    let out = out.map(|r| Box::new(r) as OutputPipe);
-    let err = err.map(|r| Box::new(r) as OutputPipe);
-    collect_bounded_output(child, out, err, max, limit)
+    collect_bounded_output(max, limit, || {
+        // Tracked, so a SIGTERM or SIGINT to mdkg reaches it and what it starts
+        // (a `git worktree add` an install runs, say) before mdkg exits.
+        let child = mdkg_git::children::spawn(
+            command
+                .stdin(if input.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?;
+        let (stdin, out, err) = {
+            let mut c = child.child();
+            (c.stdin.take(), c.stdout.take(), c.stderr.take())
+        };
+        if let (Some(data), Some(mut stdin)) = (input, stdin) {
+            let data = data.to_vec();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&data);
+            });
+        }
+        let out = out.map(|r| Box::new(r) as OutputPipe);
+        let err = err.map(|r| Box::new(r) as OutputPipe);
+        Ok((child, out, err))
+    })
 }
 
 type OutputPipe = Box<dyn std::io::Read + Send>;
+type ChildPipes = (
+    mdkg_git::children::Tracked,
+    Option<OutputPipe>,
+    Option<OutputPipe>,
+);
 
 fn read_output_pipe(
     mut r: impl std::io::Read,
@@ -72,13 +79,20 @@ fn read_output_pipe(
 // The pipe inputs are separate from the child so read faults can be injected
 // deterministically without process-wide environment or filesystem tricks.
 fn collect_bounded_output(
-    child: mdkg_git::children::Tracked,
-    out: Option<OutputPipe>,
-    err: Option<OutputPipe>,
     max: u64,
     limit: Duration,
+    start: impl FnOnce() -> std::io::Result<ChildPipes>,
 ) -> std::io::Result<std::process::Output> {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let deadline = Instant::now().checked_add(limit).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "command timeout overflows its deadline",
+        )
+    })?;
+    let (child, out, err) = start()?;
     let over = std::sync::Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<(usize, std::io::Result<Vec<u8>>)>();
     let drain = |r: Option<OutputPipe>,
@@ -96,33 +110,52 @@ fn collect_bounded_output(
     };
     drain(out, 0, max.saturating_add(1), Some(over.clone()));
     drain(err, 1, STDERR_CAPTURE_LIMIT, None);
-    drop(tx);
+    // Keep the channel connected while polling a child that has already
+    // closed both pipes. Once it exits, only its pipe readers matter.
+    let mut child_running = Some(tx);
     let too_large = || std::io::Error::other("its output was too large");
     let late = || std::io::Error::new(std::io::ErrorKind::TimedOut, "it didn't finish in time");
-    let started = Instant::now();
-    let status = loop {
-        if over.load(Ordering::SeqCst) {
-            stop(&mut child.child());
-            return Err(too_large());
-        }
-        let waited = child.child().try_wait()?;
-        if let Some(status) = waited {
-            break status;
-        }
-        if started.elapsed() > limit {
-            stop(&mut child.child());
-            return Err(late());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let mut exited = None;
     let mut got: [Option<Vec<u8>>; 2] = [None, None];
-    while got.iter().any(Option::is_none) {
-        let left = limit.saturating_sub(started.elapsed());
-        match rx.recv_timeout(left.max(Duration::from_millis(50))) {
-            Ok((slot, buf)) => got[slot] = Some(buf?),
+    let mut pipe_error = None;
+    let status = loop {
+        if exited.is_none() {
+            if over.load(Ordering::SeqCst) {
+                stop(&mut child.child());
+                return Err(too_large());
+            }
+            exited = child.child().try_wait()?;
+            if exited.is_some() {
+                drop(child_running.take());
+            }
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let wait = if let Some(status) = exited {
+            if let Some(error) = pipe_error.take() {
+                return Err(error);
+            }
+            if got.iter().all(Option::is_some) {
+                break status;
+            }
+            // recv_timeout builds its own deadline. Use short waits even
+            // when the caller's deadline is near Instant's upper limit.
+            left.clamp(Duration::from_millis(50), Duration::from_secs(60))
+        } else {
+            if left.is_zero() {
+                stop(&mut child.child());
+                return Err(late());
+            }
+            left.min(Duration::from_millis(10))
+        };
+        match rx.recv_timeout(wait) {
+            Ok((slot, Ok(buf))) => got[slot] = Some(buf),
+            Ok((_, Err(error))) => {
+                pipe_error.get_or_insert(error);
+            }
+            Err(RecvTimeoutError::Timeout) if exited.is_none() || wait < left => {}
             Err(_) => return Err(late()),
         }
-    }
+    };
     let [stdout, stderr] = got.map(Option::unwrap_or_default);
     if stdout.len() as u64 > max {
         return Err(too_large());
@@ -290,8 +323,9 @@ mod tests {
             let mut pipes: [Option<OutputPipe>; 2] = [None, None];
             pipes[slot] = Some(Box::new(fault_after_frame(size)));
             let [out, err] = pipes;
-            let error = collect_bounded_output(child, out, err, 1024, Duration::from_secs(60))
-                .expect_err("a partial stream must not become Output");
+            let error =
+                collect_bounded_output(1024, Duration::from_secs(60), || Ok((child, out, err)))
+                    .expect_err("a partial stream must not become Output");
             assert_eq!(error.to_string(), "injected pipe read failure");
         }
     }
@@ -303,6 +337,14 @@ mod tests {
                 .expect_err("capture and drain both propagate errors");
             assert_eq!(error.to_string(), "injected pipe read failure");
         }
+    }
+
+    #[test]
+    fn an_overflowing_deadline_is_refused_before_start() {
+        let error = collect_bounded_output(100, Duration::MAX, || panic!("child started"))
+            .expect_err("overflowing command timeout");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("overflows its deadline"));
     }
 
     #[test]

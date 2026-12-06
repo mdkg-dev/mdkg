@@ -10,11 +10,11 @@ fn str_field<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 /// A node's line in `list`, `search` and the graph views: its id (and the
-/// 0.6.0 id it had, when migrated), then status/priority and title. A
-/// full id is 41 columns, so the line holds only what a reader needs to
-/// fit 80 (RC1 U8): no type column when the id already starts with it (a
-/// 0.7.0 id always does), no path (`show` has it), and no placeholder for
-/// a field `--fields` left out. JSON keeps every field.
+/// 0.6.0 id it had, when migrated), then status/priority and title. A full id
+/// is 41 columns, so the line holds only what a reader needs to fit 80: no
+/// type column when the id already starts with it (a 0.7.0 id always does),
+/// no path (`show` has it), and no placeholder for a field `--fields` left
+/// out. JSON keeps every field.
 ///
 /// Node text is the repository's own, maybe hostile, so control, format
 /// and bidirectional characters are escaped: no title, path or field can
@@ -210,8 +210,8 @@ fn warning_lines(warnings: &[&mdkg_format::Diagnostic]) -> (Vec<String>, bool) {
     for (code, list) in by_code {
         let first = list[0];
         if list.len() == 1 {
-            // As `eprint_diagnostic` prints it: location, message and
-            // hint escaped (Terra #15588).
+            // As `eprint_diagnostic` prints it: location, message and hint
+            // escaped.
             lines.extend(crate::output::diagnostic_lines(first));
             continue;
         }
@@ -229,7 +229,7 @@ fn warning_lines(warnings: &[&mdkg_format::Diagnostic]) -> (Vec<String>, bool) {
 }
 
 /// Whether text `validate` prints a run notice: always, except a warning
-/// under `--quiet`, which hides warnings only (orchestrator #15911).
+/// under `--quiet`, which hides warnings only.
 fn notice_shown(shown: Warnings, notice: &mdkg_format::Diagnostic) -> bool {
     shown != Warnings::None || notice.severity != mdkg_format::Severity::Warning
 }
@@ -267,12 +267,11 @@ fn print_validate(report: Report<ValidateData>, shown: Warnings) -> u8 {
     for d in report.diagnostics.iter().filter(|d| !is_warning(d)) {
         output::eprint_diagnostic(d);
     }
-    // The report holds the files' errors and warnings first (as many as
-    // its data counts), then notices about this run, such as
-    // graph.no_code_base when --changed-only has no code base: text
-    // prints each notice in full, as JSON carries it (e2e B11). --quiet
-    // hides warnings only: an info notice, such as a recovered write's
-    // one-time receipt, still prints (orchestrator #15911).
+    // The report holds the files' errors and warnings first (as many as its
+    // data counts), then notices about this run, such as graph.no_code_base
+    // when --changed-only has no code base: text prints each notice in full,
+    // as JSON carries it. --quiet hides warnings only: an info notice, such
+    // as a recovered write's one-time receipt, still prints.
     let counted = report
         .data
         .as_ref()

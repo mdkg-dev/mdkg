@@ -807,11 +807,11 @@ fn goal_read(lease: &Inputs, from_worktree: bool) -> GoalRead {
     }
 }
 
-/// An assigning read's view of the coordinator: the view, or, when the
-/// store doesn't open, none and the failure (READYHOLD F6). The read then
-/// still answers in the hold shape, every item held as unreadable
-/// ([`unopened_holds`]), and fails with the store's error
-/// ([`with_failure`]), so it's never taken for "nobody holds anything".
+/// An assigning read's view of the coordinator: the view, or, when the store
+/// doesn't open, none and the failure. The read then still answers in the
+/// hold shape, every item held as unreadable ([`unopened_holds`]), and fails
+/// with the store's error ([`with_failure`]), so it's never taken for "nobody
+/// holds anything".
 fn assigning_view(
     call: &Call,
     notices: &mut Vec<Diagnostic>,
@@ -820,7 +820,7 @@ fn assigning_view(
     match crate::view::open(call, notices) {
         Ok(view) => Ok((crate::view::effective_or_fail(Ok(view), nodes)?, None)),
         Err(e) => {
-            // Only the store can say a done node settled (A29).
+            // Only the store can say a done node settled.
             crate::records::mark_unknown(nodes);
             Ok((None, Some(e)))
         }
@@ -851,6 +851,25 @@ fn record(view: Option<&View>, n: &IndexNode) -> Option<Value> {
     crate::records::records(view, &[n], &[]).pop()
 }
 
+/// Opens review holds for an assigning read, recording any store open error
+/// into `failed` so [`with_failure`] refuses the report instead of answering ok.
+fn read_holds(
+    call: &Call,
+    repo: &Repo,
+    failed: &mut Option<GraphError>,
+    notices: &mut Vec<Diagnostic>,
+) -> Holds {
+    if let Some(e) = failed {
+        return unopened_holds(e);
+    }
+    let mut open_err = None;
+    let holds = Holds::read(repo, || {
+        holds_store(call, notices).inspect_err(|e| open_err = Some(e.clone()))
+    });
+    *failed = open_err;
+    holds
+}
+
 /// The `node.next` operation: the next ready work item nobody else holds,
 /// with its full record; with `id`, the first ready one on that node's
 /// `next` chain.
@@ -859,6 +878,14 @@ pub(crate) fn next(call: &Call, req: &NextRequest) -> Report<NextData> {
 }
 
 fn next_report(call: &Call, req: &NextRequest) -> Result<Report<NextData>, GraphError> {
+    next_report_with(call, req, || {})
+}
+
+fn next_report_with(
+    call: &Call,
+    req: &NextRequest,
+    between_reads: impl FnOnce(),
+) -> Result<Report<NextData>, GraphError> {
     let lease = Inputs::of(call)?;
     let root = call.files()?;
     let config = config::load(root)?;
@@ -866,15 +893,16 @@ fn next_report(call: &Call, req: &NextRequest) -> Result<Report<NextData>, Graph
     let mut notices = Vec::new();
     // `next` hands out work: never as if nobody held anything. A store
     // that doesn't open holds every item, as an unreadable ledger does.
-    let (view, failed) = assigning_view(call, &mut notices, &mut index.nodes)?;
+    let (view, mut failed) = assigning_view(call, &mut notices, &mut index.nodes)?;
+    between_reads();
     let repo = lease.repo(call.root()).ok();
     // A lease authority that's configured but can't be used fails it, as
     // an unreadable store does: who holds what can't be known.
     // A refusal before the hold shape gives the store's error first, as
     // it did before the hold shape.
-    let first = |e: GraphError| failed.clone().unwrap_or(e);
     if let Some(repo) = &repo {
-        crate::leases::authority::find(repo, &lease.env).map_err(first)?;
+        crate::leases::authority::find(repo, &lease.env)
+            .map_err(|e| failed.clone().unwrap_or(e))?;
     }
     let prefix = repo.as_ref().map(|r| r.prefix.clone()).unwrap_or_default();
     let actor = match &repo {
@@ -888,10 +916,9 @@ fn next_report(call: &Call, req: &NextRequest) -> Result<Report<NextData>, Graph
         .and_then(|r| crate::leases::status::authority_notice(r, &lease.env));
     // It hands out work, as `goal next` does: an item a review holds isn't
     // offered, and with the ledger unreadable nothing is.
-    let holds = match (&repo, &failed) {
-        (_, Some(e)) => unopened_holds(e),
-        (Some(r), None) => Holds::read(r, || lease.store(r, &mut notices)),
-        (None, None) => Holds::absent(),
+    let holds = match repo.as_ref() {
+        Some(r) => read_holds(call, r, &mut failed, &mut notices),
+        None => failed.as_ref().map_or_else(Holds::absent, unopened_holds),
     };
     let unverified = holds.unverified(Purpose::Assign);
     let free = |n: &IndexNode| {
@@ -915,7 +942,8 @@ fn next_report(call: &Call, req: &NextRequest) -> Result<Report<NextData>, Graph
         )
     };
     if let Some(id) = &req.id {
-        let (node, notes) = crate::entries::env::noted_node(&index, id, "id").map_err(first)?;
+        let (node, notes) = crate::entries::env::noted_node(&index, id, "id")
+            .map_err(|e| failed.clone().unwrap_or(e))?;
         notices.extend(notes);
         let qid = node.qid.clone();
         // Follow the `next` chain to the first item that's available.
@@ -1118,7 +1146,7 @@ fn current_report(
                 .collect()
         })
         .unwrap_or_default();
-    // Its active node may be in another clone's store (E1).
+    // Its active node may be in another clone's store.
     diagnostics.extend(mdkg_graph::graph_checks::absent_pointers(&index, goal));
     // A goal an agent's definition names is that lane's own, so it doesn't
     // compete for the workspace's focus.
@@ -1172,22 +1200,18 @@ fn named_goal(
     Ok(node.clone())
 }
 
-/// The store [`Holds::read`] reads review rounds from, opened as the
-/// call's graph opens one for a read
-/// ([`crate::kernel::GraphState::open_store_or_read_only`]): read-only,
-/// under the graph's switch, when the graph is (`--read-only`), and
-/// read-only too when this process can't write it, so neither reads as
-/// "nothing is held". Its upgrade notices go to `notices`.
-pub(crate) fn holds_store(call: &Call, notices: &mut Vec<Diagnostic>) -> Result<Store, GraphError> {
-    let (store, _) = call.graph()?.open_store_or_read_only()?;
-    let store = store.ok_or_else(|| {
+/// The store [`Holds::read`] reads review rounds from, opened read-only
+/// without creating or upgrading the store ([`Call::open_read_only_store`]).
+pub(crate) fn holds_store(
+    call: &Call,
+    _notices: &mut Vec<Diagnostic>,
+) -> Result<Store, GraphError> {
+    call.open_read_only_store()?.ok_or_else(|| {
         GraphError::failure(
             Code::CoordStoreFailed,
             "this repository has no coordinator store yet",
         )
-    })?;
-    notices.extend(crate::store::upgrade_notices(&store));
-    Ok(store)
+    })
 }
 
 /// The `goal.next` operation: the goal's next ready item for the actor,
@@ -1210,7 +1234,7 @@ fn goal_next_report(
     let mut notices = Vec::new();
     // It hands out work, so it needs the leases: a store that doesn't open
     // holds every item, as an unreadable ledger does.
-    let (view, failed) = assigning_view(call, &mut notices, &mut index.nodes)?;
+    let (view, mut failed) = assigning_view(call, &mut notices, &mut index.nodes)?;
     // With no id, the goal the actor's definition names comes before the
     // workspace's focus. A read that can't answer in the hold shape (no
     // goal to read) fails with the store's error first, as it did before
@@ -1248,10 +1272,7 @@ fn goal_next_report(
     let prefix = repo.prefix.clone();
     // One ledger read: an item a lease or a review holds is reported, not
     // offered; with the ledger unreadable, every item is held.
-    let holds = match &failed {
-        Some(e) => unopened_holds(e),
-        None => Holds::read(&repo, || holds_store(call, &mut notices)),
-    };
+    let holds = read_holds(call, &repo, &mut failed, &mut notices);
     diagnostics.extend(holds.unverified(Purpose::Assign));
     let mut passed_over = Vec::new();
     let candidates: Vec<&IndexNode> = index
@@ -1322,7 +1343,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    const TASK: &str = "task-01a1f1ad-bb5c-777b-b5a6-000000000001";
+    const TASK: &str = "task-0192f3a4-0000-7000-8000-00000000c113";
 
     /// A git checkout holding a graph with one `todo` task tagged `tags`,
     /// removed when dropped.
@@ -1475,7 +1496,7 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, \
-                 opened_ms, updated_ms) VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', \
+                 opened_ms, updated_ms) VALUES ('0192f3a4-0000-7000-8000-00000000c118', \
                  'V1', 'review', 'requested', 'r', jsonb('{}'), 0, 0)",
             )
             .unwrap();
@@ -1486,11 +1507,11 @@ mod tests {
             &Ledger::Unreadable("the coordinator store's review rounds didn't read".into())
         );
         // A completed round whose data is text SQLite's JSON takes (JSON5)
-        // but isn't JSON: its head can't be read (F1).
+        // but isn't JSON: its head can't be read.
         let conn = rusqlite::Connection::open(fx.store_path()).unwrap();
         conn.execute_batch(
             "DELETE FROM entries; INSERT INTO entries (node_uuid, entry_id, kind, state, title, \
-             data, opened_ms, updated_ms) VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', 'V1', \
+             data, opened_ms, updated_ms) VALUES ('0192f3a4-0000-7000-8000-00000000c118', 'V1', \
              'review', 'closed', 'r', '{range: {sha: ''abc''}, request: ''r1''}', 0, 0)",
         )
         .unwrap();
@@ -1498,7 +1519,7 @@ mod tests {
         let holds = Holds::read(&fx.repo(), || fx.open());
         check(&holds);
         // The file is there but empty (cut short, no log to recover): never
-        // opened, so never made again by the read (F2).
+        // opened, so never made again by the read.
         let wal = |end: &str| {
             let mut p = fx.store_path().into_os_string();
             p.push(end);
@@ -1543,7 +1564,7 @@ mod tests {
                 vec!["archived-realign1117"],
             ),
             ("folded-into-672d", "folded", vec!["folded-into-672d"]),
-            // Graph text the shell must never read as syntax (F4).
+            // Graph text the shell must never read as syntax.
             (
                 "archived-peer's-$(touch pwned)-`id`-\\n",
                 "archived",
@@ -1592,5 +1613,80 @@ mod tests {
             let index = index::build(&fx.0, &config).unwrap();
             assert!(available(&index, &n, &config, None, "lane-a", ""), "{tags}");
         }
+    }
+
+    /// `next` uses the non-upgrading, non-creating read-only hold reader and
+    /// propagates its refusal if a schema-8 store appears strictly between
+    /// `assigning_view` (which saw no store) and `Holds::read`; the store stays
+    /// byte-identical with no backup copies, no work is offered, and a
+    /// disappearing store is never recreated.
+    #[test]
+    fn next_hold_reader_refuses_schema_8_appearing_between_view_and_hold_reads() {
+        let fx = Fixture::new("");
+        let kernel = crate::Kernel::new(crate::Options::default());
+        let op = crate::find("node.next").expect("node.next row");
+        let graph = kernel
+            .open_for(
+                &fx.0,
+                crate::OpenOptions::default().allow_store_upgrade(true),
+                op,
+                &crate::CallInputs::default(),
+            )
+            .expect("store-less open_for");
+        let call = graph
+            .call(crate::Caller {
+                actor: Some("lane-a".into()),
+                ..crate::Caller::this_process()
+            })
+            .expect("call");
+
+        let store_path = fx.store_path();
+        let pre_copies = || {
+            std::fs::read_dir(store_path.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.contains(".pre-"))
+                .collect::<Vec<_>>()
+        };
+
+        // `assigning_view` runs first on a store-less repo (`Ok((None, None))`);
+        // then `between_reads` installs a 0.7.6 schema-8 store before `Holds::read`.
+        let mut before = Vec::new();
+        let report = next_report_with(&call, &NextRequest::default(), || {
+            assert!(!store_path.exists(), "view must have seen no store");
+            std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+            drop(Store::open(&store_path, 1_000).unwrap());
+            rusqlite::Connection::open(&store_path)
+                .unwrap()
+                .execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
+                .unwrap();
+            before = std::fs::read(&store_path).unwrap();
+        })
+        .expect("next_report_with returns Report with failure");
+
+        assert_eq!(
+            report.failure,
+            Some(mdkg_graph::ErrorKind::Failure),
+            "must fail instead of exiting 0 with empty work: {:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.diagnostics[0].code, Code::CoordStoreFailed);
+        assert!(
+            report.data.as_ref().and_then(|d| d.node.as_ref()).is_none(),
+            "no work may be offered when hold read refuses schema 8"
+        );
+        assert_eq!(std::fs::read(&store_path).unwrap(), before);
+        assert!(pre_copies().is_empty());
+
+        // If the store disappears before `holds_store` opens, nothing is recreated.
+        std::fs::remove_file(&store_path).unwrap();
+        let mut notices = Vec::new();
+        let err = holds_store(&call, &mut notices).unwrap_err();
+        assert_eq!(err.diagnostic.code, Code::CoordStoreFailed);
+        assert!(
+            !store_path.exists(),
+            "holds_store must never recreate store"
+        );
     }
 }

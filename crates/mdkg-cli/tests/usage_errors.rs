@@ -1,6 +1,6 @@
-//! Usage errors (task-45): both output modes print the coded diagnostic,
-//! never what was typed (edd-4: a typed value may be a secret), and the
-//! hint names the typed command's own help.
+//! Usage errors: both output modes print the coded diagnostic, never what
+//! was typed (a typed value may be a secret), and the hint names the
+//! typed command's own help.
 
 mod common;
 

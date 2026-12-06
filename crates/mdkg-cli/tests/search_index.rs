@@ -1,4 +1,4 @@
-//! The derived index through the binary (task-41): `search`, `index`,
+//! The derived index through the binary: `search`, `index`,
 //! `graph`, `pack`, and `next` on the ready set, in throwaway repositories.
 
 use std::fs;
@@ -456,7 +456,7 @@ fn packs_fit_the_budget() {
 
 #[test]
 fn a_common_word_still_scores_above_zero() {
-    // RC1 F6: BM25 gives a word in most nodes an idf of 1e-6, which three
+    // BM25 gives a word in most nodes an idf of 1e-6, which three
     // decimals showed as 0.0 for every hit. Six significant digits keep
     // the real score, and its order.
     let r = repo("common-word");

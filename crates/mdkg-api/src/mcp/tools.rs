@@ -70,7 +70,10 @@ pub(super) fn one_op_request(
     check_keys(tool.name, tool.args, tool.required, given)?;
     let (fixed, keys): (&[(&str, &str)], &[&str]) = match tool.name {
         "req_verdict" => (&[("op", "review.verdict")], &["req", "state", "at", "text"]),
-        "review_complete" => (&[("op", "review.complete")], &["round", "range", "verdict"]),
+        "review_complete" => (
+            &[("op", "review.complete")],
+            &["round", "range", "verdict", "confirm_fix_paths"],
+        ),
         name => return Err(format!("{name} builds no ledger op")),
     };
     let mut op = Map::new();
@@ -82,6 +85,16 @@ pub(super) fn one_op_request(
             None | Some(Value::Null) => {}
             Some(Value::String(s)) => {
                 op.insert(key.into(), json!(s));
+            }
+            // A list only where the tool's argument repeats.
+            Some(Value::Array(items))
+                if tool
+                    .args
+                    .iter()
+                    .any(|a| matches!(a, Arg::Repeated(k, _) if *k == key))
+                    && items.iter().all(Value::is_string) =>
+            {
+                op.insert(key.into(), Value::Array(items.clone()));
             }
             Some(_) => return Err(format!("`{key}` must be a string")),
         }
@@ -338,7 +351,7 @@ pub(super) fn wait_cut(op: &OpSpec, given: &Map<String, Value>) -> Map<String, V
     let mut given = given.clone();
     // A wait's request as `WaitRequest` builds it: `done` only when it
     // completes the watch, so a hub that predates it, reached on a routed
-    // checkout, still takes an ordinary wait (TWOM-U1K2 review 2 A7).
+    // checkout, still takes an ordinary wait.
     if op.name == "msg.wait"
         && given.contains_key("done")
         && serde_json::from_value::<crate::mail::reads::WaitRequest>(Value::Object(given.clone()))
@@ -519,10 +532,10 @@ mod tests {
         }
     }
 
-    /// `review_finding` is `entry.finding`'s own tool (MCPAUTH): the row
-    /// fixes its op, `review.finding`, so its arguments go to that op
-    /// command as they came, through the generic dispatcher, and no other
-    /// key, nor a value of another type, gets through.
+    /// `review_finding` is `entry.finding`'s own tool: the row fixes its op,
+    /// `review.finding`, so its arguments go to that op command as they came,
+    /// through the generic dispatcher, and no other key, nor a value of
+    /// another type, gets through.
     #[test]
     fn review_finding_is_entry_finding_s_tool() {
         let t = tool("review_finding");
@@ -543,11 +556,11 @@ mod tests {
         }
     }
 
-    /// MCPAUTH F1: `review_finding` keeps the contract it had as a one-op
-    /// tool, a null optional argument (`text`, `anchor`) taken as omitted,
-    /// and is the only tool that does: every other tool still refuses a
-    /// null for its type. A null required argument, or a key the tool
-    /// doesn't declare, is still refused.
+    /// `review_finding` keeps the contract it had as a one-op tool, a null
+    /// optional argument (`text`, `anchor`) taken as omitted, and is the only
+    /// tool that does: every other tool still refuses a null for its type. A
+    /// null required argument, or a key the tool doesn't declare, is still
+    /// refused.
     #[test]
     fn only_review_finding_takes_a_null_optional_argument_as_omitted() {
         let omitting: Vec<&str> = all()
@@ -591,7 +604,17 @@ mod tests {
             call["op"],
             json!({"op": "review.complete", "round": "V2", "range": "b1..f1", "verdict": "clean"})
         );
+        // Its one list, the watch scopes it confirms.
+        let call = one_op_request(
+            &t,
+            &given(json!({ "node": "task-a", "round": "V2", "range": "b1..f1",
+                           "verdict": "clean", "confirm_fix_paths": ["F1:src/a.rs"] })),
+        )
+        .expect("request");
+        assert_eq!(call["op"]["confirm_fix_paths"], json!(["F1:src/a.rs"]));
         for bad in [
+            json!({ "node": "task-a", "round": "V1", "range": "a..b", "verdict": "clean",
+                    "confirm_fix_paths": [1] }),
             json!({ "node": "task-a", "round": "V1", "range": "a..b", "verdict": "clean",
                     "op": "fix" }),
             json!({ "node": "task-a", "round": "V1", "range": "a..b", "verdict": "clean",
@@ -698,7 +721,7 @@ mod tests {
         }
     }
 
-    /// As the CLI does (RC1 U5): an array or a comma-separated string.
+    /// As the CLI does: an array or a comma-separated string.
     #[test]
     fn list_and_search_take_lists_of_types_and_statuses() {
         for (name, ok) in [

@@ -1,5 +1,4 @@
-//! Worktree-free writes of the graph ref (edd-01a18867, "Worktree-free
-//! writes").
+//! Worktree-free writes of the graph ref.
 //!
 //! A write runs in two steps, so the store can record it in between:
 //! - [`RefWriter::prepare`] writes the blobs, trees and commit on the
@@ -55,13 +54,12 @@ pub enum Error {
     /// The request's content is what the tip already holds: nothing to
     /// write. Callers treat it as success with no commit.
     ///
-    /// A no-op isn't recorded durably (orchestrator #7002): it has no
-    /// receipt, and a retry of the same request id recomputes against the
-    /// current tip. If nothing changed since, it's a no-op again. If a
-    /// touched path changed, the request's preimages refuse the retry
-    /// ([`Error::Stale`]) rather than applying it over that change. A
-    /// create is never a no-op: with no graph ref, a request that changes
-    /// nothing is refused.
+    /// A no-op isn't recorded durably: it has no receipt, and a retry of
+    /// the same request id recomputes against the current tip. If nothing
+    /// changed since, it's a no-op again. If a touched path changed, the
+    /// request's preimages refuse the retry ([`Error::Stale`]) rather than
+    /// applying it over that change. A create is never a no-op: with no
+    /// graph ref, a request that changes nothing is refused.
     NoChange,
     /// The op needs this clone's exclusive OS lock, or the filesystem
     /// can't give one.
@@ -69,7 +67,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// The stable diagnostic code (edd-01a18867).
+    /// The stable diagnostic code.
     pub fn code(&self) -> &'static str {
         match self {
             Self::Io(_) => "graph.io",
@@ -109,7 +107,7 @@ impl std::fmt::Display for Error {
             ),
             Self::GraphIdentity(detail) => write!(f, "{detail}"),
             Self::NoChange => write!(f, "the graph already holds this content; nothing to write"),
-            // Each message is a whole sentence (Terra #7300).
+            // Each message is a whole sentence.
             Self::LockRequired(what) => write!(f, "graph lock refused: {what}"),
         }
     }
@@ -125,9 +123,9 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 /// How the graph lock is taken. There's one mode: every write path holds
-/// a real OS lock (orchestrator, on Terra #6321: no lockless CAS-only
-/// mode). A common folder on a network filesystem, where OS locks can't be
-/// trusted, is refused ([`Error::LockRequired`]).
+/// a real OS lock (there is no lockless CAS-only mode). A common folder on
+/// a network filesystem, where OS locks can't be trusted, is refused
+/// ([`Error::LockRequired`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
     /// The OS lock at `<common>/mdkg/graph/lock`.
@@ -158,9 +156,9 @@ pub enum SharedRead {
 /// milliseconds for most ops, up to a few seconds for a `done` with a large
 /// ledger. It's never held across the network.
 ///
-/// **Lock order (G22):** take the graph lock first, then the store's write
+/// **Lock order:** take the graph lock first, then the store's write
 /// transaction, never the other way round. Store writes that run without
-/// a graph lock (a-flow's settling transaction among them) must not take
+/// a graph lock (mdkg flow's settling transaction among them) must not take
 /// one while their transaction is open; they read graph content as git
 /// objects ([`crate::graphref::authority`]), which needs no lock.
 #[derive(Debug)]
@@ -292,10 +290,10 @@ pub(crate) fn graph_dir(common: &Path) -> io::Result<PathBuf> {
 pub(crate) fn private_dir(dir: &Path, parent: &Path) -> io::Result<()> {
     use rustix::fs::{Mode, OFlags};
     use std::os::unix::fs::MetadataExt as _;
-    // Everything through descriptors, never by path (orchestrator #9415):
-    // the parent opened as a folder, the folder made in it and opened with
-    // O_NOFOLLOW, its owner checked, then fchmod on that descriptor. A
-    // no-follow open that fails changes nothing.
+    // Everything through descriptors, never by path: the parent opened as a
+    // folder, the folder made in it and opened with O_NOFOLLOW, its owner
+    // checked, then fchmod on that descriptor. A no-follow open that fails
+    // changes nothing.
     let parent_fd = rustix::fs::open(
         parent,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -318,7 +316,7 @@ pub(crate) fn private_dir(dir: &Path, parent: &Path) -> io::Result<()> {
     .map_err(|e| {
         // One just made that a restrictive umask left unreadable is
         // removed again (only an empty folder, never through a link), so
-        // a retry under a sane umask makes it afresh (Terra #10216).
+        // a retry under a sane umask makes it afresh.
         if created && e == rustix::io::Errno::ACCESS {
             rustix::fs::unlinkat(&parent_fd, name, rustix::fs::AtFlags::REMOVEDIR).ok();
         }
@@ -329,11 +327,10 @@ pub(crate) fn private_dir(dir: &Path, parent: &Path) -> io::Result<()> {
     })?;
     let handle = File::from(fd);
     let meta = handle.metadata()?;
-    // Ours: owned by this process's user (Claude #10147), so a folder
-    // another user made is refused here rather than failing later. Root
-    // also accepts one owned like its parent, as before (a container
-    // running as root over a checkout another uid owns, Opus #10313), but
-    // never a third user's (Opus #10511).
+    // Ours: owned by this process's user, so a folder another user made is
+    // refused here rather than failing later. Root also accepts one owned
+    // like its parent, as before (a container running as root over a
+    // checkout another uid owns), but never a third user's.
     let parent_uid = File::from(parent_fd).metadata()?.uid();
     let euid = rustix::process::geteuid();
     let owner_ok = meta.uid() == euid.as_raw() || (euid.is_root() && meta.uid() == parent_uid);
@@ -352,7 +349,7 @@ pub(crate) fn private_dir(dir: &Path, parent: &Path) -> io::Result<()> {
     } else {
         // An existing folder keeps its owner bits: one the owner can't
         // use is refused, never widened; group and other bits are removed.
-        // A swap after this check is a stated residual (item 9).
+        // A swap after this check is a stated residual.
         if mode & 0o700 != 0o700 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -374,8 +371,7 @@ pub(crate) fn private_dir(dir: &Path, parent: &Path) -> io::Result<()> {
     not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")),
     allow(dead_code)
 )]
-// FAT and exFAT can't hard-link, which graph creation needs: refused
-// (orchestrator #8398).
+// FAT and exFAT can't hard-link, which graph creation needs: refused.
 const LOCAL_BY_NAME: [&str; 5] = ["apfs", "hfs", "ufs", "zfs", "tmpfs"];
 
 /// The filesystems the graph lock trusts, by Linux `f_type` magic. An
@@ -454,7 +450,7 @@ fn network_filesystem(file: &File) -> io::Result<Option<String>> {
 
 /// Every graph root a path lies under: what precedes each of its `.mdkg`
 /// components, so a graph nested inside another graph's folder is checked
-/// as well (Terra #7776).
+/// as well.
 fn graph_roots_of(path: &str) -> Vec<String> {
     let parts: Vec<&str> = path.split('/').collect();
     parts
@@ -481,8 +477,7 @@ fn open_lock(common: &Path) -> Result<File> {
     }
     // The opened lock file's own filesystem and the graph folder's, on one
     // device: a lock file bind-mounted from elsewhere, or a local lock over
-    // a shared folder, is refused. Other layouts are a stated residual
-    // (orchestrator, on #6791).
+    // a shared folder, is refused. Other layouts are a stated residual.
     let folder = File::open(&dir)?;
     if folder.metadata()?.dev() != metadata.dev() {
         return Err(Error::LockRequired(
@@ -599,8 +594,7 @@ pub struct RefWriter {
     /// 0.7.0 graphs (`.worktree`-only records): a write keeps each one's id
     /// wherever the parent held it.
     legacy: Vec<String>,
-    /// Each recorded root's graph folder name, where it isn't `.mdkg`
-    /// (orchestrator #8321).
+    /// Each recorded root's graph folder name, where it isn't `.mdkg`.
     dirs: std::collections::BTreeMap<String, String>,
     /// For a creator: the id the created graph must carry.
     creating: Option<String>,
@@ -727,7 +721,7 @@ impl RefWriter {
     pub(crate) fn with_graph_root(mut self, graph_root: &str) -> Self {
         self.graph_root = crate::graphref::normalize_root(graph_root);
         // A nested graph's own folder is the default write scope, never
-        // the root graph's (Terra #7173); `with_paths` widens it.
+        // the root graph's; `with_paths` widens it.
         let dir = self.dir_of(&self.graph_root).to_owned();
         if !self.graph_root.is_empty() || dir != ".mdkg" {
             self.prefixes = vec![if self.graph_root.is_empty() {
@@ -781,8 +775,7 @@ impl RefWriter {
 
     /// Rechecks the clone's common config: the graph ref and main ref must
     /// still be the ones this writer was built from, and its graph id must
-    /// still be recorded (orchestrator, on Terra #6577: no caller-supplied
-    /// refs).
+    /// still be recorded (no caller-supplied refs).
     fn config_unchanged(&self) -> Result<()> {
         if !self.trusted {
             return Ok(());
@@ -803,8 +796,8 @@ impl RefWriter {
             )));
         }
         // A creator's own intent must still be there, unchanged, at every
-        // prepare and right before the CAS (orchestrator #8573): an
-        // abandoned or replaced creation never publishes.
+        // prepare and right before the CAS: an abandoned or replaced
+        // creation never publishes.
         if let Some(id) = &self.creating {
             let intent = crate::graphref::read_creation(&self.common)
                 .map_err(|e| invalid(format!("{}: {}", e.code, e.message)))?;
@@ -815,8 +808,8 @@ impl RefWriter {
                 .graph_roots
                 .get(id)
                 .is_some_and(|r| *r == self.graph_root);
-            // Its folder too (Terra #10216): a creator for `.old` never
-            // publishes once the intent was replaced by one for `.new`.
+            // Its folder too: a creator for `.old` never publishes once the
+            // intent was replaced by one for `.new`.
             let ours = intent
                 .as_ref()
                 .is_some_and(|(i, r, n)| i == id && *r == self.graph_root && *n == self.graph_ref)
@@ -829,8 +822,7 @@ impl RefWriter {
                 )));
             }
         }
-        // The other graphs' bindings, as recorded now (orchestrator #6947),
-        // for a creator too (Terra #7776).
+        // The other graphs' bindings, as recorded now, for a creator too.
         if let Some(id) = self.graph_id.as_ref().or(self.creating.as_ref()) {
             let mut now = resolved.others(id);
             now.sort();
@@ -841,10 +833,10 @@ impl RefWriter {
                     "the clone's graph identity records changed; open a new writer".into(),
                 ));
             }
-            // Folder records and 0.7.0 records too (Terra #9366): a write
-            // never lands in a folder authority no longer reads, or deletes
-            // a graph recorded since. A creator's own folder isn't recorded
-            // until completion.
+            // Folder records and 0.7.0 records too: a write never lands in
+            // a folder authority no longer reads, or deletes a graph
+            // recorded since. A creator's own folder isn't recorded until
+            // completion.
             let mut dirs_now = resolved.root_dirs();
             let mut dirs_had = self.dirs.clone();
             if self.creating.is_some() {
@@ -925,9 +917,9 @@ impl RefWriter {
 
     /// Moves the graph ref from `old` to `new`, an existing commit that
     /// descends from `old`, by a compare-and-swap under the exclusive graph
-    /// lock: graph sync's local step (edd-01a18867, Sync, "The
-    /// algorithm"). `new` must hold this writer's graph. `false` when the
-    /// ref no longer holds `old` (a lost race: the caller tries again).
+    /// lock: graph sync's local step. `new` must hold this writer's graph.
+    /// `false` when the ref no longer holds `old` (a lost race: the caller
+    /// tries again).
     pub fn advance(&self, lock: &GraphLock, old: &str, new: &str) -> Result<bool> {
         self.held(lock)?;
         self.config_unchanged()?;
@@ -946,10 +938,10 @@ impl RefWriter {
 
     /// Moves the graph ref from `old` to `new`, which need not descend from
     /// it, by the same compare-and-swap as [`RefWriter::advance`]: graph
-    /// sync adopting a rewritten remote a person accepted (DECISION 9).
-    /// `kept` must be a ref under `refs/mdkg/backup/` that holds `old`
-    /// already, so the history the move leaves is never lost. `false` when
-    /// the ref no longer holds `old`.
+    /// sync adopting a rewritten remote a person accepted. `kept` must be a
+    /// ref under `refs/mdkg/backup/` that holds `old` already, so the
+    /// history the move leaves is never lost. `false` when the ref no
+    /// longer holds `old`.
     pub fn replace(&self, lock: &GraphLock, old: &str, new: &str, kept: &str) -> Result<bool> {
         self.held(lock)?;
         self.config_unchanged()?;
@@ -1065,7 +1057,7 @@ impl RefWriter {
         }
         let pending = format!("{PENDING}{}", request.id);
         if let Some(commit) = self.resolve(&pending)? {
-            // Only on the graph a bound writer is bound to (Terra #7173).
+            // Only on the graph a bound writer is bound to.
             if self.graph_id.is_some() {
                 self.same_graph(self.tip()?.as_deref())?;
             }
@@ -1140,7 +1132,7 @@ impl RefWriter {
             }
         }
         if edits.is_empty() {
-            // A create that writes nothing creates no graph (Terra #6994).
+            // A create that writes nothing creates no graph.
             if head.is_none() {
                 return Err(invalid(
                     "the request changes nothing, so it can't create the graph",
@@ -1201,13 +1193,13 @@ impl RefWriter {
             self.validate_path(path)?;
         }
         // A pinned record's paths must be exactly its pinned commit's
-        // changed paths before they're used to recognize a publication
-        // (orchestrator #9415): an edited (emptied) list never matches a
-        // cherry-pick that dropped the change.
+        // changed paths before they're used to recognize a publication: an
+        // edited (emptied) list never matches a cherry-pick that dropped
+        // the change.
         if let Some(pinned) = self.resolve(&format!("{PENDING}{}", prepared.id))? {
-            // Against the pinned commit's real parent (Terra #10216): a
-            // record naming the pin itself as its parent would diff to
-            // nothing and match any marker-only cherry-pick.
+            // Against the pinned commit's real parent: a record naming the
+            // pin itself as its parent would diff to nothing and match any
+            // marker-only cherry-pick.
             let parent = self.resolve(&format!("{pinned}^1"))?;
             if parent != prepared.parent {
                 return Err(invalid(format!(
@@ -1228,7 +1220,7 @@ impl RefWriter {
         }
         // The record is verified before anything is published from it; an
         // already-applied request (found by receipt or history, a wider
-        // squash included) is recognized first (Terra #8228).
+        // squash included) is recognized first.
         let mut bound = None;
         for retry in 0..16 {
             let head = self.tip()?;
@@ -1299,8 +1291,7 @@ impl RefWriter {
             } else if !bound {
                 // An intent an earlier build prepared carries no preimage
                 // digest, so it's never rebuilt on a newer tip: published
-                // only onto its own parent, else refused (orchestrator
-                // #8234).
+                // only onto its own parent, else refused.
                 return Err(invalid(
                     "this intent was prepared by an earlier mdkg and the graph moved since; run the request again",
                 ));
@@ -1339,7 +1330,7 @@ impl RefWriter {
             self.candidate_identity(&commit)?;
             // The clone's config once more, under the lock, right before
             // the update. A `git config` write inside this last window is a
-            // stated residual of one trust domain (orchestrator, on #6791).
+            // stated residual of one trust domain.
             self.config_unchanged()?;
             let old = head.as_deref().unwrap_or(&self.zero);
             if self.update_ref(&self.graph_ref, &commit, old, "mdkg refwrite")? {
@@ -1377,7 +1368,7 @@ impl RefWriter {
     /// Drops a request's pending ref (after a publish, or when the store
     /// didn't record it). An absent pending ref is fine. Under the
     /// exclusive graph lock only, so a pin never goes between a publish's
-    /// pin check and its CAS (orchestrator #7181).
+    /// pin check and its CAS.
     pub fn unpin(&self, lock: &GraphLock, prepared: &Prepared) -> Result<()> {
         self.held(lock)?;
         let pending = format!("{PENDING}{}", prepared.id);
@@ -1396,7 +1387,7 @@ impl RefWriter {
     /// Under the exclusive graph lock only, as [`RefWriter::unpin`].
     /// Returns whether the pin was dropped: a pin is kept, and the request
     /// reported unpublished, when its only receipt names a commit no
-    /// longer on the graph (orchestrator #8586).
+    /// longer on the graph.
     pub fn unpin_orphan(&self, lock: &GraphLock, id: &str, commit: &str) -> Result<bool> {
         self.held(lock)?;
         let pending = format!("{PENDING}{id}");
@@ -1502,8 +1493,7 @@ impl RefWriter {
         // The paths the commit really changes (a no-op put isn't one); the
         // request's whole list stays as the preimages.
         // A squash or cherry-pick that also changed other graph files is
-        // still this request's publish: only the request's own paths count
-        // (Terra #8228).
+        // still this request's publish: only the request's own paths count.
         let paths: Vec<String> = self
             .changed_paths(parent.as_deref(), commit)?
             .into_iter()
@@ -1532,6 +1522,8 @@ impl RefWriter {
         head: &str,
         hook: &mut impl FnMut(Step) -> Result<()>,
     ) -> Result<String> {
+        let raw = self.git(&["cat-file", "commit", &prepared.commit], None)?;
+        let message = exact::rebuild_message(&raw, &prepared.paths)?;
         // Every path the request named, unchanged ones included, must still
         // hold its preimage on the newer tip.
         for path in prepared.preimages.iter().chain(&prepared.paths) {
@@ -1547,16 +1539,9 @@ impl RefWriter {
             ));
         }
         let tree = self.rebuild(Some(&format!("{head}^{{tree}}")), &edits, hook)?;
-        let raw = self.git(&["cat-file", "commit", &prepared.commit], None)?;
-        let message = raw
-            .windows(2)
-            .position(|w| w == b"\n\n")
-            .map(|i| &raw[i + 2..])
-            .ok_or_else(|| invalid("prepared commit has no message"))?;
         // The prepared commit stays in history as the second parent, so
         // settlement finds the source the store recorded by ancestry.
-        let rebuilt =
-            self.rebuild_commit(&tree, &[head, &prepared.commit], text(message)?, &raw)?;
+        let rebuilt = self.rebuild_commit(&tree, &[head, &prepared.commit], message, &raw)?;
         self.candidate_identity(&rebuilt)?;
         Ok(rebuilt)
     }
@@ -1581,8 +1566,8 @@ impl RefWriter {
         // parent held it, nested ones included.
         let parent = self.resolve(&format!("{commit}^1"))?;
         // Every graph root the write touches may only hold an id recorded
-        // at that root (orchestrator #6947): a moved or unrecorded config
-        // is refused here, not left for the next authority read.
+        // at that root: a moved or unrecorded config is refused here, not
+        // left for the next authority read.
         let mut roots: Vec<String> = self
             .changed_paths(parent.as_deref(), commit)?
             .iter()
@@ -1633,8 +1618,7 @@ impl RefWriter {
             }
         }
         // A 0.7.0 graph (readable through its `.worktree` record) keeps its
-        // id at every root the write touches where the parent held it
-        // (Terra #8551).
+        // id at every root the write touches where the parent held it.
         if let Some(parent) = &parent {
             for root in &touched {
                 if let Some(id) = self.graph_id_at_root(parent, root)?
@@ -1782,7 +1766,7 @@ impl RefWriter {
     /// ref for the request must name it.
     ///
     /// Returns whether the commit carries the preimage digest; one an
-    /// earlier build prepared has none (Terra #8228).
+    /// earlier build prepared has none.
     fn verify_prepared(&self, prepared: &Prepared) -> Result<bool> {
         let bad = |what: &str| {
             invalid(format!(
@@ -1797,8 +1781,8 @@ impl RefWriter {
             return Err(bad("marker"));
         }
         // Every preimage is a valid graph path (so no NUL can merge two
-        // into one digest entry, Terra #8228), every changed path is a
-        // preimage, and the set is the one the commit was prepared with.
+        // into one digest entry), every changed path is a preimage, and the
+        // set is the one the commit was prepared with.
         for path in prepared.preimages.iter().chain(&prepared.paths) {
             self.validate_path(path).map_err(|_| bad("preimages"))?;
         }
@@ -1915,7 +1899,7 @@ impl RefWriter {
         };
         // A receipt is relied on only once it's durable: one whose earlier
         // folder sync failed is synced now, before any caller drops an
-        // intent or a pin because of it (Terra #7480).
+        // intent or a pin because of it.
         File::open(&path)?.sync_all()?;
         mdkg_format::fs::sync_dir(&dir)?;
         let v: serde_json::Value =
@@ -2060,9 +2044,8 @@ impl RefWriter {
     }
 
     /// The commit a name resolves to, or `None` only when it provably
-    /// names none (Terra #7266): a ref or HEAD naming a missing or
-    /// unreadable object, or `<commit>^1` of a missing commit, is an
-    /// error, never absence.
+    /// names none: a ref or HEAD naming a missing or unreadable object, or
+    /// `<commit>^1` of a missing commit, is an error, never absence.
     fn resolve(&self, name: &str) -> Result<Option<String>> {
         let target = format!("{name}^{{commit}}");
         let args = [
@@ -2089,8 +2072,7 @@ impl RefWriter {
         // A bare object id names no other thing: no object is absence
         // (a pruned commit).
         if full_oid(name) {
-            // Present but not a commit is an error, never absence (Opus
-            // #8328).
+            // Present but not a commit is an error, never absence.
             let out = self.run(&["cat-file", "-e", name], None)?;
             if out.status.success() {
                 return Err(invalid(format!("{name} isn't a commit")));
@@ -2138,10 +2120,9 @@ impl RefWriter {
         let short = &self.graph_ref["refs/heads/".len()..];
         // The tracking config as ordinary git sees it for this user,
         // inherited GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and
-        // GIT_CONFIG_NOSYSTEM included (orchestrator #7181, reversing
-        // #6819 item 21), and inline config inherited from the environment
-        // passed through, never scrubbed (orchestrator #8234); a read or
-        // parse failure fails closed. Kept while none of it changes.
+        // GIT_CONFIG_NOSYSTEM included, and inline config inherited from
+        // the environment passed through, never scrubbed; a read or parse
+        // failure fails closed. Kept while none of it changes.
         let tracked = match &self.replay_config {
             Some(files) => mdkg_git::branch_tracked_in_process(&self.repo, short, files),
             None => mdkg_git::branch_tracked(&self.repo, short),
@@ -2409,9 +2390,9 @@ fn commit_message(request: &Request, fingerprint: &str, preimages: &str) -> Stri
         "{SUBJECT}{} [{} {fingerprint}]\n\n",
         request.message, request.id
     );
-    // Binds the prepared record's preimage set to its commit (Terra
-    // #7173): a journal edit that drops a preimage fails verification.
-    // First, so the caller's trailers stay last and can't stand in for it.
+    // Binds the prepared record's preimage set to its commit: a journal
+    // edit that drops a preimage fails verification. First, so the caller's
+    // trailers stay last and can't stand in for it.
     message.push_str(&format!("{PREIMAGES}{preimages}\n"));
     for (key, value) in &request.trailers {
         message.push_str(&format!("{key}: {value}\n"));
@@ -2483,6 +2464,9 @@ fn normalized(path: &str) -> Result<()> {
 }
 
 pub mod identity;
+
+mod exact;
+pub use exact::EXACT_PARENT_TRAILER;
 
 #[cfg(test)]
 mod tests;

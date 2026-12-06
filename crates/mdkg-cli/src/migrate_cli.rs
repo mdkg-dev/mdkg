@@ -56,14 +56,14 @@ pub enum WorkHistory {
 }
 
 /// Text a repository or its config supplies (workspace names and folders,
-/// paths, refs), escaped for the terminal (Terra #15894).
+/// paths, refs), escaped for the terminal.
 fn shown(s: &str) -> String {
     crate::output::shown_path(s)
 }
 
 /// The report's first lines: plan, stage, base, graph id and commit. A
-/// `--status` reads them from the journal, which a worker can edit, so
-/// each is escaped (Terra #15997).
+/// `--status` reads them from the journal, which a worker can edit, so each
+/// is escaped.
 fn print_head(what: &str, d: &MigrateData) {
     println!("{what} plan {} ({})", shown(&d.plan), shown(&d.stage));
     println!("  base {}, graph_id {}", shown(&d.base), shown(&d.graph_id));
@@ -113,7 +113,8 @@ pub(crate) fn print(d: &MigrateData) {
     let c = &d.counts;
     print_head("migrate", d);
     println!(
-        "  nodes: {} keep their place with new ids ({} tier C kept as plain nodes)",
+        "  nodes: {} keep their place with new ids ({} loops, archives and agent workflow \
+         nodes kept as plain nodes)",
         c.nodes, c.tier_c
     );
     if d.workspaces.len() > 1 {

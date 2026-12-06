@@ -784,7 +784,7 @@ fn an_agent_policy_value_is_refused_at_set_time() {
 /// as the runtime's authority check requires, so a `null` or other
 /// non-object is refused at set time in both modes. A `null` in the user
 /// and local layers still hides an inherited agent, so with both present
-/// a valid change still lands (orchestrator ruling on #21055).
+/// a valid change still lands.
 #[test]
 fn a_committed_agent_that_isnt_an_object_is_refused_at_set_time() {
     for checkout in [false, true] {
@@ -1059,12 +1059,11 @@ fn a_no_op_keeps_the_authority_lease_and_a_change_releases_it() {
     assert!(!log().contains("release"), "a no-op keeps it: {}", log());
 }
 
-/// H-M6 (orchestrator #20070): the command `install` and `doctor` name for
-/// a config with no `projections` key is `config set projections <today's
-/// list>`, then `install`. It's durable in either mode: a publish on the
-/// graph ref, or a commit in the registered graph checkout. A later graph
-/// write isn't frozen by a dirty config, and neither command warns again
-/// where the config is read.
+/// The command `install` and `doctor` name for a config with no `projections`
+/// key is `config set projections <today's list>`, then `install`. It's
+/// durable in either mode: a publish on the graph ref, or a commit in the
+/// registered graph checkout. A later graph write isn't frozen by a dirty
+/// config, and neither command warns again where the config is read.
 #[test]
 fn the_legacy_projections_hint_writes_the_key_in_either_mode() {
     const CODE: &str = "install.legacy_projections";
@@ -1455,7 +1454,7 @@ fn a_config_that_isnt_json_as_written_is_refused_and_kept_in_either_mode() {
     }
 }
 
-/// The mailboxes key a host writes during room setup (R1ROUTE2).
+/// The mailboxes key a host writes during room setup.
 const ROUTING: &str = "coordination.reviews.routing_mailboxes";
 
 /// Where `s`'s committed config is read: the graph ref, or the checkout's
@@ -1566,10 +1565,10 @@ fn over_mcp(s: &Scratch, actor: &str, tool: &str, arguments: Value) -> Result<Va
     Ok(serde_json::from_str(text).expect("an envelope"))
 }
 
-/// CONFIGSETAPI: `config set` is one kernel operation (`config.set`)
-/// behind the CLI, an in-process host and MCP. Setting the review routing
-/// mailboxes to `["host"]` writes the same committed config through each,
-/// in either mode, and answers the same data.
+/// `config set` is one kernel operation (`config.set`) behind the CLI, an
+/// in-process host and MCP. Setting the review routing mailboxes to
+/// `["host"]` writes the same committed config through each, in either mode,
+/// and answers the same data.
 #[test]
 fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
     for checkout in [false, true] {
@@ -1662,9 +1661,9 @@ fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
     }
 }
 
-/// CONFIGSETAPI: a set the CLI refuses is refused the same way in process
-/// and over MCP, and none writes: a person or a reserved actor never sets
-/// the config, and the graph's identity isn't a setting.
+/// A set the CLI refuses is refused the same way in process and over MCP, and
+/// none writes: a person or a reserved actor never sets the config, and the
+/// graph's identity isn't a setting.
 #[test]
 fn a_refused_set_is_refused_the_same_on_every_interface() {
     for checkout in [false, true] {
@@ -1730,10 +1729,9 @@ fn a_refused_set_is_refused_the_same_on_every_interface() {
     }
 }
 
-/// CONFIGSETAPI review 1 F3: a dry run takes no lease and records nothing,
-/// so a person may preview a change, as the CLI's `config set --dry-run`
-/// always allowed, in process as on the CLI; the change itself is still
-/// refused.
+/// A dry run takes no lease and records nothing, so a person may preview a
+/// change, as the CLI's `config set --dry-run` always allowed, in process as
+/// on the CLI; the change itself is still refused.
 #[test]
 fn a_person_may_dry_run_a_set_in_either_mode() {
     for checkout in [false, true] {
@@ -1791,10 +1789,10 @@ fn a_person_may_dry_run_a_set_in_either_mode() {
     }
 }
 
-/// CONFIGSETAPI review 1 F2: the config writer opens the coordinator store
-/// under the calling host's own store policy, never this process's: a
-/// linked host that doesn't opt in leaves an older store alone (refused,
-/// nothing written), and one that opts in upgrades it and writes.
+/// The config writer opens the coordinator store under the calling host's own
+/// store policy, never this process's: a linked host that doesn't opt in
+/// leaves an older store alone (refused, nothing written), and one that opts
+/// in upgrades it and writes.
 #[test]
 fn the_config_writer_upgrades_the_store_only_when_its_host_allows() {
     for checkout in [false, true] {

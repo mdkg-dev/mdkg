@@ -102,7 +102,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -121,7 +121,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg list`
@@ -179,7 +179,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -198,7 +198,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg list --type task --status todo
@@ -244,7 +244,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -263,7 +263,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg show <id>
@@ -326,7 +326,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -345,7 +345,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg search lease renew
@@ -380,7 +380,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -399,7 +399,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg index status
@@ -435,7 +435,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -454,7 +454,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg index rebuild
@@ -490,7 +490,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -509,7 +509,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg index status
@@ -533,6 +533,7 @@ Commands:
   resolve        Settle sync conflicts: publish the local or the remote version of each path on the graph ref, in one commit, and clear their entries
   commit         Commit exactly the named graph files of the graph checkout, under the graph writer's lock (checkout mode). The checkout may hold tracked changes only to those files; untracked files are left alone. A file that's gone is committed as deleted
   sync-checkout  Keep main and the graph checkout's branch on one line of history (checkout mode): fast-forward whichever is behind. When they've diverged and no file changed on both sides, merge main into the graph branch and fast-forward main to the merge. Never forces; a file changed on both sides refuses and changes nothing
+  migrate-ref    Migrate the local graph branch ref (default: `refs/heads/mdkg-sync`) with a durable crash-replay journal. Never mutates remotes
   critical-path  Show the longest chain of unfinished work a goal waits on
   changed-paths  List the paths a commit range changes, as `git diff --name-only --no-renames <base> <head>` does, sorted, read with no git process. Each commit is a full id or a full ref name (refs/...); anything else is refused. A repository with replace refs or grafts, or a shallow clone, is refused too
   help           Print this message or the help of the given subcommand(s)
@@ -553,7 +554,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -572,7 +573,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph ready --limit 5
@@ -613,7 +614,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -632,7 +633,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph refs <id>
@@ -672,7 +673,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -691,7 +692,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph backrefs <id>
@@ -726,7 +727,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -745,7 +746,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph ready
@@ -779,7 +780,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -798,7 +799,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg graph remote approve`
@@ -830,7 +831,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -849,7 +850,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph remote approve
@@ -888,7 +889,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -907,7 +908,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph sync
@@ -941,7 +942,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -960,7 +961,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph conflicts
@@ -1005,7 +1006,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1024,7 +1025,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph resolve .mdkg/work/fix-login.md --take local
@@ -1064,7 +1065,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1083,7 +1084,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph commit .mdkg/work/fix-login.md -m "graph: fix-login notes"
@@ -1119,7 +1120,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1138,11 +1139,70 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph sync-checkout
   mdkg graph sync-checkout --only-mdkg --json
+```
+
+#### `mdkg graph migrate-ref`
+
+```text
+Migrate the local graph branch ref (default: `refs/heads/mdkg-sync`) with a durable crash-replay journal. Never mutates remotes
+
+Usage: mdkg graph migrate-ref [OPTIONS]
+
+Options:
+      --to <TO>
+          Target full branch ref under `refs/heads/` (default: `refs/heads/mdkg-sync`)
+
+      --dry-run
+          Show the migration plan without creating files or changing Git refs/config
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg graph migrate-ref --dry-run
+  mdkg graph migrate-ref
+  mdkg graph migrate-ref --to refs/heads/mdkg-sync --json
 ```
 
 #### `mdkg graph critical-path`
@@ -1175,7 +1235,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1194,7 +1254,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph critical-path
@@ -1237,7 +1297,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1256,7 +1316,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph changed-paths refs/heads/main refs/heads/topic --three-dot
@@ -1290,7 +1350,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1309,7 +1369,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg scratch path
@@ -1345,7 +1405,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1364,7 +1424,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg scratch path
@@ -1401,7 +1461,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1420,7 +1480,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg main observe
@@ -1454,7 +1514,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1473,7 +1533,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg main observe
@@ -1512,7 +1572,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1531,7 +1591,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg main contains --commit <full-sha>
@@ -1580,7 +1640,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1599,7 +1659,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg main wave 076b65 --base <full-sha> --head <full-sha> --as orchestrator
@@ -1636,7 +1696,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1655,7 +1715,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg main receipt 076b65
@@ -1670,13 +1730,14 @@ The graph's agent sessions and their turns
 Usage: mdkg session [OPTIONS] <COMMAND>
 
 Commands:
-  list        List the graph's agent sessions
-  show        Show one session and every turn it ran
-  boot        Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
-  open        Open a session in `planned` (the same key opens the same session)
-  transition  Move a session, as the transition table allows
-  touch       Note that a running turn gave output (written at most once a minute), and renew the leases of the queue claims its session holds. An external session that isn't running only renews, with no --turn
-  help        Print this message or the help of the given subcommand(s)
+  list                    List the graph's agent sessions
+  show                    Show one session and every turn it ran
+  boot                    Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
+  clear-boot-disposition  Clear a session's pending durable boot disposition under the current incarnation
+  open                    Open a session in `planned` (the same key opens the same session)
+  transition              Move a session, as the transition table allows
+  touch                   Note that a running turn gave output (written at most once a minute), and renew the leases of the queue claims its session holds. An external session that isn't running only renews, with no --turn
+  help                    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -1694,7 +1755,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1713,7 +1774,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session list --live
@@ -1740,6 +1801,9 @@ Options:
       --type <TYPE>
           Only sessions of this type
 
+      --boot-dispositions
+          Only sessions with a pending durable boot disposition
+
       --json
           Print JSON
 
@@ -1758,7 +1822,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1777,7 +1841,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session list
@@ -1815,7 +1879,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1834,7 +1898,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session show <session-id> --json
@@ -1854,6 +1918,9 @@ Options:
       --pid <PID>
           The service's process id
 
+      --dispositions-file <PATH>
+          Path to a JSON array of boot dispositions (`-` for stdin), persisted atomically in this boot transaction
+
       --json
           Print JSON
 
@@ -1872,7 +1939,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1891,10 +1958,68 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session boot --boot-id <id> --pid 4242 --json
+```
+
+#### `mdkg session clear-boot-disposition`
+
+```text
+Clear a session's pending durable boot disposition under the current incarnation
+
+Usage: mdkg session clear-boot-disposition [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session clear-boot-disposition <session-id> --incarnation 3 --json
 ```
 
 #### `mdkg session open`
@@ -1965,7 +2090,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -1984,7 +2109,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session open --incarnation 3 --key <key> --type worker --task task-<uuid> --json
@@ -2051,6 +2176,9 @@ Options:
       --head <SHA>
 
 
+      --clear-boot-disposition
+          Clear any pending durable boot disposition in the same transaction
+
       --json
           Print JSON
 
@@ -2069,7 +2197,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2088,7 +2216,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session transition <session-id> --to starting --key <launch-key> --incarnation 3
@@ -2132,7 +2260,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2151,7 +2279,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg session touch <session-id> --turn 2 --incarnation 3
@@ -2169,6 +2297,7 @@ Commands:
   list      List the graph's queue items
   show      Show one queue item
   summary   Each agent's claimable and in-flight work
+  due       Earliest-due claimable item matching optional handlers and deadline window
   enqueue   Enqueue an item (the same key names the same item)
   claim     Claim open items, highest first
   complete  Complete a claimed item: only its holder may
@@ -2191,7 +2320,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2210,7 +2339,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue summary
@@ -2267,7 +2396,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2286,7 +2415,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue list --pending
@@ -2324,7 +2453,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2343,7 +2472,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue show <item-id> --json
@@ -2378,7 +2507,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2397,11 +2526,75 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue summary
   mdkg queue summary --agent <agent> --json
+```
+
+#### `mdkg queue due`
+
+```text
+Earliest-due claimable item matching optional handlers and deadline window
+
+Usage: mdkg queue due [OPTIONS]
+
+Options:
+      --handler <HANDLER>
+          Only items handled by these handlers (comma-separated)
+
+      --due <STATE>
+          Deadline window relative to now: any (default), ready (<= now), or future (> now)
+
+      --after-ms <MS>
+          Only items with deadline_ms > MS
+
+      --until-ms <MS>
+          Only items with deadline_ms <= MS
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue due --json
+  mdkg queue due --handler turn-resume --due future --json
 ```
 
 #### `mdkg queue enqueue`
@@ -2457,7 +2650,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2476,7 +2669,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue enqueue --incarnation 3 --key <key> --kind review_requested --class review --subject task-<uuid> --handler rule --agent <agent>
@@ -2538,7 +2731,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2557,7 +2750,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue claim --incarnation 3 --by <holder> --limit 10 --json
@@ -2607,7 +2800,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2626,7 +2819,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue complete <item-id> --incarnation 3 --by <holder> --reason routed
@@ -2675,7 +2868,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2694,7 +2887,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg queue cancel <item-id> --incarnation 3 --reason superseded
@@ -2728,7 +2921,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2747,7 +2940,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg events wait --agent <agent> --after <cursor>
@@ -2800,7 +2993,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2819,7 +3012,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg events wait --agent <agent> --after <cursor> --json
@@ -2854,7 +3047,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2873,7 +3066,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg work localize`
@@ -2908,7 +3101,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2927,7 +3120,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg work localize --dry-run
@@ -2962,7 +3155,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -2981,7 +3174,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg node edit <id>
@@ -3024,7 +3217,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3043,7 +3236,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg node save`
@@ -3088,7 +3281,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3107,7 +3300,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg config`
@@ -3140,7 +3333,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3159,7 +3352,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg config show`
@@ -3191,7 +3384,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3210,7 +3403,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config show
@@ -3245,7 +3438,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3264,7 +3457,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config metadata
@@ -3309,7 +3502,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3328,7 +3521,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config set coordination.messages.ack_grace_days 0
@@ -3369,7 +3562,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3388,7 +3581,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config unset coordination.messages.ack_grace_days
@@ -3406,7 +3599,8 @@ Commands:
   show    Show the session context: the rulings and working practices in force, as AGENTS.md's session-context block holds them
   pin     Pin a committed node of this graph into the session context, with exactly one lifetime
   unpin   Remove a pin from the session context, and rewrite AGENTS.md's block
-  render  Write AGENTS.md's session-context block from the committed pins
+  prune   Remove expired, accepted-superseded, and missing pins and refresh context files
+  render  Render global pins in AGENTS.md and commit scoped files in .mdkg/context
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -3425,7 +3619,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3444,7 +3638,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg context show
@@ -3461,6 +3655,9 @@ The pins are the project config's `context.session`, in order; a config without 
 Usage: mdkg context show [OPTIONS]
 
 Options:
+      --scope <SCOPE>
+          Include global pins and pins matching these scopes (repeatable or comma-separated)
+
       --json
           Print JSON
 
@@ -3479,7 +3676,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3498,7 +3695,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg context show
@@ -3519,6 +3716,14 @@ Arguments:
           The node's id (or a unique id prefix)
 
 Options:
+      --scope <SCOPE>
+          Visibility: global (default), orchestrator, repo:<name>, tag:<tag>, or task:<id>
+
+      --priority <PRIORITY>
+          Render safety pins before normal pins (safety requires human ruling authority)
+
+          [possible values: safety, normal]
+
       --by <BY>
           Who pins it: a person (`human:<name>`) or an agent
 
@@ -3549,7 +3754,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3568,7 +3773,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg context pin <id> --by human:alice --permanent --ruling "<their words>"
@@ -3610,7 +3815,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3629,25 +3834,25 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg context unpin <id>
   mdkg context unpin <id> --ruling "<their words>"
 ```
 
-#### `mdkg context render`
+#### `mdkg context prune`
 
 ```text
-Write AGENTS.md's session-context block from the committed pins.
+Remove expired, accepted-superseded, and missing pins and refresh context files.
 
-Writes only between the `mdkg:context` markers AGENTS.md already has: one dated line per pin in force, Rulings then Working practices, in the pinned order. An expired pin is left out and reported. A pin whose id no longer resolves, a file with no markers or a broken block, or a rewrite that would change text outside the markers is refused, and nothing is written.
+Honors ruling authority on `human:*` pins: without `--ruling` from a coordinator outside turns, prunable `human:*` pins are skipped with a `context.not_ruled` warning.
 
-Usage: mdkg context render [OPTIONS]
+Usage: mdkg context prune [OPTIONS]
 
 Options:
-      --check
-          Write nothing; exit non-zero when the block isn't the render
+      --ruling <RULING>
+          For pruning `human:*` ruling pins: their words, recorded by a coordinator outside turns
 
       --json
           Print JSON
@@ -3667,7 +3872,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3686,7 +3891,64 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context prune
+  mdkg context prune --ruling "<their words>"
+```
+
+#### `mdkg context render`
+
+```text
+Render global pins in AGENTS.md and commit scoped files in .mdkg/context.
+
+Writes only between the `mdkg:context` markers AGENTS.md already has. Safety pins come first. Each scoped file is stamped with the generated header and listed in index.md.
+
+Usage: mdkg context render [OPTIONS]
+
+Options:
+      --check
+          Write nothing; exit non-zero if any generated file or AGENTS.md differs
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg context render
@@ -3747,7 +4009,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3766,7 +4028,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg pack <id>
@@ -3825,7 +4087,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3844,7 +4106,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg orient`
@@ -3888,7 +4150,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3907,7 +4169,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg refs`
@@ -3942,7 +4204,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -3961,7 +4223,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg refs --foreign
@@ -4009,7 +4271,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4028,7 +4290,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg validate
@@ -4121,7 +4383,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4140,7 +4402,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg new task Fix the login timeout
@@ -4190,7 +4452,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4209,7 +4471,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg done <id>
@@ -4248,7 +4510,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4267,7 +4529,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg batch --data-file plan.json --dry
@@ -4310,7 +4572,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4329,7 +4591,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg update <id> --status review
@@ -4366,7 +4628,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4385,7 +4647,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg next
@@ -4423,7 +4685,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4442,7 +4704,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal current
@@ -4478,7 +4740,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4497,7 +4759,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal current
@@ -4536,7 +4798,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4555,7 +4817,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal next
@@ -4592,7 +4854,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4611,7 +4873,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal activate <goal-id>
@@ -4647,7 +4909,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4666,7 +4928,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal pause <goal-id>
@@ -4702,7 +4964,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4721,7 +4983,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal done <goal-id>
@@ -4760,7 +5022,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4779,7 +5041,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg format
@@ -4819,7 +5081,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4838,7 +5100,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg retype <id> bug
@@ -4884,7 +5146,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4903,7 +5165,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg claim <id>
@@ -4950,7 +5212,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -4969,7 +5231,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg holds src/lib.rs
@@ -5003,7 +5265,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5022,7 +5284,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg lease request`
@@ -5060,7 +5322,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5079,7 +5341,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg lease request src/parser.rs --reason "a security fix needs one commit here"
@@ -5118,7 +5380,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5137,7 +5399,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg lease stats
@@ -5172,7 +5434,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5191,7 +5453,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg renew
@@ -5240,7 +5502,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5259,7 +5521,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg release <id>
@@ -5306,7 +5568,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5325,7 +5587,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg status
@@ -5363,7 +5625,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5382,7 +5644,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg sync
@@ -5422,7 +5684,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5441,7 +5703,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg abandon cs-3
@@ -5471,7 +5733,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5490,7 +5752,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg mcp --as <agent>
@@ -5550,7 +5812,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5569,7 +5831,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg entry list <node>
@@ -5625,7 +5887,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5644,7 +5906,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry show`
@@ -5680,7 +5942,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5699,7 +5961,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry gate`
@@ -5735,7 +5997,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5754,7 +6016,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry standing`
@@ -5787,7 +6049,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5806,7 +6068,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry landing`
@@ -5842,7 +6104,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5861,7 +6123,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry update`
@@ -5897,7 +6159,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -5916,7 +6178,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry add`
@@ -5982,7 +6244,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6001,7 +6263,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry ask`
@@ -6064,7 +6326,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6083,7 +6345,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry answer`
@@ -6122,7 +6384,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6141,7 +6403,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry decide`
@@ -6198,7 +6460,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6217,7 +6479,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry propose`
@@ -6262,7 +6524,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6281,7 +6543,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry complete`
@@ -6299,6 +6561,9 @@ Arguments:
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
+      --confirm-fix-path <PATH>
+          For `verify`: a path whose later edit re-flags the finding; give every path its fix declared, and any more. For `complete` with a clean verdict: `F<n>:<path>`, for a finding it verifies. Repeat it
+
       --range <RANGE>
           For `complete`: `<base>..<sha>`
 
@@ -6323,7 +6588,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6342,7 +6607,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry finding`
@@ -6387,7 +6652,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6406,7 +6671,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry fix`
@@ -6438,6 +6703,9 @@ Options:
       --repoint <SHA>
           For `fix` on a fixed or verified finding, by one of its fixers or a coordinator: the fix commit `--sha` replaces, which has the same tree (an amend that changed only the commit's identity). It's recorded as `repoint`, with no reopen and no new round
 
+      --path <PATH>
+          For `fix`: a path `--sha` changed that fixes the finding (without one, every path the fix commits changed counts). Once the finding is verified, a later commit of the task that edits one of these paths, or a path the verifier's `--confirm-fix-path` adds, re-flags it. For `residual` with `--range`: a path whose content failure the walk didn't cause. Repeat it for more
+
       --json
 
 
@@ -6456,7 +6724,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6475,7 +6743,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry verify`
@@ -6493,6 +6761,9 @@ Arguments:
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
+      --confirm-fix-path <PATH>
+          For `verify`: a path whose later edit re-flags the finding; give every path its fix declared, and any more. For `complete` with a clean verdict: `F<n>:<path>`, for a finding it verifies. Repeat it
+
       --at <AT>
 
 
@@ -6514,7 +6785,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6533,7 +6804,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry attest`
@@ -6591,7 +6862,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6610,7 +6881,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry reopen`
@@ -6652,7 +6923,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6671,7 +6942,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry reject`
@@ -6710,7 +6981,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6729,7 +7000,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry dispute`
@@ -6768,7 +7039,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6787,7 +7058,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry residual`
@@ -6807,6 +7078,9 @@ Arguments:
 Options:
       --text <TEXT>
           The text: a reason, an answer, a note
+
+      --path <PATH>
+          For `fix`: a path `--sha` changed that fixes the finding (without one, every path the fix commits changed counts). Once the finding is verified, a later commit of the task that edits one of these paths, or a path the verifier's `--confirm-fix-path` adds, re-flags it. For `residual` with `--range`: a path whose content failure the walk didn't cause. Repeat it for more
 
       --at <AT>
 
@@ -6838,7 +7112,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6857,7 +7131,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry duplicate`
@@ -6896,7 +7170,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6915,7 +7189,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry outdated`
@@ -6954,7 +7228,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -6973,7 +7247,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry withdraw`
@@ -7009,7 +7283,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7028,7 +7302,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry close`
@@ -7064,7 +7338,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7083,7 +7357,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry confirm`
@@ -7119,7 +7393,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7138,7 +7412,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry resolve`
@@ -7174,7 +7448,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7193,7 +7467,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry move`
@@ -7232,7 +7506,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7251,7 +7525,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry req`
@@ -7302,7 +7576,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7321,7 +7595,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg req`
@@ -7351,7 +7625,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7370,7 +7644,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg req list <node> --json
@@ -7409,7 +7683,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7428,7 +7702,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg review`
@@ -7458,7 +7732,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7477,7 +7751,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg review rounds <node> --json
@@ -7513,7 +7787,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7532,7 +7806,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg msg`
@@ -7577,7 +7851,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7596,7 +7870,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg inbox
@@ -7656,7 +7930,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7675,7 +7949,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg watch --json
@@ -7773,7 +8047,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7792,7 +8066,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg send --channel dev --kind note --text "Tests pass on main"
@@ -7832,7 +8106,7 @@ Options:
           Acked mail too
 
       --no-mark
-          List without counting as shown or purging, for a reminder that shows headers only (a hook): an ack of mail you were never shown is refused, so read it without this first. The store may still be created or upgraded; --read-only never writes it
+          List without counting as shown or purging, for a reminder that shows headers only (a hook): an ack of mail you were never shown is refused, so read it without this first. Opens read-only without creating or upgrading the store (plain `msg inbox` without this writes shown marks and purges due bodies); with `--lease-requests` a stale lease request may still open a writer to send its reminder
 
       --mark-shown <MARK_SHOWN>
           Record that exactly these messages reached you, each as `<seq>/<digest>/<id>` from a `--no-mark` listing, so you may ack them; list nothing. For a reader that delivers only some of what it read: the MCP server once its reply is out, or a turn's lead read (`--from <reports_to> --no-mark --limit 1`)
@@ -7858,7 +8132,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7877,7 +8151,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg inbox
@@ -7921,7 +8195,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7940,7 +8214,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg pending --as worker
@@ -7979,7 +8253,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -7998,7 +8272,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg answered --ask <message-id>,reviewer-1,42
@@ -8039,7 +8313,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8058,7 +8332,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg msg wait`
@@ -8131,7 +8405,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8150,7 +8424,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg wait --timeout 300
@@ -8211,7 +8485,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8230,7 +8504,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg ack <message-id>
@@ -8288,7 +8562,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8307,7 +8581,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg forward 4410 4411 --to a-mail --kind findings --text "Reviews of 1a2b3c4"
@@ -8364,7 +8638,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8383,7 +8657,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg thread <message-id>
@@ -8441,7 +8715,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8460,7 +8734,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg import --from codex:run-7 --channel dev --kind findings review.json
@@ -8518,7 +8792,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8537,7 +8811,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg relay-in --source-graph <graph-id> --source-id <message-id> --from orchestrator --to orchestrator --kind question --text-file body.txt
@@ -8599,7 +8873,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8618,7 +8892,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg list --as human:alice --kind fault,review_request --json
@@ -8655,7 +8929,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8674,7 +8948,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg health --json
@@ -8710,7 +8984,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8729,7 +9003,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg stats --json
@@ -8771,7 +9045,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8790,7 +9064,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg channel`
@@ -8823,7 +9097,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8842,7 +9116,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel list
@@ -8882,7 +9156,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8901,7 +9175,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel create dev
@@ -8940,7 +9214,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -8959,7 +9233,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel join dev
@@ -8998,7 +9272,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9017,7 +9291,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel leave dev
@@ -9052,7 +9326,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9071,7 +9345,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel list
@@ -9117,7 +9391,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9136,7 +9410,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents status
@@ -9234,7 +9508,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9253,7 +9527,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg agents edit`
@@ -9347,7 +9621,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9366,7 +9640,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg agents rm`
@@ -9399,7 +9673,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9418,7 +9692,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg agents up`
@@ -9487,7 +9761,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9506,7 +9780,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents up
@@ -9544,7 +9818,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9563,7 +9837,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents prepare worker-1
@@ -9612,7 +9886,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9631,7 +9905,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents stop worker-1 --drain
@@ -9681,7 +9955,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9700,7 +9974,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents logs worker-1
@@ -9747,7 +10021,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9766,7 +10040,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents turns worker-1 --json
@@ -9812,7 +10086,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9831,7 +10105,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents events --json
@@ -9869,7 +10143,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9888,7 +10162,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents status
@@ -9922,7 +10196,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9941,7 +10215,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents list
@@ -9978,7 +10252,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -9997,7 +10271,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents use-key worker-1
@@ -10042,7 +10316,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10061,7 +10335,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents resume worker-1
@@ -10095,7 +10369,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10114,7 +10388,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg auth key anthropic
@@ -10147,7 +10421,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10166,7 +10440,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg auth key anthropic
@@ -10205,7 +10479,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10224,7 +10498,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg hooks run --harness claude --native PreToolUse
@@ -10272,7 +10546,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10291,7 +10565,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks start`
@@ -10327,7 +10601,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10346,7 +10620,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks stop`
@@ -10382,7 +10656,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10401,7 +10675,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks wait`
@@ -10437,7 +10711,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10456,7 +10730,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks edit`
@@ -10492,7 +10766,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10511,7 +10785,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg install`
@@ -10583,7 +10857,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10602,7 +10876,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg install --enable agents-md,mcp:claude,skills:.claude/skills --dry-run
@@ -10643,7 +10917,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10662,7 +10936,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg store snapshots
@@ -10698,7 +10972,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10717,7 +10991,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg store verify`
@@ -10750,7 +11024,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10769,7 +11043,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg store snapshots`
@@ -10798,7 +11072,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10817,7 +11091,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg store snapshots
@@ -10856,7 +11130,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10875,7 +11149,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg store restore <copy>
@@ -10912,7 +11186,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10931,7 +11205,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg anchor
@@ -10974,7 +11248,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -10993,7 +11267,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg export --work
@@ -11035,7 +11309,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11054,7 +11328,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg verify work.jsonl
@@ -11101,7 +11375,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11120,7 +11394,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg guard
@@ -11182,7 +11456,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11201,7 +11475,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg migrate --dry-run
@@ -11235,7 +11509,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11254,7 +11528,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg version --json
@@ -11327,7 +11601,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11346,7 +11620,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg init
@@ -11393,7 +11667,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11412,7 +11686,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg doctor
@@ -11450,7 +11724,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11469,7 +11743,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills list
@@ -11510,7 +11784,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11529,7 +11803,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills list
@@ -11569,7 +11843,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11588,7 +11862,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills show mdkg-workflow
@@ -11625,7 +11899,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11644,7 +11918,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills validate
@@ -11684,7 +11958,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11703,7 +11977,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills add mdkg-workflow
@@ -11739,7 +12013,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11758,7 +12032,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills sync --dry-run
@@ -11797,7 +12071,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11816,7 +12090,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source status
@@ -11864,7 +12138,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11883,7 +12157,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source add guides git+file:///srv/guides
@@ -11923,7 +12197,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11942,7 +12216,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source status
@@ -11979,7 +12253,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -11998,7 +12272,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source diff <node>
@@ -12036,7 +12310,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12055,7 +12329,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source fetch
@@ -12094,7 +12368,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12113,7 +12387,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source outdated
@@ -12155,7 +12429,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12174,7 +12448,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg source update guides
@@ -12216,7 +12490,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12235,7 +12509,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg schema msg.send
@@ -12281,7 +12555,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12300,7 +12574,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg serve status`
@@ -12329,7 +12603,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12348,7 +12622,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg machine`
@@ -12379,7 +12653,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12398,7 +12672,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg machine show`
@@ -12429,7 +12703,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12448,7 +12722,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg machine show
@@ -12502,7 +12776,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12521,10 +12795,10 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
-  mdkg machine join 01a14e1c-d1d0-7736-ad27-52784b651f79 --machine mac --host desktop --host-root /srv/repo/.worktrees/graph --transport ssh desktop /usr/local/bin/mdkg
+  mdkg machine join 0192f3a4-0000-7000-8000-000000000001 --machine mac --host build-box --host-root /srv/repo/.worktrees/graph --transport ssh build-box /usr/local/bin/mdkg
 ```
 
 ### `mdkg git-serve`
@@ -12554,7 +12828,7 @@ Global options:
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
 
-          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
 
       --read-only
           Never write the coordinator store.
@@ -12573,7 +12847,7 @@ Global options:
       --as-caller-pid <PID>
           Judge this command by the process with this pid, not by itself.
 
-          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ## Anchor output

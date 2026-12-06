@@ -27,7 +27,9 @@ use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::migration_fs::{copy_tree, exchange, inventory, partial_of, publish_copy, write_atomic};
+use crate::migration_fs::{
+    copy_tree, exchange, inventory, partial_of, publish_copy, remove_in, write_atomic, write_in,
+};
 use mdkg_format::{Code, Digest};
 use mdkg_graph::GraphError;
 use serde::{Deserialize, Serialize};
@@ -402,38 +404,33 @@ pub fn inside(path: &str, folders: &[Folder]) -> bool {
 }
 
 /// Applies `changes` (paths relative to the repository's top, all under
-/// `rel_prefix`) to the folder `dir`, which stands for `rel_prefix`.
+/// `rel_prefix`) to the folder `dir`, which stands for `rel_prefix`, never
+/// through a link: each file is written anew (`create_new`) in folders
+/// that are no links ([`write_in`], [`remove_in`]).
 fn apply_files(dir: &Path, rel_prefix: &str, changes: &[&FileChange]) -> io::Result<()> {
     for c in changes {
         let rel = c
             .path
             .strip_prefix(rel_prefix)
             .ok_or_else(|| io::Error::other(format!("{} is outside the graph folder", c.path)))?;
-        let target = dir.join(rel);
         match c.action {
             Action::Write => {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let content = c.content.as_deref().unwrap_or_default();
-                let mut f = File::create(&target)?;
-                f.write_all(content.as_bytes())?;
-                f.sync_all()?;
+                write_in(
+                    dir,
+                    rel,
+                    c.content.as_deref().unwrap_or_default().as_bytes(),
+                )?;
             }
-            Action::Delete => match fs::remove_file(&target) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            },
+            Action::Delete => remove_in(dir, rel)?,
         }
     }
     Ok(())
 }
 
-/// What the coordinator store's log says about this migration's import
-/// (lane 2: every store write appends a log record, and an import leaves
-/// its head hash in `meta` as `import:<id>`), read from the store itself,
-/// so a crash anywhere can't lose it.
+/// What the coordinator store's log says about this migration's import (every
+/// store write appends a log record, and an import leaves its head hash in
+/// `meta` as `import:<id>`), read from the store itself, so a crash anywhere
+/// can't lose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ImportState {
     /// The `log.import` marker's seq, and the head hash the import left.
@@ -614,23 +611,23 @@ fn store_restore(
     ))
 }
 
-/// Snapshots the coordinator store beside itself, with lane 2's
-/// `snapshot`, so `store snapshots` lists the copy and `store restore`
-/// takes it.
+/// Snapshots the coordinator store beside itself, with the store's
+/// `snapshot`, so `store snapshots` lists the copy and `store restore` takes
+/// it.
 pub fn snapshot_store(store: &Path, plan: &str) -> Result<PathBuf, GraphError> {
     mdkg_coord_sqlite::snapshot(store, &format!("migrate-{}", short(plan)))
         .map_err(|e| step_failed("snapshotting the coordinator store", e))
 }
 
-/// Where the log records go. The coordination plane's log (lane 2) takes
-/// them in one transaction, keyed by the plan, so writing twice is a no-op.
+/// Where the log records go. The coordination plane's log takes them in one
+/// transaction, keyed by the plan, so writing twice is a no-op.
 pub trait RecordSink {
     fn write(&mut self, plan: &Plan) -> Result<(), GraphError>;
 }
 
-/// Imports the records into the coordinator store's log (lane 2's
-/// `import_records`): one transaction, keyed by the plan hash, so a
-/// second write after a crash appends nothing.
+/// Imports the records into the coordinator store's log (the store's
+/// `import_records`): one transaction, keyed by the plan hash, so a second
+/// write after a crash appends nothing.
 pub struct StoreImport<'a> {
     pub call: &'a crate::Call,
     pub repo: &'a Repo,
@@ -702,6 +699,52 @@ fn moved_on(head: &str) -> GraphError {
         format!("HEAD is at {head}, neither the migration's base nor its commit"),
     )
     .with_hint("a commit landed in between; reset the branch to one of them, or roll back")
+}
+
+/// Refuses a rollback once another branch has the migration commit (a
+/// trial's main fast-forwarded to it, a branch made from it, a push):
+/// rolling back here would leave the migrated graph there, with the store
+/// as it was before. Checked on every rollback run, a resumed one too, and
+/// again just before the store is restored; `--force` never overrides it.
+fn published(top: &Path, commit: Option<&str>) -> Result<(), GraphError> {
+    let Some(commit) = commit else { return Ok(()) };
+    let branches = gitops::other_branches_with(top, commit).map_err(git_error)?;
+    if branches.is_empty() {
+        return Ok(());
+    }
+    Err(GraphError::conflict(
+        Code::MigrateMovedOn,
+        format!(
+            "{} already ha{} the migration commit {commit}",
+            branches.join(", "),
+            if branches.len() == 1 { "s" } else { "ve" }
+        ),
+    )
+    .with_hint(format!(
+        "revert the migration with `git revert` there and restore the store with \
+         `{} store restore <snapshot>`, or reset or delete those branches first",
+        mdkg_format::program::BIN,
+    )))
+}
+
+/// Refuses a graph folder (`dir`, `rel` from the repository's top) that
+/// holds a symbolic link: a staged write through a copied link would land
+/// outside the staging folder, in the live graph or beyond it.
+pub fn refuse_links(dir: &Path, rel: &str) -> Result<(), GraphError> {
+    let links =
+        links_in(dir).map_err(|e| failure(Code::IoReadFailed, format!("reading {rel}: {e}")))?;
+    if links.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = links.iter().take(5).map(String::as_str).collect();
+    Err(failure(
+        Code::MigrateUnsupported,
+        format!(
+            "the graph folder {rel} holds symbolic links: {}",
+            shown.join(", ")
+        ),
+    )
+    .with_hint("replace each link with the file or folder it names, commit, and plan again"))
 }
 
 /// Runs the migration's remaining steps, from wherever its journal says it
@@ -795,6 +838,9 @@ pub fn advance(
                 .chain(plan.patch.iter().filter(|_| journal.rewrite_refs))
                 .filter(|c| c.path.starts_with(&f.rel_prefix))
                 .collect();
+            // A link added since the plan (a resumed apply) is refused
+            // before anything is copied or written.
+            refuse_links(&f.graph_dir, &f.rel_prefix)?;
             // Listed first, then checked against the base: an edit before
             // the listing fails the check, and one after it fails the
             // comparison after the swap.
@@ -913,10 +959,10 @@ pub fn advance(
 }
 
 /// Validates the new graph where it now is, with the whole validator, as
-/// `validate` runs it (lane 1's 0.7.0 reader, its templates, skills and
-/// config as they really are), before HEAD moves. A graph that fails is
-/// swapped back out, in one rename, so readers see the old graph again,
-/// and the migration stops.
+/// `validate` runs it (the 0.7.0 reader, its templates, skills and config as
+/// they really are), before HEAD moves. A graph that fails is swapped back
+/// out, in one rename, so readers see the old graph again, and the migration
+/// stops.
 fn validate_in_place(
     root: &Path,
     folder_root: &Path,
@@ -1121,6 +1167,39 @@ fn restore_needed(
     .with_hint("commit or undo it first, or pass --force to roll back anyway"))
 }
 
+/// Refuses, `--force` too, to swap a folder's backup in over an `archive/`
+/// that isn't exactly the backup's: an archive's ignored payload (its
+/// `source/` copy, which `.gitignore` keeps out of git) added, removed or
+/// edited since the migration would be lost with the swap, and git holds no
+/// copy of it.
+fn archives_kept(f: &Folder, copy: &Path) -> Result<(), GraphError> {
+    // A missing copy is refused where it's used.
+    if !copy.exists() {
+        return Ok(());
+    }
+    let listing = |dir: &Path| match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => inventory(dir).map(Some),
+    };
+    let read = |e| step_failed("reading the archive folder", e);
+    let live = listing(&f.graph_dir.join("archive")).map_err(read)?;
+    if live == listing(&copy.join("archive")).map_err(read)? {
+        return Ok(());
+    }
+    Err(failure(
+        Code::MigrateDirty,
+        format!(
+            "{}archive/ changed since the migration (ignored archive payloads count); \
+             rolling back would discard it",
+            f.rel_prefix
+        ),
+    )
+    .with_hint(
+        "move the added or edited files out of the archive folder (or put back what was \
+         removed), then roll back again; --force doesn't override this",
+    ))
+}
+
 /// After the swap, the old folder (now at the staging path) must be exactly
 /// as it was listed before: a write, an addition or a removal that raced
 /// the swap would otherwise be lost with it. If anything changed, the swap
@@ -1322,6 +1401,10 @@ pub fn roll_back(
             "this migration was already rolled back",
         ));
     }
+    // Never once another branch has the migration commit, on every run (a
+    // resumed one too), before the store is read: refused, it changes
+    // nothing.
+    published(&top, journal.commit.as_deref())?;
     // The store first, on every run (a resumed one too): refused, it
     // changes nothing.
     let restore_to = store_restore(
@@ -1369,8 +1452,12 @@ pub fn roll_back(
     // leaves them all as they were.
     let folders = journal.folders();
     let mut needed = Vec::new();
-    for f in &folders {
-        needed.push(restore_needed(&top, journal, f, force)?);
+    for (i, f) in folders.iter().enumerate() {
+        let need = restore_needed(&top, journal, f, force)?;
+        if need {
+            archives_kept(f, &journal.copy_of(i))?;
+        }
+        needed.push(need);
     }
     for (i, f) in folders.iter().enumerate().filter(|(i, _)| needed[*i]) {
         let copy = journal.copy_of(i);
@@ -1417,11 +1504,14 @@ pub fn roll_back(
     if let Some(commit) = journal.commit.as_deref() {
         gitops::reset_index(&top, commit, &journal.base).map_err(git_error)?;
     }
-    // The store as it was, if the import reached it.
-    // Under the store's exclusive lock, lane 2's restore_if_head checks the
-    // log still ends at the import's last record, so a write that landed
-    // since the check above is refused, not lost (--force restores anyway).
+    // The store as it was, if the import reached it. Under the store's
+    // exclusive lock, the store's restore_if_head checks the log still ends
+    // at the import's last record, so a write that landed since the check
+    // above is refused, not lost (--force restores anyway).
     if let (Some(head), Some(snapshot)) = (&restore_to, &journal.snapshot) {
+        // A branch that took the commit while the rollback ran keeps the
+        // store as the migration left it.
+        published(&top, journal.commit.as_deref())?;
         // The test hook: debug builds have another writer append to the
         // store here, between the check and the restore.
         if cfg!(debug_assertions) && ctx.faults.race_store {

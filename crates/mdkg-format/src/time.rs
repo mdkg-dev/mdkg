@@ -1,7 +1,6 @@
 //! The system clock and mdkg's RFC 3339 timestamps, written and read
-//! back: the one home for both (KERNELFIRST P2HELPERS). An operation still
-//! reads time through the clock its caller passes; this is that clock's
-//! default.
+//! back: the one home for both. An operation still reads time through the
+//! clock its caller passes; this is that clock's default.
 
 use std::fmt::Write;
 

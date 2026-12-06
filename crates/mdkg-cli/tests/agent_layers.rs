@@ -295,7 +295,7 @@ fn agents_list_names_each_agent_with_its_layers() {
             "worker",
         ]);
         // The same field in several layers: each layer still counts, though
-        // only the highest one's value wins (Terra #20933).
+        // only the highest one's value wins.
         f.optional(
             &json!({"agents":{"from_user":{"role":"reviewer","harness":"codex"},
                               "worker":{"role":"worker"}}}),
@@ -372,7 +372,7 @@ fn agents_list_numbers_hidden_credential_shaped_names_apart() {
     let f = Fixture::new();
     let first = concat!("https://someone:SYNTHETIC_FIRST", "@example.test/a");
     let second = concat!("https://someone:SYNTHETIC_SECOND", "@example.test/b");
-    // A real agent already named like a label, too (Terra #20956).
+    // A real agent already named like a label, too.
     f.optional(
         &json!({"agents":{first:{"role":"reviewer"}, "[redacted key 1]":{"role":"lead"}}}),
         &json!({"agents":{second:{"role":"worker"}}}),
@@ -434,10 +434,10 @@ fn agents_list_numbers_names_a_local_null_hides_apart() {
     );
 }
 
-/// Terra #20956/#20965: a project `agents: null` hides the user's agent
-/// named `[redacted key 1]`, and a local credential-shaped name recreates
-/// the map. The labels stay distinct and the hidden user entry keeps its own
-/// role (none, since it's masked), never the local entry's.
+/// A project `agents: null` hides the user's agent named `[redacted key 1]`,
+/// and a local credential-shaped name recreates the map. The labels stay
+/// distinct and the hidden user entry keeps its own role (none, since it's
+/// masked), never the local entry's.
 #[test]
 fn agents_list_keeps_a_hidden_label_shaped_name_apart_from_a_local_secret() {
     let f = Fixture::new();
@@ -470,9 +470,9 @@ fn agents_list_keeps_a_hidden_label_shaped_name_apart_from_a_local_secret() {
     assert_eq!(local["role"], "[redacted]", "{list}");
 }
 
-/// A `null` removes an agent rather than defining it (Opus #21026): the
-/// layer that sets it isn't in `layers`, the agent it masks is listed with
-/// no harness or role, and a name only a `null` gives isn't listed.
+/// A `null` removes an agent rather than defining it: the layer that sets it
+/// isn't in `layers`, the agent it masks is listed with no harness or role,
+/// and a name only a `null` gives isn't listed.
 #[test]
 fn agents_list_does_not_count_a_null_entry_as_a_layer() {
     let f = Fixture::new();
@@ -489,8 +489,8 @@ fn agents_list_does_not_count_a_null_entry_as_a_layer() {
     assert_eq!(entry["layers"], json!(["user"]), "{list}");
     assert!(entry.get("role").is_none(), "{list}");
     assert!(entry.get("harness").is_none(), "{list}");
-    // The same for a committed project entry that is `null` (Opus #21038):
-    // alone it lists nothing, and masking a user agent it adds no layer.
+    // The same for a committed project entry that is `null`: alone it lists
+    // nothing, and masking a user agent it adds no layer.
     let f = Fixture::new();
     let path = f.graph.join(".mdkg/config.json");
     let mut project: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -955,10 +955,9 @@ fn completed_turns_redact_dropped_rule_warnings_in_both_formats() {
     assert_eq!(fs::read(source).unwrap(), before);
 }
 
-/// `agents use-key` quotes no configured credential, on either interface:
-/// a local `effort` override holding one fails the config's validation,
-/// and the CLI's and the MCP tool's replies show it redacted (P2CLI-AGENTS-2
-/// review 1 F1).
+/// `agents use-key` quotes no configured credential, on either interface: a
+/// local `effort` override holding one fails the config's validation, and the
+/// CLI's and the MCP tool's replies show it redacted.
 #[test]
 fn use_key_redacts_a_configured_credential_on_the_cli_and_over_mcp() {
     let f = Fixture::new();

@@ -79,7 +79,7 @@ pub fn legacy_warning(root: &Path, choice: &InstallRequest) -> Option<Diagnostic
 /// clone is in ref mode: then the checkout's config doesn't gate it.
 pub fn installs_ref_mode(root: &Path, a: &InstallRequest) -> bool {
     let ref_mode = matches!(mdkg_graph::graphref::resolve(root), Ok(Some(_)));
-    // An undo in a ref-mode clone needs no checkout `.mdkg` either (#13910).
+    // An undo in a ref-mode clone needs no checkout `.mdkg` either.
     if a.undo {
         return ref_mode;
     }
@@ -147,7 +147,7 @@ pub fn install(
     let repo = (host.open)(root)?;
     // v0.1 installs only where the graph is the worktree's top: elsewhere
     // the configs, the skills and `mdkg mcp`'s own graph search
-    // wouldn't line up (orchestrator, 2026-10-21).
+    // wouldn't line up.
     if !repo.prefix.is_empty() {
         return Err(GraphError::usage(
             Code::InstallUnsupportedLayout,
@@ -190,13 +190,13 @@ pub fn install(
         record::set_aside_stale(&repo.top, &dir).map_err(graph_error)?
     };
     // A dry run sets nothing aside: records a real run would set aside
-    // aren't checked as this checkout's (#14381 minors).
+    // aren't checked as this checkout's.
     if dry_run && record::records_stale(&repo.top, &dir) {
         // Nothing to check: they're an earlier checkout's.
     } else {
         record::check_records(&repo.top, &dir).map_err(graph_error)?;
     }
-    // Repairs only for an install that holds the turns and writes (#14282).
+    // Repairs only for an install that holds the turns and writes.
     if !dry_run {
         record::repair_records(&repo.top, &dir).map_err(graph_error)?;
     }
@@ -279,8 +279,7 @@ pub fn install(
     // A graph refresh may have replaced the config checked by main.rs.
     mdkg_graph::config::check_version(&repo.root)?;
     if !dry_run {
-        // The hook files to come are ignored before they're written
-        // (orchestrator, #14098).
+        // The hook files to come are ignored before they're written.
         let listed = projection::Projections::read(&repo.top).map_err(graph_error)?;
         let (planned, _) = crate::install::opted_in(
             &repo.top,
@@ -325,7 +324,7 @@ pub fn install(
     report.notes.extend(aside);
     report.notes.push(graph_note);
     // Only a move that keeps the graph is offered: setup's own check,
-    // for the local branch and each remote's (#14187).
+    // for the local branch and each remote's.
     let keeps = git::toplevel(&repo.top).is_ok_and(|top| setup::can_offer_graph_move(&top));
     if keeps {
         report.notes.push(format!(
@@ -336,9 +335,9 @@ pub fn install(
     Ok(report)
 }
 
-/// `install --undo` in a ref-mode clone (#13910): what install wrote in
-/// this checkout goes back, from its record; the graph ref isn't touched,
-/// and the checkout needs no `.mdkg`. Turns are held, as for install.
+/// `install --undo` in a ref-mode clone: what install wrote in this
+/// checkout goes back, from its record; the graph ref isn't touched, and
+/// the checkout needs no `.mdkg`. Turns are held, as for install.
 fn ref_undo(
     host: &Host,
     root: &Path,
@@ -354,9 +353,8 @@ fn ref_undo(
     let mut report =
         crate::install::undo(&top, &undo_dir_of(&top)?, dry_run).map_err(graph_error)?;
     // The list is the graph's, shared with every checkout: left as it is,
-    // and named (orchestrator, #14149).
-    // Read bounded (the binding's 1 MiB cap), each name as written, so an
-    // unknown one is still named (#14349).
+    // and named. Read bounded (the binding's 1 MiB cap), each name as
+    // written, so an unknown one is still named.
     let object = mdkg_graph::graphref::resolve(&top)
         .ok()
         .flatten()
@@ -396,9 +394,8 @@ fn ref_undo(
     Ok(report)
 }
 
-/// Install in ref mode, or a move to or from it (edd-01a18867, Config,
-/// "Install, the three setups"). Turns are held throughout, as in
-/// checkout mode.
+/// Install in ref mode, or a move to or from it. Turns are held throughout,
+/// as in checkout mode.
 fn ref_install(
     host: &Host,
     root: &Path,
@@ -407,17 +404,17 @@ fn ref_install(
 ) -> Result<InstallReport, GraphError> {
     projection_changes(choice)?;
     let top = git::toplevel(root).map_err(mdkg_api::store::git_error)?;
-    // Before setup writes anything (#13686), after an earlier checkout's
-    // record at this path is set aside (#13845).
+    // Before setup writes anything, after an earlier checkout's
+    // record at this path is set aside.
     let undo = undo_dir_of(&top)?;
     // The rollback to checkout mode writes no projection and is the way
     // back, so an unusable record never blocks it: it's named and left in
-    // place (orchestrator, #13910).
+    // place.
     let mut unusable = None;
     let aside = if choice.checkout_mode {
         if let Err(e) = record::check_records(&top, &undo) {
             // An earlier checkout's record at this path isn't broken: the
-            // next projection install sets it aside (#14153).
+            // next projection install sets it aside.
             unusable = Some(if record::records_stale(&top, &undo) {
                 format!(
                     "install's record in {} is an earlier checkout's at this path; it's left \
@@ -440,7 +437,7 @@ fn ref_install(
         record::set_aside_stale(&top, &undo).map_err(graph_error)?
     };
     // A dry run's records a real run would set aside aren't this
-    // checkout's to check (#14381 minors).
+    // checkout's to check.
     let stale_preview = choice.dry_run && record::records_stale(&top, &undo);
     if !choice.checkout_mode && !stale_preview {
         record::check_records(&top, &undo).map_err(graph_error)?;
@@ -451,9 +448,8 @@ fn ref_install(
     } else {
         match held_for_install(host, &top, actor.clone()) {
             // No command binds a clone whose root graph is registered in
-            // a folder other than `.mdkg` (#16095), so no turn runs
-            // through it: the rollback, its way out, goes ahead without
-            // them (Terra #16224).
+            // a folder other than `.mdkg`, so no turn runs through it: the
+            // rollback, its way out, goes ahead without them.
             Err(_) if choice.checkout_mode && mdkg_api::config::root_folder_unsupported(&top) => {
                 unbound = Some(
                     "no turns were held: no command binds this clone's graph in its \
@@ -648,14 +644,13 @@ fn preview_setup_projections(
     Ok(())
 }
 
-/// Ref mode's projections (orchestrator #12839, Q7 (a)): the list the
-/// graph tip's config holds, read with the skills and the hooks'
-/// canonical files from the graph cache, and written into the checkout.
-/// `--enable` and `--disable`, and a canonical hook file the graph lacks,
-/// are published to the graph ref first, in one compare-and-swap. The
-/// professional setup writes only files the repository doesn't track,
-/// each added to the common `info/exclude`, and the AGENTS.md block only
-/// when this install enables it.
+/// Ref mode's projections: the list the graph tip's config holds, read with
+/// the skills and the hooks' canonical files from the graph cache, and
+/// written into the checkout. `--enable` and `--disable`, and a canonical
+/// hook file the graph lacks, are published to the graph ref first, in one
+/// compare-and-swap. The professional setup writes only files the
+/// repository doesn't track, each added to the common `info/exclude`, and
+/// the AGENTS.md block only when this install enables it.
 fn projections(
     host: &Host,
     top: &Path,
@@ -686,8 +681,7 @@ fn projections(
     if !(choice.dry_run && record::records_stale(top, &undo)) {
         record::check_records(top, &undo).map_err(graph_error)?;
     }
-    // The turns are held here: repairs only for an install that writes
-    // (#14282).
+    // The turns are held here: repairs only for an install that writes.
     if !choice.dry_run {
         record::repair_records(top, &undo).map_err(graph_error)?;
     }
@@ -718,17 +712,17 @@ fn projections(
     })?;
     let listed = projection::Projections::from_config(&parsed).map_err(graph_error)?;
     let next = listed.with(&enable, &disable);
-    // Hooks are opt-in (G24): only those asked for, or installed here.
+    // Hooks are opt-in: only those asked for, or installed here.
     let (mut opted, skipped) =
         crate::install::opted_in(&cache, top, Some(&undo), &next, choice.hooks, &enable);
     // The professional setup leaves a link alone, and a per-user hook file
     // is never written through one: that hook projection is left out
-    // rather than failing the install (#13893). Disabling it leaves the
-    // link alone too: the list change is published, and nothing is
-    // removed through the link (#14098).
+    // rather than failing the install. Disabling it leaves the link alone
+    // too: the list change is published, and nothing is removed through the
+    // link.
     let mut linked = Vec::new();
     // The disables asked for are published as asked; only the local
-    // removal leaves a linked target alone (#14242).
+    // removal leaves a linked target alone.
     let mut removing = disable.clone();
     if setup == setup::Setup::Professional {
         for h in Harness::ALL {
@@ -748,7 +742,7 @@ fn projections(
     let mut changes = Vec::new();
     // A changed list is published; so is an unchanged one that the config
     // doesn't list yet, as checkout mode writes it, so `install --enable`
-    // records the legacy default (review of f7a84daf).
+    // records the legacy default.
     if (!enable.is_empty() || !disable.is_empty())
         && (next.names() != listed.names() || !listed.declared())
     {
@@ -822,7 +816,7 @@ fn projections(
         .and_then(std::fs::canonicalize)
         .map_err(|e| GraphError::failure(Code::IoGitFailed, e.to_string()))?;
     let exclude_file = common.join("info").join("exclude");
-    // A per-user hook file install found keeps its ignore state (#13444).
+    // A per-user hook file install found keeps its ignore state.
     let personal = crate::install::personal_hook_targets(&synced);
     let writes = |report: &InstallReport| projection_exclusions(report, &synced);
     // Preview the entire future sync with the canonical hook bytes this
@@ -856,8 +850,8 @@ fn projections(
     if professional {
         preview_professional_ignores(top, &plan, &synced)?;
     }
-    // Real installs ignore hook files before writing them (#14098).
-    // Previews validate the same patterns without publishing those lines.
+    // Real installs ignore hook files before writing them. Previews
+    // validate the same patterns without publishing those lines.
     let first = ignore_hook_files_first(top, &synced, professional, &undo, &keep, choice.dry_run)?;
     if !changes.is_empty() {
         let paths: Vec<&str> = changes.iter().map(Change::path).collect();
@@ -875,9 +869,9 @@ fn projections(
             notes.push(format!("published {} to the graph ref", paths.join(", ")));
             // A hook disabled in the list is marked off here before it's
             // published, so an interruption before the sync never leaves
-            // its old hook looking opted in (#14242): every disable asked
-            // for, a linked one left alone included, and while still bound,
-            // so a failure here leaves the turns releasable (#14344).
+            // its old hook looking opted in: every disable asked for, a
+            // linked one left alone included, and while still bound, so a
+            // failure here leaves the turns releasable.
             crate::install::mark_hooks_off(top, &undo, &disable).map_err(graph_error)?;
             drop(repo);
             // The writer takes the exclusive graph lock; the binding's
@@ -972,7 +966,7 @@ fn projections(
         // Anything the plan didn't foresee (it changed between the two).
         let lines: Vec<String> = writes(&report).into_iter().map(|(_, l)| l).collect();
         ignore::exclude_lines(top, &exclude_file, &lines, Some(&undo)).map_err(graph_error)?;
-        // A per-user file install found keeps its ignore state (#13893).
+        // A per-user file install found keeps its ignore state.
         let found: Vec<&str> = report
             .changes
             .iter()
@@ -995,17 +989,16 @@ fn projections(
 }
 
 /// The move from checkout mode to the graph ref, with changesets still
-/// open, is refused rather than drained in 0.7.1 (orchestrator #12831,
-/// Q2): once the clone follows the graph ref, a branch merged into main
-/// no longer settles them (#14076). A clone already in ref mode, or one
-/// with no graph yet, has none to lose.
+/// open, is refused rather than drained in 0.7.1: once the clone follows
+/// the graph ref, a branch merged into main no longer settles them. A clone
+/// already in ref mode, or one with no graph yet, has none to lose.
 fn refuse_open_changesets(
     host: &Host,
     top: &Path,
     dry_run: bool,
 ) -> Result<Vec<String>, GraphError> {
     // Whatever this checkout holds: the store is the clone's, and a
-    // checkout from before the graph still moves the clone (#14205).
+    // checkout from before the graph still moves the clone.
     if !matches!(mdkg_graph::graphref::resolve(top), Ok(None)) {
         return Ok(Vec::new());
     }
@@ -1017,20 +1010,20 @@ fn refuse_open_changesets(
         Ok(_) => {}
     }
     // A dry run writes nothing: opening the store may upgrade it, and
-    // observing journals settlement (#14205).
+    // observing journals settlement.
     if dry_run {
         return Ok(vec![format!(
             "dry run: the coordinator isn't read; the move is refused while changesets are open \
              (`{BIN} status` lists them)"
         )]);
     }
-    // Opened as Repo::store() opens it (#14320, #14475).
+    // Opened as Repo::store() opens it.
     let mut store = mdkg_api::store::open_for(top, (host.ttl_ms)())?;
     host.notify_upgrades(mdkg_api::store::upgrade_notices(&store));
     // Settled ones (main holds them now) aren't open: main is read under
     // each graph-owned path, nested workspaces too, so content merged by
-    // squash or rebase settles (#14205). With no main (R2) nothing
-    // settles them, and the queue stands as recorded.
+    // squash or rebase settles. With no main nothing settles them, and the
+    // queue stands as recorded.
     let main = git::main_ref(top);
     if git::has_ref(top, &main) {
         let paths = setup::committed_graph_paths(top, &main)?

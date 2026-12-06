@@ -190,9 +190,9 @@ pub fn read(der: &[u8]) -> Option<Profile<'_>> {
 
 /// KeyUsage ::= BIT STRING; keyCertSign is bit 5, `0x04` of the first
 /// byte after the unused-bits count. A DER BIT STRING's unused bits are
-/// zero, and a bit counts only if it is inside the declared length
-/// (Terra #8624): `03 02 03 04` declares three unused bits and sets one
-/// of them, which is refused, not read as keyCertSign.
+/// zero, and a bit counts only if it is inside the declared length: `03 02
+/// 03 04` declares three unused bits and sets one of them, which is
+/// refused, not read as keyCertSign.
 fn key_cert_sign(bits: &[u8]) -> Option<bool> {
     let (&unused, data) = bits.split_first()?;
     if unused > 7 || (data.is_empty() && unused != 0) {
@@ -208,10 +208,10 @@ fn key_cert_sign(bits: &[u8]) -> Option<bool> {
     Some(len > 5 && data[0] & 0x04 != 0)
 }
 
-/// A DirectoryString's value, decoded (Terra #8624): PrintableString,
-/// UTF8String, BMPString (UTF-16BE) and UniversalString (UTF-32BE).
-/// TeletexString has no one decoding, so it yields `Some(None)`: valid,
-/// but never equal to an attestation OU. Anything else is `None`.
+/// A DirectoryString's value, decoded: PrintableString, UTF8String,
+/// BMPString (UTF-16BE) and UniversalString (UTF-32BE). TeletexString has
+/// no one decoding, so it yields `Some(None)`: valid, but never equal to an
+/// attestation OU. Anything else is `None`.
 fn directory_string(tag: u8, value: &[u8]) -> Option<Option<String>> {
     match tag {
         PRINTABLE_STRING => {
@@ -266,8 +266,8 @@ fn ous(name: &[u8]) -> Option<Vec<String>> {
                 return None;
             }
             if oid == OID_OU {
-                // Any DirectoryString is a valid OU (Terra #8294), and
-                // its decoded value is what's compared (#8624, #8634).
+                // Any DirectoryString is a valid OU, and its decoded value
+                // is what's compared.
                 if let Some(decoded) = directory_string(vt, value)? {
                     out.push(decoded);
                 }
@@ -353,7 +353,7 @@ pub fn check_attestation_cert(der: &[u8], aaguid: &[u8; 16]) -> Result<(), Profi
 /// Whether a certificate may sign certificates: basic constraints with
 /// `cA` true, and keyCertSign set if it has a KeyUsage extension. Every
 /// root and intermediate an attestation chains through must be one;
-/// webpki ignores KeyUsage while it builds the chain (Terra #8294).
+/// webpki ignores KeyUsage while it builds the chain.
 pub fn may_sign_certificates(der: &[u8]) -> bool {
     read(der).is_some_and(|p| p.ca == Some(true) && p.key_cert_sign != Some(false))
 }

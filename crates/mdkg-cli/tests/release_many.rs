@@ -522,7 +522,7 @@ fn clean_at(worktree: &Path, actor: &str, minutes: u64) -> Value {
     envelope
 }
 
-/// f-wake step 5 (orchestrator, #12639): `--clean` frees the path leases
+/// f-wake step 5: `--clean` frees the path leases
 /// `renew` lets lapse (a file lease protects uncommitted edits only):
 /// a clean path claimed over 30 minutes ago goes; a path with changes, a
 /// fresh claim, a node, a role and anyone else's stay.
@@ -583,7 +583,7 @@ fn release_clean_frees_only_clean_path_leases_past_their_first_30_minutes() {
 }
 
 /// A target that is both a lease id and a file here refuses the whole
-/// batch, as it refuses `release <target>` (#18223): never the lease
+/// batch, as it refuses `release <target>`: never the lease
 /// that id names elsewhere.
 #[test]
 fn an_ambiguous_lease_id_refuses_the_whole_batch() {
@@ -615,7 +615,7 @@ fn an_ambiguous_lease_id_refuses_the_whole_batch() {
 }
 
 /// A failed journal write inside `release a b` rolls the whole batch
-/// back (#18223): reopened, the store holds both leases, and the same
+/// back: reopened, the store holds both leases, and the same
 /// command then releases both.
 #[test]
 fn a_failed_write_in_a_batch_release_releases_none() {
@@ -657,7 +657,7 @@ fn a_failed_write_in_a_batch_release_releases_none() {
     assert!(held(&wt, "a").is_empty());
 }
 
-/// A handle naming several nodes refuses the whole batch (#18292), even
+/// A handle naming several nodes refuses the whole batch, even
 /// when a lease of yours sits on a path spelled like it: never that path.
 #[test]
 fn an_ambiguous_handle_refuses_the_whole_batch() {

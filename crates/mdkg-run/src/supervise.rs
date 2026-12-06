@@ -459,7 +459,7 @@ fn drained(
     // Its `draining` was recorded by `agents stop` when it asked; this is
     // the end of it (`exited: drained`, then `stopped`).
     // Recorded under the progress lock, before it's released, naming its
-    // watch (#20977). Best effort: a warning.
+    // watch. Best effort: a warning.
     if let Some(supervisor) = control.supervisor()
         && let Some(held) = saved.as_deref()
         && let Err(e) = registry::record_exit(

@@ -1,6 +1,5 @@
 //! Wave receipts: the kernel's record that a wave landed on main, the
-//! close gate's evidence for the commits a wave made itself
-//! (WAVERCPTREQ, from WAVECOVER's review 1 F1).
+//! close gate's evidence for the commits a wave made itself.
 //!
 //! - A receipt names a wave, the main commit it started from (`base`), the
 //!   head main took from it (`head`), and any commits it vouches for that
@@ -16,8 +15,8 @@
 //!   other agents report to (`reports_to`), neither a worker nor a
 //!   reviewer, outside a turn. The close gate's landing check reads every
 //!   landed receipt ([`all_receipts`]): a landing merge, or a first-parent
-//!   commit after a landing, that one holds is the wave's (GATELAND R3,
-//!   R4), whatever its message says.
+//!   commit after a landing, that one holds is the wave's, whatever its
+//!   message says.
 //! - Every write appends one `wave.receipt` record in the same
 //!   transaction. A wave has one range: recording it again with the same
 //!   range adds the commits not yet listed (or changes nothing), and with
@@ -174,8 +173,8 @@ pub fn receipt(conn: &Connection, wave: &str) -> Result<Option<Receipt>, EntryEr
 }
 
 /// Every recorded receipt, by wave name: what the close gate's landing
-/// check reads ([`crate::entries`], GATELAND R3 and R4), once per gate.
-/// None in a store that has recorded no receipt.
+/// check reads ([`crate::entries`]), once per gate. None in a store that
+/// has recorded no receipt.
 pub fn all_receipts(conn: &Connection) -> Result<Vec<Receipt>, EntryError> {
     if !has_table(conn)? {
         return Ok(Vec::new());

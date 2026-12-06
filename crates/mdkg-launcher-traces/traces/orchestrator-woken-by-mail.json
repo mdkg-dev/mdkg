@@ -3,7 +3,7 @@
   "scenario": "orchestrator-woken-by-mail",
   "summary": "An orchestrator woken by mail while it waits: its long-running supervisor is up and idle (its looks find no mail) when a worker's turn replies to it; the reply's arrival wakes it, and its turn answers the worker. The orchestrator is a headless agent the launcher runs with the reviewer role (the launcher has no orchestrator role).",
   "oracle": {
-    "owner": "task-01a1f4db-f5b5-76d7-b847-3c1cdca26227",
+    "owner": "task-0192f3a4-0000-7000-8000-00000000c122",
     "expires": "2027-03-01",
     "recorded_from": "5b19170b9bb7d1364f508cefc189e9601c4b5436",
     "implementation": "mdkg-run, the frozen launcher, as `mdkg agents up`",

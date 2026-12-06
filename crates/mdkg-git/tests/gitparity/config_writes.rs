@@ -181,7 +181,7 @@ fn code_of(e: &WriteError) -> Option<i32> {
         WriteError::Invalid => Some(3),
         WriteError::MultipleValues(_) => Some(5),
         WriteError::InvalidKey(_) => Some(1),
-        WriteError::Io(_) => None,
+        WriteError::Diverged { .. } | WriteError::Io(_) => None,
     }
 }
 

@@ -18,7 +18,7 @@ const GRAPH: &str = "01a18800-0000-7000-8000-000000000001";
 /// A change to the rows, made inside a proof's transaction.
 type Change = Box<dyn FnOnce(&mut HashMap<String, PersonPendingRow>) + Send>;
 
-/// serve-store's `person_prove`, in memory: the lock is the transaction.
+/// The store's `person_prove`, in memory: the lock is the transaction.
 #[derive(Default)]
 struct FakeStore {
     rows: Mutex<HashMap<String, PersonPendingRow>>,
@@ -143,9 +143,9 @@ fn body(proof: &[u8]) -> Vec<u8> {
 
 #[test]
 fn the_challenge_is_mdkg_wires_published_vector() {
-    // Orchestrator #8168: wire's pair::vectors::POSSESSION_CHALLENGE_HEX,
-    // pending id ...0003, Ns bytes 0x00 to 0x1f, the commitment SHA-256 of
-    // 32 bytes of 0xa5, graph ...0001.
+    // Wire's pair::vectors::POSSESSION_CHALLENGE_HEX, pending id ...0003,
+    // Ns bytes 0x00 to 0x1f, the commitment SHA-256 of 32 bytes of 0xa5,
+    // graph ...0001.
     let commitment: [u8; 32] = Sha256::digest(vectors::NC).into();
     let issued = Possession {
         pending_id: vectors::POSSESSION_PENDING_ID,
@@ -266,9 +266,9 @@ fn fido2_body(proof: &[u8]) -> Vec<u8> {
 
 #[test]
 fn a_fido2_proof_follows_the_rows_policy_after_a_restart() {
-    // Terra 5 #8310, Opus #8308, orchestrator #8279: the policy is read
-    // from the stored row at every proof, so a serve that restarted
-    // between the request and its proof still needs UV under `uv`.
+    // The policy is read from the stored row at every proof, so a serve
+    // that restarted between the request and its proof still needs UV under
+    // `uv`.
     for (policy, flags, ok) in [
         ("uv", 0x01, false),
         ("uv", 0x04, false),
@@ -324,11 +324,10 @@ fn a_row_with_a_policy_this_build_cant_read_is_refused() {
 
 #[test]
 fn what_changed_since_authentication_is_judged_in_the_transaction() {
-    // Terra 3 #8363, Opus #8308: the machine revoked, the row expired or
-    // rejected, or its id reused for another request after the proof's
-    // request was authenticated: the store reads each in the transaction
-    // that would mark the row, and the proof of the old row marks
-    // nothing.
+    // The machine revoked, the row expired or rejected, or its id reused
+    // for another request after the proof's request was authenticated: the
+    // store reads each in the transaction that would mark the row, and the
+    // proof of the old row marks nothing.
     let r = row("p1", "m-ok");
     let good = body(&signed(&possession_challenge(
         "p1",
@@ -397,8 +396,8 @@ fn a_second_proof_of_a_proved_row_is_200_and_marks_nothing() {
 
 #[test]
 fn expiry_is_judged_by_the_clock_read_in_the_transaction() {
-    // Terra 1 #8585, orchestrator #8601: a proof received before its row
-    // expires but whose transaction starts after does not prove it.
+    // A proof received before its row expires but whose transaction starts
+    // after does not prove it.
     let (store, proofs) = world();
     store
         .expires
@@ -413,7 +412,7 @@ fn expiry_is_judged_by_the_clock_read_in_the_transaction() {
         GRAPH,
     )));
     // 999 until the transaction is held, 1000 inside it: a clock read
-    // before the transaction would see the row unexpired (Terra 2 #8805).
+    // before the transaction would see the row unexpired.
     let held = store.clone();
     let now = move || {
         if held.in_tx.load(Ordering::SeqCst) {
@@ -434,8 +433,8 @@ fn expiry_is_judged_by_the_clock_read_in_the_transaction() {
 
 #[test]
 fn a_bad_proof_of_a_proved_row_is_refused() {
-    // Opus #8547: the verifier runs on every call, so a proved row gives
-    // 200 only to a proof that verifies.
+    // The verifier runs on every call, so a proved row gives 200 only to a
+    // proof that verifies.
     let (store, proofs) = world();
     let r = row("p1", "m-ok");
     let me = Authenticated::for_tests("m-ok");
@@ -455,9 +454,9 @@ fn a_bad_proof_of_a_proved_row_is_refused() {
 
 #[test]
 fn the_proof_reveals_nc_and_a_wrong_one_is_refused() {
-    // Terra 6 #8558, orchestrator #8788: the bootstrap path has no reveal
-    // route, so :prove carries Nc; it must match the commitment, and it is
-    // recorded with the proof in the one transaction.
+    // The bootstrap path has no reveal route, so :prove carries Nc; it must
+    // match the commitment, and it is recorded with the proof in the one
+    // transaction.
     let (store, proofs) = world();
     let r = row("p1", "m-ok");
     let proof = signed(&possession_challenge("p1", &r.ns, &r.commitment, GRAPH));

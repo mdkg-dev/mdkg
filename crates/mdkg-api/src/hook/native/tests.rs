@@ -1,5 +1,5 @@
-//! The export's own contract (KHOOKMAP R3, R4): the typed results callers
-//! tell apart, the byte limit, and diagnostics that never carry content.
+//! The export's own contract: the typed results callers tell apart, the byte
+//! limit, and diagnostics that never carry content.
 
 use std::cell::Cell;
 use std::path::Path;

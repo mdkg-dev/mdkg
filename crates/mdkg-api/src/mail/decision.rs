@@ -18,10 +18,9 @@ pub(super) fn refused(message: impl Into<String>) -> GraphError {
 }
 
 /// Where a person grants `sender` delegation, with the grant's shape
-/// (docs/delegated-decisions.md), then any warnings from loading the
-/// grants. Only the person's user settings file grants it: never the
-/// project's, nor the machine-local file workers can write
-/// (dec-01a18ee0 item 7).
+/// (docs/delegated-decisions.md), then any warnings from loading the grants.
+/// Only the person's user settings file grants it: never the project's, nor
+/// the machine-local file workers can write.
 fn delegation_hint(
     sender: &str,
     home: Option<&Path>,

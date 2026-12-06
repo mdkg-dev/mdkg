@@ -205,11 +205,18 @@ fn task_body_errors(
                     | "R1: The component shall perform the specified behavior. (verify: name the check)"
             )
         {
-            errors.push(at(
-                Code::ReqBadLine,
-                format!("unfilled task template line: {line}"),
-                Some(i + 1),
-            ));
+            errors.push(
+                at(
+                    Code::ReqBadLine,
+                    format!("unfilled task template line: {line}"),
+                    Some(i + 1),
+                )
+                .with_hint(
+                    "replace the placeholder lines (or omit `--status todo` to create in \
+                     `backlog`), or pass `--body-file <file>` with `# Requirements` \
+                     (`- R1: ... shall ...`), `# Out of scope`, and `# Done when` filled in",
+                ),
+            );
         }
     }
     let parsed = requirements::parse_task(body);

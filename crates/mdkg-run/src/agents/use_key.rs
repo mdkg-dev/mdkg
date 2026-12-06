@@ -93,7 +93,7 @@ fn use_key(call: &Call, agent: &str) -> Result<UseKeyData, GraphError> {
     // limited turn's: a note from you, so the next turn runs and takes up
     // the mail the limit left unread. The mark stands if it can't be sent.
     // Its id is minted and recorded here first, so the turn knows the note
-    // by the id, never by its text (orchestrator, 2026-10-29, on #6209).
+    // by the id, never by its text (orchestrator, 2026-10-29).
     let id = uuid::Uuid::now_v7().to_string();
     let sent = crate::auth::record_wake(&dir, agent, &id)
         .map_err(|e| e.message)

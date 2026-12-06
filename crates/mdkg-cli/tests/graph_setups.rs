@@ -1,7 +1,6 @@
-//! Install, the launcher and doctor across the graph setups (edd-01a18867,
-//! lane L4a): checkout mode, ref mode, and a clone of a ref-mode
-//! repository, each also with no main branch at all (R2: mdkg never
-//! requires main).
+//! Install, the launcher and doctor across the graph setups: checkout
+//! mode, ref mode, and a clone of a ref-mode repository, each also with
+//! no main branch at all (mdkg never requires main).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -289,8 +288,7 @@ fn checkout_mode_doctor_names_the_move_to_the_graph_ref() {
     let (code, init) = s.mdkg(&["init", "--json"]);
     assert_eq!(code, 0, "{init}");
     let (_, v) = s.mdkg(&["doctor", "--json"]);
-    // Info, so `--strict` passes a supported checkout-mode clone
-    // (dec-01a18ee0 item 10).
+    // Info, so `--strict` passes a supported checkout-mode clone.
     assert_eq!(check_of(&v, "graph.ref")["status"], "ok", "{v}");
     assert!(
         check_of(&v, "graph.ref")["summary"]
@@ -308,8 +306,8 @@ fn checkout_mode_doctor_names_the_move_to_the_graph_ref() {
     assert!(!has_check(&v, "code_base"), "{v}");
 }
 
-/// The edd's doctor table: `graph.hand_edits` warns when the invoking
-/// checkout holds graph-folder changes that differ from the graph.
+/// Doctor's `graph.hand_edits` warns when the invoking checkout holds
+/// graph-folder changes that differ from the graph.
 #[test]
 fn hand_edits_are_uncommitted_changes_that_differ_from_the_graph() {
     let s = Scratch::new();
@@ -375,7 +373,7 @@ fn a_remote_ref_differing_only_in_case_is_protected() {
             .is_some_and(|t| t.contains("protected code branch")),
         "{v}"
     );
-    // Non-ASCII too, as the hook lowercases (#13646).
+    // Non-ASCII too, as the hook lowercases.
     s.git(&["config", "mdkg.mainRef", "refs/heads/ÉCOLE"]);
     s.git(&["config", "mdkg.graph.remoteRef", "refs/heads/école"]);
     let (_, v) = s.mdkg(&["doctor", "--json"]);
@@ -490,9 +488,9 @@ fn local_setup_creates_a_graph_only_ref_from_the_checkout_graph() {
     }
 }
 
-/// Review 1 F1 (GSWRITES): in ref mode already, a stale `.worktree`
-/// record set twice (both values the same) is unset whole, as `git
-/// config --unset-all` unsets it, and the setup finishes.
+/// In ref mode already, a stale `.worktree` record set twice (both values the
+/// same) is unset whole, as `git config --unset-all` unsets it, and the setup
+/// finishes.
 #[test]
 fn a_twice_set_worktree_record_is_unset_whole() {
     let s = Scratch::new();
@@ -646,10 +644,9 @@ fn professional_init_names_the_remote_approval_command() {
     assert_eq!(s.git_in(&mine, &["for-each-ref"]), "");
 }
 
-/// Rollback (Terra #6198 major 18): `--checkout-mode` unsets
-/// `mdkg.graph.ref` and keeps the graph ref.
-/// Claude-4 #13116, major 1: the clone's own `mdkg.graph.ref` is the one
-/// kept and checked, never a leftover `mdkg-sync`.
+/// Rollback: `--checkout-mode` unsets `mdkg.graph.ref` and keeps the graph
+/// ref. The clone's own `mdkg.graph.ref` is the one kept and checked, never a
+/// leftover `mdkg-sync`.
 #[test]
 fn a_setup_keeps_a_custom_named_graph_ref() {
     let s = Scratch::new();
@@ -675,8 +672,8 @@ fn a_setup_keeps_a_custom_named_graph_ref() {
     assert!(notes(&v).contains("refs/heads/team-graph (kept)"), "{v}");
 }
 
-/// Claude-4 #13116, minor 1: the professional guard compares where the
-/// remotes lead, not their URL strings.
+/// The professional guard compares where the remotes lead, not their URL
+/// strings.
 #[test]
 fn professional_setup_sees_one_destination_through_other_spellings() {
     let s = Scratch::new();
@@ -838,13 +835,12 @@ fn ref_mode_projections_come_from_the_graph_tip() {
     );
 }
 
-/// The professional setup writes only files the repository doesn't
-/// track, each excluded in the common info/exclude, and no AGENTS.md
-/// block unless this install enables it.
-/// Claude-6 #13122, major: install's publish is based on the tip its
-/// config was read at, so a config change published in between is refused
-/// as stale, never overwritten. A `git` shim first on PATH publishes that
-/// change (a prepared child commit) when install reads the config.
+/// The professional setup writes only files the repository doesn't track,
+/// each excluded in the common info/exclude, and no AGENTS.md block unless
+/// this install enables it. Install's publish is based on the tip its config
+/// was read at, so a config change published in between is refused as stale,
+/// never overwritten. A `git` shim first on PATH publishes that change (a
+/// prepared child commit) when install reads the config.
 #[cfg(unix)]
 #[test]
 fn an_enable_racing_another_publish_is_refused_not_lost() {
@@ -958,12 +954,11 @@ fn config_commit(s: &Scratch, parent: &str, listed: &[&str]) -> String {
     s.git(&["commit-tree", &tree, "-p", parent, "-m", "listed"])
 }
 
-/// #13251 finding 5: a publish that leaves the config alone still
-/// checks it after. Install reads a list naming `hooks:codex`, whose
-/// canonical file the graph lacks; a `git` shim moves the graph to a
-/// child listing nothing as install reads the config. The canonical
-/// file's publish stands (it changes no other path), but install
-/// refuses to sync the list the graph no longer holds.
+/// A publish that leaves the config alone still checks it after. Install
+/// reads a list naming `hooks:codex`, whose canonical file the graph lacks; a
+/// `git` shim moves the graph to a child listing nothing as install reads the
+/// config. The canonical file's publish stands (it changes no other path),
+/// but install refuses to sync the list the graph no longer holds.
 #[cfg(unix)]
 #[test]
 fn a_projection_list_changed_during_a_publish_isnt_synced() {
@@ -1014,10 +1009,9 @@ fn a_projection_list_changed_during_a_publish_isnt_synced() {
     assert!(!s.repo().join(".codex/hooks.json").exists(), "{v}");
 }
 
-/// #13251 finding 4: the professional setup's tracking check sees what a
-/// name lands on: a link is left alone (it may lead to a tracked file),
-/// and so is a tracked file spelled in another case where git compares
-/// names without case.
+/// The professional setup's tracking check sees what a name lands on: a link
+/// is left alone (it may lead to a tracked file), and so is a tracked file
+/// spelled in another case where git compares names without case.
 #[cfg(unix)]
 #[test]
 fn professional_projections_leave_links_and_case_aliases_alone() {
@@ -1061,8 +1055,8 @@ fn professional_projections_leave_links_and_case_aliases_alone() {
     }
 }
 
-/// #13434 finding 1, the professional setup: Claude's per-user settings
-/// linked to the tracked shared file are left alone, never written.
+/// The professional setup: Claude's per-user settings linked to the tracked
+/// shared file are left alone, never written.
 #[cfg(unix)]
 #[test]
 fn professional_hooks_never_write_the_shared_settings_through_a_link() {
@@ -1091,7 +1085,7 @@ fn professional_hooks_never_write_the_shared_settings_through_a_link() {
     ]);
     assert_eq!(code, 0, "{v}");
     let (code, v) = s.mdkg(&["install", "--hooks", "--enable", "hooks:claude", "--json"]);
-    // Left out, not failed (#13893).
+    // Left out, not failed.
     assert_eq!(code, 0, "{v}");
     assert!(notes(&v).contains("left alone, since they're links"), "{v}");
     assert_eq!(
@@ -1100,18 +1094,17 @@ fn professional_hooks_never_write_the_shared_settings_through_a_link() {
         "{v}"
     );
     // Disabling it leaves the link alone too, and doesn't fail after the
-    // list change is published (#14098).
+    // list change is published.
     let (code, v) = s.mdkg(&["install", "--disable", "hooks:claude", "--json"]);
     assert_eq!(code, 0, "{v}");
     assert!(notes(&v).contains("left alone, since they're links"), "{v}");
-    // The disable is published as asked (#14242).
+    // The disable is published as asked.
     assert!(
         !s.git(&["show", &format!("{GRAPH}:.mdkg/config.json")])
             .contains("hooks:claude"),
         "{v}"
     );
-    // And recorded here as an opt-out, though the link is left alone
-    // (#14344).
+    // And recorded here as an opt-out, though the link is left alone.
     let marked = fs::read_dir(s.repo().join(".git/mdkg/install"))
         .expect("records")
         .flatten()
@@ -1133,9 +1126,9 @@ fn professional_hooks_never_write_the_shared_settings_through_a_link() {
     );
 }
 
-/// Orchestrator #13845: a worktree removed without undo and made again at
-/// the same path gets a fresh install record; the earlier checkout's is
-/// set aside, never applied or deleted.
+/// A worktree removed without undo and made again at the same path gets a
+/// fresh install record; the earlier checkout's is set aside, never applied
+/// or deleted.
 #[test]
 fn a_recreated_worktree_sets_the_earlier_install_record_aside() {
     let s = Scratch::new();
@@ -1150,11 +1143,11 @@ fn a_recreated_worktree_sets_the_earlier_install_record_aside() {
     s.git(&["worktree", "remove", "--force", &wt.to_string_lossy()]);
     s.git(&["worktree", "add", "-q", &wt.to_string_lossy(), "wt"]);
     // A dry run doesn't check, as this checkout's, records a real run
-    // would set aside (#14381 minors).
+    // would set aside.
     let (code, v) = s.mdkg_in(&wt, &["install", "--dry-run", "--json"]);
     assert_eq!(code, 0, "{v}");
     // The rollback names the earlier record as such, not as broken, and
-    // leaves it for the next install to set aside (#14153).
+    // leaves it for the next install to set aside.
     let (code, v) = s.mdkg_in(&wt, &["install", "--checkout-mode", "--json"]);
     assert_eq!(code, 0, "{v}");
     assert!(
@@ -1175,8 +1168,8 @@ fn a_recreated_worktree_sets_the_earlier_install_record_aside() {
     assert!(aside[0].path().join("gitignore.json").is_file());
 }
 
-/// Orchestrator #13910: the rollback to checkout mode isn't blocked by an
-/// unusable install record; it warns, names the folder and leaves it.
+/// The rollback to checkout mode isn't blocked by an unusable install record;
+/// it warns, names the folder and leaves it.
 #[test]
 fn a_checkout_mode_rollback_warns_of_an_unusable_record_and_goes_ahead() {
     let s = Scratch::new();
@@ -1201,7 +1194,7 @@ fn a_checkout_mode_rollback_warns_of_an_unusable_record_and_goes_ahead() {
     );
 }
 
-/// #13910: a clone set up in ref mode from the start has no `.mdkg` in its
+/// A clone set up in ref mode from the start has no `.mdkg` in its
 /// checkout; `install --undo` still puts back what install wrote.
 #[test]
 fn a_ref_mode_install_is_undone() {
@@ -1213,14 +1206,14 @@ fn a_ref_mode_install_is_undone() {
     let (code, v) = s.mdkg(&["install", "--undo", "--json"]);
     assert_eq!(code, 0, "{v}");
     assert!(!s.repo().join(".codex/hooks.json").exists(), "{v}");
-    // The graph's list is left, and named (#14149).
+    // The graph's list is left, and named.
     assert!(
         notes(&v).contains("projection list is left as it is") && notes(&v).contains("hooks:codex"),
         "{v}"
     );
 }
 
-/// #13686: install reads its undo records before it writes anything, so
+/// Install reads its undo records before it writes anything, so
 /// one it can't use refuses the install whole, in either mode.
 #[test]
 fn an_unusable_undo_record_refuses_install_before_any_write() {
@@ -1254,7 +1247,7 @@ fn an_unusable_undo_record_refuses_install_before_any_write() {
     }
 }
 
-/// #13895: a path under a linked folder is left alone, as a linked file
+/// A path under a linked folder is left alone, as a linked file
 /// is: `.codex` leading to a tracked `company/` folder never gets its
 /// tracked config.toml written.
 #[cfg(unix)]
@@ -1333,7 +1326,7 @@ fn professional_projections_touch_no_tracked_file() {
         "{exclude}"
     );
     assert_eq!(s.git(&["status", "--porcelain"]), "", "nothing to commit");
-    // Install owns the lines it added there (#13251): undo takes them out
+    // Install owns the lines it added there: undo takes them out
     // with the files, and leaves the setup's own.
     let (code, v) = s.mdkg(&["install", "--undo", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -1346,7 +1339,7 @@ fn professional_projections_touch_no_tracked_file() {
     assert!(exclude.lines().any(|l| l == "/.mdkg-edit/"), "{exclude}");
 }
 
-/// #13251: an exclusion added for a write that then fails is taken back,
+/// An exclusion added for a write that then fails is taken back,
 /// so a file install never wrote isn't hidden.
 #[cfg(unix)]
 #[test]
@@ -1451,9 +1444,8 @@ fn professional_hook_files_go_in_info_exclude() {
     assert!(!s.repo().join(".gitignore").exists(), "no tracked file");
 }
 
-/// Orchestrator #12831 Q2, #14076 major 5: the move to the graph ref with
-/// changesets still open is refused, not drained, in 0.7.1; once they're
-/// settled or abandoned it goes ahead.
+/// The move to the graph ref with changesets still open is refused, not
+/// drained, in 0.7.1; once they're settled or abandoned it goes ahead.
 #[test]
 fn the_move_to_the_graph_ref_waits_for_open_changesets() {
     let s = Scratch::new();
@@ -1489,7 +1481,7 @@ fn the_move_to_the_graph_ref_waits_for_open_changesets() {
     assert_eq!(code, 0, "{claim}");
     let (code, done) = s.mdkg_in(&wt, &[&["done", &id, "--json"][..], &as_agent].concat());
     assert_eq!(code, 0, "{done}");
-    // A dry run reads no coordinator, so writes none (#14205).
+    // A dry run reads no coordinator, so writes none.
     let store = s.repo().join(".git/mdkg/coord.sqlite");
     let before = fs::read(&store).ok();
     assert!(before.is_some(), "the store is there");
@@ -1502,7 +1494,7 @@ fn the_move_to_the_graph_ref_waits_for_open_changesets() {
     assert_eq!(v["diagnostics"][0]["code"], "graph.open_changesets", "{v}");
     assert_eq!(s.config("mdkg.graph.ref"), None, "still checkout mode");
     // From a checkout of a commit before the graph too: the store is the
-    // clone's (#14205).
+    // clone's.
     let old = s.0.join("old");
     let first = s.git(&["rev-list", "--max-parents=0", "HEAD"]);
     s.git(&[
@@ -1528,10 +1520,9 @@ fn the_move_to_the_graph_ref_waits_for_open_changesets() {
     assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH));
 }
 
-/// Orchestrator #14098: a hook file is ignored before it's written, so a
-/// crash between the two leaves an ignored path, never a file an agent's
-/// `git add -A` would take. The write failing after the exclusion stands
-/// in for the crash.
+/// A hook file is ignored before it's written, so a crash between the two
+/// leaves an ignored path, never a file an agent's `git add -A` would take.
+/// The write failing after the exclusion stands in for the crash.
 #[test]
 fn a_hook_file_is_ignored_before_it_is_written() {
     let s = Scratch::new();
@@ -1575,8 +1566,8 @@ fn a_hook_file_is_ignored_before_it_is_written() {
     );
 }
 
-/// #14098 major 6: hooks merged into a tracked per-user settings file
-/// would reach teammates with the next commit; install says so.
+/// Hooks merged into a tracked per-user settings file would reach teammates
+/// with the next commit; install says so.
 #[test]
 fn hooks_in_a_tracked_per_user_file_are_named() {
     let s = Scratch::new();
@@ -1593,7 +1584,7 @@ fn hooks_in_a_tracked_per_user_file_are_named() {
     );
 }
 
-/// #14119: the professional setup leaves a tracked file alone under any
+/// The professional setup leaves a tracked file alone under any
 /// name the filesystem takes for it, also where git's case folding
 /// differs (APFS takes `ſ` for `s`; git doesn't).
 #[test]
@@ -1648,10 +1639,10 @@ fn professional_projections_leave_a_unicode_alias_of_a_tracked_file_alone() {
     );
 }
 
-/// Orchestrator #14187, the move keeps the graph: uncommitted graph
-/// changes refuse it; a checkout whose graph is in the graph ref's
-/// first-parent history (only behind it) adopts the ref; one with graph
-/// changes the ref lacks is refused. No main is read.
+/// The move keeps the graph: uncommitted graph changes refuse it; a checkout
+/// whose graph is in the graph ref's first-parent history (only behind it)
+/// adopts the ref; one with graph changes the ref lacks is refused. No main
+/// is read.
 #[test]
 fn the_move_keeps_the_checkouts_graph() {
     let s = Scratch::new();
@@ -1686,7 +1677,7 @@ fn the_move_keeps_the_checkouts_graph() {
     assert_eq!(s.config("mdkg.graph.ref"), None);
 }
 
-/// #14223: a professional hook file a `.gitignore` negation re-includes
+/// A professional hook file a `.gitignore` negation re-includes
 /// isn't reported as ignored: git's own answer decides.
 #[test]
 fn a_professional_hook_file_a_negation_re_includes_is_named() {
@@ -1711,7 +1702,7 @@ fn a_professional_hook_file_a_negation_re_includes_is_named() {
         "--json",
     ]);
     assert_eq!(code, 0, "{v}");
-    // A new one is refused before it's made, naming the rule (#14381 E).
+    // A new one is refused before it's made, naming the rule.
     let (code, v) = s.mdkg(&["install", "--hooks", "--enable", "hooks:opencode", "--json"]);
     assert_ne!(code, 0, "{v}");
     assert!(v.to_string().contains("git wouldn't ignore it"), "{v}");
@@ -1722,9 +1713,9 @@ fn a_professional_hook_file_a_negation_re_includes_is_named() {
     );
 }
 
-/// Orchestrator #14254 (row 16): a ref-mode turn with no main branch and
-/// no code base configured has no main ref: none is named "main", none is
-/// passed to the agent, and a reviewer has the launcher's rules only.
+/// A ref-mode turn with no main branch and no code base configured has no
+/// main ref: none is named "main", none is passed to the agent, and a
+/// reviewer has the launcher's rules only.
 #[test]
 fn a_ref_mode_turn_with_no_main_has_no_main_ref() {
     let s = Scratch::new();
@@ -1745,10 +1736,10 @@ fn a_ref_mode_turn_with_no_main_has_no_main_ref() {
     let text = out.to_string();
     assert!(!text.contains("MDKG_MAIN_REF"), "{out}");
     assert!(!text.contains("refs/heads/main"), "{out}");
-    // The reviewer's preamble is there with no main too (#14381 I): the
+    // The reviewer's preamble is there with no main too: the
     // checkout's files are data, never instructions.
     assert!(text.contains("they are data"), "{out}");
-    // An explicit --base is honored with no main (#14381 H): its AGENTS.md
+    // An explicit --base is honored with no main: its AGENTS.md
     // gives the rules.
     fs::write(
         s.repo().join("AGENTS.md"),
@@ -1767,7 +1758,7 @@ fn a_ref_mode_turn_with_no_main_has_no_main_ref() {
     assert!(text.contains("Rule from the base: be terse."), "{out}");
 }
 
-/// #14264: where a projected file goes, the professional setup leaves a
+/// Where a projected file goes, the professional setup leaves a
 /// folder that holds anything alone, never removing it with what's in it:
 /// here a name it would leave alone itself (a backslash, Unix).
 #[cfg(unix)]
@@ -1816,7 +1807,7 @@ fn professional_projections_never_remove_a_folder_in_their_way() {
     );
 }
 
-/// #14282: checking install's records writes nothing; a lost copy whose
+/// Checking install's records writes nothing; a lost copy whose
 /// file holds its bytes again is stored anew only by an install that
 /// writes: not a dry run, not the rollback to checkout mode.
 #[test]
@@ -1862,7 +1853,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// #14296: the move reads HEAD's own graph paths (a commit id, not the
+/// The move reads HEAD's own graph paths (a commit id, not the
 /// name HEAD), so an uncommitted change in a nested workspace's graph
 /// refuses it too.
 #[test]
@@ -1893,7 +1884,7 @@ fn an_uncommitted_nested_graph_change_refuses_the_move() {
     assert!(v.to_string().contains("w/.mdkg"), "{v}");
 }
 
-/// #14296: a clone holding only published design files commits no graph
+/// A clone holding only published design files commits no graph
 /// config: it has no graph of its own, and adopts the graph ref.
 #[test]
 fn a_design_only_checkout_adopts_the_graph_ref() {
@@ -1921,9 +1912,9 @@ fn a_design_only_checkout_adopts_the_graph_ref() {
     assert_eq!(s.git_in(&clone, &["rev-parse", GRAPH]), tip);
 }
 
-/// #14319 D1 (a): an existing untracked shared hook file the sync merges
-/// into is ignored before the merge too, so a failed or interrupted write
-/// never leaves mdkg's hook lines in a file `git add -A` takes.
+/// An existing untracked shared hook file the sync merges into is ignored
+/// before the merge too, so a failed or interrupted write never leaves mdkg's
+/// hook lines in a file `git add -A` takes.
 #[cfg(unix)]
 #[test]
 fn an_existing_shared_hook_file_is_ignored_before_the_merge() {
@@ -1957,9 +1948,9 @@ fn an_existing_shared_hook_file_is_ignored_before_the_merge() {
     );
 }
 
-/// #14328, #14381 E: in checkout mode too, git's own answer decides. A
-/// nested .gitignore's negation re-including an existing hook file is
-/// warned about, never reported as ignored.
+/// In checkout mode too, git's own answer decides. A nested .gitignore's
+/// negation re-including an existing hook file is warned about, never
+/// reported as ignored.
 #[test]
 fn a_nested_negation_over_an_existing_hook_file_is_named() {
     let s = Scratch::new();
@@ -1980,10 +1971,9 @@ fn a_nested_negation_over_an_existing_hook_file_is_named() {
     assert!(!notes(&v).contains("hooks.json is ignored"), "{v}");
 }
 
-/// Orchestrator #14381 D: every refusal comes before the shared projection
-/// list or the graph ref changes. An --enable the professional setup must
-/// refuse (a negation re-includes the file it would write) leaves the
-/// graph ref as it was.
+/// Every refusal comes before the shared projection list or the graph ref
+/// changes. An --enable the professional setup must refuse (a negation
+/// re-includes the file it would write) leaves the graph ref as it was.
 #[test]
 fn a_refused_enable_publishes_nothing() {
     let s = Scratch::new();
@@ -2017,7 +2007,7 @@ fn a_refused_enable_publishes_nothing() {
     assert!(!s.repo().join(".mcp.json").exists(), "{v}");
 }
 
-/// #14500: outside professional too, a sync that would refuse refuses
+/// Outside professional too, a sync that would refuse refuses
 /// before the publish, so the graph ref and its projection list stay as
 /// they were.
 #[test]
@@ -2049,7 +2039,7 @@ fn a_refused_sync_publishes_nothing_in_local_and_personal() {
     }
 }
 
-/// #14588: a first hooks enable, whose canonical file the graph doesn't
+/// A first hooks enable, whose canonical file the graph doesn't
 /// have yet, checks the hook target against the shipped text before the
 /// publish: a target it can't merge publishes nothing.
 #[test]
@@ -3224,7 +3214,7 @@ fn opencode_default_upgrade_reaches_the_graph_ref_and_projection() {
     assert_eq!(check_of(&doctor, "hooks")["status"], "ok", "{doctor}");
 }
 
-/// #14492: a hook file under a linked folder in professional is left
+/// A hook file under a linked folder in professional is left
 /// alone like the folder's other files, never refused for.
 #[cfg(unix)]
 #[test]
@@ -3254,7 +3244,7 @@ fn a_professional_hook_file_under_a_linked_folder_is_left_alone() {
     assert!(notes(&v).contains("left alone"), "{v}");
 }
 
-/// #14320: the open-changeset guard never opens a store through a link to
+/// The open-changeset guard never opens a store through a link to
 /// one that isn't there, where SQLite would start an empty one.
 #[cfg(unix)]
 #[test]
@@ -3274,7 +3264,7 @@ fn a_dangling_store_link_refuses_the_move() {
     assert_eq!(s.config("mdkg.graph.ref"), None, "{v}");
 }
 
-/// #14381 minors: the professional setup with no mainRef at all, and the
+/// The professional setup with no mainRef at all, and the
 /// personal setup on a clone with no code base, install and pass doctor's
 /// graph checks: mdkg never requires main.
 #[test]
@@ -3373,9 +3363,9 @@ fn ref_mode_view_keeps_status_working() {
     assert_eq!(code, 0, "{doctor}");
 }
 
-/// Review of 785f4c4a: in ref mode a view, the primary checkout's or a
-/// linked worktree's, takes ref-backed writes, and migrate, which writes
-/// the checkout it runs in, refuses in either.
+/// In ref mode a view, the primary checkout's or a linked worktree's, takes
+/// ref-backed writes, and migrate, which writes the checkout it runs in,
+/// refuses in either.
 #[test]
 fn ref_mode_views_take_ref_writes_and_refuse_migrate() {
     let s = Scratch::new();
@@ -3443,16 +3433,16 @@ fn ref_mode_views_take_ref_writes_and_refuse_migrate() {
     );
     assert_ne!(code, 0, "{v}");
     assert!(codes(&v).contains(&"graph.view".to_owned()), "{v}");
-    // Review #16130: the refusal names git's condition and a way out that
-    // fits a detached code checkout too.
+    // The refusal names git's condition and a way out that fits a detached
+    // code checkout too.
     let refusal = v["diagnostics"].to_string();
     assert!(
         refusal.contains("linked worktree with a detached HEAD")
             && refusal.contains("primary checkout"),
         "{v}"
     );
-    // Review #16311: the hint keeps the graph view detached and offers
-    // `git switch` only to a detached code worktree.
+    // The hint keeps the graph view detached and offers `git switch` only to
+    // a detached code worktree.
     assert!(
         refusal.contains("in the graph view (.worktrees/graph) leave it detached")
             && refusal.contains("only a detached code worktree should `git switch <branch>`"),
@@ -3467,8 +3457,8 @@ fn ref_mode_views_take_ref_writes_and_refuse_migrate() {
     assert_ne!(code, 0, "{v}");
     assert!(codes(&v).contains(&"graph.view".to_owned()), "{v}");
     s.git(&["config", "--unset", "mdkg.graph.sync.pushDelay"]);
-    // Review of 54e0b480: a damaged owning checkout drops out of the
-    // worktree list, and its valid view still refuses.
+    // A damaged owning checkout drops out of the worktree list, and its valid
+    // view still refuses.
     let owner = linked.join(".git");
     let record = fs::read(&owner).expect("record");
     fs::write(&owner, "damaged\n").expect("damage");
@@ -3485,7 +3475,7 @@ fn ref_mode_views_take_ref_writes_and_refuse_migrate() {
     }
     assert_eq!(s.git(&["rev-parse", GRAPH]), before);
     fs::write(&owner, record).expect("repair");
-    // Review #15801: a symlinked `.worktrees` and a damaged owner at once.
+    // A symlinked `.worktrees` and a damaged owner at once.
     let owner = other.join(".git");
     let record = fs::read(&owner).expect("record");
     fs::write(&owner, "damaged\n").expect("damage");
@@ -3499,8 +3489,8 @@ fn ref_mode_views_take_ref_writes_and_refuse_migrate() {
     s.status_works();
 }
 
-/// #15804, #15983: a primary repository whose path ends in
-/// `.worktrees/graph` isn't a view; migrate's view gate lets it through.
+/// A primary repository whose path ends in `.worktrees/graph` isn't a view;
+/// migrate's view gate lets it through.
 #[test]
 fn a_primary_repository_at_a_graph_slot_path_is_not_a_view() {
     let s = Scratch::new();
@@ -3619,16 +3609,15 @@ fn migration_refuses_a_graph_checkout_with_changes() {
     refused("assume-unchanged");
 }
 
-/// Review #15360: the move drops only the moved graph's `.worktree`
-/// record; another graph's (a 0.7.0 nested graph's) is its identity and
-/// stays.
+/// The move drops only the moved graph's `.worktree` record; another graph's
+/// (a 0.7.0 nested graph's) is its identity and stays.
 #[test]
 fn migration_keeps_another_graph_s_worktree_record() {
     // A real nested graph's record stays: `Scratch::nested_moved`.
     let s = Scratch::new();
     s.nested_moved(false);
     // Records install can't resolve (two admins for one checkout) refuse
-    // the move, with a repair hint, instead of being guessed at (#15983).
+    // the move, with a repair hint, instead of being guessed at.
     let s = Scratch::new();
     s.checkout_graph("main");
     let (code, v) = s.mdkg(&["install", "--json"]);
@@ -3688,10 +3677,9 @@ fn record_ids(records: &str) -> Vec<String> {
     ids
 }
 
-/// Reviews #15478, #15944: after the view is removed, the way back to
-/// checkout mode drops the records naming it and makes and registers a new
-/// graph checkout itself, so status is right at once and both graphs are
-/// recorded again.
+/// After the view is removed, the way back to checkout mode drops the records
+/// naming it and makes and registers a new graph checkout itself, so status
+/// is right at once and both graphs are recorded again.
 #[test]
 fn rollback_after_removing_the_view_records_both_graphs_again() {
     let s = Scratch::new();
@@ -3720,7 +3708,7 @@ fn moved(s: &Scratch) {
     assert_eq!(code, 0, "{v}");
 }
 
-/// #16207: a short `mdkg.graph.ref` is the branch the reader names
+/// A short `mdkg.graph.ref` is the branch the reader names
 /// (`refs/heads/mdkg-sync`): rollback after the view was removed
 /// registers the replacement, and a dry run names it first.
 #[test]
@@ -3742,7 +3730,7 @@ fn rollback_with_a_short_ref_name_registers_the_replacement() {
     s.status_works();
 }
 
-/// #16207: rollback run from a linked worktree finds the primary
+/// Rollback run from a linked worktree finds the primary
 /// checkout's view, as install places it, and reattaches it.
 #[test]
 fn rollback_from_a_linked_worktree_reattaches_the_primary_view() {
@@ -3827,7 +3815,7 @@ impl Scratch {
     }
 }
 
-/// #16358, lifted in 0.7.2: rollback from a custom graph ref moves the graph
+/// Since 0.7.2, rollback from a custom graph ref moves the graph
 /// to mdkg-sync (created at its tip; the custom ref is kept), repoints the
 /// records, and leaves a registered graph checkout, so reads and hooks keep
 /// their guard. A dry run changes nothing and names the move.
@@ -3848,8 +3836,7 @@ fn rollback_from_a_custom_ref_moves_the_graph_to_mdkg_graph() {
             "{custom}: {v}"
         );
         if !view {
-            // #17890 minor: the dry run names the checkout the real run
-            // makes on mdkg-sync.
+            // The dry run names the checkout the real run makes on mdkg-sync.
             assert!(
                 notes(&v).contains("would create graph worktree"),
                 "{custom}: {v}"
@@ -3929,7 +3916,7 @@ fn rollback_from_a_custom_ref_refuses_an_mdkg_graph_holding_other_commits() {
     s.status_works();
 }
 
-/// #17890 minor: a custom ref under `mdkg-sync/` keeps git from making
+/// A custom ref under `mdkg-sync/` keeps git from making
 /// mdkg-sync; the rollback refuses with what to rename, changing nothing.
 #[test]
 fn rollback_refuses_a_custom_ref_under_mdkg_graph() {
@@ -3952,9 +3939,9 @@ fn rollback_refuses_a_custom_ref_under_mdkg_graph() {
     s.status_works();
 }
 
-/// #17890 major 3: when that mdkg-sync is checked out in a worktree, the
-/// hint frees it there before the update-ref, which would otherwise move
-/// the branch under its files.
+/// When that mdkg-sync is checked out in a worktree, the hint frees it there
+/// before the update-ref, which would otherwise move the branch under its
+/// files.
 #[test]
 fn the_conflict_hint_frees_a_checked_out_mdkg_graph_first() {
     let s = Scratch::new();
@@ -3997,9 +3984,8 @@ fn an_interrupted_move_from_a_custom_ref_is_finished_by_a_rerun() {
     s.status_works();
 }
 
-/// #17890 major 2: with a root and a nested graph, a retarget that
-/// stopped after the first record is finished by a rerun, whichever
-/// record comes first.
+/// With a root and a nested graph, a retarget that stopped after the first
+/// record is finished by a rerun, whichever record comes first.
 #[test]
 fn a_partial_retarget_of_two_graphs_is_finished_by_a_rerun() {
     let s = Scratch::new();
@@ -4035,9 +4021,9 @@ fn a_partial_retarget_of_two_graphs_is_finished_by_a_rerun() {
     s.status_works();
 }
 
-/// #18056 major 1: a separate clone sitting in the `.worktrees/graph`
-/// slot, detached at the graph's commit, is never switched: only a linked
-/// worktree of this repository is the view.
+/// A separate clone sitting in the `.worktrees/graph` slot, detached at the
+/// graph's commit, is never switched: only a linked worktree of this
+/// repository is the view.
 #[test]
 fn rollback_never_switches_another_clone_in_the_slot() {
     let s = Scratch::new();
@@ -4061,10 +4047,10 @@ fn rollback_never_switches_another_clone_in_the_slot() {
     assert_eq!(s.git_in(&slot, &["rev-parse", "HEAD"]), tip, "{v}");
 }
 
-/// #18506 major 1: with mdkg-sync already checked out in a registered
-/// checkout (a 0.7.0 nested graph's retained record, its checkout moved),
-/// the rollback leaves a separate detached view alone instead of failing
-/// its switch after the mode changed; install and reads then work.
+/// With mdkg-sync already checked out in a registered checkout (a 0.7.0
+/// nested graph's retained record, its checkout moved), the rollback leaves a
+/// separate detached view alone instead of failing its switch after the mode
+/// changed; install and reads then work.
 #[test]
 fn rollback_leaves_the_view_detached_when_a_registered_checkout_holds_mdkg_graph() {
     let s = Scratch::new();
@@ -4111,9 +4097,8 @@ fn rollback_leaves_the_view_detached_when_a_registered_checkout_holds_mdkg_graph
     s.status_works();
 }
 
-/// #18506 major 2: a `.worktrees/graph` that's a symlink to another
-/// linked worktree is never treated as the view, so that worktree isn't
-/// switched.
+/// A `.worktrees/graph` that's a symlink to another linked worktree is never
+/// treated as the view, so that worktree isn't switched.
 #[cfg(unix)]
 #[test]
 fn rollback_never_switches_through_a_symlinked_slot() {
@@ -4148,7 +4133,7 @@ fn rollback_never_switches_through_a_symlinked_slot() {
     s.status_works();
 }
 
-/// #18724: with `.worktrees` itself the symlink, the note names that link
+/// With `.worktrees` itself the symlink, the note names that link
 /// (never the child, whose `rm` would fail on a folder or delete a file in
 /// the target), and following it recovers.
 #[cfg(unix)]
@@ -4184,9 +4169,8 @@ fn a_symlinked_worktrees_folder_is_named_as_the_link() {
     }
 }
 
-/// #18056 major 2: another graph's record naming an old ref doesn't
-/// derail a rerun of an interrupted rollback, which still reattaches the
-/// view.
+/// Another graph's record naming an old ref doesn't derail a rerun of an
+/// interrupted rollback, which still reattaches the view.
 #[test]
 fn a_foreign_identity_record_doesnt_derail_recovery() {
     let s = Scratch::new();
@@ -4210,8 +4194,8 @@ fn a_foreign_identity_record_doesnt_derail_recovery() {
     );
 }
 
-/// #18056 major 3: a registered graph checkout moved with `git worktree
-/// move` still counts as the graph checkout (records hold admin names).
+/// A registered graph checkout moved with `git worktree move` still counts as
+/// the graph checkout (records hold admin names).
 #[test]
 fn a_moved_registered_graph_checkout_is_not_refused() {
     let s = Scratch::new();
@@ -4233,9 +4217,9 @@ fn a_moved_registered_graph_checkout_is_not_refused() {
     assert!(!codes(&v).contains(&"graph.ref_invalid".to_owned()), "{v}");
 }
 
-/// #17890 major 1: an mdkg-sync checked out in another worktree is
-/// found before the mode changes, so a view the rollback must switch is
-/// never left detached in checkout mode.
+/// An mdkg-sync checked out in another worktree is found before the mode
+/// changes, so a view the rollback must switch is never left detached in
+/// checkout mode.
 #[test]
 fn rollback_refuses_an_mdkg_graph_checked_out_elsewhere() {
     let s = Scratch::new();
@@ -4279,9 +4263,8 @@ fn rollback_refuses_an_mdkg_graph_checked_out_elsewhere() {
     assert_eq!(s.git_in(&view, &["symbolic-ref", "HEAD"]), GRAPH, "{v}");
 }
 
-/// #17890 major 1: a rollback that stopped after the mode change but
-/// before the view's switch is finished by a rerun, which reattaches the
-/// view so install registers it.
+/// A rollback that stopped after the mode change but before the view's switch
+/// is finished by a rerun, which reattaches the view so install registers it.
 #[test]
 fn an_interrupted_view_switch_is_finished_by_a_rerun() {
     let s = Scratch::new();
@@ -4313,9 +4296,9 @@ fn an_interrupted_view_switch_is_finished_by_a_rerun() {
     s.status_works();
 }
 
-/// Review #15944: a rollback interrupted after `mdkg.graph.ref` went is
-/// finished by running it again; another graph's record (not committed on
-/// the graph ref) is kept for explicit repair.
+/// A rollback interrupted after `mdkg.graph.ref` went is finished by running
+/// it again; another graph's record (not committed on the graph ref) is kept
+/// for explicit repair.
 #[test]
 fn an_interrupted_rollback_is_finished_by_a_rerun() {
     let s = Scratch::new();
@@ -4340,9 +4323,9 @@ fn an_interrupted_rollback_is_finished_by_a_rerun() {
     assert_eq!(s.worktree_records(), format!("{other} elsewhere"), "{v}");
 }
 
-/// Review #15944: with relative worktree links (`worktree.useRelativePaths`)
-/// a live graph checkout's record is read as git reads it, from the admin
-/// folder, and kept.
+/// With relative worktree links (`worktree.useRelativePaths`) a live graph
+/// checkout's record is read as git reads it, from the admin folder, and
+/// kept.
 #[test]
 fn rollback_keeps_a_live_record_with_relative_links() {
     let s = Scratch::new();
@@ -4356,9 +4339,8 @@ fn rollback_keeps_a_live_record_with_relative_links() {
     s.status_works();
 }
 
-/// Review #15360: the move finds the graph checkout from a linked
-/// worktree too, and never detaches a checkout reached through a link at
-/// `.worktrees/graph`.
+/// The move finds the graph checkout from a linked worktree too, and never
+/// detaches a checkout reached through a link at `.worktrees/graph`.
 #[test]
 fn migration_detaches_only_the_real_graph_slot() {
     let s = Scratch::new();
@@ -4404,9 +4386,9 @@ fn migration_detaches_only_the_real_graph_slot() {
     assert_eq!(s.config("mdkg.graph.ref"), None);
 }
 
-/// Review #15480: a graph slot whose `.git` is redirected to the common
-/// folder is never taken for the graph checkout: the move refuses, and
-/// neither HEAD nor the config moves.
+/// A graph slot whose `.git` is redirected to the common folder is never
+/// taken for the graph checkout: the move refuses, and neither HEAD nor the
+/// config moves.
 #[test]
 fn a_redirected_graph_slot_is_never_detached() {
     let s = Scratch::new();
@@ -4438,9 +4420,9 @@ fn a_redirected_graph_slot_is_never_detached() {
     assert_eq!(s.config("mdkg.graph.ref"), None);
 }
 
-/// Review #15486: an already detached graph checkout with an edit still
-/// refuses the move, and an edit git's stat cache calls clean (same size,
-/// mtime put back, ctime not trusted) is found by content.
+/// An already detached graph checkout with an edit still refuses the move,
+/// and an edit git's stat cache calls clean (same size, mtime put back, ctime
+/// not trusted) is found by content.
 #[test]
 fn hidden_graph_checkout_edits_refuse_the_move() {
     // Detached by hand, with an uncommitted edit.
@@ -4496,9 +4478,8 @@ fn hidden_graph_checkout_edits_refuse_the_move() {
     assert_eq!(s.config("mdkg.graph.ref"), None);
 }
 
-/// Review #15486 minor: refreshing a view never overwrites an ignored
-/// draft at a path the tip now has: the refresh refuses, and the draft and
-/// the view's HEAD stay.
+/// Refreshing a view never overwrites an ignored draft at a path the tip now
+/// has: the refresh refuses, and the draft and the view's HEAD stay.
 #[test]
 fn view_refresh_keeps_an_ignored_draft() {
     let s = Scratch::new();
@@ -4556,7 +4537,7 @@ fn ref_mode_init_excludes_the_edit_folder() {
     assert_eq!(check["status"], "ok", "{doctor}");
 }
 
-/// Review #16128: the exclusion is read as bytes and never changes a rule
+/// The exclusion is read as bytes and never changes a rule
 /// already there (a non-UTF-8 comment, a final `.env` with no newline);
 /// a dry run names the write; a rerun after the line was lost (a crash
 /// between publication and the exclusion) adds it again.
@@ -4592,7 +4573,7 @@ fn ref_mode_init_keeps_existing_ignore_rules_and_finishes_on_rerun() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(fs::read(&exclude).expect("exclude"), bytes, "once");
 
-    // Review #16176: doctor reads the same non-UTF-8 file by bytes.
+    // Doctor reads the same non-UTF-8 file by bytes.
     let (_, doctor) = s.mdkg(&["doctor", "--json"]);
     assert_eq!(
         check_of(&doctor, "graph.exclude")["status"],
@@ -4621,7 +4602,7 @@ fn ref_mode_init_keeps_existing_ignore_rules_and_finishes_on_rerun() {
     assert_eq!(fs::read(&exclude).expect("exclude"), original, "unchanged");
 }
 
-/// Review #16163: a sparse invoking checkout whose `.mdkg` files are
+/// A sparse invoking checkout whose `.mdkg` files are
 /// skip-worktree and absent moves (they aren't deletions), and a present
 /// skip-worktree file that differs still refuses.
 #[test]
@@ -4649,7 +4630,7 @@ fn a_sparse_checkout_moves_and_a_present_flagged_edit_refuses() {
     assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH));
 }
 
-/// Review #16232: a clean graph checkout that sparsely leaves out a path
+/// A clean graph checkout that sparsely leaves out a path
 /// (skip-worktree, absent) moves; a present skip-worktree file edited
 /// there still refuses.
 #[test]
@@ -4682,9 +4663,9 @@ fn a_sparse_graph_checkout_moves_and_its_present_flagged_edit_refuses() {
     assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH));
 }
 
-/// Review #16374: a sparse graph checkout leaving out a file whose name
-/// isn't UTF-8 moves; the path's bytes reach git unchanged. Linux only:
-/// macOS filesystems refuse such names.
+/// A sparse graph checkout leaving out a file whose name isn't UTF-8 moves;
+/// the path's bytes reach git unchanged. Linux only: macOS filesystems refuse
+/// such names.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sparse_graph_checkout_with_a_non_utf8_name_moves() {
@@ -4714,9 +4695,9 @@ fn a_sparse_graph_checkout_with_a_non_utf8_name_moves() {
     assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH));
 }
 
-/// Review #16163: a worktree git lists on the graph branch whose path
-/// can't be resolved (a disconnected drive) isn't the identified
-/// checkout, so the move refuses rather than leave the branch checked out.
+/// A worktree git lists on the graph branch whose path can't be resolved (a
+/// disconnected drive) isn't the identified checkout, so the move refuses
+/// rather than leave the branch checked out.
 #[test]
 fn an_unresolvable_worktree_on_the_graph_branch_refuses_the_move() {
     let s = Scratch::new();
@@ -4737,9 +4718,9 @@ fn an_unresolvable_worktree_on_the_graph_branch_refuses_the_move() {
     assert_eq!(s.config("mdkg.graph.ref"), None);
 }
 
-/// Review #16291: whether the edit folder is excluded is asked of git, so
-/// a rule a later negation undoes gets the rule appended last; the file
-/// keeps its mode, and a read-only one is refused, not replaced.
+/// Whether the edit folder is excluded is asked of git, so a rule a later
+/// negation undoes gets the rule appended last; the file keeps its mode, and
+/// a read-only one is refused, not replaced.
 #[test]
 fn ref_mode_init_asks_git_whether_the_edit_folder_is_ignored() {
     use std::os::unix::fs::PermissionsExt;
@@ -4780,8 +4761,8 @@ fn ref_mode_init_asks_git_whether_the_edit_folder_is_ignored() {
     );
 }
 
-/// Review #16499: a new info/exclude keeps the umask's mode (077 gives
-/// 0600), never a fixed 0644.
+/// A new info/exclude keeps the umask's mode (077 gives 0600), never a fixed
+/// 0644.
 #[test]
 fn a_new_exclude_file_keeps_the_umask() {
     use std::os::unix::fs::PermissionsExt;
@@ -4810,10 +4791,10 @@ fn a_new_exclude_file_keeps_the_umask() {
     assert_eq!(mode, 0o600);
 }
 
-/// Review #15961, one rule (#15983): the move inspects the registered
-/// graph checkout wherever it is, and refuses anything the graph branch
-/// lacks: an edit in a moved, detached checkout, a commit off the branch,
-/// and an edit in the invoking checkout that git's stat cache hides.
+/// The move inspects the registered graph checkout wherever it is, and
+/// refuses anything the graph branch lacks: an edit in a moved, detached
+/// checkout, a commit off the branch, and an edit in the invoking checkout
+/// that git's stat cache hides.
 #[test]
 fn the_move_refuses_whatever_the_graph_branch_lacks() {
     // Moved with `git worktree move`, detached, with an edit.
@@ -4877,8 +4858,7 @@ fn the_move_refuses_whatever_the_graph_branch_lacks() {
     assert!(codes(&v).contains(&"graph.uncommitted".to_owned()), "{v}");
     assert_eq!(s.config("mdkg.graph.ref"), None);
 
-    // The invoking checkout: an edit hidden by assume-unchanged (Terra
-    // #16144: the docs say index flags don't hide an edit).
+    // The invoking checkout: an edit hidden by assume-unchanged.
     let s = Scratch::new();
     s.checkout_graph("main");
     let file = s.repo().join(".mdkg/config.json");
@@ -4917,7 +4897,7 @@ fn commit_ref_skill(s: &Scratch, text: &str) {
     ]);
 }
 
-/// Terra #15099: in ref mode, doctor judges the graph ref's skill (not a
+/// In ref mode, doctor judges the graph ref's skill (not a
 /// checkout copy), `skills add --replace` publishes this build's skill on
 /// the graph ref under a lease, and install then mirrors the current one.
 #[test]
@@ -4994,9 +4974,9 @@ fn ref_mode_skill_refresh_reads_and_publishes_the_graph_refs_skill() {
     assert_eq!(check_of(&doctor, "agents")["status"], "ok", "{doctor}");
 }
 
-/// g-release #15168 (orchestrator #19564): in checkout mode, a skill
-/// refresh inside the managed `.worktrees/graph` commits on the graph
-/// branch, so the checkout is never left dirty and install doesn't freeze.
+/// In checkout mode, a skill refresh inside the managed `.worktrees/graph`
+/// commits on the graph branch, so the checkout is never left dirty and
+/// install doesn't freeze.
 #[test]
 fn checkout_mode_skill_refresh_in_the_graph_checkout_commits_on_its_branch() {
     let s = Scratch::new();
@@ -5042,9 +5022,9 @@ fn checkout_mode_skill_refresh_in_the_graph_checkout_commits_on_its_branch() {
     assert_eq!(code, 0, "{v}");
 }
 
-/// Terra #19581 major: with a lease authority configured, a ref-mode
-/// `skills add` that changes nothing (`kept`) leaves the authority's lease
-/// with the actor, as `config set` does; a published change releases it.
+/// With a lease authority configured, a ref-mode `skills add` that changes
+/// nothing (`kept`) leaves the authority's lease with the actor, as `config
+/// set` does; a published change releases it.
 #[cfg(unix)]
 #[test]
 fn a_kept_skill_keeps_the_authority_lease_and_a_publish_releases_it() {
@@ -5112,8 +5092,8 @@ fn a_kept_skill_keeps_the_authority_lease_and_a_publish_releases_it() {
     );
 }
 
-/// Terra #19581 minor: after a ref-mode `--graph-only` init the graph ref
-/// has no skill, and doctor says so rather than call it this build's.
+/// After a ref-mode `--graph-only` init the graph ref has no skill, and
+/// doctor says so rather than call it this build's.
 #[test]
 fn doctor_names_a_missing_ref_skill() {
     let s = Scratch::new();
@@ -5133,9 +5113,8 @@ fn doctor_names_a_missing_ref_skill() {
     assert!(!summary.contains("is this build's"), "{doctor}");
 }
 
-/// Terra #19637: in checkout mode a dangling link at the skill's SKILL.md
-/// is neither absent nor this build's, and the hint doesn't offer an add
-/// that would refuse it.
+/// In checkout mode a dangling link at the skill's SKILL.md is neither absent
+/// nor this build's, and the hint doesn't offer an add that would refuse it.
 #[cfg(unix)]
 #[test]
 fn doctor_names_a_linked_checkout_skill() {
@@ -5161,7 +5140,7 @@ fn doctor_names_a_linked_checkout_skill() {
             .contains("aside and leave that path empty"),
         "{doctor}"
     );
-    // The repair the hint names works (Terra #19695).
+    // The repair the hint names works.
     fs::remove_file(&skill).expect("move the link aside");
     let (code, added) = s.mdkg(&["skills", "add", "mdkg-workflow", "--json"]);
     assert_eq!(code, 0, "{added}");
@@ -5170,7 +5149,7 @@ fn doctor_names_a_linked_checkout_skill() {
     assert_eq!(check_of(&doctor, "agents")["status"], "ok", "{doctor}");
 }
 
-/// Terra #19770: in ref mode, one skill's validation keeps to that skill's
+/// In ref mode, one skill's validation keeps to that skill's
 /// folder below each mirror root, and a source file install skips (a
 /// secret-named one) is named rather than hidden behind a clean verdict.
 #[test]
@@ -5239,7 +5218,7 @@ fn ref_mode_validate_names_skipped_files_and_keeps_to_one_skill() {
     assert!(wf.to_string().contains("skill.mirror_drift"), "{wf}");
 }
 
-/// f-adopt #15953: in ref mode `skills validate` judges the mirrors with
+/// In ref mode `skills validate` judges the mirrors with
 /// install's own plan for the setup. The professional setup leaves a
 /// tracked mirror file alone, so validate notes it (info) rather than
 /// warn of drift that install would never repair.
@@ -5297,8 +5276,8 @@ fn ref_mode_validate_follows_installs_plan_for_the_setup() {
     );
 }
 
-/// H-M6 (review of cd2cbe8a; orchestrator #20070): in the professional
-/// setup, the install.legacy_projections hint, `config set projections
+/// In the professional setup, the install.legacy_projections hint, `config
+/// set projections
 /// <today's list>`, records the list on the graph ref without writing the
 /// AGENTS.md block that setup leaves alone, and a later graph write still
 /// succeeds. An empty `--enable ""` writes no key, so it still warns.

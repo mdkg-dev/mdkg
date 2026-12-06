@@ -5,19 +5,18 @@
 //! - [`Apply`]: one served operation's `apply`, inside a transaction the
 //!   kernel opened.
 //! - [`Signer`]: a key that signs requests. `mdkg-wire` implements it over
-//!   the machine key file; the turn signing proxy (S36) holds one.
+//!   the machine key file; the turn signing proxy holds one.
 //! - [`Verified`]: who a request is from, what a remote [`Ctx`] is built
 //!   from (`Ctx::remote`). Built only by `mdkg-serve`'s
-//!   `Authenticated::verified()`, after the Gate's whole S5 pass
-//!   (signatures, graph, boot id, window, nonce). There is no verifier
-//!   trait offering a weaker path (#10448, orchestrator #10750).
-//!   [`Verified::new`] is public, so this is enforced by a test that finds
-//!   every caller, not by the type (Terra 3 #10813).
+//!   `Authenticated::verified()`, after the Gate's whole authentication
+//!   pass (signatures, graph, boot id, window, nonce). There is no verifier
+//!   trait offering a weaker path. [`Verified::new`] is public, so this is
+//!   enforced by a test that finds every caller, not by the type.
 //! - [`KeyDirectory`]: the enrolled machine and person keys verification
 //!   looks up, backed by the graph's store.
 //! - [`EventStream`]: events in cursor order, from SSE or the local log.
-//! - [`PushRunner`]: a thin trait over g-core's `mdkg-git` for pushes to
-//!   the bound destination (S38).
+//! - [`PushRunner`]: a thin trait over `mdkg-git` for pushes to the bound
+//!   destination.
 
 use std::fmt;
 use std::path::Path;
@@ -38,8 +37,8 @@ pub struct Request {
 }
 
 /// What `apply` returns: the operation's canonical result, or its refusal.
-/// Each adapter builds its envelope from it (A12). Served operations
-/// return JSON, the default `T`.
+/// Each adapter builds its envelope from it. Served operations return JSON,
+/// the default `T`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report<T = Value> {
     pub data: Option<T>,
@@ -84,7 +83,7 @@ impl<T> Report<T> {
 /// that only this alias changes when mdkg-coord-sqlite re-exports it.
 pub type Transaction<'a> = rusqlite::Transaction<'a>;
 
-/// One served operation's `apply` (S16). The kernel opens `tx`, checks the
+/// One served operation's `apply`. The kernel opens `tx`, checks the
 /// acting machine's row in it, calls this, writes the idempotency row and
 /// the record's machine, and commits once, so a write and its key land
 /// together or not at all. `apply` never commits or rolls back `tx`
@@ -104,7 +103,7 @@ impl fmt::Debug for Signature {
     }
 }
 
-/// A key that signs requests (S5, S41). The private key never leaves the
+/// A key that signs requests. The private key never leaves the
 /// implementation: not in a log, an error or `Debug` output.
 pub trait Signer: Send + Sync {
     /// RFC 9421's `keyid`: the machine id, or the person key id.
@@ -117,7 +116,7 @@ pub trait Signer: Send + Sync {
     fn sign(&self, base: &[u8]) -> Result<Signature, Box<Diagnostic>>;
 }
 
-/// A machine's enrolment state in one graph (S6).
+/// A machine's enrolment state in one graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineState {
     Pending,
@@ -133,7 +132,7 @@ pub struct MachineKey {
     pub state: MachineState,
 }
 
-/// The kind of a person's key (S41).
+/// The kind of a person's key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonKeyKind {
     /// A P-256 key in the Secure Enclave; `ecdsa-p256-sha256`.
@@ -169,11 +168,11 @@ pub trait KeyDirectory: Send + Sync {
 }
 
 /// Who a verified request is from. `mdkg-serve`'s Gate builds it after
-/// its whole S5 pass, the boot id, window and nonce included. Only
+/// its whole authentication pass, the boot id, window and nonce included. Only
 /// [`Verified::new`] makes one, so every producer is a call a grep finds; `mdkg-serve`'s
 /// `only_the_gate_makes_a_verified` test fails on any other.
 /// Its fields are private, read through getters, so a holder can't
-/// rewrite what the Gate checked either (Terra 2 #10838).
+/// rewrite what the Gate checked either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     machine: String,
@@ -183,7 +182,7 @@ pub struct Verified {
 
 impl Verified {
     /// For `mdkg-serve`'s `Authenticated::verified()` alone, once its
-    /// whole S5 pass and the body's digest have succeeded.
+    /// whole authentication pass and the body's digest have succeeded.
     pub fn new(machine: String, nonce: String, person: Option<(String, String)>) -> Self {
         Self {
             machine,
@@ -204,7 +203,7 @@ impl Verified {
     }
 
     /// The machine signature's `nonce`, which the Gate's replay check has
-    /// already used once (S7).
+    /// already used once.
     pub fn nonce(&self) -> &str {
         &self.nonce
     }
@@ -231,16 +230,15 @@ pub trait EventStream: Send {
 }
 
 /// Pushes a branch from a checkout to the clone's bound git destination,
-/// and nowhere else (S38). Never forced; the receiving side's hooks decide.
-/// A thin layer over g-core's `mdkg-git`, so git runs as mdkg always runs
-/// it.
+/// and nowhere else. Never forced; the receiving side's hooks decide. A
+/// thin layer over `mdkg-git`, so git runs as mdkg always runs it.
 pub trait PushRunner: Send + Sync {
     /// Pushes `commit` to `branch` on the bound destination. A refusal by
     /// the receiving side comes back as `run.push_refused`.
     fn push(&self, checkout: &Path, branch: &str, commit: &str) -> Result<(), Box<Diagnostic>>;
 }
 
-/// Request and response header names (S4, S5, S41).
+/// Request and response header names.
 pub mod headers {
     pub const GRAPH: &str = "Mdkg-Graph";
     pub const BOOT: &str = "Mdkg-Boot";
@@ -256,7 +254,7 @@ pub mod headers {
     pub const SIGNATURE: &str = "Signature";
 }
 
-/// The signing profile's fixed values (S5, S41).
+/// The signing profile's fixed values.
 pub mod profile {
     /// The machine signature's RFC 9421 label.
     pub const LABEL: &str = "mdkg";

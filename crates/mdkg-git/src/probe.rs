@@ -1,7 +1,7 @@
 //! After a repository open was refused: whether the repository git finds
 //! from a folder names a graph ref, asked with plain git, so a refused open
 //! never falls back to a checkout's `.mdkg` in a clone that may be in ref
-//! mode (Terra #10293).
+//! mode.
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use std::time::Duration;
 pub fn probe_graph_ref(dir: &Path, limit: Duration) -> Option<bool> {
     // A folder that doesn't exist holds no repository; checked before
     // spawning, so a git that can't start for any other reason (no git,
-    // no processes or descriptors left) fails closed (Terra #10802).
+    // no processes or descriptors left) fails closed.
     if !dir.is_dir() {
         return None;
     }
@@ -63,8 +63,7 @@ pub fn probe_graph_ref(dir: &Path, limit: Duration) -> Option<bool> {
     let config = common.join("config");
     // `config --file` reads a missing file as empty (exit 1, "unset"): a
     // common folder without its config file (an old git's answer from a
-    // subfolder, relative to the top) is unknown, so fail closed (Terra
-    // #10861).
+    // subfolder, relative to the top) is unknown, so fail closed.
     if !std::fs::symlink_metadata(&config).is_ok_and(|m| m.is_file()) {
         return Some(true);
     }
@@ -92,7 +91,7 @@ enum Bounded {
 /// The longest one probe git call may run: it runs only after an open
 /// was refused, which may itself have waited out the full git time limit
 /// (a planted FIFO), so it gets a few seconds, or the caller's git time
-/// limit when that is shorter (Terra #10725).
+/// limit when that is shorter.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Runs `cmd` with no input, within `limit` (at most [`PROBE_LIMIT`]); one
@@ -154,7 +153,7 @@ mod tests {
     }
 
     /// The refused-open probe asks git only what every supported git
-    /// answers: an old git is one reason an open is refused (Terra #10725).
+    /// answers: an old git is one reason an open is refused.
     #[test]
     fn the_probe_needs_no_new_git_option() {
         let src =

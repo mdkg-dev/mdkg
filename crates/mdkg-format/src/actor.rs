@@ -1,7 +1,7 @@
 //! Actor and mailbox names: the one grammar every kernel check of a
-//! person (`human:<name>`), an actor or a mailbox calls (KERNELFIRST M1).
-//! mdkg-api re-exports it as `mdkg_api::actor`; the crates below it (the
-//! store, presence, the launcher) call it here.
+//! person (`human:<name>`), an actor or a mailbox calls. mdkg-api
+//! re-exports it as `mdkg_api::actor`; the crates below it (the store,
+//! presence, the launcher) call it here.
 //!
 //! A person is the exact lowercase `human:` and a name of 1 to 120 of
 //! `a-z`, `0-9`, `.`, `_`, `-` and `:` ([`is_person`]), the rule the
@@ -17,9 +17,9 @@ use crate::program::BIN;
 pub const PERSON_PREFIX: &str = "human:";
 
 /// The prefix of a name from another graph: mail relayed in from one is
-/// stored with its sender as `graph:<graph_id>/<actor>` (the cross-graph
-/// design, item 5, 2026-11-09). No local name may start with it, in any
-/// case, so a local name can never be read as another graph's.
+/// stored with its sender as `graph:<graph_id>/<actor>`. No local name may
+/// start with it, in any case, so a local name can never be read as another
+/// graph's.
 pub const GRAPH_PREFIX: &str = "graph:";
 
 /// The hint every `graph:` refusal gives.
@@ -63,8 +63,7 @@ pub fn is_lower_name(name: &str) -> bool {
 }
 
 /// Whether `actor` is a person: the exact lowercase `human:` and a name
-/// [`is_lower_name`] takes. Any other spelling is no person (Opus #11368
-/// and #11514).
+/// [`is_lower_name`] takes. Any other spelling is no person.
 pub fn is_person(actor: &str) -> bool {
     actor.strip_prefix(PERSON_PREFIX).is_some_and(is_lower_name)
 }
@@ -177,7 +176,7 @@ pub fn check_actor(actor: &str) -> Result<(), ActorError> {
 mod tests {
     use super::*;
 
-    /// R1: the ledger's grammar, the exact lowercase `human:` and 1 to 120
+    /// The ledger's grammar, the exact lowercase `human:` and 1 to 120
     /// of `a-z 0-9 . _ - :`.
     #[test]
     fn a_person_is_the_lowercase_human_and_a_lower_name() {

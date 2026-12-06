@@ -100,7 +100,7 @@ fn only_an_ssh_url_is_a_destination() {
         "ssh://-oProxyCommand=x/r",
         "ssh://host",
         "git@host:r\n",
-        // Terra 2 #10743: git's `<transport>::` forms.
+        // Git's `<transport>::` forms.
         "ext::sh%20-c%20x",
         "fd::3",
         "host::path",
@@ -189,8 +189,8 @@ type Tamper = Box<dyn Fn(&Path)>;
 
 #[test]
 fn any_change_to_a_private_repo_refuses_the_push() {
-    // Terra 2 #6271: a URL rewrite, a redirected git folder or objects,
-    // or a swapped host key, all fail the check made just before git.
+    // A URL rewrite, a redirected git folder or objects, or a swapped host
+    // key, all fail the check made just before git.
     let t = TempDir::new();
     let (common, sha) = worker(&t);
     let root = push_root(t.path());
@@ -282,7 +282,7 @@ fn the_ssh_command_names_only_the_bindings_key_and_identity() {
         .ssh_command(Path::new("/usr/bin/ssh"), Path::new("/keys/id_ed25519"))
         .unwrap();
     for part in [
-        // Terra 2 #10743: ssh by absolute path, never through PATH.
+        // `ssh` by absolute path, never through PATH.
         "'/usr/bin/ssh' -F none ",
         "-o BatchMode=yes",
         "-o IdentitiesOnly=yes",
@@ -395,8 +395,8 @@ fn a_push_lands_on_the_destination_and_leaves_nothing_behind() {
 
 #[test]
 fn the_workers_config_never_steers_the_push() {
-    // Terra 2 #6271: a URL rewrite or hooks in the worker's own config
-    // don't apply; no git runs there but mdkg-git's worktree check.
+    // A URL rewrite or hooks in the worker's own config don't apply; no git
+    // runs there but mdkg-git's worktree check.
     let t = TempDir::new();
     let (common, sha) = worker(&t);
     let checkout = common.parent().unwrap().to_owned();
@@ -484,8 +484,8 @@ fn a_commit_the_worker_lacks_or_a_bad_name_pushes_nothing() {
 
 #[test]
 fn a_push_that_fails_short_of_the_receiving_side_says_what_to_check() {
-    // Terra 2 #10767: an unreachable host, a wrong host key, or an
-    // identity needing an agent or a passphrase all end here.
+    // An unreachable host, a wrong host key, or an identity needing an
+    // agent or a passphrase all end here.
     let t = TempDir::new();
     let (common, sha) = worker(&t);
     let checkout = common.parent().unwrap().to_owned();

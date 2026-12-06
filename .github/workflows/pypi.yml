@@ -38,8 +38,7 @@ env:
      apt-get update && apt-get install -y software-properties-common &&
      add-apt-repository -y ppa:git-core/ppa && apt-get update && apt-get install -y git) ||
     true;
-    { git_new || { echo "git 2.41 or newer is needed for a clean --version; found: $(git --version 2>&1)" >&2; false; }; } &&
-    git config --global --add safe.directory '*'
+    git_new || { echo "git 2.41 or newer is needed for a clean --version; found: $(git --version 2>&1)" >&2; exit 1; }
 
 jobs:
   wheels:
@@ -52,8 +51,8 @@ jobs:
           - { runner: macos-15-intel, target: x86_64-apple-darwin }
           # The Linux wheels build without FIDO2 (--no-default-features):
           # its hidapi backend links libudev, which auditwheel would copy into
-          # the wheel with the system libraries it links (decided 2026-11-03,
-          # #17661). Their --version says so; FIDO2 person keys are in the
+          # the wheel with the system libraries it links (decided 2026-11-03).
+          # Their --version says so; FIDO2 person keys are in the
           # release archives, Homebrew and cargo builds.
           - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, manylinux: "2_28", features: --no-default-features }
           - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2_28", features: --no-default-features }

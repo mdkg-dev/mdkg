@@ -85,7 +85,7 @@ CREATE INDEX IF NOT EXISTS msg_messages_room ON msg_messages (room, seq);
 -- Made by every writing open, with no version change.
 CREATE INDEX IF NOT EXISTS msg_messages_answered
     ON msg_messages (context_id, sender, kind, seq);
--- ACKEXACT: every mail write's purge (`purge_due`) seeks the bodies with
+-- Every mail write's purge (`purge_due`) seeks the bodies with
 -- a time, not a scan of every message, so an ack costs the same in a
 -- mailbox of 5k as of 5. A purged body's time is cleared (`delete_body`),
 -- so the index holds only bodies still to purge, never history. Made by
@@ -356,13 +356,19 @@ pub struct Inbox {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Acked {
-    /// (message id, mailbox) pairs acked by this call or already acked.
+    /// (message id, mailbox) pairs acked by this call or already acked by
+    /// a recipient. Never a delivery its sender superseded: that one is in
+    /// `skipped`.
     pub acked: Vec<(String, String)>,
     /// Messages whose bodies this call purged.
     pub purged: Vec<String>,
+    /// Deliveries named to this call that it left as they were:
+    /// `superseded` only, the ones mdkg acked when their sender replaced
+    /// the message (`--supersedes` or `--slot`) before this ack.
+    pub skipped: Vec<Skipped>,
 }
 
-/// What [`Store::ack_through`] left unacked, and why.
+/// What an ack left unacked, or found retired by its sender, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
     pub message_id: String,
@@ -370,7 +376,9 @@ pub struct Skipped {
     pub mailbox: String,
     pub kind: String,
     /// `findings` or `fault` (not asked for by kind), or `not_shown` (never
-    /// listed to that mailbox, so it can't be acked unseen).
+    /// listed to that mailbox, so it can't be acked unseen), from
+    /// [`Store::ack_through`]; or `superseded` (its sender replaced it
+    /// first, and mdkg acked it then), from any ack by id.
     pub reason: &'static str,
 }
 
@@ -1153,8 +1161,8 @@ fn mark_shown(
 
 /// Every delivery acked, or every one but a human's whose hold is over:
 /// the body of a `purge_on_ack` message goes. With an ack grace it goes
-/// that long after this ack instead, when [`purge_due`] finds it due
-/// (friction item 72), so a recipient can still read what it acked.
+/// that long after this ack instead, when [`purge_due`] finds it due, so
+/// a recipient can still read what it acked.
 fn purge_if_done(
     tx: &Transaction<'_>,
     seq: u64,
@@ -1496,8 +1504,7 @@ fn send_in(
         body["nodes"] = flow.nodes.iter().map(|n| n.id.clone()).collect();
     }
     // A person's own send names its proof, none while sends are unsigned,
-    // so an unsigned person send can be told apart later (DECISION 39,
-    // 2026-11-04).
+    // so an unsigned person send can be told apart later.
     if out.via.is_none() && is_person(&out.sender) {
         body["person_proof"] = Value::Null;
     }
@@ -1519,33 +1526,32 @@ fn ack_in(
     now_ms: u64,
     grace_ms: u64,
 ) -> Result<Acked, MailError> {
+    // Only a sender's supersession writes mdkg's ack `via` `supersede`
+    // (`ledger::on_send`): an actor's ack never forges it.
+    if actor == "mdkg" && via == Some("supersede") {
+        let refused = "an ack never writes mdkg's supersession: `via` `supersede` as `mdkg`";
+        return Err(MailError::Store(StoreError::Schema(refused.into())));
+    }
     let mut result = Acked::default();
     let mut newly: Vec<Value> = Vec::new();
     // Each id by its exact key, never a whole message: its number and send
     // time from `message_id`'s index, then its deliveries to `mailboxes`
     // from `(seq, mailbox)`'s. Statements are prepared once per call.
     let mut by_id =
-        tx.prepare_cached("SELECT seq, sent_ms FROM msg_messages WHERE message_id = ?1")?;
-    let mut held = tx.prepare_cached(
-        "SELECT mailbox, state, shown_ms FROM msg_deliveries
-         WHERE seq = ?1 AND mailbox IN (SELECT value FROM json_each(?2)) ORDER BY mailbox",
-    )?;
-    let acking_mailboxes = Value::from(mailboxes.to_vec()).to_string();
+        tx.prepare_cached("SELECT seq, sent_ms, kind FROM msg_messages WHERE message_id = ?1")?;
+    let acking_mailboxes = park::listed(mailboxes);
     let mut acking = tx.prepare_cached(
         "UPDATE msg_deliveries SET state = 'acked', acked_by = ?3, acked_ms = ?4,
              outcome = ?5, acked_via = ?6
          WHERE seq = ?1 AND mailbox = ?2 AND state != 'acked'",
     )?;
     for id in ids {
-        let (seq, sent_ms): (i64, i64) = by_id
-            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (seq, sent_ms, kind): (i64, i64, String) = by_id
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?
             .ok_or_else(|| MailError::UnknownMessage(id.clone()))?;
-        let mine: Vec<(String, String, Option<i64>)> = held
-            .query_map(params![seq, acking_mailboxes], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<Result<_, _>>()?;
+        // A delivery its sender superseded is skipped, never claimed.
+        let mine = park::deliveries_to(tx, seq, &acking_mailboxes)?;
         if mine.is_empty() {
             return Err(MailError::NotHolder(id.clone()));
         }
@@ -1553,12 +1559,22 @@ fn ack_in(
         // that mailbox: refused, with nothing acked.
         if mine
             .iter()
-            .any(|(_, state, shown)| state != "acked" && shown.is_none())
+            .any(|(_, s, shown, _)| s != "acked" && shown.is_none())
         {
             return Err(MailError::NotShown(id.clone()));
         }
         let mut changed_any = false;
-        for (mailbox, _, _) in mine {
+        for (mailbox, _, _, superseded) in mine {
+            if superseded {
+                result.skipped.push(Skipped {
+                    message_id: id.clone(),
+                    seq: ms(seq),
+                    mailbox,
+                    kind: kind.clone(),
+                    reason: "superseded",
+                });
+                continue;
+            }
             let changed =
                 acking.execute(params![seq, mailbox, actor, sql_ms(now_ms), outcome, via])?;
             if changed > 0 {
@@ -1571,10 +1587,12 @@ fn ack_in(
             }
             result.acked.push((id.clone(), mailbox));
         }
-        // A repeat ack starts no new grace: only the ack that ends the
-        // last delivery sets the body's purge time, so acking it again
-        // can't keep it forever. Without a grace it purges as before.
-        if (changed_any || grace_ms == 0) && purge_if_done(tx, ms(seq), now_ms, grace_ms)? {
+        // Only an ack that changed a delivery can end the last one: a
+        // repeat ack, or one whose deliveries were all superseded, starts
+        // no new grace (acking again can't keep a body forever) and never
+        // cuts short the grace or hold the ending ack set; [`purge_due`]
+        // purges the body at that time.
+        if changed_any && purge_if_done(tx, ms(seq), now_ms, grace_ms)? {
             result.purged.push(id.clone());
         }
     }
@@ -1605,9 +1623,9 @@ fn ack_in(
 }
 
 impl Store {
-    /// Keeps an acked `purge_on_ack` body for `days` after the ack that
-    /// ends it, instead of purging it then: `coordination.messages.
-    /// ack_grace_days` (friction item 72). Human holds and TTLs keep
+    /// Keeps an acked `purge_on_ack` body for `days` after the ack that ends
+    /// it, instead of purging it then:
+    /// `coordination.messages. ack_grace_days`. Human holds and TTLs keep
     /// their own times; 0, the default, purges at the ack.
     pub fn set_ack_grace_days(&mut self, days: u32) {
         self.ack_grace_ms = u64::from(days) * DAY_MS;
@@ -1700,12 +1718,12 @@ impl Store {
     }
 
     /// [`Store::send`] with the flow a send adds (A23 to A25), under
-    /// `policy`, then `then`, inside the send's transaction once the
-    /// message is stored or found again as the same request: a review
-    /// request's round opens there, so the request and its round commit
-    /// together or not at all (Terra's #6548). The flow is part of the
-    /// request, so a retry with another flow is `IdReused`. Returns the
-    /// flow's effects too (none for a retried message).
+    /// `policy`, then `then`, inside the send's transaction once the message
+    /// is stored or found again as the same request: a review request's round
+    /// opens there, so the request and its round commit together or not at
+    /// all. The flow is part of the request, so a retry with another flow is
+    /// `IdReused`. Returns the flow's effects too (none for a retried
+    /// message).
     pub fn send_flow(
         &mut self,
         out: &Outgoing,
@@ -1908,17 +1926,10 @@ impl Store {
                         q.reply_to,
                         q.signal
                     ],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, bool>(2)?,
-                            r.get::<_, String>(3)?,
-                        ))
-                    },
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )?;
                 for row in rows {
-                    let (seq, kind, in_room, sender) = row?;
+                    let (seq, kind, in_room, sender): (i64, String, bool, String) = row?;
                     let wanted = |kinds: &[String]| kinds.is_empty() || kinds.contains(&kind);
                     let kind_wanted = if q.kinds.is_empty() {
                         kind != "receipt"
@@ -1969,9 +1980,11 @@ impl Store {
     /// Acks the deliveries of `ids` to any of `mailboxes`, as `actor`.
     /// Mailbox [`ROLE_MAILBOX`] is acked only by its own actor or the live
     /// holder of [`ROLE_MAILBOX_ROLE`], checked once the write lock is held,
-    /// at the later of `now_ms` and [`Store::set_role_clock`]'s clock.
-    /// Acking again is a no-op. A message with no delivery to any of the
-    /// mailboxes is refused, and nothing is acked.
+    /// at the later of `now_ms` and [`Store::set_role_clock`]'s clock. Acking
+    /// again is a no-op. A delivery its sender superseded before this ack
+    /// (`--supersedes` or `--slot`) is returned as skipped (`superseded`),
+    /// never as acked, however often it's asked for. A message with no
+    /// delivery to any of the mailboxes is refused, and nothing is acked.
     pub fn ack(
         &mut self,
         ids: &[String],
@@ -2028,15 +2041,10 @@ impl Store {
                      ORDER BY d.seq",
                 )?;
                 let rows = stmt.query_map(params![mailbox, sql_ms(through)], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, bool>(3)?,
-                    ))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?;
                 for row in rows {
-                    let (message_id, seq, kind, shown) = row?;
+                    let (message_id, seq, kind, shown): (String, i64, String, bool) = row?;
                     if !kinds.is_empty() && !kinds.contains(&kind) {
                         continue;
                     }
@@ -2077,6 +2085,7 @@ impl Store {
                 grace,
             )?;
             result.acked.extend(one.acked);
+            result.skipped.extend(one.skipped);
             for id in one.purged {
                 if !result.purged.contains(&id) {
                     result.purged.push(id);
@@ -2772,25 +2781,7 @@ fn read_mailboxes_on(
     now: u64,
 ) -> Result<Vec<String>, MailError> {
     let own = own_mailboxes_on(conn, ttl, actor, now)?;
-    match selected {
-        None => Ok(own),
-        Some(mailbox) if is_person(mailbox) || own.iter().any(|m| m == mailbox) => {
-            Ok(vec![mailbox.to_string()])
-        }
-        // The role holder's mailbox, held in this same snapshot ([`ROLE_MAILBOX`]).
-        Some(mailbox) if mailbox == ROLE_MAILBOX && own.iter().any(|m| m == ROLE_MAILBOX_ROLE) => {
-            Ok(vec![mailbox.to_string()])
-        }
-        // Mail waiting for another graph's actor: no one here holds that
-        // name, and only a person reads it, to carry it out (the caller
-        // checks that the person is outside an agent's turn).
-        Some(mailbox) if is_person(actor) && mailbox.starts_with("graph:") => {
-            Ok(vec![mailbox.to_string()])
-        }
-        Some(mailbox) => Err(MailError::MailboxNotHeld {
-            role: mailbox.starts_with("role:"),
-        }),
-    }
+    crate::mail_list::select_read_mailboxes(own, actor, selected)
 }
 
 fn channels_on(
@@ -3167,11 +3158,11 @@ mod purge_cost_tests {
     use super::*;
     use rusqlite::StatementStatus;
 
-    /// ACKEXACT F1: a purge's work is bounded by the bodies still to
-    /// purge, never by retained history. 5,000 expired headers whose
-    /// bodies are gone (as an older build left them) leave the purge index
-    /// at the first purge, and the next purge's statements step only over
-    /// the few live bodies with a time.
+    /// A purge's work is bounded by the bodies still to purge, never by
+    /// retained history. 5,000 expired headers whose bodies are gone (as an
+    /// older build left them) leave the purge index at the first purge, and
+    /// the next purge's statements step only over the few live bodies with a
+    /// time.
     #[test]
     fn a_purge_never_revisits_purged_history() {
         let mut conn = Connection::open_in_memory().unwrap();

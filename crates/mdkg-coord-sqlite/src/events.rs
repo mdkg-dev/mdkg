@@ -1153,11 +1153,10 @@ impl Replay {
             return Ok(event);
         }
         match record.kind.as_str() {
-            // The ledger's records (edd-01a1878e, "Events"): the node is the
-            // subject, and the data is the entry as of the record (its
-            // snapshot) or the settle record itself. A node id that's
-            // missing or doesn't parse leaves the plain record event,
-            // never a failed read (Terra's code review #10631, minor 2).
+            // The ledger's records: the node is the subject, and the data is
+            // the entry as of the record (its snapshot) or the settle record
+            // itself. A node id that's missing or doesn't parse leaves the
+            // plain record event, never a failed read.
             "entry.open" | "entry.change" | "ledger.settle" => {
                 let node = record.body.get("node").and_then(Value::as_str);
                 if let Some(subject) = node.and_then(|n| self.node_path_of_key(n)) {
@@ -1747,8 +1746,8 @@ mod tests {
     use crate::{Store, Upgrade};
     use mdkg_coord::{LeaseId, Mode, Request, Scope};
 
-    const GRAPH: &str = "01a185ac-560e-76e0-91af-2c49dfc29b81";
-    const NODE: &str = "task-01a185fc-9915-717f-b9bf-4486a3ef631b";
+    const GRAPH: &str = "0192f3a4-0000-7000-8000-000000000c01";
+    const NODE: &str = "task-0192f3a4-0000-7000-8000-00000000c101";
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -1826,7 +1825,7 @@ mod tests {
             let before = snapshot();
             let absent = |error: StoreError| {
                 assert!(matches!(&error, StoreError::ReadAbsent), "{kind}: {error}");
-                // Store errors name no command; the CLI's hint does (#17360).
+                // Store errors name no command; the CLI's hint does.
                 assert!(!error.to_string().contains("msg inbox"), "{error}");
             };
             absent(head(&f.path()).unwrap_err());
@@ -1856,12 +1855,10 @@ mod tests {
         }
     }
 
-    /// edd-01a1878e, "Events": `entry.open`, `entry.change` and
-    /// `ledger.settle` records map to `mdkg.entry.opened`,
-    /// `mdkg.entry.changed` and `mdkg.ledger.settled`, the node their
-    /// subject and the record their data; one naming no node id, or with
-    /// no `node` string at all, stays a plain record event (Terra's
-    /// #10631, minor 2).
+    /// `entry.open`, `entry.change` and `ledger.settle` records map to
+    /// `mdkg.entry.opened`, `mdkg.entry.changed` and `mdkg.ledger.settled`,
+    /// the node their subject and the record their data; one naming no node
+    /// id, or with no `node` string at all, stays a plain record event.
     #[test]
     fn ledger_records_map_to_entry_and_settle_events() {
         let f = Fixture::new();
@@ -3009,7 +3006,7 @@ mod tests {
     fn the_replay_format_pins_what_a_saved_state_holds() {
         const PINNED: (u32, &str) = (
             3,
-            "sha256:3d48a4ae75694a87306300608feddc2c0ef52e890333cf1e73dcc005b20f9aca",
+            "sha256:e4ee026bdc80a91d56f374c65b3891ca71b48c22faae25dce8d2edfa67e5d80e",
         );
         let f = Fixture::new();
         let ran = every_replay_path(&f);
@@ -3650,7 +3647,7 @@ mod tests {
         let first = store.execute(&original).unwrap();
         let mut attempted = original.clone();
         if let Command::Claim { node, .. } = &mut attempted {
-            *node = Some(".mdkg/work#task-01a185fc-9915-717f-b9bf-4486a3ef631c".into());
+            *node = Some(".mdkg/work#task-0192f3a4-0000-7000-8000-00000000c102".into());
         }
         assert_eq!(
             store.execute(&attempted).unwrap(),
@@ -3773,7 +3770,7 @@ mod tests {
     }
 
     /// A store journaled by builds from before its log, then upgraded into
-    /// the chain and migrated (friction item 85): its first entry is an
+    /// the chain and migrated: its first entry is an
     /// `observe_main` whose report lists leaves in the order scopes had
     /// before 0.7 compared them by their lowercase form. `old_report` is
     /// that entry's report as an older build recorded it.

@@ -49,8 +49,8 @@ TARGETS = [
 # `<package>.libs/<stem>-<hash>.so.<n>`), by stem, each with
 # (stem, upstream project, build-image package, SPDX license, source).
 # None: the Linux wheels build without FIDO2, whose hidapi backend would
-# bring in libudev and the system libraries it links (decided 2026-11-03,
-# #17661). A library added here is listed in THIRD_PARTY_NOTICES.md, and
+# bring in libudev and the system libraries it links (decided 2026-11-03).
+# A library added here is listed in THIRD_PARTY_NOTICES.md, and
 # needs its license texts and corresponding source arranged first.
 BUNDLED = []
 BUNDLED_HEADING = "## Libraries bundled in the wheels"

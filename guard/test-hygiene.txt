@@ -1,4 +1,4 @@
-# `mdkg guard`'s test-hygiene check (XCHECK-C, from check.sh's inline
+# `mdkg guard`'s test-hygiene check (from check.sh's inline
 # scan) reads each .rs file and script under crates/, conformance/ and
 # scripts/ for habits that fail on public CI's Linux: a commit with no
 # identity in its file, an unguarded read of this repository's own .mdkg,

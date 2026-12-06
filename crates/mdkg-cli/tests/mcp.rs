@@ -1,5 +1,5 @@
-//! `mdkg mcp` over real pipes (task-17): the handshake, the tool list,
-//! and tool calls that return the CLI's own envelopes.
+//! `mdkg mcp` over real pipes: the handshake, the tool list, and tool calls
+//! that return the CLI's own envelopes.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -273,9 +273,8 @@ fn limit_keep_is_library_only() {
     }
 }
 
-/// A person's mail never goes over MCP (DECISION 39, 2026-11-04): an MCP
-/// server can't run as a person, named by `--as` or by `$MDKG_ACTOR`, so
-/// no `channel_post` sends as one.
+/// A person's mail never goes over MCP: an MCP server can't run as a person,
+/// named by `--as` or by `$MDKG_ACTOR`, so no `channel_post` sends as one.
 #[test]
 fn a_person_cannot_start_an_mcp_server() {
     let repo = repo();
@@ -455,10 +454,9 @@ fn envelope(result: &Value) -> Value {
     parsed
 }
 
-/// MAINRECEIPTREAD R1's interface parity: `main receipt` is one registry
-/// operation, so the CLI, the MCP tool generated from its row, and an
-/// in-process kernel call answer a recorded wave and an unrecorded one
-/// with the same data.
+/// Interface parity: `main receipt` is one registry operation, so the CLI,
+/// the MCP tool generated from its row, and an in-process kernel call answer
+/// a recorded wave and an unrecorded one with the same data.
 #[test]
 fn main_receipt_answers_alike_over_the_cli_mcp_and_in_process() {
     let repo = repo();
@@ -531,7 +529,7 @@ fn main_receipt_answers_alike_over_the_cli_mcp_and_in_process() {
     assert_eq!(data["head"], head.as_str());
 }
 
-/// An attached session's lifecycle over MCP (K4): the session and queue
+/// An attached session's lifecycle over MCP: the session and queue
 /// tools are generated from their registry rows, their arguments the CLI
 /// command's flags, and each runs the row's one handler. A session opens,
 /// starts, runs and is touched; a queued item is claimed and completed.
@@ -697,7 +695,7 @@ fn an_attached_session_opens_runs_and_works_its_queue_over_mcp() {
     assert_eq!(shown["session"]["state"], "running", "{shown}");
 }
 
-/// SESSIONTIPCLEAR over MCP: `session_transition`'s
+/// Clearing a harness session over MCP: `session_transition`'s
 /// `clear_harness_session` is the CLI's flag, and runs the same handler: a
 /// clear with no reason is refused, one with its reason leaves no harness
 /// session, which the CLI then reads.
@@ -861,8 +859,8 @@ fn tools_return_the_cli_envelopes() {
     let bad = envelope(&server.call("agents_events", json!({ "after": "nonsense" })));
     assert_eq!(bad["ok"], false, "{bad}");
 
-    // use-key's twin runs the command's one implementation (P2CLI-AGENTS-2):
-    // no agent here has that name.
+    // use-key's twin runs the command's one implementation: no agent here has
+    // that name.
     let keyed = envelope(&server.call("agents_use_key", json!({ "agent": "nobody" })));
     assert_eq!(keyed["schema"], "mdkg.agents.use-key.v1", "{keyed}");
     assert_eq!(keyed["ok"], false, "{keyed}");
@@ -903,7 +901,7 @@ fn tools_return_the_cli_envelopes() {
     assert_eq!(list["data"]["count"], 2, "{list}");
     let show = envelope(&server.call("show", json!({ "id": "task-1", "fields": "title" })));
     assert_eq!(show["data"]["node"]["title"], "Basic task", "{show}");
-    // Full-text search and packs (task-41).
+    // Full-text search and packs.
     let found = envelope(&server.call("search", json!({ "query": "basic", "limit": 5 })));
     assert_eq!(found["schema"], "mdkg.search.v1");
     assert_eq!(found["data"]["nodes"][0]["id"], "task-1", "{found}");
@@ -924,7 +922,7 @@ fn tools_return_the_cli_envelopes() {
     );
     // The ledger's tools reach `entry`: this fixture's nodes predate
     // format 0.7, so each refuses with the ledger's own code, and an op
-    // goes on stdin as one line (A27 "Commands").
+    // goes on stdin as one line.
     for (tool, args, schema) in [
         (
             "entry_list",
@@ -955,7 +953,7 @@ fn tools_return_the_cli_envelopes() {
     let released = envelope(&server.call("lease_release", json!({ "target": "task-1" })));
     assert_eq!(released["ok"], true, "{released}");
     // Claimed and released by the same title fragment, as the tool
-    // descriptions tell agents to (RC1 audit U1).
+    // descriptions tell agents to.
     let claimed = envelope(&server.call("lease_claim", json!({ "target": "basic task" })));
     assert_eq!(claimed["ok"], true, "{claimed}");
     let released = envelope(&server.call("lease_release", json!({ "target": "basic task" })));
@@ -1119,7 +1117,7 @@ fn moved_lease_calls_ignore_the_daemons_main_ref() {
     }
 }
 
-/// LEASESESSION over MCP: two MCP servers of one actor, each for its own
+/// Lease sessions over MCP: two MCP servers of one actor, each for its own
 /// session (`MDKG_SESSION`, as the host starts a turn's server). The node
 /// lease session A's server claimed is refused to B's server, released
 /// or claimed again, with `coord.held_by_session`; A's own server renews
@@ -1175,7 +1173,7 @@ fn another_session_of_the_actor_cannot_release_or_take_a_session_lease_over_mcp(
     assert_eq!(again["ok"], true, "{again}");
     assert_eq!(again["data"]["renewed"], true, "{again}");
     // The node under another path (renamed in this worktree): still A's,
-    // and B is told so, not that it holds it (review 1 F6).
+    // and B is told so, not that it holds it.
     let (old, moved) = (".mdkg/work/task-1-basic.md", ".mdkg/work/task-1-moved.md");
     fs::rename(repo.0.join(old), repo.0.join(moved)).expect("rename");
     let refused = envelope(&sb.call("lease_claim", json!({"target": "task-1"})));
@@ -1192,10 +1190,9 @@ fn another_session_of_the_actor_cannot_release_or_take_a_session_lease_over_mcp(
     );
 }
 
-/// LEASESESSION review 1 F1: writing a node under a lease is the lease
-/// session's alone. Session B of the same actor can't edit, or finish, a
-/// node session A holds (either would renew, commit or release A's
-/// lease), and A itself still edits it.
+/// Writing a node under a lease is the lease session's alone. Session B of
+/// the same actor can't edit, or finish, a node session A holds (either would
+/// renew, commit or release A's lease), and A itself still edits it.
 #[test]
 fn another_session_of_the_actor_cannot_write_under_a_session_lease() {
     let repo = repo();
@@ -1246,10 +1243,9 @@ fn another_session_of_the_actor_cannot_write_under_a_session_lease() {
     assert_eq!((v["ok"].as_bool(), exit), (Some(true), 0), "{v}");
 }
 
-/// LEASESESSION review 2 F7: the CLI's graph-file writers (`config set`,
-/// `skills add`, as `agents add`/`remove`) reuse a lease only of their
-/// own session: session B can't write, and so commit and end, the file
-/// lease session A holds.
+/// The CLI's graph-file writers (`config set`, `skills add`, as
+/// `agents add`/`remove`) reuse a lease only of their own session: session B
+/// can't write, and so commit and end, the file lease session A holds.
 #[test]
 fn another_session_of_the_actor_cannot_write_a_graph_file_under_a_session_lease() {
     let repo = repo();
@@ -1438,14 +1434,13 @@ fn graph_reads_answer_on_a_graph_no_repository_holds() {
     assert!(!root.0.join(".git").exists(), "nothing made a repository");
 }
 
-/// `graph_init` over MCP (task-01a1e913): an attached session in a
-/// folder with no graph and no actor named (the server starts there)
-/// starts one. The tool is the
-/// registry row's, with the CLI's flags (`work` among them); it runs on
-/// the host with no actor, as `init` does, and a retry is safe: the second
-/// call finds the graph and answers `already`. With `prompt_for_work`
-/// and no `work` it refuses with init.work_needed; work left out without
-/// it is local, as `init --json`'s is.
+/// `graph_init` over MCP: an attached session in a folder with no graph and
+/// no actor named (the server starts there) starts one. The tool is the
+/// registry row's, with the CLI's flags (`work` among them); it runs on the
+/// host with no actor, as `init` does, and a retry is safe: the second call
+/// finds the graph and answers `already`. With `prompt_for_work` and no
+/// `work` it refuses with init.work_needed; work left out without it is
+/// local, as `init --json`'s is.
 #[test]
 fn graph_init_starts_a_graph_over_mcp_with_no_actor() {
     let dir = Scratch(common::temp::dir("mdkg-cli-mcp-init").canonical());
@@ -1962,9 +1957,9 @@ fn case_variants_of_node_folders_are_refused_on_a_case_sensitive_disk() {
 
 #[test]
 fn a_slow_call_leaves_pings_and_cancellation_working() {
-    // `ack` runs in the server (MSGACKINPROC), so a slow one has no CLI
-    // process: it waits on the store in its worker, and a cancelled call
-    // is never answered and commits nothing (review 1 F1).
+    // `ack` runs in the server, so a slow one has no CLI process: it waits on
+    // the store in its worker, and a cancelled call is never answered and
+    // commits nothing.
     let repo = repo();
     for id in ["m-first", "m-slow"] {
         cli(
@@ -2274,9 +2269,9 @@ fn agents_post_read_wait_and_ack_through_the_mail_tools() {
     // A room post with its own context is part of the room too.
     let other = json!({ "channel": "review", "kind": "note", "id": "m-2", "context": "other", "text": "side" });
     assert_eq!(envelope(&x.call("channel_post", other))["ok"], true);
-    // A direct message can't share m-2's context (task-36, B1), and a
-    // direct reply to m-1 (its own conversation, by M1's D4) is stored but
-    // isn't the room's: room_read doesn't follow replies.
+    // A direct message can't share m-2's context, and a direct reply to m-1
+    // (its own conversation) is stored but isn't the room's: room_read
+    // doesn't follow replies.
     let direct = json!({ "to": ["agent-y"], "kind": "note", "id": "d-1", "context": "other", "text": "aside" });
     assert_eq!(
         envelope(&x.call("channel_post", direct))["diagnostics"][0]["code"],
@@ -2388,7 +2383,7 @@ fn agents_read_only_their_own_mail_and_rooms() {
         assert!(!result.to_string().contains("room join"), "{result}");
     }
     // A role the agent holds isn't its own mailbox here: its mail and its
-    // rooms stay out of reach (orchestrator, 2026-10-21).
+    // rooms stay out of reach.
     cli(&repo.0, "agent-w", &["claim", "role:reviewer", "--json"]);
     cli(
         &repo.0,
@@ -2569,10 +2564,9 @@ fn mcp_resolves_identity_when_the_checkout_name_is_a_reserved_actor_prefix() {
 }
 
 /// In ref mode the graph ref is the graph even when the checkout holds a
-/// readable, stale `.mdkg` (#7946, orchestrator #10886): the entry gate
-/// reads committed authority, so a graph ref this build can't read, or
-/// graph-ref settings it can't use, are refused there, and identity comes
-/// from the ref, never the copy.
+/// readable, stale `.mdkg`: the entry gate reads committed authority, so a
+/// graph ref this build can't read, or graph-ref settings it can't use, are
+/// refused there, and identity comes from the ref, never the copy.
 #[test]
 fn a_readable_stale_checkout_graph_never_stands_in_for_the_graph_ref() {
     for harness in ["claude", "codex", "opencode"] {
@@ -2656,7 +2650,7 @@ fn a_readable_stale_checkout_graph_never_stands_in_for_the_graph_ref() {
 /// A git with no `--attr-source` (before 2.41), simulated by a wrapper on
 /// `PATH`: the coordinator refuses to open the repository, though git reads
 /// it. In ref mode that refusal is never answered from the checkout's stale
-/// copy (orchestrator #11014); in checkout mode the command runs as before.
+/// copy; in checkout mode the command runs as before.
 #[cfg(unix)]
 #[test]
 fn a_git_the_coordinator_refuses_never_serves_a_ref_mode_checkout_copy() {
@@ -2725,10 +2719,9 @@ fn a_git_the_coordinator_refuses_never_serves_a_ref_mode_checkout_copy() {
     }
 }
 
-/// Final pass #11129, finding 3: under graph-ref settings mdkg can't use,
-/// an MCP server still starts, but its node tools refuse and never serve
-/// the checkout's stale `.mdkg` (#10886). Each tool runs a CLI child that
-/// meets main's gate.
+/// Under graph-ref settings mdkg can't use, an MCP server still starts, but
+/// its node tools refuse and never serve the checkout's stale `.mdkg`. Each
+/// tool runs a CLI child that meets main's gate.
 #[test]
 fn mcp_node_tools_refuse_under_broken_graph_ref_settings() {
     let repo = repo();
@@ -2749,7 +2742,7 @@ fn mcp_node_tools_refuse_under_broken_graph_ref_settings() {
     }
 }
 
-/// The node-read half of the stale-checkout case (#10871): `list` from a
+/// The node-read half of the stale-checkout case: `list` from a
 /// ref-mode checkout whose `.mdkg` is stale shows the graph ref's nodes.
 /// The gate already reads the graph ref (above); node reads still come
 /// from the checkout's files until they move onto the graph ref.
@@ -2864,7 +2857,7 @@ fn mcp_resolves_graph_ref_identity_with_an_absent_or_invalid_checkout_graph() {
                     json!(["alice"]),
                     "{harness}, {checkout}, explicit={explicit}: {inbox}"
                 );
-                // The child tools pass main's gate too (#7923). Readers
+                // The child tools pass main's gate too. Readers
                 // that still read the checkout's config, like list and
                 // claim, move with their own lanes.
                 let result = envelope(&server.call("scratch_path", json!({})));
@@ -2908,7 +2901,7 @@ fn mcp_keeps_the_identity_reader_repair_hint() {
 }
 
 /// A bulk ack through MCP acks only the actor's own mailbox, never a role
-/// it holds (review of 7aaedb9).
+/// it holds.
 #[test]
 fn a_bulk_ack_leaves_a_held_roles_mail() {
     let repo = repo();
@@ -3042,7 +3035,7 @@ fn outside_git_the_mail_tools_say_why() {
             .env_remove("MDKG_ACTOR"),
         &[("GIT_CEILING_DIRECTORIES", &ceiling)],
     );
-    // Unnamed, the hint also says how to name one (MCPACTOR N2, V1 F3).
+    // Unnamed, the hint also says how to name one.
     let how = "pass --as <name> or set MDKG_ACTOR, then restart this MCP server, which resolves its actor once";
     for (server, hint) in [
         (&mut named, hint.to_owned()),
@@ -3195,10 +3188,9 @@ fn a_wait_reports_progress_and_wakes_on_mail() {
     assert_eq!(envelope(result)["data"]["messages"][0]["kind"], "note");
 }
 
-/// task-39 review: a server started with `--allow-store-upgrade` passes
-/// it to every call its tools make, in the server or in a process, and one
-/// started without it doesn't: a store marked managed (P2PARAMS) refuses
-/// it.
+/// A server started with `--allow-store-upgrade` passes it to every call its
+/// tools make, in the server or in a process, and one started without it
+/// doesn't: a store marked managed refuses it.
 #[test]
 fn the_upgrade_override_reaches_every_call() {
     let repo = repo();
@@ -3353,7 +3345,7 @@ fn mcp_marks_none_of_the_mail_its_reply_trimmed() {
 }
 
 /// The same for a wait: its listing defers marking to the reply, so mail
-/// the reply trimmed is never shown (#17242).
+/// the reply trimmed is never shown.
 #[test]
 fn mcp_inbox_wait_marks_none_of_the_mail_its_reply_trimmed() {
     let repo = repo();
@@ -3876,10 +3868,9 @@ fn next_runs_its_handler_as_the_cli() {
     );
 }
 
-/// READYHOLD R2 and R3 (task-01a1f1ad-bb5c): `next` over MCP answers as
-/// the CLI does: an archived task is never offered, whatever its priority,
-/// and with the review ledger unreadable nothing is, with the same
-/// `goal.ledger_unreadable` warning.
+/// `next` over MCP answers as the CLI does: an archived task is never
+/// offered, whatever its priority, and with the review ledger unreadable
+/// nothing is, with the same `goal.ledger_unreadable` warning.
 #[test]
 fn next_holds_withdrawn_tasks_and_an_unreadable_ledger_as_the_cli() {
     let repo = Scratch(common::temp::dir("mdkg-cli-mcp-hold").canonical());
@@ -3941,7 +3932,7 @@ fn next_holds_withdrawn_tasks_and_an_unreadable_ledger_as_the_cli() {
         .expect("store")
         .execute_batch(
             "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, \
-             opened_ms, updated_ms) VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', \
+             opened_ms, updated_ms) VALUES ('0192f3a4-0000-7000-8000-00000000c118', \
              'V1', 'review', 'requested', 'r', jsonb('{}'), 0, 0)",
         )
         .expect("row");
@@ -4020,10 +4011,10 @@ fn changed_paths_runs_its_handler_as_the_cli() {
     );
 }
 
-/// NEWBODY R1's parity: a new node's body is one kernel field, so the
-/// CLI's `--body-file` and MCP's `body` write the same body under the
-/// template's front matter, and MCP refuses an empty body with the code
-/// the CLI gives, writing nothing.
+/// Parity: a new node's body is one kernel field, so the CLI's `--body-file`
+/// and MCP's `body` write the same body under the template's front matter,
+/// and MCP refuses an empty body with the code the CLI gives, writing
+/// nothing.
 #[test]
 fn a_new_node_s_body_is_the_same_over_the_cli_and_mcp() {
     let repo = repo();
@@ -4087,7 +4078,7 @@ fn a_new_node_s_body_is_the_same_over_the_cli_and_mcp() {
     assert!(made.is_empty(), "nothing written: {made:?}");
 }
 
-/// MCPACTOR: the instructions a server's handshake gives.
+/// The instructions a server's handshake gives.
 fn instructions(server: &mut Server) -> String {
     let init = server.request(
         "initialize",
@@ -4150,7 +4141,7 @@ fn claims_as(server: &mut Server) -> Value {
     claimed["data"]["lease"]["owner"].clone()
 }
 
-/// MCPACTOR R1: `--as` or a non-empty `MDKG_ACTOR` is the actor in every
+/// `--as` or a non-empty `MDKG_ACTOR` is the actor in every
 /// checkout, the main checkout, `.worktrees/graph` and a worktree off the
 /// pattern alike, and the instructions say which named it. `--as` beats
 /// the variable, and a blank variable names nobody.
@@ -4180,9 +4171,9 @@ fn a_named_actor_is_the_servers_actor_in_every_checkout() {
     assert!(instructions(&mut server).contains("You have no actor"));
 }
 
-/// MCPACTOR V1 F2: a named actor's text reaches the handshake's
-/// instructions only as a well-formed name, and the publicly cached
-/// discovery answer carries no actor at all.
+/// A named actor's text reaches the handshake's instructions only as a
+/// well-formed name, and the publicly cached discovery answer carries no
+/// actor at all.
 #[test]
 fn a_named_actor_is_quoted_only_as_a_name_and_never_in_discovery() {
     let repo = repo();
@@ -4208,9 +4199,9 @@ fn a_named_actor_is_quoted_only_as_a_name_and_never_in_discovery() {
     assert!(instructions(&mut server).ends_with("You act as `alice`, named by MDKG_ACTOR."));
 }
 
-/// MCPACTOR N2 (V1 F3): in a graph no repository holds, an unnamed
-/// server's actor tools refuse with the repository's own code, and the
-/// hint still names `--as` and `MDKG_ACTOR`.
+/// In a graph no repository holds, an unnamed server's actor tools refuse
+/// with the repository's own code, and the hint still names `--as` and
+/// `MDKG_ACTOR`.
 #[test]
 fn with_no_repository_the_no_actor_refusal_names_both_sources() {
     let dir = common::temp::dir("mdkg-cli-mcp-nogit-actor");
@@ -4241,7 +4232,7 @@ fn with_no_repository_the_no_actor_refusal_names_both_sources() {
     assert!(!root.0.join(".git").exists(), "nothing made a repository");
 }
 
-/// MCPACTOR R2: with no `--as` and no `MDKG_ACTOR`, a committed agent
+/// With no `--as` and no `MDKG_ACTOR`, a committed agent
 /// definition whose cwd is the server's folder names the actor, else the
 /// worktree pattern does, and the instructions say which.
 #[test]
@@ -4276,9 +4267,8 @@ fn an_unnamed_server_takes_the_definition_then_the_pattern() {
     }
 }
 
-/// MCPACTOR N1: two definitions of one folder leave the server with no
-/// actor, and the tools that need one refuse with the identity error that
-/// names both.
+/// Two definitions of one folder leave the server with no actor, and the
+/// tools that need one refuse with the identity error that names both.
 #[test]
 fn two_definitions_of_the_servers_folder_are_refused_by_name() {
     let repo = repo();
@@ -4303,9 +4293,9 @@ fn two_definitions_of_the_servers_folder_are_refused_by_name() {
     );
 }
 
-/// MCPACTOR N2: with no source of an actor, the read-only tools still
-/// answer, and every tool that acts as an actor (leases, mail, `next`)
-/// refuses with `mcp.no_actor`, whose hint names `--as` and `MDKG_ACTOR`.
+/// With no source of an actor, the read-only tools still answer, and every
+/// tool that acts as an actor (leases, mail, `next`) refuses with
+/// `mcp.no_actor`, whose hint names `--as` and `MDKG_ACTOR`.
 #[test]
 fn with_no_actor_reads_answer_and_actor_tools_refuse_typed() {
     let repo = repo();
@@ -4340,10 +4330,10 @@ fn with_no_actor_reads_answer_and_actor_tools_refuse_typed() {
     }
 }
 
-/// MCPACTOR R3: `install --mcp-actor` writes the actor into every MCP
-/// entry it registers, as `MDKG_ACTOR` beside the user's own variables; a
-/// server started as the entry says acts as it, and a later install
-/// without the flag keeps it. A name no actor can be is refused.
+/// `install --mcp-actor` writes the actor into every MCP entry it registers,
+/// as `MDKG_ACTOR` beside the user's own variables; a server started as the
+/// entry says acts as it, and a later install without the flag keeps it. A
+/// name no actor can be is refused.
 #[test]
 fn install_registers_the_mcp_actor_and_the_server_starts_as_it() {
     let repo = repo();

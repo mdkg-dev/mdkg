@@ -1,8 +1,7 @@
-//! The hooks' reads against the real repository (P2CLI-HOST-B, moved
-//! from the CLI): the actor's unread mail, its leases, and the shared
-//! records under the git folder. What the kernel doesn't read itself, the
-//! process's own inputs and the launcher's records, comes from the
-//! [`Host`] that runs the hook.
+//! The hooks' reads against the real repository (moved from the CLI): the
+//! actor's unread mail, its leases, and the shared records under the git
+//! folder. What the kernel doesn't read itself, the process's own inputs and
+//! the launcher's records, comes from the [`Host`] that runs the hook.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -98,9 +97,9 @@ impl MailSource for Live<'_> {
     fn wake_kinds(&self) -> Result<Option<Vec<String>>, String> {
         self.host.wake_kinds(&self.root, &self.actor)
     }
-    /// Read as `msg inbox` reads it, the actor's own mailbox and the roles
-    /// it holds, straight from the store, whose `inbox()` marks nothing as
-    /// shown (lane 2): a hook names messages and never shows a body.
+    /// Read as `msg inbox` reads it, the actor's own mailbox and the roles it
+    /// holds, straight from the store, whose `inbox()` marks nothing as
+    /// shown: a hook names messages and never shows a body.
     fn unread(&self) -> Result<Vec<Mail>, String> {
         let repo = self
             .host
@@ -618,16 +617,15 @@ impl Live<'_> {
     }
 }
 
-/// A routed checkout's hook reads (REACHHOOKS): asked of the machine that
-/// owns its graph's store over the checkout's reach transport
-/// ([`crate::reach::Link`], the one `Transport` spawn site), as the actor
-/// and read-only, so the owner neither creates nor changes its store for
-/// them (review 1 F2). The hook has one budget, the rule's timeout, from
-/// when it began: each call gets what's left of it (F3). One link serves
-/// every call of the hook, and once a call has lost it (no answer in time,
-/// a transport that exited or couldn't start), every later call fails at
-/// once, starting nothing. A reach that can't be used fails every read, so
-/// no hook reads the store behind a broken route.
+/// A routed checkout's hook reads: asked of the machine that owns its graph's
+/// store over the checkout's reach transport ([`crate::reach::Link`], the one
+/// `Transport` spawn site), as the actor and read-only, so the owner neither
+/// creates nor changes its store for them. The hook has one budget, the
+/// rule's timeout, from when it began: each call gets what's left of it. One
+/// link serves every call of the hook, and once a call has lost it (no answer
+/// in time, a transport that exited or couldn't start), every later call
+/// fails at once, starting nothing. A reach that can't be used fails every
+/// read, so no hook reads the store behind a broken route.
 pub struct Reaching<'a> {
     live: &'a Live<'a>,
     route: Result<crate::reach::Route, String>,
@@ -716,9 +714,9 @@ impl<'a> Reaching<'a> {
         why
     }
 
-    /// Whether the owner says the actor holds a lease covering `scope` on
-    /// the branch the worktree at `at` has checked out, as a local check
-    /// asks it (review 1 F1); detached when it has none.
+    /// Whether the owner says the actor holds a lease covering `scope` on the
+    /// branch the worktree at `at` has checked out, as a local check asks it;
+    /// detached when it has none.
     fn held(&self, scope: &str, at: &Path, budget: Duration) -> Result<Lease, String> {
         let body = match crate::leases::engine::checked_out_branch(at) {
             Some(branch) => serde_json::json!({"scope": scope, "branch": branch}),
@@ -734,11 +732,11 @@ impl<'a> Reaching<'a> {
 }
 
 impl Reached for Reaching<'_> {
-    /// As [`Live`]'s: `msg inbox` on the owner, marking nothing shown.
-    /// A note's `own_reply` isn't asked for: the notice doesn't read it.
-    /// An owner with no store yet has no mail (review 2 F2). The read-only
-    /// refusal also covers stores that need an upgrade or crash recovery,
-    /// so check the exact missing-store diagnostic.
+    /// As [`Live`]'s: `msg inbox` on the owner, marking nothing shown. A
+    /// note's `own_reply` isn't asked for: the notice doesn't read it. An
+    /// owner with no store yet has no mail. The read-only refusal also covers
+    /// stores that need an upgrade or crash recovery, so check the exact
+    /// missing-store diagnostic.
     fn unread(&self, budget: Duration) -> Result<Vec<Mail>, String> {
         let report = self.answer("msg.inbox", serde_json::json!({"no_mark": true}), budget)?;
         let no_store = report.failure.is_some()

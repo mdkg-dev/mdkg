@@ -252,12 +252,12 @@ fn shaped(text: &str, urls: Urls<'_>, key_block: bool) -> Option<&'static str> {
     let mut found = None;
     any_start(text, &PREFIXES, |&(prefix, row), i| {
         // Any letter or digit joins a word, not only an ASCII one, so
-        // `tásk-…` isn't `sk-…` after a boundary, decomposed or not;
-        // nor does a `-` or `_` between it and a letter or digit
-        // (`my-sk-…`, `x_sk_org_…`, an identifier's separators). One
-        // that starts a word still does (`_<key>_` for emphasis, ` -<key>`).
-        // The boundary first, so a long run of prefixes inside one
-        // word isn't scanned to its end at each (Terra #18248).
+        // `tásk-…` isn't `sk-…` after a boundary, decomposed or not; nor does
+        // a `-` or `_` between it and a letter or digit (`my-sk-…`,
+        // `x_sk_org_…`, an identifier's separators). One that starts a word
+        // still does (`_<key>_` for emphasis, ` -<key>`). The boundary first,
+        // so a long run of prefixes inside one word isn't scanned to its end
+        // at each.
         if joins_before(text[..i].trim_end_matches(['-', '_'])) {
             return false;
         }
@@ -660,16 +660,14 @@ pub(crate) const ALL_ROWS: &[(&str, usize)] = &select::<{ count(u8::MAX) }>(u8::
 
 /// Whether what follows a prefix can be a key. After a bare `sk-`, a UUID
 /// alone (8-4-4-4-12 hex digits) is the tail of an id quoted on its own
-/// (`sk-01a1a432-73ed-…` from `task-01a1a432-73ed-…`), which refused a
-/// review's reply (orchestrator, 2026-11-03); any other body, unhyphenated
-/// hex included, still counts (Terra #18248).
+/// (`sk-<uuid>` from `task-<uuid>`), not a key, so it isn't refused; any
+/// other body, unhyphenated hex included, still counts.
 fn key_body(prefix: &str, body: &str) -> bool {
     prefix != "sk-" || !is_uuid(body)
 }
 
-/// `8-4-4-4-12` hex digits, either case, and nothing else. The length
-/// first, then the bytes in place: a huge token allocates nothing (Terra
-/// #18301).
+/// `8-4-4-4-12` hex digits, either case, and nothing else. The length first,
+/// then the bytes in place: a huge token allocates nothing.
 fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {
@@ -725,7 +723,7 @@ fn exact_token(text: &str) -> Option<&'static str> {
         let Word::Exact { exact } = shape.word else {
             return false;
         };
-        // The boundary before the scan, as in `shaped` (Terra #18248).
+        // The boundary before the scan, as in `shaped`.
         if joins_before(&text[..i]) {
             return false;
         }
@@ -746,17 +744,17 @@ fn exact_token(text: &str) -> Option<&'static str> {
     found
 }
 
-/// A `password` or `token` assignment with a long value (edd-01a18867,
-/// Secret scan): a key ending in `password`, `passwd` or `token` (any
-/// case: `DB_PASSWORD`, `apiToken`, `"token"`), then `=` or `:` (spaces
-/// around it allowed, `::` and `==` aren't assignments), then a value of
-/// at least 20 characters with both a letter and a digit in it, and not a
-/// UUID (an id, not a secret). A quoted value runs to its matching quote
-/// and may hold any printable character, unless it starts a placeholder
-/// (`"$VAR"`, `"<pw>"`, `"{pw}"`, `"%s"`). An unquoted one uses the
-/// alphabet tokens and base64 use (no `.`): one that starts a placeholder
-/// stops before 20, and one that runs on into an expression (`env.X`,
-/// `svc.get_token()`, a call) isn't one, however long its first word.
+/// A `password` or `token` assignment with a long value: a key ending in
+/// `password`, `passwd` or `token` (any case: `DB_PASSWORD`, `apiToken`,
+/// `"token"`), then `=` or `:` (spaces around it allowed, `::` and `==`
+/// aren't assignments), then a value of at least 20 characters with both a
+/// letter and a digit in it, and not a UUID (an id, not a secret). A quoted
+/// value runs to its matching quote and may hold any printable character,
+/// unless it starts a placeholder (`"$VAR"`, `"<pw>"`, `"{pw}"`, `"%s"`). An
+/// unquoted one uses the alphabet tokens and base64 use (no `.`): one that
+/// starts a placeholder stops before 20, and one that runs on into an
+/// expression (`env.X`, `svc.get_token()`, a call) isn't one, however long
+/// its first word.
 fn has_assignment(text: &str) -> bool {
     const MIN: usize = 20;
     let key_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
@@ -796,9 +794,8 @@ fn has_assignment(text: &str) -> bool {
         };
         let value = after.trim_start_matches([' ', '\t']);
         // A quoted value runs to its matching quote, whatever printable
-        // characters it holds (DECISION 15, Terra #18848: a `.` inside
-        // quotes is part of the value); a placeholder (`$X`, `<x>`, `{x}`,
-        // `%x`) isn't one.
+        // characters it holds; a placeholder (`$X`, `<x>`, `{x}`, `%x`) isn't
+        // one.
         if let Some(q) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) {
             let body = &value[1..];
             let n = body
@@ -814,10 +811,10 @@ fn has_assignment(text: &str) -> bool {
             .find(|&(_, c)| !value_char(c))
             .map_or(value.len(), |(at, _)| at);
         let (value, rest) = value.split_at(end);
-        // The value ends where the assignment does: at the text's end,
-        // a space, a quote or a delimiter, or a full stop that ends a
-        // sentence. Anything else (`.get_token()`, `(`) continues an
-        // expression, and its prefix isn't a value (Terra #18736).
+        // The value ends where the assignment does: at the text's end, a
+        // space, a quote or a delimiter, or a full stop that ends a sentence.
+        // Anything else (`.get_token()`, `(`) continues an expression, and
+        // its prefix isn't a value.
         let mut next = rest.chars();
         let ends = match next.next() {
             None => true,
@@ -835,10 +832,10 @@ fn has_assignment(text: &str) -> bool {
 }
 
 /// Whether structured data (a message's parts, a JSON object) holds a
-/// credential: any string or key [`looks_secret`] flags, or an object
-/// member whose string value, written as `key=value`, is a `password` or
-/// `token` assignment. Scanning keys and values apart would miss
-/// `{"token": "<value>"}` (Terra #18736).
+/// credential: any string or key [`looks_secret`] flags, or an object member
+/// whose string value, written as `key=value`, is a `password` or `token`
+/// assignment. Scanning keys and values apart would miss
+/// `{"token": "<value>"}`.
 pub fn value_looks_secret(v: &serde_json::Value) -> bool {
     use serde_json::Value;
     match v {
@@ -847,8 +844,8 @@ pub fn value_looks_secret(v: &serde_json::Value) -> bool {
         Value::Object(o) => o.iter().any(|(k, x)| {
             looks_secret(k)
                 || value_looks_secret(x)
-                // One reader for every assignment (DECISION 15): the joined
-                // pair goes through every layer `looks_secret` reads.
+                // One reader for every assignment: the joined pair goes
+                // through every layer `looks_secret` reads.
                 || x.as_str()
                     .is_some_and(|x| looks_secret(&format!("{k}={x}")))
         }),
@@ -948,7 +945,7 @@ fn has_url_password(text: &str, urls: Urls<'_>) -> bool {
 mod tests {
 
     /// A long word of repeated prefixes is checked in linear time: each
-    /// match's boundary first, never its whole suffix (Terra #18248).
+    /// match's boundary first, never its whole suffix.
     #[test]
     fn repeated_prefixes_inside_a_word_dont_scan_quadratically() {
         let started = std::time::Instant::now();
@@ -963,18 +960,18 @@ mod tests {
         );
     }
 
-    /// A UUID alone, by length and positions; nothing near it (Terra
-    /// #18301: the check allocates nothing, a megabyte of dashes included).
+    /// A UUID alone, by length and positions; nothing near it (the check
+    /// allocates nothing, a megabyte of dashes included).
     #[test]
     fn is_uuid_is_exact_and_allocation_free() {
-        assert!(super::is_uuid("01a1a432-73ed-71c6-8ff2-bbd9b188f03c"));
-        assert!(super::is_uuid("01A1A432-73ED-71C6-8FF2-BBD9B188F03C"));
+        assert!(super::is_uuid("0192f3a4-0000-7000-8000-00000000c110"));
+        assert!(super::is_uuid("0192F3A4-0000-7000-8000-00000000C110"));
         for not in [
-            "01a1a432-73ed-71c6-8ff2-bbd9b188f03",
-            "01a1a432-73ed-71c6-8ff2-bbd9b188f03cc",
-            "01a1a43273ed-71c6-8ff2-bbd9b188f03c-",
-            "01a1a432-73ed-71c6-8ff2_bbd9b188f03c",
-            "01a1a432-73ed-71c6-8ff2-bbd9b188f03g",
+            "0192f3a4-0000-7000-8000-00000000c11",
+            "0192f3a4-0000-7000-8000-00000000c110c",
+            "0192f3a40000-7000-8000-00000000c110-",
+            "0192f3a4-0000-7000-8000_00000000c110",
+            "0192f3a4-0000-7000-8000-00000000c11g",
         ] {
             assert!(!super::is_uuid(not), "{not}");
         }
@@ -983,23 +980,23 @@ mod tests {
     }
 
     /// An id that holds a key prefix inside a word isn't a key: a task id
-    /// quoted in a review (`task-01a1…` holds `sk-01a1…`) or a `disk-…`
+    /// quoted in a review (`task-0192…` holds `sk-0192…`) or a `disk-…`
     /// name; a real-shaped key still is (orchestrator, 2026-11-03: a
     /// review's reply was refused for quoting a task id).
     #[test]
     fn ids_that_hold_a_key_prefix_inside_a_word_pass() {
         for text in [
-            "task-01a1a432-73ed-71c6-8ff2-bbd9b188f03c",
-            "see task-01a1a432-73ed-71c6-8ff2-bbd9b188f03c, round 2",
-            "(task-01a1a432-73ed-71c6-8ff2-bbd9b188f03c)",
-            "`task-01a1a432-73ed-71c6-8ff2-bbd9b188f03c`",
-            "fix task-01a1a432\u{2026} first",
-            "task-01a1a432\ntask-01a1a460-73ed-71c6-8ff2-bbd9b188f03c",
+            "task-0192f3a4-0000-7000-8000-00000000c110",
+            "see task-0192f3a4-0000-7000-8000-00000000c110, round 2",
+            "(task-0192f3a4-0000-7000-8000-00000000c110)",
+            "`task-0192f3a4-0000-7000-8000-00000000c110`",
+            "fix task-0192f3a4\u{2026} first",
+            "task-0192f3a4\ntask-0192f3a4-0000-7000-8000-00000000c111",
             concat!("disk-", "0123456789abcdefghijklmnop"),
             "risk-assessment-for-the-0-7-2-release-notes",
-            "mdkg-next msg thread task-01a1a432-73ed-71c6-8ff2-bbd9b188f03c --json",
+            "mdkg-beta msg thread task-0192f3a4-0000-7000-8000-00000000c110 --json",
             // The id's tail quoted on its own: hex and dashes, no key.
-            "it holds 'sk-01a1a432-73ed-71c6-8ff2-bbd9b188f03c'",
+            "it holds 'sk-0192f3a4-0000-7000-8000-00000000c110'",
             // A dash or underscore doesn't start a token.
             concat!("my-sk-", "AbCdEfGhIjKlMnOpQrStUvWx"),
             concat!("x_sk_org_", "AbCdEfGhIjKlMnOpQrStUvWxYz"),
@@ -1011,12 +1008,12 @@ mod tests {
             concat!("key: sk-", "AbCdEfGhIjKlMnOpQrStUvWx"),
             concat!("(sk-", "ant-", "AbCdEfGhIjKlMnOpQrStUvWx)"),
             concat!("'sk-", "0123456789abcdef0123456789abcdeG'"),
-            // Unhyphenated hex is a key shape some services use; only a
-            // UUID alone is an id (Terra #18248).
+            // Unhyphenated hex is a key shape some services use; only a UUID
+            // alone is an id.
             concat!("sk-", "0123456789abcdef0123456789abcdef"),
-            concat!("sk-", "01a1a432-73ed-71c6-8ff2-bbd9b188f03c-AbCdEf"),
+            concat!("sk-", "0192f3a4-0000-7000-8000-00000000c110-AbCdEf"),
             // A dash or underscore that starts a word is still a boundary:
-            // Markdown emphasis, a list dash (Terra #18248).
+            // Markdown emphasis, a list dash.
             concat!("see _ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz_ now"),
             concat!("key: -sk-", "AbCdEfGhIjKlMnOpQrStUvWx"),
             concat!("__sk-", "proj-AbCdEfGhIjKlMnOpQrStUvWx"),
@@ -1178,8 +1175,8 @@ mod tests {
         ] {
             assert!(!looks_secret(ordinary), "{ordinary}");
         }
-        // DECISION 15 (Terra #18848): a quoted value runs to its quote,
-        // punctuation included; placeholders and UUIDs in quotes aren't.
+        // A quoted value runs to its quote, punctuation included;
+        // placeholders and UUIDs in quotes aren't.
         assert!(looks_secret(concat!(
             "password=\"alpha01234",
             "56789ABCDE.extra\""
@@ -1200,7 +1197,7 @@ mod tests {
         )));
         // Structured data keeps a member's key with its value.
         let value = concat!("a1b2c3d4e5", "f6g7h8i9j0k1");
-        // A joined pair is read through every decoding layer (DECISION 15).
+        // A joined pair is read through every decoding layer.
         assert!(super::value_looks_secret(&serde_json::json!({
             "token": concat!("alpha%2F", "0123456789ABCDE")
         })));

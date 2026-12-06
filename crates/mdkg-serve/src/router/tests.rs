@@ -99,7 +99,7 @@ fn the_fixed_routes_and_the_registry() {
 
 #[test]
 fn anything_else_is_unsupported() {
-    // R42: no other route, method or shape is served.
+    // No other route, method or shape is served.
     let r = Router::new(OPS);
     for (m, p) in [
         ("DELETE", "/v1/nodes"),
@@ -124,8 +124,8 @@ fn anything_else_is_unsupported() {
 
 #[test]
 fn a_host_class_operation_is_refused_on_every_listener() {
-    // Orchestrator #8984: host-class operations run only in-process; the
-    // router refuses them before anything else is read, whoever signed.
+    // Host-class operations run only in-process; the router refuses them
+    // before anything else is read, whoever signed.
     let r = Router::new(OPS);
     assert_eq!(
         reason(r.route(&head("POST", "/v1/store:migrate"))),
@@ -142,10 +142,10 @@ fn op_name(r: &Router, path: &str) -> &'static str {
 
 #[test]
 fn a_path_two_routes_match_is_refused_whatever_the_order() {
-    // Orchestrator #9206, #9318: overlap is a bug `Router::new` catches;
-    // should one reach a release build, which skips that check, a path
-    // both routes match is refused and the registry's order never
-    // decides. Built directly here, as such a build would.
+    // Overlap is a bug `Router::new` catches; should one reach a release
+    // build, which skips that check, a path both routes match is refused
+    // and the registry's order never decides. Built directly here, as such
+    // a build would.
     static SHOW_FIRST: &[OpSpec] = &[
         op("agents.show", Method::Get, "/v1/agents/{name}", Class::Any),
         op(
@@ -188,7 +188,7 @@ fn a_path_two_routes_match_is_refused_whatever_the_order() {
     let r = Router::new(ON_COLLECTION);
     assert_eq!(op_name(&r, "/v1/agents:search"), "agents.search");
     assert_eq!(op_name(&r, "/v1/agents/search"), "agents.show");
-    // Literal against placeholder at any position (Opus #9256's pair).
+    // Literal against placeholder at any position.
     static CROSSED: &[OpSpec] = &[
         op("x.a", Method::Get, "/v1/x/{a}/y", Class::Any),
         op("x.b", Method::Get, "/v1/x/z/{b}", Class::Any),
@@ -251,15 +251,14 @@ fn building_a_router_over_overlapping_routes_panics() {
 
 #[test]
 fn each_capture_is_decoded_once() {
-    // Orchestrator #9262, #9318; Terra 1 #9192.
     let r = Router::new(OPS);
     let param = |path: &str| match r.route(&head("GET", path)) {
         Ok(Routed::Op { params, .. }) => params,
         other => panic!("{other:?}"),
     };
     assert_eq!(param("/v1/actors/human%3Apeer"), vec!["human:peer"]);
-    // Terra 5 #9293, orchestrator #9318: canonical paths encode `:` and
-    // `/` inside identifiers; the resource's own rules judge the value.
+    // Canonical paths encode `:` and `/` inside identifiers; the resource's
+    // own rules judge the value.
     assert_eq!(param("/v1/actors/codex%3Apr19"), vec!["codex:pr19"]);
     assert_eq!(
         param("/v1/actors/agent%2Fserve-core"),
@@ -300,8 +299,8 @@ fn each_capture_is_decoded_once() {
 
 #[test]
 fn a_fixed_route_s_id_is_decoded_as_any_capture() {
-    // Terra 4 #9403: `%30` is `0` on the fixed routes too, and auth's
-    // pending-key route check agrees with the router.
+    // `%30` is `0` on the fixed routes too, and auth's pending-key route
+    // check agrees with the router.
     let r = Router::new(OPS);
     let id = "01a18800-0000-7000-8000-000000000003";
     let encoded = "%301a18800-0000-7000-8000-000000000003";
@@ -344,8 +343,8 @@ fn a_fixed_route_s_id_is_decoded_as_any_capture() {
 
 #[test]
 fn a_registry_route_over_a_fixed_one_is_ambiguous_past_a_release_build() {
-    // Terra 4 #9403, Terra 1 #9429: fixed and registry routes are matched
-    // together, so the fixed one is never taken first.
+    // Fixed and registry routes are matched together, so the fixed one is
+    // never taken first.
     static ON_ENROLL: &[OpSpec] = &[op("p.e", Method::Post, "/persons:enroll", Class::Any)];
     static ON_POLL: &[OpSpec] = &[op("e.f", Method::Get, "/enroll/foo", Class::Any)];
     assert_eq!(
@@ -362,17 +361,16 @@ fn a_registry_route_over_a_fixed_one_is_ambiguous_past_a_release_build() {
 
 #[test]
 fn served_templates_never_overlap() {
-    // Orchestrator #9206: no two routes of the real registry, or one and
-    // a fixed route, match one path. Empty today, it keeps any entry
-    // that fills it honest.
+    // No two routes of the real registry, or one and a fixed route, match
+    // one path. Empty today, it keeps any entry that fills it honest.
     assert_eq!(overlaps(mdkg_api::OPS), Vec::<(&str, &str)>::new());
     Router::new(mdkg_api::OPS);
     assert!(overlaps(OPS).is_empty(), "the test registry");
 }
 
-/// R2, `serve`'s half: every served operation's route, with each capture
-/// filled, reaches that operation and no other, so a request can only
-/// run its own handler.
+/// `serve`'s half of the route check: every served operation's route, with
+/// each capture filled, reaches that operation and no other, so a request
+/// can only run its own handler.
 #[test]
 fn every_served_route_reaches_its_own_operation() {
     let r = Router::new(mdkg_api::OPS);

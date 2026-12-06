@@ -1,17 +1,15 @@
-//! The loopback listener's bearer token (dec-01a18dd9): a 0600 file of
-//! this user's, in a 0700 folder under the user's state folder, never in
-//! the repository or its `.git`:
-//! `<state>/mdkg/serve/tokens/<16 hex of sha256(<common>)>.token`.
+//! The loopback listener's bearer token: a 0600 file of this user's, in a
+//! 0700 folder under the user's state folder, never in the repository or its
+//! `.git`: `<state>/mdkg/serve/tokens/<16 hex of sha256(<common>)>.token`.
 //!
-//! A turn's sandbox lists the worktree and the repository's `.git`, not
-//! the user's state folder (A19), so a turn can't read the file **when a
-//! sandbox restricts its reads**, which only `run.wrapper` provides, off
-//! by default. An unsandboxed turn runs as the user and can read it, then
-//! call the loopback listener, where no pid is checked, only that the
-//! actor it names has no running turn: a stated residual
-//! (the serve edd's 0.7.1 amendment), since such a turn can already open
-//! the store and run the CLI directly. `serve` warns at a loopback start
-//! when no `run.wrapper` is configured.
+//! A turn's sandbox lists the worktree and the repository's `.git`, not the
+//! user's state folder, so a turn can't read the file **when a sandbox
+//! restricts its reads**, which only `run.wrapper` provides, off by default.
+//! An unsandboxed turn runs as the user and can read it, then call the
+//! loopback listener, where no pid is checked, only that the actor it names
+//! has no running turn: a stated residual (the serve edd's 0.7.1 amendment),
+//! since such a turn can already open the store and run the CLI directly.
+//! `serve` warns at a loopback start when no `run.wrapper` is configured.
 //!
 //! The token is minted on the first loopback start, 32 random bytes as
 //! hex, and kept until the file is removed. It never appears in a log line, a
@@ -89,12 +87,12 @@ fn temp_prefix(path: &Path) -> std::ffi::OsString {
     name
 }
 
-/// Removes the temp files a cut-off mint left beside `path`: regular
-/// files of this user's with its temp prefix. Run before every load as
-/// well as every mint, so a crash between the link and the temp file's
-/// removal leaves no second name for the token, which would outlive a
-/// removal of the token file (#12300). One that can't be removed is an
-/// error, never skipped (orchestrator, on 39ce7ec7).
+/// Removes the temp files a cut-off mint left beside `path`: regular files of
+/// this user's with its temp prefix. Run before every load as well as every
+/// mint, so a crash between the link and the temp file's removal leaves no
+/// second name for the token, which would outlive a removal of the token
+/// file. One that can't be removed is an error, never skipped (orchestrator,
+/// on 39ce7ec7).
 fn sweep(path: &Path, dir: &Path, uid: u32) -> io::Result<()> {
     let prefix = temp_prefix(path);
     for entry in fs::read_dir(dir)?.flatten() {
@@ -123,11 +121,11 @@ fn sweep(path: &Path, dir: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Mints the token at `path`, whole or not at all (#12110): written and
-/// synced in a private temp file, then linked into place, which never
-/// replaces a file, and the folder synced. A crash leaves a temp file,
-/// removed at the next start ([`sweep`]), never a short token file. `None` when
-/// another start's file got there first.
+/// Mints the token at `path`, whole or not at all: written and synced in a
+/// private temp file, then linked into place, which never replaces a file,
+/// and the folder synced. A crash leaves a temp file, removed at the next
+/// start ([`sweep`]), never a short token file. `None` when another start's
+/// file got there first.
 fn mint(path: &Path, dir: &Path) -> io::Result<Option<Token>> {
     let prefix = temp_prefix(path);
     let secret = mdkg_serve::random::hex(&mdkg_serve::random::bytes::<32>()?);

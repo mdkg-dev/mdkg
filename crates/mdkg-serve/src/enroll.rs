@@ -1,14 +1,15 @@
-//! The enrolment endpoints (S6): `POST /enroll`, `POST /enroll/{id}:reveal`
-//! and `GET /enroll/{id}`, served on the socket and on TCP (R94).
+//! The enrolment endpoints: `POST /enroll`, `POST /enroll/{id}:reveal`
+//! and `GET /enroll/{id}`, served on the socket and on TCP.
 //!
 //! A pending machine is granted nothing: every request here is
 //! authenticated as [`crate::auth::PendingAuth`], which never reaches the
-//! kernel. Approval is never served over HTTP (R16); it is the host's
+//! kernel. Approval is never served over HTTP; it is the host's
 //! `machine approve`, a compare-and-set on the pending row this module
 //! records.
 //!
-//! The graph's store holds the rows, behind [`EnrollStore`] (L3's
-//! `serve.rs` implements it); its operations are atomic there.
+//! The graph's store holds the rows, behind [`EnrollStore`] (the
+//! coordinator store's `serve.rs` implements it); its operations are atomic
+//! there.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -24,16 +25,16 @@ use crate::limits::{Bucket, EnrollLimiter, Limits, Peer};
 use crate::random;
 use crate::refusal::Refusal;
 
-/// A pending request lives this long (S6).
+/// A pending request lives this long.
 pub const PENDING_MS: u64 = 15 * 60 * 1000;
-/// At most this many requests pending per `serve` (S6, S21).
+/// At most this many requests pending per `serve`.
 pub const MAX_PENDING: usize = 16;
-/// Reveals and polls a minute from one source address (Terra 1 #6726).
+/// Reveals and polls a minute from one source address.
 pub const LOOKUPS_PER_MINUTE: u32 = 60;
 pub const ENROLL_SCHEMA: &str = "mdkg.serve.enroll.v1";
 /// The refusals of a reveal or poll that never cost its source: a
 /// verified key over its own rate or on a full nonce cache, and the
-/// server's own failure to observe its clocks (orchestrator #8197).
+/// server's own failure to observe its clocks.
 const VERIFIED_OR_OURS: [&str; 3] = ["enroll_poll", "nonce_cache_full", "boot_rotation"];
 
 /// Machine names: what `launcher:<name>` and placement rules can carry.
@@ -51,25 +52,24 @@ pub fn valid_name(name: &str) -> bool {
 /// Machine ids as the enrolment routes carry them: 1 to 64 ASCII letters,
 /// digits and `-` (UUIDs), so a path segment needs no decoding. A first
 /// enrolment for any other id is refused, since it could never be revealed
-/// or polled (#6717).
+/// or polled.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
 /// Stands in for the key of an id the store doesn't know, so that a
 /// request for it is verified, and refused, exactly as one signed by the
-/// wrong key: an unauthenticated caller can't tell the two apart (#6717).
+/// wrong key: an unauthenticated caller can't tell the two apart.
 ///
 /// It is a valid Ed25519 public key of full (prime) order, so a strict
 /// verifier runs the whole verification against it, as against a stored
-/// key, instead of refusing it early as weak (Terra 1 #6982). It is
-/// SHA-256 of `mdkg-serve no-key stand-in 19`, the first of that counter
-/// whose bytes decode to a point of the prime-order subgroup, so nobody
-/// chose it and nobody holds its private key; `tools/check_no_key.py`
-/// re-derives it and checks it is canonical and of prime order, with the
-/// curve's own arithmetic (Opus #7228). Should a signature ever
-/// verify against it, the request is still refused at the pre-nonce
-/// hook, so it takes no nonce (#6951).
+/// key, instead of refusing it early as weak. It is SHA-256 of `mdkg-serve
+/// no-key stand-in 19`, the first of that counter whose bytes decode to a
+/// point of the prime-order subgroup, so nobody chose it and nobody holds
+/// its private key; `tools/check_no_key.py` re-derives it and checks it is
+/// canonical and of prime order, with the curve's own arithmetic. Should a
+/// signature ever verify against it, the request is still refused at the
+/// pre-nonce hook, so it takes no nonce.
 const NO_KEY: [u8; 32] = [
     0x36, 0xc9, 0xfa, 0x2a, 0x56, 0x5d, 0xd6, 0x98, 0x41, 0x02, 0xed, 0x6b, 0xe8, 0x3e, 0xd2, 0x74,
     0x9a, 0x82, 0x56, 0x1d, 0x04, 0xc5, 0x06, 0x96, 0x5a, 0x69, 0x4e, 0x81, 0x87, 0x91, 0x9a, 0x49,
@@ -88,18 +88,18 @@ pub struct NewPending {
     pub requested_ms: u64,
     pub expires_ms: u64,
     /// Where it came from: `unix`, or the TCP peer's address, for
-    /// `machine list --pending` to show who is squatting from where (S6).
+    /// `machine list --pending` to show who is squatting from where.
     pub source: String,
 }
 
 /// Why the store refused a pending request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingRefused {
-    /// A `machines` row exists for the id, in any state (R78).
+    /// A `machines` row exists for the id, in any state.
     Exists,
-    /// An unexpired request for the id exists (R52), holding this key:
-    /// read in the transaction that refused, so the caller tells only
-    /// that key it is pending (Terra 3 #8179).
+    /// An unexpired request for the id exists, holding this key: read in
+    /// the transaction that refused, so the caller tells only that key it
+    /// is pending.
     Pending([u8; 32]),
     /// [`MAX_PENDING`] requests are pending.
     Full,
@@ -114,7 +114,7 @@ pub struct PendingRow {
     pub nc: Option<[u8; 32]>,
     /// The `Ns` serve minted, which a signed poll returns for the worker
     /// to check against the one it pinned. A worker with no pin never
-    /// takes it from a poll; it starts over (orchestrator #8343).
+    /// takes it from a poll; it starts over.
     pub ns: [u8; 32],
     pub expires_ms: u64,
 }
@@ -135,13 +135,13 @@ pub enum Enrolment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreFailed {
     /// The write lock wasn't free within `serve.busy_timeout_ms`: HTTP
-    /// 503, which clients retry (Terra 1 #6726).
+    /// 503, which clients retry.
     Busy,
     /// Anything else.
     Failed,
 }
 
-/// The graph's enrolment rows (L3). Each method is one transaction.
+/// The graph's enrolment rows. Each method is one transaction.
 pub trait EnrollStore: Send + Sync {
     /// Records `p` unless a `machines` row exists for its id, an unexpired
     /// request does, or `max` are pending; expired requests are dropped
@@ -184,7 +184,7 @@ pub struct Enroller {
     lookups: EnrollLimiter,
     /// Reveals and polls: one a second per pending id, after
     /// authentication, apart from the five-a-minute limit on new requests
-    /// (Decided, #6704). A worker polls every 2 s for up to 15 minutes.
+    /// A worker polls every 2 s for up to 15 minutes.
     pending_rate: Mutex<HashMap<String, Bucket>>,
     limits: Limits,
 }
@@ -237,7 +237,7 @@ pub enum Route {
 impl Route {
     /// The enrolment route of `head`, if it is one: the router's own
     /// match, so an id sent percent-encoded is decoded once, as every path
-    /// capture is (S4, Terra 4 #9403).
+    /// capture is.
     pub fn of(head: &RequestHead) -> Option<Route> {
         crate::router::enroll_route(head)
     }
@@ -258,13 +258,12 @@ impl Enroller {
     /// Refusals before the body is read: the 4 KiB cap, and the source
     /// address's rate: five new requests a minute; and for reveals and
     /// polls, which look the store up before any signature can be checked,
-    /// sixty a minute that fail to authenticate, whatever the id (Terra 1
-    /// #6726, orchestrator #7392). Here a source whose window is spent is
-    /// refused before the store; a request is charged only once it fails
-    /// to authenticate, so a verified pending or enrolled key's reveals
-    /// and polls cost only its own bucket, and workers behind one address
-    /// don't share a budget (orchestrator #7056). The listener calls this,
-    /// then reads at most that cap, then [`Enroller::handle`].
+    /// sixty a minute that fail to authenticate, whatever the id. Here a
+    /// source whose window is spent is refused before the store; a request
+    /// is charged only once it fails to authenticate, so a verified pending
+    /// or enrolled key's reveals and polls cost only its own bucket, and
+    /// workers behind one address don't share a budget. The listener calls
+    /// this, then reads at most that cap, then [`Enroller::handle`].
     pub fn admit(&self, route: &Route, head: &RequestHead, peer: &Peer) -> Result<(), Refusal> {
         self.limits
             .check_head(head, Some(self.limits.enroll_body_bytes))?;
@@ -278,8 +277,8 @@ impl Enroller {
     /// A refusal of a reveal or a poll the listener makes before reading
     /// its body (its media type, say): charged to the source's window for
     /// failed lookups as any failed reveal or poll is, since `admit` only
-    /// looked at that window (Terra 4 #10077). A first request was
-    /// charged at `admit` already.
+    /// looked at that window. A first request was charged at `admit`
+    /// already.
     pub fn refused_before_body(&self, route: &Route, peer: &Peer, e: Refusal) -> Refusal {
         match route {
             Route::Request => e,
@@ -332,7 +331,7 @@ impl Enroller {
     fn request(&self, head: &RequestHead, body: &[u8], peer: &Peer) -> Result<Handled, Refusal> {
         // The body's form, after the origin and before the signature, the
         // store and the nonce: syntax first, so a malformed request reads
-        // no store and uses no nonce (Terra 7 #8463, orchestrator #8480).
+        // no store and uses no nonce.
         self.gate.check_origin(head)?;
         let (v, name, commitment) = (|| {
             let v: Value = serde_json::from_slice(body)
@@ -361,10 +360,9 @@ impl Enroller {
                 public_key,
             },
         ) = self.gate.authenticate_enroll(head, body, &|key| {
-            // The store's own rows: the key directory can lag them (Terra
-            // 6 #6939). Only the key a pending row holds learns it is
-            // pending; any other key learns only that the id exists
-            // (orchestrator #7853).
+            // The store's own rows: the key directory can lag them. Only
+            // the key a pending row holds learns it is pending; any other
+            // key learns only that the id exists.
             let exists = || Refusal::new(Code::ApiEnrollExists, ErrorKind::Conflict, "exists");
             match self
                 .store
@@ -406,7 +404,7 @@ impl Enroller {
         {
             Ok(()) => {}
             // A request that raced ours to the store: only its own key
-            // learns it is pending (Terra 3 #8179).
+            // learns it is pending.
             Err(PendingRefused::Exists) => {
                 return Err(Refusal::new(
                     Code::ApiEnrollExists,
@@ -453,7 +451,7 @@ impl Enroller {
                     "fingerprint": pending.fingerprint,
                     // No `source`: the stream reaches every subscriber,
                     // and the peer's address is for `machine list
-                    // --pending` on the host only (#7049).
+                    // --pending` on the host only.
                 }),
             }),
         })
@@ -462,11 +460,11 @@ impl Enroller {
     /// The id's row, after its key verified the request. Whatever the
     /// store holds, a caller without the key gets the same refusal: an
     /// unknown id is verified against [`NO_KEY`], and an enrolled machine
-    /// is told it isn't pending only once its own key signed (#6717).
+    /// is told it isn't pending only once its own key signed.
     ///
     /// `form` checks the route's body before the store is read, after the
     /// origin, and a body it refuses costs the source like any other
-    /// failure (Terra 3 #8179, Opus #8132).
+    /// failure.
     fn authenticated_row<T>(
         &self,
         id: &str,
@@ -476,8 +474,8 @@ impl Enroller {
         form: impl FnOnce() -> Result<T, Refusal>,
     ) -> Result<(Option<Enrolment>, T), Refusal> {
         let failed = |e| self.charge_failed(peer, e);
-        // The request's form before the store is read (orchestrator
-        // #7278): the gate's, then the route's own.
+        // The request's form before the store is read: the gate's, then the
+        // route's own.
         self.gate.precheck_pending(head).map_err(failed)?;
         let form = form().map_err(failed)?;
         let row = self
@@ -503,13 +501,11 @@ impl Enroller {
     }
 
     /// Charges a reveal or poll that failed to authenticate to its source,
-    /// whatever the row, so the limit says nothing of which ids exist
-    /// (#6717, orchestrator #7392, #7770). A request whose signature
-    /// verified is never charged there (orchestrator #8197, Terra 2
-    /// #8164): neither over its own bucket, which it has paid (#7059), nor
-    /// on a full nonce cache; nor is a refusal that is the server's own
-    /// failure. A charge over the window refuses: that answer, too, is the
-    /// same for every id.
+    /// whatever the row, so the limit says nothing of which ids exist. A
+    /// request whose signature verified is never charged there: neither
+    /// over its own bucket, which it has paid, nor on a full nonce cache;
+    /// nor is a refusal that is the server's own failure. A charge over the
+    /// window refuses: that answer, too, is the same for every id.
     fn charge_failed(&self, peer: &Peer, e: Refusal) -> Refusal {
         if VERIFIED_OR_OURS.contains(&e.reason) {
             return e;
@@ -527,8 +523,7 @@ impl Enroller {
         body: &[u8],
         peer: &Peer,
     ) -> Result<Handled, Refusal> {
-        // The body's shape after the origin and before the store is read
-        // (orchestrator #7278, Terra 3 #8179).
+        // The body's shape after the origin and before the store is read.
         let nc = || {
             serde_json::from_slice::<Value>(body)
                 .ok()
@@ -560,7 +555,7 @@ impl Enroller {
         {
             return revealed(None);
         }
-        // Another reveal won the compare-and-set: say what it set (#6717).
+        // Another reveal won the compare-and-set: say what it set.
         match self
             .store
             .lookup(id, self.gate.now_ms())
@@ -586,7 +581,7 @@ impl Enroller {
             // `ns` and `expires_ms` again: a worker checks them against
             // the values it pinned from the enrolment response, and one
             // that never received that response doesn't recover from them
-            // but starts over (orchestrator #8343, Terra 4 #8656).
+            // but starts over.
             Some(Enrolment::Pending(row)) => json!({
                 "state": "pending",
                 "pending_id": row.pending_id,
@@ -595,7 +590,7 @@ impl Enroller {
                 "expires_ms": row.expires_ms,
             }),
             // Approval doesn't bind the worker: it binds only once the
-            // person types the host's code there too (S6).
+            // person types the host's code there too.
             Some(Enrolment::Machine { state, .. }) => json!({"state": state}),
             None => return Err(Refusal::unauthenticated("bad_signature")),
         };

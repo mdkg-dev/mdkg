@@ -1,5 +1,5 @@
-//! Requirements in node bodies (a-flow A28). This is body syntax, not
-//! frontmatter, and parsing it never rejects the node.
+//! Requirements in node bodies. This is body syntax, not frontmatter, and
+//! parsing it never rejects the node.
 
 /// A requirement's relationship to a durable design requirement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -646,8 +646,8 @@ fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
     // Outside the section, the bases of containers a plain line closed.
     // CommonMark may read that line as a lazy continuation, keeping them
     // open, so a fence at one of them may hide a heading. Kept for warnings
-    // only (orchestrator #10279), until a line below the base really ends
-    // the container: a heading, marker or break, or any line after a blank.
+    // only, until a line below the base really ends the container: a
+    // heading, marker or break, or any line after a blank.
     let mut lazy_bases: Vec<usize> = Vec::new();
     let mut lazy_blank = false;
     // Such a fence's line and its container's base, until a line below
@@ -936,8 +936,7 @@ fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
                 };
                 let padding = &prefix[marker_len..];
                 // A marker with only whitespace after it is an empty item,
-                // as a bare marker is: it never holds later lines (orch
-                // #10279, call 1).
+                // as a bare marker is: it never holds later lines.
                 if next.is_empty()
                     || !(1..=4).contains(&padding.len())
                     || !padding.bytes().all(|byte| byte == b' ')
@@ -1173,7 +1172,7 @@ fn if_clause(text: &str) -> Option<&str> {
     })
 }
 
-/// Classify the EARS forms of A28, or return `None` for a nonmatching
+/// Classify the EARS forms, or return `None` for a nonmatching
 /// sentence. The component and response must both be nonempty.
 pub fn ears_shape(statement: &str) -> Option<EarsShape> {
     let mut rest = statement.trim();
@@ -2434,8 +2433,8 @@ mod tests {
 
     #[test]
     fn a_marker_with_only_whitespace_never_holds_later_lines() {
-        // #10270, finding 1: after `- ` and a blank line the item has ended,
-        // so the indented comment is top-level and hides what follows.
+        // After `- ` and a blank line the item has ended, so the indented
+        // comment is top-level and hides what follows.
         for (marker, block) in [("- ", "<!--"), ("-  ", "<div>"), ("1. ", "<!--")] {
             let body = format!(
                 "# Overview\n{marker}\n\n  {block}\n## Requirements\n- R99: The service shall be fake.\n"
@@ -2467,9 +2466,9 @@ mod tests {
 
     #[test]
     fn a_fence_after_lazy_text_outside_requirements_warns() {
-        // #10270, finding 2, with orchestrator #10279's option (a): CommonMark
-        // keeps the item open across the lazy `text`, so the fence hides the
-        // heading; the parser still extracts, but never silently.
+        // CommonMark keeps the item open across the lazy `text`, so the
+        // fence hides the heading; the parser still extracts, but never
+        // silently.
         let body = "# Overview\n- Example\ntext\n     ```md\n  # Requirements\n  - R99: The service shall be fake.\n# Next\n";
         let parsed = parse(body);
         assert!(parsed.uncertain());

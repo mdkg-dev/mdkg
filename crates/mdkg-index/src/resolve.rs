@@ -3,16 +3,18 @@
 //! fragment. An ambiguous handle lists its matches.
 //!
 //! [`Handles`] is mdkg-format's [`HandleIndex`] over the graph as read, so
-//! resolution follows lane 1's [`handle::resolve`] order and never depends
-//! on the derived file being current. `HandleIndex` speaks 0.7 ids only;
-//! on a graph not migrated yet, 0.6.0 ids resolve exactly, as before, and
-//! title fragments through the same rules.
+//! resolution follows mdkg-format's [`handle::resolve`] order and never
+//! depends on the derived file being current. `HandleIndex` speaks 0.7 ids
+//! only; on a graph not migrated yet, 0.6.0 ids resolve exactly, as before,
+//! and title fragments through the same rules.
 
 use mdkg_format::handle::{self, Candidate, HandleIndex, Via};
 use mdkg_format::id::{IdPrefix, NodeId, NodeRef, Uuid7};
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::index::RefTarget;
-use mdkg_graph::resolve::{Resolution, format_resolve_error, resolve_qid};
+use mdkg_graph::resolve::{
+    LegacyHandle, Resolution, format_resolve_error, qualified_legacy, resolve_qid,
+};
 use mdkg_graph::{GraphError, Index, IndexNode};
 
 /// The most matches an ambiguity error lists.
@@ -69,10 +71,15 @@ impl HandleIndex for Handles<'_> {
         self.matching(|id, _| id.uuid() == uuid).into_iter().next()
     }
 
-    /// Exact and unqualified only: on a 0.7 graph `root:<legacy_id>` names
-    /// nothing (format 0.7, section 6).
+    /// Exact: unqualified, or qualified with one of the graph's workspaces
+    /// as 0.6 wrote refs (`aux:task-1`), which names that workspace's node
+    /// (format 0.7, section 6).
+    /// Read as [`resolve_qid`] reads it ([`LegacyHandle`]).
     fn by_legacy_id(&self, legacy: &str) -> Vec<Candidate> {
-        self.matching(|_, n| legacy_id(n).is_some_and(|l| l.to_lowercase() == legacy))
+        match LegacyHandle::parse(self.index, legacy, None) {
+            Some(handle) => self.matching(|_, n| handle.names(n)),
+            None => Vec::new(),
+        }
     }
 
     fn by_prefix(&self, prefix: &IdPrefix) -> Vec<Candidate> {
@@ -142,12 +149,17 @@ fn by_id(index: &Index, handle: &str, ws: Option<&str>) -> Option<Resolution> {
         // the same rules.
         _ => {}
     }
+    // A workspace-qualified legacy id (`aux:task-1`, `nope:task-1`) names
+    // its node or nothing: never a title that happens to hold it.
+    if qualified_legacy(&handle.to_lowercase()).is_some() {
+        return Some(Resolution::Missing(Vec::new()));
+    }
     None
 }
 
 /// Resolves a handle to one node's qid:
 /// 1. an exact 0.6.0 id, qid or identity ref, as 0.6.0 resolves them;
-/// 2. lane 1's order over 0.7 ids: a full id or ref, a `legacy_id`, a
+/// 2. mdkg-format's order over 0.7 ids: a full id or ref, a `legacy_id`, a
 ///    unique UUID prefix (4+ hex digits, type optional);
 /// 3. a title fragment, over every node.
 ///
@@ -283,7 +295,7 @@ fn legacy_example(index: &Index, qids: &[String]) -> Option<String> {
 }
 
 /// How a node is named to a reader: its bare id in a format 0.7 graph,
-/// where every id is unique (lane 1 #138), else its qid.
+/// where every id is unique, else its qid.
 pub fn display_id(index: &Index, qid: &str) -> String {
     match index.get(qid) {
         Some(n) if index.graph_id.is_some() => n.id.clone(),
@@ -323,7 +335,7 @@ pub fn handle_error(
 ) -> GraphError {
     match result {
         // The count in the message, the matches (with titles) only in the
-        // hint: nothing typed is quoted (the orchestrator's E2/E4 ruling).
+        // hint: nothing typed is quoted.
         Resolution::Ambiguous(qids) => GraphError::ambiguous(format_resolve_error(
             label, handle, result, ws,
         ))
@@ -339,5 +351,113 @@ pub fn handle_error(
             format_resolve_error(label, handle, other, ws),
         )
         .with_hint(mdkg_graph::resolve::resolve_hint(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mdkg_graph::IndexNode;
+
+    use super::*;
+
+    const ROOT: &str = "task-01930000-0000-7000-8000-000000000001";
+    const AUX: &str = "task-01930000-0000-7000-8000-000000000002";
+    const FIX: &str = "task-01930000-0000-7000-8000-000000000003";
+
+    fn node(id: &str, ws: &str, legacy: Option<&str>, title: &str) -> IndexNode {
+        IndexNode {
+            id: id.into(),
+            legacy_id: legacy.map(str::to_string),
+            identity: None,
+            qid: format!("{ws}:{id}"),
+            ws: ws.into(),
+            node_type: "task".into(),
+            title: title.into(),
+            status: Some("todo".into()),
+            priority: None,
+            created: "2026-10-24".into(),
+            updated: "2026-10-24".into(),
+            tags: vec![],
+            owners: vec![],
+            links: vec![],
+            artifacts: vec![],
+            refs: vec![],
+            aliases: vec![],
+            skills: vec![],
+            scope: vec![],
+            attributes: Default::default(),
+            extensions: Default::default(),
+            path: format!(".mdkg/work/{id}.md"),
+            edges: Default::default(),
+            body: String::new(),
+        }
+    }
+
+    /// `root` and `aux` each with a node migrated from their own `task-1`;
+    /// titles that hold qualified handles, and one with a colon and a space.
+    fn graph() -> Index {
+        Index::assemble(
+            vec![
+                node(ROOT, "root", Some("task-1"), "nope:task-1"),
+                node(AUX, "aux", Some("task-1"), "aux:task-2"),
+                node(FIX, "root", None, "Fix: something"),
+            ],
+            vec!["root".into(), "aux".into()],
+        )
+    }
+
+    #[test]
+    fn handles_read_a_qualified_legacy_id_as_resolve_qid_does() {
+        let index = graph();
+        let handles = Handles::new(&index, None);
+        let ids = |found: Vec<Candidate>| -> Vec<String> {
+            found.into_iter().map(|c| c.id.to_string()).collect()
+        };
+        assert_eq!(ids(handles.by_legacy_id("aux:task-1")), [AUX]);
+        assert_eq!(ids(handles.by_legacy_id("root:task-1")), [ROOT]);
+        assert_eq!(ids(handles.by_legacy_id("task-1")).len(), 2);
+        assert!(handles.by_legacy_id("nope:task-1").is_empty());
+        // Limited to one workspace, a qualifier for another names nothing.
+        let in_root = Handles::new(&index, Some("root"));
+        assert!(in_root.by_legacy_id("aux:task-1").is_empty());
+        for (handle, ws) in [
+            ("AUX:TASK-1", None),
+            (" root:task-1 ", None),
+            ("aux:task-1", Some("root")),
+            ("task-1", Some("aux")),
+        ] {
+            assert_eq!(
+                resolve_handle(&index, handle, ws),
+                resolve_qid(&index, handle, ws),
+                "{handle} in {ws:?}"
+            );
+        }
+    }
+
+    /// A workspace-qualified handle that names no node is final: it never
+    /// matches a title that holds it. A title with a colon and a space still
+    /// matches as a title.
+    #[test]
+    fn a_failed_qualified_handle_never_falls_through_to_a_title() {
+        let index = graph();
+        for handle in ["nope:task-1", "aux:task-2", "NOPE:TASK-1"] {
+            assert_eq!(
+                resolve_handle(&index, handle, None),
+                Resolution::Missing(vec![]),
+                "{handle}"
+            );
+            assert_eq!(
+                resolve_id(&index, handle, None),
+                Resolution::Missing(vec![])
+            );
+        }
+        assert_eq!(
+            resolve_handle(&index, "aux:task-1", None),
+            Resolution::Ok(format!("aux:{AUX}"))
+        );
+        assert_eq!(
+            resolve_handle(&index, "fix: something", None),
+            Resolution::Ok(format!("root:{FIX}"))
+        );
     }
 }

@@ -12,7 +12,7 @@ pub(crate) fn write_nonblocking<S: Write>(
     set_nonblocking(sock, true)?;
     let r = loop {
         // Checked before every attempt: a writable socket would take
-        // bytes past an expired deadline (Terra 2 #10025).
+        // bytes past an expired deadline.
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break Err(io::Error::new(io::ErrorKind::TimedOut, "write timed out"));

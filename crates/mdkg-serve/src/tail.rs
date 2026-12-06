@@ -1,5 +1,4 @@
-//! The log tailer and the SSE fan-out (the serve edd's Process model and
-//! Transport: Streams).
+//! The log tailer and the SSE fan-out.
 //!
 //! One tailer reads the store's log for every `GET /v1/events` stream. At
 //! each 1 s tick it checks that the record at its position is still the
@@ -7,9 +6,8 @@
 //! machines no longer approved and reads the records after its position,
 //! rendered as events by [`LogSource`] (a-events' renderer, behind the
 //! trait). It only reads: nothing here writes the store. A record renders
-//! at most one event (A9); a record that carries more is refused as a
-//! corrupt log, so a resume never has to point inside a record
-//! (orchestrator #9998).
+//! at most one event; a record that carries more is refused as a corrupt log,
+//! so a resume never has to point inside a record.
 //!
 //! Each stream is a [`Subscription`] with one byte budget, 1 MiB, shared
 //! by its backfill page and its live queue: a stream whose client can't
@@ -24,23 +22,21 @@
 //! event and heartbeat, between backfill reads, at least once a second
 //! while its writer waits, and every second for every stream by a grant
 //! monitor the tailer starts, apart from its tick, so neither a blocked
-//! writer nor a failing log read delays it (Terra 6 #10224, Claude
-//! #10058). The monitor asks the grants in turn, so one grant waiting on
-//! a busy store delays the check of those after it; every grant reads
-//! the same store, so that wait is the store's (Terra 3 #10383). A grant
-//! that panics is taken as failed, and the monitor goes on. A
-//! revocation cuts the stream's connection through the hook its writer
-//! set, so a writer blocked on a socket is released, even when the stream
-//! had already closed for another reason. A bounded residual: an event
-//! that passed its check just before a revoke committed may still be
-//! written, at most one per stream (#10122, orchestrator #10141).
+//! writer nor a failing log read delays it. The monitor asks the grants in
+//! turn, so one grant waiting on a busy store delays the check of those
+//! after it; every grant reads the same store, so that wait is the store's.
+//! A grant that panics is taken as failed, and the monitor goes on. A
+//! revocation cuts the stream's connection through the hook its writer set,
+//! so a writer blocked on a socket is released, even when the stream had
+//! already closed for another reason. A bounded residual: an event that
+//! passed its check just before a revoke committed may still be written, at
+//! most one per stream.
 //!
 //! A store restored, replaced or forked under the tailer is caught by the
 //! anchor: the record at the tailer's position no longer hashes as it did,
 //! or a page doesn't follow on from it. Every stream then closes `Reset`
 //! (a-events' cursor-reset diagnostic), and the tailer starts again at the
-//! new head, never skipping records behind a stale position (Terra 1
-//! #9989, Terra 6 #10224).
+//! new head, never skipping records behind a stale position.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -88,7 +84,7 @@ pub struct Page {
 /// on, and keeps that one connection for every `data_version` read:
 /// `PRAGMA data_version` moves only for other connections' commits, and
 /// only as one connection sees it, so a fresh connection per read would
-/// see no change (Opus #9957, Terra 2 #10122).
+/// see no change.
 pub trait LogSource: Send + Sync {
     /// `PRAGMA data_version`, on the source's one connection.
     fn data_version(&self) -> Result<i64, StoreFailed>;
@@ -104,10 +100,10 @@ pub trait LogSource: Send + Sync {
     /// past `max_bytes` (at least one record is always read). An event
     /// larger than a stream's whole budget is legitimate data that can't
     /// be carried: each stream gets [`Next::TooLarge`] in its place, with
-    /// its cursor, and carries on past it (orchestrator #10487, Terra 2
-    /// #10469). A rendered event's `data` is never empty (it is the
-    /// compact JSON line the CLI prints): the fan-out uses empty `data` as
-    /// that stand-in, so a source must never render one (Terra 4 #10518).
+    /// its cursor, and carries on past it. A rendered event's `data` is
+    /// never empty (it is the compact JSON line the CLI prints): the
+    /// fan-out uses empty `data` as that stand-in, so a source must never
+    /// render one.
     fn events_after(&self, seq: u64, records: usize, max_bytes: usize)
     -> Result<Page, StoreFailed>;
 
@@ -120,31 +116,30 @@ pub trait LogSource: Send + Sync {
 pub const PAGE: usize = 512;
 
 /// The most pages one tick reads; a longer backlog is read on the next
-/// ticks, so a tick always returns (Terra 1 #9989).
+/// ticks, so a tick always returns.
 pub const PAGES_PER_TICK: usize = 64;
 
-/// A9's heartbeat, every 15 s of silence (S4).
+/// The event stream's heartbeat, every 15 s of silence.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 
-/// The most one stream buffers, backfill and live together (S4).
+/// The most one stream buffers, backfill and live together.
 pub const STREAM_BUFFER: usize = 1024 * 1024;
 
 /// How often a waiting stream rechecks its grant: a revocation is seen
-/// within this, whatever the tailer does (S6, R17).
+/// within this, whatever the tailer does.
 pub const GRANT_CHECK: Duration = Duration::from_secs(1);
 
 /// Why a stream ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closed {
-    /// `serve` is stopping: a normal close; the client resumes (A15).
+    /// `serve` is stopping: a normal close; the client resumes.
     Draining,
     /// The client fell behind by more than the buffer.
     Overflow,
     /// The stream's machine is no longer approved.
     MachineRevoked,
     /// The person grant the stream was opened under lapsed, its machine
-    /// still approved: never reported as the machine's revocation
-    /// (orchestrator #10592, Terra 4 #10578).
+    /// still approved: never reported as the machine's revocation.
     PersonLapsed,
     /// The store failed: a backfill read, or a grant that couldn't be
     /// read, never taken as valid; the client resumes.
@@ -172,14 +167,13 @@ impl Closed {
 pub enum TickFailed {
     /// Retried at the next tick.
     Store,
-    /// The record `seq` carried more than one event (A9), or couldn't be
+    /// The record `seq` carried more than one event, or couldn't be
     /// read [`READ_FAILURES`] ticks running while `data_version` still
     /// read: every stream was closed `Corrupt`, and the tailer stays
     /// before it. Returned once, when found, for the caller to log;
     /// [`Tailer::corrupt_at`] reports it until the log is repaired, by
     /// `mdkg store restore` from the last snapshot before it, after which
-    /// the anchor change resets the tailer (Claude #10145, orchestrator
-    /// #10487).
+    /// the anchor change resets the tailer.
     Corrupt { seq: u64 },
 }
 
@@ -194,25 +188,24 @@ impl From<StoreFailed> for TickFailed {
 pub enum Next {
     /// An event. One with an empty `id` is ephemeral and carries no
     /// cursor: the writer sends no `id:`, so the client's last cursor
-    /// stands (Terra 1 #9989).
+    /// stands.
     Event(Event),
     /// An event too large for any stream's budget: the writer sends an
     /// `mdkg.stream.error` frame naming `seq` and `event_too_large`, with
     /// `id` the record's cursor, so a resume passes it, and the stream
-    /// carries on (orchestrator #10487).
+    /// carries on.
     TooLarge {
         id: String,
         seq: u64,
     },
-    /// Nothing for the heartbeat interval: send A9's heartbeat.
+    /// Nothing for the heartbeat interval: send a heartbeat.
     Heartbeat,
     Closed(Closed),
 }
 
 /// How many ticks running a read may fail at one position, while
-/// `data_version` still reads, before the record there is taken as corrupt
-/// (orchestrator #10487). A busy store fails `data_version` too, and keeps
-/// waiting.
+/// `data_version` still reads, before the record there is taken as corrupt.
+/// A busy store fails `data_version` too, and keeps waiting.
 pub const READ_FAILURES: u32 = 30;
 
 /// What a stream carries for an event: the event, or, past the whole
@@ -244,13 +237,13 @@ fn handed(seq: u64, mut e: Event) -> Next {
 
 /// Whether a stream may still be written to: its machine still approved,
 /// and the person grant it was opened under, if any, still valid, as the
-/// store holds them now, never a snapshot from before (orchestrator
-/// #9962). A read that fails is an error, which closes the stream
-/// `Failed`, never taken as a lapse or as valid (Terra 2 #10122).
+/// store holds them now, never a snapshot from before. A read that fails is
+/// an error, which closes the stream `Failed`, never taken as a lapse or as
+/// valid.
 pub type Grant = Arc<dyn Fn() -> Result<Granted, StoreFailed> + Send + Sync>;
 
 /// What a stream's grant found, a store error apart: which check failed,
-/// so the close reports it truthfully (orchestrator #10592).
+/// so the close reports it truthfully.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Granted {
     Valid,
@@ -263,8 +256,7 @@ pub enum Granted {
 pub type Cut = Box<dyn Fn() + Send + Sync>;
 
 /// What a grant says of the stream: `None` while it holds. A grant that
-/// panics is a failed one, so the monitor, and the writer, carry on
-/// (Terra 3 #10383).
+/// panics is a failed one, so the monitor, and the writer, carry on.
 fn ask(grant: &Grant) -> Option<Closed> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| grant())) {
         Ok(Ok(Granted::Valid)) => None,
@@ -279,8 +271,7 @@ struct Queue {
     events: VecDeque<(u64, Event)>,
     /// The live queue's bytes.
     bytes: usize,
-    /// The backfill page's bytes still held: the one budget counts both
-    /// (Terra 2 #10122, Terra 6 #10224).
+    /// The backfill page's bytes still held: the one budget counts both.
     back_bytes: usize,
     closed: Option<Closed>,
     /// Whether the connection was cut.
@@ -306,7 +297,7 @@ impl Sub {
     /// Closes the stream with `why`, the first reason kept, and drops
     /// what it queued. A revocation or an overflow also cuts its
     /// connection, once, even when it had already closed for another
-    /// reason (Terra 6 #10224). The reason it holds.
+    /// reason. The reason it holds.
     fn close(&self, why: Closed) -> Closed {
         let (held, cut_now) = {
             let mut q = self.lock();
@@ -390,7 +381,7 @@ impl std::fmt::Debug for Subscription {
 
 impl Subscription {
     /// The hook that cuts this stream's connection, for a writer blocked
-    /// in a write when it is revoked (Terra 1 #9989).
+    /// in a write when it is revoked.
     pub fn set_cut(&self, cut: Cut) {
         *self.sub.cut.lock().unwrap_or_else(|e| e.into_inner()) = Some(cut);
     }
@@ -399,7 +390,7 @@ impl Subscription {
     /// close. A backfill's events come first, read as they are asked for.
     /// Whether the stream is open and its grant valid is checked before
     /// anything is read and again before anything is handed to the
-    /// writer (orchestrator #9962, Opus #9957).
+    /// writer.
     pub fn next(&self) -> Next {
         if let Some(closed) = self.check() {
             return closed;
@@ -414,7 +405,7 @@ impl Subscription {
 
     /// `Closed` when the stream was closed, or its grant no longer holds,
     /// which closes it; the backfill is dropped either way. The queue's
-    /// lock is released before the grant is asked (Claude #10058).
+    /// lock is released before the grant is asked.
     fn check(&self) -> Option<Next> {
         let closed = self.sub.lock().closed;
         let closed = match closed {
@@ -458,7 +449,7 @@ impl Subscription {
                 .unwrap_or_else(|e| e.into_inner().0);
             // At least once a second, whatever the tailer does; asked
             // with the queue unlocked, so a grant that reads the store
-            // never holds up the fan-out's deliveries (Claude #10058).
+            // never holds up the fan-out's deliveries.
             if q.closed.is_none() {
                 drop(q);
                 if let Some(why) = ask(&self.sub.grant) {
@@ -492,7 +483,7 @@ impl Subscription {
                 return None;
             }
             // Closed or lapsed meanwhile, silent pages included: no
-            // further read (Opus #9957, Terra 2 #10122).
+            // further read.
             let open = self.sub.lock().closed;
             if let Some(c) = open.or_else(|| ask(&self.sub.grant)) {
                 b.source = None;
@@ -515,7 +506,7 @@ impl Subscription {
                     b.source = None;
                     b.page.clear();
                     // The reason recorded first, should it already have
-                    // closed (Opus #9957).
+                    // closed.
                     return Some(Next::Closed(self.sub.close(Closed::Failed)));
                 }
                 Ok(page) => page,
@@ -557,8 +548,8 @@ impl Subscription {
     /// there up to the tailer's position now come first, read from
     /// `source` as the writer asks, and live events at or below either
     /// are dropped, so a cursor ahead of the tailer (a list read just
-    /// before) admits nothing it covers (Terra 1 #9989). Called once,
-    /// right after subscribing.
+    /// before) admits nothing it covers. Called once, right after
+    /// subscribing.
     pub fn backfill(&self, source: Arc<dyn LogSource>, after_seq: u64) {
         let (through, through_anchor) = self.fanout.position_anchored();
         let covered = through.max(after_seq);
@@ -598,10 +589,10 @@ pub struct Fanout {
     position: Mutex<Position>,
     buffer: usize,
     /// The coordinator host's machine id: only its streams see enrolment
-    /// notifications (S6; orchestrator #9998).
+    /// notifications.
     host: String,
     /// The corrupt record the tailer stands before, while it does: a new
-    /// stream is refused (Terra 2 #10378).
+    /// stream is refused.
     corrupt: Mutex<Option<u64>>,
 }
 
@@ -613,7 +604,7 @@ impl std::fmt::Debug for Fanout {
 
 impl Fanout {
     /// At `seq`, whose anchor is `anchor`; `buffer` is the bytes one
-    /// stream may hold (1 MiB, S4).
+    /// stream may hold (1 MiB).
     pub fn new(seq: u64, anchor: Anchor, buffer: usize, host: &str) -> Arc<Self> {
         Arc::new(Self {
             subs: Mutex::new(Vec::new()),
@@ -626,8 +617,7 @@ impl Fanout {
 
     /// A new stream, as [`Fanout::subscribe`], unless the tailer stands
     /// before a corrupt record: then `coord.store_failed` (500, which
-    /// clients don't retry), naming its `seq` (Terra 2 #10378,
-    /// orchestrator #10487).
+    /// clients don't retry), naming its `seq`.
     pub fn open(
         self: &Arc<Self>,
         machine: &str,
@@ -649,7 +639,7 @@ impl Fanout {
         *self.corrupt.lock().unwrap_or_else(|e| e.into_inner()) = seq;
     }
 
-    /// A record no stream can carry: more than one event (A9). An event
+    /// A record no stream can carry: more than one event. An event
     /// past the budget is carried as its stand-in instead.
     fn unsendable(&self, events: &[Tailed]) -> Option<u64> {
         repeated(events)
@@ -737,7 +727,7 @@ impl Fanout {
     /// position, with its anchor, to the last record read, past records
     /// that rendered none. A page in which a record carries more than one
     /// event is refused whole, its `seq` returned, and nothing of it
-    /// published (#9998).
+    /// published.
     pub fn publish(&self, page: &Page) -> Result<(), u64> {
         if let Some(seq) = self.unsendable(&page.events) {
             return Err(seq);
@@ -755,8 +745,8 @@ impl Fanout {
     }
 
     /// Publishes an enrolment's ephemeral event (`durable: false`) to the
-    /// host's streams alone (S6, orchestrator #9998): no record and no
-    /// cursor of its own, never replayed.
+    /// host's streams alone: no record and no cursor of its own, never
+    /// replayed.
     pub fn publish_enrolment(&self, event: &Event) {
         let _pos = self.pos();
         self.deliver(0, event, Some(&self.host));
@@ -784,8 +774,8 @@ impl Fanout {
 
     /// Asks every stream's grant, with no lock held, and closes those
     /// that no longer hold, cutting their connections: whether or not
-    /// their writers are blocked, and whatever the log does (Terra 6
-    /// #10224). A stream already cut is skipped.
+    /// their writers are blocked, and whatever the log does. A stream
+    /// already cut is skipped.
     pub fn check_grants(&self) -> usize {
         let mut closed = 0;
         for s in self.subs() {
@@ -879,8 +869,7 @@ impl Tailer {
     }
 
     /// The record found carrying more than one event, or unreadable, for
-    /// `serve status`, until the log is repaired (Claude #10145,
-    /// orchestrator #10487).
+    /// `serve status`, until the log is repaired.
     pub fn corrupt_at(&self) -> Option<u64> {
         self.corrupt
     }
@@ -897,7 +886,7 @@ impl Tailer {
     /// Stops every stream before the corrupt record `seq`: reported once.
     fn corrupt(&mut self, seq: u64) -> Result<(), TickFailed> {
         // The flag first, so a stream opened meanwhile is refused or closed
-        // here, never left open until the next tick (Terra 4 #10578).
+        // here, never left open until the next tick.
         self.fanout.set_corrupt(Some(seq));
         self.fanout.close_all(Closed::Corrupt);
         let first = self.corrupt != Some(seq);
@@ -911,7 +900,7 @@ impl Tailer {
 
     /// A read of the one record after `from` failed, with `data_version`
     /// read just before: after [`READ_FAILURES`] ticks running at that
-    /// position that record is taken as corrupt (orchestrator #10487).
+    /// position that record is taken as corrupt.
     fn failed_read(&mut self, from: u64) -> Result<usize, TickFailed> {
         let count = match self.failing {
             Some((at, n)) if at == from => n + 1,
@@ -930,10 +919,10 @@ impl Tailer {
     ///    or not `data_version` moved, so a store replaced without a
     ///    commit on this connection is caught; else every stream resets.
     /// 2. When `data_version` moved: the streams of machines `keys` no
-    ///    longer has approved close (`keys` reads the store's state now;
-    ///    Opus #9957), and the records after the position are published,
-    ///    each page following on from it, at most [`PAGES_PER_TICK`]
-    ///    pages, the rest at the next ticks.
+    ///    longer has approved close (`keys` reads the store's state now),
+    ///    and the records after the position are published, each page
+    ///    following on from it, at most [`PAGES_PER_TICK`] pages, the rest
+    ///    at the next ticks.
     ///
     /// Returns how many events were published.
     pub fn tick(&mut self, keys: &dyn KeyDirectory) -> Result<usize, TickFailed> {
@@ -952,8 +941,7 @@ impl Tailer {
             let (from, anchor) = self.fanout.position_anchored();
             // A page that can't be read is read again one record at a
             // time, so the records before the bad one are published and
-            // the failure is counted against its exact `seq` (Terra 4
-            // #10518).
+            // the failure is counted against its exact `seq`.
             let page = match self
                 .source
                 .events_after(from, PAGE, usize::MAX)

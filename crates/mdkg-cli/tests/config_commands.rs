@@ -359,7 +359,7 @@ fn show_uses_one_graph_ref_for_config_and_all_harness_definitions() {
         assert_eq!(data["origins"]["/agents/worker/model"]["path"], source);
         assert_eq!(data["origins"]["/graph_id"]["path"], source);
         assert_eq!(data["sources"]["project"], source);
-        // Terra #15782: where mdkg read the config, for a manual change.
+        // Where mdkg read the config, for a manual change.
         let graph_dir = data["graph"]["common_dir"].as_str().expect("common dir");
         assert!(Path::new(graph_dir).ends_with(".git"), "{data}");
         assert_eq!(data["graph"]["ref"], "refs/heads/mdkg-graph");
@@ -1465,8 +1465,8 @@ fn a_current_cache_doesnt_serve_a_registered_root_folder() {
     );
 }
 
-/// Terra #16037: ref mode binds the repository-root graph at `.mdkg`, so
-/// doctor and `config show` refuse a registered root folder elsewhere
+/// Ref mode binds the repository-root graph at `.mdkg`, so doctor and
+/// `config show` refuse a registered root folder elsewhere
 /// (`mdkg.graph.<id>.dir`) instead of passing a graph no command opens.
 #[test]
 fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
@@ -1498,8 +1498,8 @@ fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
     let (code, show) = f.json(&["config", "show", "--json"]);
     assert_eq!(code, 0, "{show}");
     assert_eq!(show["data"]["graph"]["dir"], ".mdkg", "{show}");
-    // A committed mail setting that refuses every send and ack fails
-    // doctor's config check in ref mode too (B13).
+    // A committed mail setting that refuses every send and ack fails doctor's
+    // config check in ref mode too.
     let good = f.config();
     let mut bad = good.clone();
     bad["coordination"] = json!({"messages": {"ack_grace_days": 3651}});
@@ -1550,11 +1550,9 @@ fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
             "{args:?}: {v}"
         );
     }
-    // An MCP server still starts, and its tools return the refusal
-    // (Terra #16243).
-    // Run again in the half-repaired state below (#16260).
-    // `tool` with `named` the actor, or none (identity is then captured by
-    // the server itself, Terra #16296).
+    // An MCP server still starts, and its tools return the refusal. Run again
+    // in the half-repaired state below. `tool` with `named` the actor, or
+    // none (identity is then captured by the server itself).
     let mcp_refuses = |tool: &str, named: bool| {
         let mut command = f.command(&["mcp"]);
         if !named {
@@ -1614,9 +1612,8 @@ fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
         );
     };
     mcp_list_refuses();
-    // The rollback the hint names isn't blocked by the turns install holds
-    // (Terra #16224): a real one goes back to checkout mode, keeping the
-    // graph ref.
+    // The rollback the hint names isn't blocked by the turns install holds: a
+    // real one goes back to checkout mode, keeping the graph ref.
     let tip = f.git_out(&["rev-parse", "refs/heads/mdkg-graph"]);
     let (code, v) = f.json(&["install", "--checkout-mode", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -1661,8 +1658,8 @@ fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
     }
     mcp_list_refuses();
     // An unnamed server started in this state keeps no actor after the
-    // repair: a ledger update refuses rather than running as the
-    // checkout's folder name (Terra #16406).
+    // repair: a ledger update refuses rather than running as the checkout's
+    // folder name.
     let mut mcp = f
         .command(&["mcp"])
         .env_remove("MDKG_ACTOR")
@@ -1698,7 +1695,7 @@ fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
         json!({"node": "task-x", "op": {"op": "add", "kind": "finding",
             "severity": "minor", "title": "t"}}),
     );
-    // Every tool that writes, as the billing mark does (Terra #16535).
+    // Every tool that writes, as the billing mark does.
     let key = call(3, "agents_use_key", json!({"agent": "lane-agent"}));
     for refused in [&update, &key] {
         assert_eq!(refused["ok"], false, "{refused}");
@@ -1720,9 +1717,9 @@ fn ref_mode_refuses_a_registered_root_folder_commands_dont_read() {
     assert_eq!(code, 0, "{v}");
 }
 
-/// Terra #16224: another graph's record, naming another graph ref and
-/// another folder, is ignored by the resolver, so it blocks neither the
-/// move into ref mode nor install in it.
+/// Another graph's record, naming another graph ref and another folder, is
+/// ignored by the resolver, so it blocks neither the move into ref mode nor
+/// install in it.
 #[test]
 fn setup_ignores_another_refs_root_folder_record() {
     let f = Fixture::new();
@@ -1755,9 +1752,9 @@ fn setup_ignores_another_refs_root_folder_record() {
     assert_eq!(code, 0, "{v}");
 }
 
-/// Terra #16243: the graph's own record counts whatever ref it named
-/// before (a rollback from a custom graph ref leaves one), since the move
-/// rewrites its `.ref`: refused before anything is written.
+/// The graph's own record counts whatever ref it named before (a rollback
+/// from a custom graph ref leaves one), since the move rewrites its `.ref`:
+/// refused before anything is written.
 #[test]
 fn setup_refuses_the_graphs_own_folder_record_under_another_ref() {
     let f = Fixture::new();
@@ -1782,14 +1779,14 @@ fn setup_refuses_the_graphs_own_folder_record_under_another_ref() {
         d["message"].as_str().expect("message").contains(&dir_key),
         "{v}"
     );
-    // It names where it read the config: the checkout's commit, not the
-    // graph ref setup would create (Terra #16296).
+    // It names where it read the config: the checkout's commit, not the graph
+    // ref setup would create.
     let message = d["message"].as_str().expect("message");
     assert!(
         message.contains("the checkout's commit") && !message.contains("on refs/heads/mdkg-graph"),
         "{v}"
     );
-    // The source has the graph in `.mdkg`: nothing to move (#16260).
+    // The source has the graph in `.mdkg`: nothing to move.
     let hint = d["hint"].as_str().expect("hint");
     assert!(
         hint.contains("already in `.mdkg`") && !hint.contains("move the graph's"),
@@ -1807,10 +1804,9 @@ fn setup_refuses_the_graphs_own_folder_record_under_another_ref() {
     );
 }
 
-/// Terra #16260 (orchestrator #16270): with the graph only in the
-/// registered folder on HEAD, setup finds no graph at `.mdkg`, and its own
-/// record naming another ref still refuses the move: it never switches to
-/// an empty graph ref and leaves that graph behind.
+/// With the graph only in the registered folder on HEAD, setup finds no graph
+/// at `.mdkg`, and its own record naming another ref still refuses the move:
+/// it never switches to an empty graph ref and leaves that graph behind.
 #[test]
 fn setup_refuses_when_no_graph_is_found_and_a_record_names_another_folder() {
     let f = Fixture::new();
@@ -1849,9 +1845,9 @@ fn setup_refuses_when_no_graph_is_found_and_a_record_names_another_folder() {
     );
 }
 
-/// Terra #16379 (orchestrator #16386): another graph's record under
-/// another ref still refuses the move when its folder holds the
-/// checkout's graph, so a found graph ref never replaces it unseen.
+/// Another graph's record under another ref still refuses the move when its
+/// folder holds the checkout's graph, so a found graph ref never replaces it
+/// unseen.
 #[test]
 fn setup_refuses_a_foreign_record_whose_folder_holds_the_checkouts_graph() {
     let f = Fixture::new();
@@ -1880,9 +1876,8 @@ fn setup_refuses_a_foreign_record_whose_folder_holds_the_checkouts_graph() {
     ]);
     let dir_key = format!("mdkg.graph.{id}.dir");
     f.git(&["config", "--local", &dir_key, "knowledge"]);
-    // Tracked on HEAD, but neither in the worktree nor in the object
-    // store (a blob-filtered sparse clone): the tree entry still counts
-    // (Terra #16506).
+    // Tracked on HEAD, but neither in the worktree nor in the object store (a
+    // blob-filtered sparse clone): the tree entry still counts.
     fs::remove_dir_all(f.root.join("knowledge")).expect("drop worktree copy");
     let blob = f.git_out(&["rev-parse", "HEAD:knowledge/config.json"]);
     let loose = f
@@ -1912,7 +1907,7 @@ fn setup_refuses_a_foreign_record_whose_folder_holds_the_checkouts_graph() {
     };
     refused("blob missing");
     // The folder's tree missing too (a tree-filtered sparse clone): the
-    // lookup fails, and fails closed (Terra #16594).
+    // lookup fails, and fails closed.
     let tree = f.git_out(&["rev-parse", "HEAD:knowledge"]);
     let loose = f
         .root
@@ -1935,8 +1930,8 @@ fn setup_refuses_a_foreign_record_whose_folder_holds_the_checkouts_graph() {
     );
 }
 
-/// Terra #16594 (orchestrator #16612): the folder is matched literally,
-/// so a `:`-prefixed name isn't read as pathspec magic and missed.
+/// The folder is matched literally, so a `:`-prefixed name isn't read as
+/// pathspec magic and missed.
 #[test]
 fn setup_matches_a_colon_prefixed_folder_literally() {
     let f = Fixture::new();
@@ -1974,9 +1969,8 @@ fn setup_matches_a_colon_prefixed_folder_literally() {
     );
 }
 
-/// #16095: the move into ref mode refuses a clone that registers the
-/// repository-root graph in a folder other than `.mdkg`, before writing
-/// any key.
+/// The move into ref mode refuses a clone that registers the repository-root
+/// graph in a folder other than `.mdkg`, before writing any key.
 #[test]
 fn setup_refuses_a_registered_root_folder_ref_mode_doesnt_read() {
     let f = Fixture::new();
@@ -2274,9 +2268,9 @@ fn metadata_failure_keeps_the_code_and_drops_a_reason_that_quotes_a_value() {
     assert!(!out.stderr.windows(10).any(|w| w == b"SYNTHETIC_"));
 }
 
-/// LEASEWAIT R2: the stale threshold for a waiting lease request is a
-/// config key, 15 minutes by default, shown by `config show`, and a
-/// user-layer value replaces it.
+/// The stale threshold for a waiting lease request is a config key, 15
+/// minutes by default, shown by `config show`, and a user-layer value
+/// replaces it.
 #[test]
 fn the_lease_request_stale_threshold_is_a_config_key_with_a_fifteen_minute_default() {
     let f = Fixture::new();

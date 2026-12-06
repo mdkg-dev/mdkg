@@ -179,7 +179,7 @@ fn commit_files(
             return Err(GraphError::failure(Code::IoGitFailed, left.to_string()));
         }
         // The graph writer is a host: it refuses what the kernel's commit
-        // doesn't write, and never hands it to git (B0 §6).
+        // doesn't write, and never hands it to git.
         Err(Stopped::Unsupported(why)) => {
             return Err(GraphError::conflict(
                 Code::GraphCommitUnsupported,
@@ -599,8 +599,9 @@ mod tests {
         assert!(out.status.success(), "git {args:?}: {out:?}");
     }
 
-    /// KCOMMITGAPS R3 reaches the graph commit too: with core.ignoreCase
-    /// on, a non-ASCII file under `.mdkg/` refuses, nothing committed.
+    /// The scoped commit's path checks reach the graph commit too: with
+    /// core.ignoreCase on, a non-ASCII file under `.mdkg/` refuses, nothing
+    /// committed.
     #[test]
     fn a_graph_commit_refuses_a_non_ascii_name_with_ignore_case_on() {
         let dir = std::env::temp_dir().join(format!("mdkg-graph-nonascii-{}", std::process::id()));

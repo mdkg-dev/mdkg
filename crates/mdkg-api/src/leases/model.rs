@@ -508,8 +508,8 @@ pub fn own_lease<'a>(state: &'a Coordinator, actor: &str, scope: &Scope) -> Opti
 }
 
 /// [`own_lease`] for a checkout on the branch `here` gives (`None`:
-/// detached), read only when the actor holds `scope` on more than one
-/// branch: the one held there, else the first (Terra #21585 F4).
+/// detached), read only when the actor holds `scope` on more than one branch:
+/// the one held there, else the first.
 pub fn own_lease_here<'a>(
     state: &'a Coordinator,
     actor: &str,
@@ -882,7 +882,7 @@ pub struct TurnHere {
     pub here: bool,
 }
 
-/// The graph ref, as `status` reports it in ref mode (edd-01a18867).
+/// The graph ref, as `status` reports it in ref mode.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GraphStatus {
     /// The graph ref's full name; null in checkout mode.
@@ -973,13 +973,13 @@ pub fn is_path_lease(l: &Lease) -> bool {
     l.node.is_none() && !is_role_or_turn(&l.scope)
 }
 
-/// Whether `l` was claimed, claimed again or renewed in the first quarter
-/// of its term (30 minutes of the default 2 hours, #11931): a clean one
-/// isn't reported as lapsing then, nor marked idle. The store records no
-/// grant time, so it's read from the deadline; renew never extends a
-/// clean lease, so renewing can't keep one "just claimed". That reading
-/// assumes every lease got the store's default term: a lease granted with
-/// another term would have its first quarter misplaced.
+/// Whether `l` was claimed, claimed again or renewed in the first quarter of
+/// its term (30 minutes of the default 2 hours): a clean one isn't reported
+/// as lapsing then, nor marked idle. The store records no grant time, so it's
+/// read from the deadline; renew never extends a clean lease, so renewing
+/// can't keep one "just claimed". That reading assumes every lease got the
+/// store's default term: a lease granted with another term would have its
+/// first quarter misplaced.
 pub fn just_claimed(state: &Coordinator, l: &Lease, now: u64) -> bool {
     let ttl = state.ttl();
     l.granted(ttl).saturating_add(ttl / 4) > now

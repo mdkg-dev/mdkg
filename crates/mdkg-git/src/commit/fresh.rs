@@ -1,6 +1,6 @@
 //! A new repository written in process from a tree the caller has already
 //! read: `git init`, `git add -A` and `git commit` with no git started
-//! (xtask's `check --ci-env`, docs/design/xcheck.md §6.4 steps 4 and 8).
+//! (xtask's `check --ci-env`).
 //!
 //! [`init`] claims `<top>/.git` with one exclusive `mkdirat` through the
 //! caller's held folder, so a `.git` already there (another run's, or a
@@ -18,7 +18,7 @@
 //! `refs/heads/main`. The bytes committed are exactly the bytes handed in;
 //! nothing is read from the worktree again.
 //!
-//! Designed against mistakes, not a hostile process (dec-01a2118b-1d00).
+//! Designed against mistakes, not a hostile process.
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -199,7 +199,7 @@ fn remove_if_ours(git: &Path, made: &Stat) -> io::Result<bool> {
 /// (U+200C-U+200F, U+202A-U+202E, U+206A-U+206F, U+FEFF) anywhere in it;
 /// and NTFS's, `.git` or its short name `git~1` followed only by spaces and
 /// dots, or by a `:` stream, with `\` a separator. Also an empty name, `.`
-/// and `..` (review 1 F3).
+/// and `..`.
 pub fn git_protected(component: &[u8]) -> bool {
     if component.is_empty() || component == b"." || component == b".." {
         return true;

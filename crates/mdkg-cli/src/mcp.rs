@@ -64,10 +64,10 @@ impl mcp::Sink for Stdout {
     }
 }
 
-/// Set by main when the ref-mode clone's root graph is registered in a
-/// folder ref mode doesn't read (#16095): the server starts without a gate,
-/// and with no named actor, tools that need one return this refusal rather
-/// than an identity error from that folder (Terra #16296).
+/// Set by main when the ref-mode clone's root graph is registered in a folder
+/// ref mode doesn't read: the server starts without a gate, and with no named
+/// actor, tools that need one return this refusal rather than an identity
+/// error from that folder.
 pub(crate) static UNBOUND: std::sync::OnceLock<mdkg_format::Diagnostic> =
     std::sync::OnceLock::new();
 
@@ -146,19 +146,19 @@ struct Resolved {
 }
 
 /// The server's actor: the one `named` (`--as`, then `MDKG_ACTOR`), in any
-/// checkout; else the one the graph maps the server's folder to (a
-/// defined agent's saved location or committed definition, then the
-/// worktree pattern: [`mdkg_run::identity::mapped_actor`]); else none, and
-/// the tools that need one refuse with `mcp.no_actor`. The CLI's last
-/// default, the worktree's folder name, isn't one of these: a server
-/// answers for an agent, and a folder's name doesn't say which (#7875).
+/// checkout; else the one the graph maps the server's folder to (a defined
+/// agent's saved location or committed definition, then the worktree pattern:
+/// [`mdkg_run::identity::mapped_actor`]); else none, and the tools that need
+/// one refuse with `mcp.no_actor`. The CLI's last default, the worktree's
+/// folder name, isn't one of these: a server answers for an agent, and a
+/// folder's name doesn't say which.
 fn resolve(
     root: &Path,
     named: Option<(String, Named)>,
     gate: Option<mdkg_api::graph_ref::Authority>,
 ) -> Resolved {
-    // Every refusal for no actor says how to name one (N2), after its own
-    // reason's hint.
+    // Every refusal for no actor says how to name one, after its own reason's
+    // hint.
     let none = |(code, message, hint): mcp::Refusal| Resolved {
         actor: None,
         note: format!(
@@ -376,17 +376,16 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// T3 HOSTENTRY R2, generic over the table: every tool `mdkg mcp`
-    /// serves runs through the kernel's session ([`mcp::Session`]) to its
-    /// own row's handler, in this process as the server's actor, and
-    /// answers the kernel's envelope for that row
-    /// ([`mdkg_api::envelope::answer`]), the functions a host linking only
-    /// mdkg-api serves with (`mdkg-api/tests/host.rs`). Each row is its
-    /// registered `test.named:` stand-in, whose handler names the row it
-    /// was called for (a call runs only the registry's rows, TYPEDPRIVATE
-    /// review 1 F1). The reviewer tools, which find `entry.update` and
-    /// `entry.list` by those names, reach the real rows instead, as
-    /// `tests/entry.rs`' review_finding tests run them.
+    /// Generic over the table: every tool `mdkg mcp` serves runs through the
+    /// kernel's session ([`mcp::Session`]) to its own row's handler, in this
+    /// process as the server's actor, and answers the kernel's envelope for
+    /// that row ([`mdkg_api::envelope::answer`]), the functions a host
+    /// linking only mdkg-api serves with (`mdkg-api/tests/host.rs`). Each row
+    /// is its registered `test.named:` stand-in, whose handler names the row
+    /// it was called for (a call runs only the registry's rows). The reviewer
+    /// tools, which find `entry.update` and `entry.list` by those names,
+    /// reach the real rows instead, as `tests/entry.rs`' review_finding tests
+    /// run them.
     #[test]
     fn every_tool_reaches_its_own_row_through_the_kernel_s_session() {
         use mdkg_ops::registry::Arg;
@@ -438,8 +437,7 @@ pub(crate) mod tests {
     }
 
     /// Every tool this binary serves runs its operation's handler: none
-    /// answers `api.unsupported` (the last, `agents_use_key`, moved with
-    /// P2CLI-AGENTS-2).
+    /// answers `api.unsupported` (the last, `agents_use_key`, moved too).
     #[test]
     fn every_tool_s_operation_has_its_handler() {
         let unhandled: Vec<&str> = crate::registry::ops()

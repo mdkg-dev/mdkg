@@ -1,6 +1,6 @@
 //! Applying one op: the dispatch from an [`Op`](super::op::Op) to the change it makes.
 
-use super::fixes::{fix_record, fix_with, fixed_at, repoint, verify_at};
+use super::fixes::{declare_paths, fix_record, fix_with, fixed_at, repoint, verify_at};
 use super::gate::unconfirmed;
 use super::op::{Action, Fields};
 use super::opening::{
@@ -20,23 +20,21 @@ use super::rules::{
     Rule, check_allowed, check_text, class_on, find, node_of, reviewed_here, target,
 };
 use super::withdraw::{repair_withdraw, withdrawn_error};
-use super::{Applied, Change, Class, EntryError, Env, Kind, New, Override, ReqState};
+use super::{Applied, Change, Class, EntryError, Env, Kind, New, Override, ReqState, Verdict};
 use crate::ledger::NodeLink;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
-/// Whether a round with `base` opened now on `node` is anchored, and how
-/// (A27 rule 8), the one function anchoring goes through:
+/// Whether a round with `base` opened now on `node` is anchored, and how this function classifies its anchor:
 /// - `main` when the main ref resolves and holds the base (its tip or its
 ///   upstream's, or an ancestor of one);
 /// - else `first` when the main ref doesn't resolve, or always for a round
 ///   on a graph range (`graph`: a design node's text, whose base main never
-///   holds; the orchestrator on graph.ref revision 2, DECISION 4), and the
-///   base is the node's work base: the base its first round recorded when
-///   it opened. That anchor is never lost: a first round whose request
-///   expired or that never closed keeps it, a replacement round from the
-///   same base takes it too, and no later round re-anchors at another base
-///   (the orchestrator on Terra's #6207). The requester picks that first
+///   holds), and the base is the node's work base: the base its first
+///   round recorded when it opened. That anchor is never lost: a first
+///   round whose request expired or that never closed keeps it, a
+///   replacement round from the same base takes it too, and no later
+///   round re-anchors at another base. The requester picks that first
 ///   base: a residual inside one trust domain (Security / privacy).
 pub(crate) fn anchored_in(
     tx: &Connection,
@@ -46,8 +44,7 @@ pub(crate) fn anchored_in(
     graph: bool,
 ) -> Result<Option<&'static str>, EntryError> {
     // A graph range never anchors on main, even when a full-shape graph
-    // shares history with it (the orchestrator on Terra's #6548): the
-    // graph-range rule is checked first.
+    // shares history with it: the graph-range rule is checked first.
     if !graph && let Some(tips) = env.main_tips()? {
         for tip in &tips {
             if env.contains(base, tip)? {
@@ -57,7 +54,7 @@ pub(crate) fn anchored_in(
         return Ok(None);
     }
     // A withdrawn first round keeps the node's work base: a later
-    // request can't substitute another (REVIEWWITHDRAW).
+    // request can't substitute another.
     let first = load_all(tx, &node.uuid)?
         .into_iter()
         .filter(|e| e.kind == Kind::Review && !e.data.contains_key("abandoned"))
@@ -72,7 +69,7 @@ pub(crate) fn anchored_in(
 }
 
 /// Applies one op inside the caller's transaction or savepoint (the mail
-/// transaction, for a reply's import), checking A27's rules first. A refused op has
+/// transaction, for a reply's import), checking authorization and transition rules first. A refused op has
 /// written nothing when it returns.
 pub(crate) fn apply_in(
     tx: &Connection,
@@ -129,9 +126,8 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
         Action::ReviewFinding(new) => {
             // Only on a node an open (not closed) review round names the
             // actor itself on, not a role it holds: a reviewer opens
-            // findings only on what it was asked to review (the
-            // orchestrator's ruling on REVCOMPLETE's review 1, F2). The
-            // add is otherwise `add`'s, judged in the same transaction.
+            // findings only on what it was asked to review. The add is
+            // otherwise `add`'s, judged in the same transaction.
             let node = target(c, env)?;
             let assigned = load_all(tx, &node.uuid)?.iter().any(|e| {
                 e.kind == Kind::Review
@@ -171,7 +167,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             check_allowed(c.class, Rule::Decide, name)?;
             let node = target(c, env)?;
             let typed = new.r#override.map(Override::as_str);
-            // The same ruling, typed or by title: one entry (review 1 F2).
+            // The same ruling, typed or by title: one entry.
             if let Some(e) = repeated_ruling(tx, &node, Kind::Decision, &new.title, |_| true, c)? {
                 return Ok(Applied {
                     changed,
@@ -208,10 +204,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             commits,
             supersede,
             repoint: Some(from),
+            paths,
         } => {
             // A re-point names the one commit it replaces and the one
-            // that replaces it, nothing else (ENTRYREPOINT).
-            if *supersede || !commits.is_empty() {
+            // that replaces it, nothing else.
+            if *supersede || !commits.is_empty() || !paths.is_empty() {
                 return Err(EntryError::BadOp("repoint".into()));
             }
             let mut e = find(tx, entry, c, env)?;
@@ -227,6 +224,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             commits,
             supersede,
             repoint: None,
+            paths,
         } => {
             let mut e = find(tx, entry, c, env)?;
             if e.kind != Kind::Finding {
@@ -237,6 +235,12 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 return Err(bad_transition(&e, name));
             }
             let sha = env.commit(sha)?;
+            // A supersede replaces every declaration with only those it
+            // gives for its own commit.
+            if *supersede {
+                e.data.remove("fix_declared_paths");
+            }
+            declare_paths(tx, &mut e, &sha, paths, env)?;
             let mut named = vec![sha.clone()];
             for commit in commits {
                 let full = env.commit(commit)?;
@@ -247,14 +251,12 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             if *supersede {
                 // A finding fixed before `fix_commits` and `fixers` were
                 // recorded carries them forward from every fix its history
-                // holds (Terra's code reviews #6548 and #7598, finding 4;
-                // Opus's #6482, finding 3).
+                // holds.
                 let (declared, fixers) = fix_record(tx, &e)?;
                 // A superseded fix is withdrawn on a reopened finding, by
                 // one of its fixers: these commits replace every one it
                 // declared, which drop out of the checks and stay listed
-                // as `superseded_commits` (the orchestrator on Terra's
-                // #6548).
+                // as `superseded_commits`.
                 if e.state != "reopened" {
                     return Err(bad_transition(&e, "supersede"));
                 }
@@ -270,8 +272,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                         gone.push(commit.clone());
                     }
                 }
-                // A commit declared again is no longer superseded (Opus's
-                // code review #7552, minor 2).
+                // A commit declared again is no longer superseded.
                 gone.retain(|c| !named.contains(c));
                 e.data.insert("superseded_commits".into(), json!(gone));
                 let declared = named.clone();
@@ -289,7 +290,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 changed.push(fix_with(tx, &mut e, sha, named, None, c)?);
             }
         }
-        Action::Verify { entry, at } => {
+        Action::Verify {
+            entry,
+            at,
+            confirm_fix_paths,
+        } => {
             let mut e = find(tx, entry, c, env)?;
             if e.kind != Kind::Finding {
                 return Err(bad_transition(&e, name));
@@ -305,7 +310,17 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             let at = env.commit(at)?;
             reviewed_here(c, env, || e.path(), &at)?;
             let fix = e.fix_sha().unwrap_or_default().to_string();
-            changed.push(verify_at(tx, &mut e, &fix, &at, op_name, c.actor, c, env)?);
+            changed.push(verify_at(
+                tx,
+                &mut e,
+                &fix,
+                &at,
+                op_name,
+                c.actor,
+                confirm_fix_paths,
+                c,
+                env,
+            )?);
         }
         Action::Attest { entry, at, commits } => {
             let mut e = find(tx, entry, c, env)?;
@@ -326,7 +341,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                     return Err(EntryError::BadOp("commits".into()));
                 }
             } else {
-                // Only a requirement a review left `unmet` (K6c): an
+                // Only a requirement a review left `unmet`: an
                 // unverified one has had no review to answer, and a met
                 // or waived one is settled. A requirement has no fix
                 // record, so its fix commits are named here, at least
@@ -340,8 +355,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 let node = node_of(entry, c, env)?;
                 check_req_graph(&e, &env.node_folder(&node)?, c)?;
                 // Only commits after the review's verdict answer it: none
-                // the head it was judged unmet at already holds (Terra's
-                // V1 F1 on K6c).
+                // the head it was judged unmet at already holds.
                 let verdict = unmet_verdict_head(tx, &e)?;
                 let mut named: Vec<String> = Vec::new();
                 for commit in commits {
@@ -455,11 +469,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                     e.data.remove("attested");
                     changed.push(transition(tx, &mut e, "reopened", step, c)?);
                 }
-                // ENTRYREBIND R1: a verified finding whose declared fix
-                // commit isn't in `at`'s history, as a branch rewrite
-                // leaves it, is reopened there, with a reason, by one who
-                // never fixed it; `fix --supersede` and a verify by a
-                // non-fixer then settle it at `at`.
+                // A verified finding whose declared fix commit isn't in
+                // `at`'s history, as a branch rewrite leaves it, is reopened
+                // there, with a reason, by one who never fixed it;
+                // `fix --supersede` and a verify by a non-fixer then settle
+                // it at `at`.
                 "verified" => {
                     let at = env.commit(
                         at.as_deref()
@@ -498,7 +512,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                         return Err(not_allowed());
                     }
                     // At that round's head, the replacement head a review
-                    // read, never an older round's (review 1's F1).
+                    // read, never an older round's.
                     let entries = load_all(tx, &e.node.uuid)?;
                     let Some(latest) = rounds_in(&entries, false).pop().filter(|r| r.head == at)
                     else {
@@ -646,8 +660,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             let asked = e.asked_of().map(str::to_string);
             let own = e.opened_by() == Some(c.actor);
             // Only the asker, or the actor it was asked of: a question asked
-            // of no one is the asker's to answer (A27 rule 4; Terra's
-            // review of e821ea6e..a1412008, finding 6).
+            // of no one is the asker's to answer.
             if !(own || asked.as_deref() == Some(c.actor)) {
                 return Err(EntryError::NotAllowed {
                     class: c.class,
@@ -703,7 +716,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             if e.kind != Kind::Finding || !unconfirmed(&e) {
                 return Err(bad_transition(&e, name));
             }
-            // Never by the one who recorded it (A27's separation of duties).
+            // Never by the one who recorded it.
             if e.opened_by() == Some(c.actor) {
                 return Err(EntryError::NotAllowed {
                     class: c.class,
@@ -805,7 +818,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             base,
             sha,
             verdict,
+            confirm_fix_paths,
         } => {
+            if !confirm_fix_paths.is_empty() && *verdict != Verdict::Clean {
+                return Err(EntryError::BadOp("confirm_fix_paths".into()));
+            }
             let mut e = find(tx, round, c, env)?;
             if e.kind != Kind::Review {
                 return Err(bad_transition(&e, name));
@@ -846,20 +863,65 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 return Err(bad_transition(&e, name));
             };
             // A findings verdict is backed by a finding this actor opened,
-            // reopened or seconded on the node since the round opened (A27
-            // rule 8).
+            // reopened or seconded on the node since the round opened.
             if verdict.as_str() == "findings" && !findings_since(tx, &e, c.actor)? {
                 return Err(EntryError::VerdictUnbacked { entry: e.path() });
             }
+            // Watch scopes go with the clean completion that closes the
+            // round, whose verifies they scope, each for a finding on the
+            // node that this reviewer never fixed: never one a later
+            // completion would be credited with.
+            if !confirm_fix_paths.is_empty() {
+                let closes = names.iter().all(|r| *r == reviewer || done.contains(r))
+                    && e.data
+                        .get("completed")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .all(|r| {
+                            r.get("verdict").and_then(Value::as_str)
+                                == Some(Verdict::Clean.as_str())
+                        });
+                if !closes {
+                    return Err(EntryError::BadOp("confirm_fix_paths".into()));
+                }
+                for id in confirm_fix_paths.keys() {
+                    let Some(f) = load(tx, &e.node.uuid, id)? else {
+                        return Err(EntryError::BadOp("confirm_fix_paths".into()));
+                    };
+                    if f.kind != Kind::Finding {
+                        return Err(EntryError::BadOp("confirm_fix_paths".into()));
+                    }
+                    let fixers = fix_record(tx, &f)?.1;
+                    if fixers.iter().any(|x| *x == reviewer || x == c.actor) {
+                        return Err(EntryError::NotAllowed {
+                            class: c.class,
+                            op: "confirm_fix_paths (a finding you fixed)".into(),
+                        });
+                    }
+                }
+            }
             let at = env.commit(sha)?;
             reviewed_here(c, env, || e.path(), &at)?;
-            let record = json!({
+            let mut record = json!({
                 "reviewer": reviewer,
                 "by": c.actor,
                 "verdict": verdict.as_str(),
                 "at": c.now_ms,
             });
-            let done = complete_round(tx, &mut e, &reviewer, record, &at, c, env)?;
+            if !confirm_fix_paths.is_empty() {
+                record["confirm_fix_paths"] = json!(confirm_fix_paths);
+            }
+            let done = complete_round(
+                tx,
+                &mut e,
+                &reviewer,
+                record,
+                &at,
+                confirm_fix_paths,
+                c,
+                env,
+            )?;
             changed.extend(done.changed);
             unverified = done.unverified;
         }
@@ -1082,8 +1144,8 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
 }
 
 /// Opens a new entry of `kind` from `new` (op `name`: `add`, or a
-/// reviewer's `review.finding` once its round is checked), as A27's rule
-/// for the kind allows: a finding seconds an open one with the same
+/// reviewer's `review.finding` once its round is checked), following the rules for its kind.
+/// A finding seconds an open one with the same
 /// anchor and title, and a repeated ruling is the one already recorded.
 fn add(
     tx: &Connection,

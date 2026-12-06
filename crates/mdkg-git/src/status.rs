@@ -4,11 +4,11 @@
 //! path starts no process).
 //!
 //! [`tracked`] reads through the checkout its caller checked, under one
-//! deterministic [`Budget`] (docs/design/checkout-changes.md §5): the top is
-//! opened once and must still be the folder that was checked, every folder
-//! below is opened from its parent's descriptor without following a link,
-//! and a file is hashed as it streams, never read whole. An unborn HEAD is
-//! the empty tree, and an intent-to-add entry is unstaged, as git answers.
+//! deterministic [`Budget`]: the top is opened once and must still be the
+//! folder that was checked, every folder below is opened from its parent's
+//! descriptor without following a link, and a file is hashed as it streams,
+//! never read whole. An unborn HEAD is the empty tree, and an intent-to-add
+//! entry is unstaged, as git answers.
 //!
 //! The answer is git's for the layouts read here. Anything else is a typed
 //! [`Refusal::Unanswered`], which a caller may hand to git: refs in
@@ -73,8 +73,7 @@ pub enum Conversion {
     /// The caller claims git's exact status: such a file refuses
     /// ([`Layout::Conversion`]).
     Exact,
-    /// A lease audit: such a file counts as changed, a safe over-report
-    /// (dec-01a211d9-e2fe).
+    /// A lease audit: such a file counts as changed, a safe over-report.
     Changed,
 }
 
@@ -754,14 +753,13 @@ pub(crate) fn read_index(
 
 /// [`read_index`] under `spent`, naming the layout it doesn't read; an
 /// intent-to-add entry is read when `intent_to_add` is set. The index is an
-/// administrative file (docs/design/checkout-changes.md §2): opened by path,
-/// never through a link on its last component and never waiting on a FIFO,
-/// `fstat`-checked as a regular file, and its entry count, from its header,
-/// charged before gix decodes it. gix reads the descriptor that was checked
-/// (through `/dev/fd`). A split index's shared parts are checked and charged
-/// the same way, then read by path, since gix finds the shared part beside
-/// the index: a swap in that window is a hostile turn's, outside the threat
-/// model.
+/// administrative file: opened by path, never through a link on its last
+/// component and never waiting on a FIFO, `fstat`-checked as a regular file,
+/// and its entry count, from its header, charged before gix decodes it. gix
+/// reads the descriptor that was checked (through `/dev/fd`). A split
+/// index's shared parts are checked and charged the same way, then read by
+/// path, since gix finds the shared part beside the index: a swap in that
+/// window is a hostile turn's, outside the threat model.
 pub(crate) fn read_index_with(
     repo: &gix::Repository,
     checkout: &crate::Checkout,
@@ -1466,7 +1464,7 @@ mod tests {
 
         std::fs::write(dir.join("ita.md"), "i\n").unwrap();
         git(dir, &["add", "-N", "ita.md"]);
-        // As git answers it (CHANGES-A R2): unstaged, never staged.
+        // As git answers it: unstaged, never staged.
         let ita = same_as_git(dir, "an intent-to-add entry");
         assert!(ita.unstaged.contains(&PathBuf::from("ita.md")), "{ita:?}");
         assert!(!ita.staged.contains(&PathBuf::from("ita.md")), "{ita:?}");
@@ -1515,7 +1513,7 @@ mod tests {
         // `checkout --orphan` keeps the index, so every entry is new.
         git(dir, &["checkout", "-q", "--orphan", "unborn"]);
         // An unborn HEAD is the empty tree, as `git diff --cached` (no
-        // HEAD named) and `git status` read it (CHANGES-A R2).
+        // HEAD named) and `git status` read it.
         let unborn = ours(dir).expect("an unborn HEAD reads in process");
         let staged = names(
             dir,
@@ -1529,11 +1527,11 @@ mod tests {
         assert_eq!(unborn.unstaged, unstaged, "unstaged");
     }
 
-    /// Decision dec-01a211d9-e2fe (CHANGES-A R3): in a lease audit, a file
-    /// whose answer depends on git's conversion counts as changed, a safe
-    /// over-report, where git's exact answer refuses. A top-level
-    /// `.gitattributes` sets `whitespace=` on some paths. This reader
-    /// can't rule out conversion, so every stat-dirty file counts.
+    /// In a lease audit, a file whose answer depends on git's conversion
+    /// counts as changed, a safe over-report, where git's exact answer
+    /// refuses. A top-level `.gitattributes` sets `whitespace=` on some
+    /// paths. This reader can't rule out conversion, so every stat-dirty
+    /// file counts.
     #[test]
     fn a_conversion_dependent_change_counts_as_changed_in_a_lease_audit() {
         let s = fixture("sha1");
@@ -1595,10 +1593,10 @@ mod tests {
         Scratch(dir)
     }
 
-    /// CHANGES-A R1: one deterministic budget over the whole read. Each
-    /// limit admits exactly its units and refuses one past it, by name: a
-    /// large stat-dirty file at its hashed bytes, the names answered, the
-    /// index and HEAD tree entries read, and the folders opened.
+    /// One deterministic budget over the whole read. Each limit admits
+    /// exactly its units and refuses one past it, by name: a large
+    /// stat-dirty file at its hashed bytes, the names answered, the index
+    /// and HEAD tree entries read, and the folders opened.
     #[test]
     fn the_read_refuses_one_unit_past_each_budget_limit() {
         let refused = |dir: &Path, budget: Budget| match read(dir, Conversion::Exact, &budget) {
@@ -1643,10 +1641,10 @@ mod tests {
         assert_eq!(refused(&deep.0, depth(1)), Some(Limit::Depth));
     }
 
-    /// CHANGES-A R4: a worktree removed and re-added at the same path is a
-    /// new folder. A read through the check made before refuses as
-    /// `Moved`; `tracked` drops that check, checks once more and answers.
-    /// The strict reader's own check records the same top identity.
+    /// A worktree removed and re-added at the same path is a new folder. A
+    /// read through the check made before refuses as `Moved`; `tracked`
+    /// drops that check, checks once more and answers. The strict reader's
+    /// own check records the same top identity.
     #[test]
     fn a_recreated_worktree_is_checked_again_and_answers() {
         let s = fixture("sha1");
@@ -1795,10 +1793,10 @@ mod tests {
         assert!(refused.is_err());
     }
 
-    /// Review 1 F1: an index's entry count, from its header, is charged
-    /// before gix decodes it, a split index's shared part's too: one that
-    /// claims more entries than the budget admits refuses at the budget,
-    /// never after decoding them.
+    /// An index's entry count, from its header, is charged before gix
+    /// decodes it, a split index's shared part's too: one that claims more
+    /// entries than the budget admits refuses at the budget, never after
+    /// decoding them.
     #[test]
     fn an_index_is_charged_from_its_header_before_it_is_decoded() {
         let s = fixture("sha1");
@@ -1866,9 +1864,9 @@ mod tests {
         ));
     }
 
-    /// Review 1 F2: the index is an administrative file, so a link in its
-    /// place (to another checkout's regular index, say) is refused, never
-    /// followed, by the budgeted read and the unbudgeted one alike.
+    /// The index is an administrative file, so a link in its place (to
+    /// another checkout's regular index, say) is refused, never followed,
+    /// by the budgeted read and the unbudgeted one alike.
     #[test]
     fn a_link_in_the_index_s_place_is_refused_not_followed() {
         let s = fixture("sha1");
@@ -1891,7 +1889,7 @@ mod tests {
         });
     }
 
-    /// Review 1 F3: under a binding of the stale check (`with_checkout`), a
+    /// Under a binding of the stale check (`with_checkout`), a
     /// recreated worktree is checked afresh, not through the binding, with
     /// no process started; a folder that is no longer that worktree (a
     /// plain folder of the enclosing repository now) refuses as `Moved`.
@@ -1939,9 +1937,8 @@ mod tests {
         });
     }
 
-    /// Review 1 F8 (the design note's seam 4): a tracked file swapped for a
-    /// link or a FIFO just before its hash read refuses, without blocking,
-    /// never a changed answer.
+    /// A tracked file swapped for a link or a FIFO just before its hash
+    /// read refuses, without blocking, never a changed answer.
     #[test]
     fn a_file_swapped_before_its_hash_read_refuses() {
         let s = fixture("sha1");
@@ -1980,7 +1977,7 @@ mod tests {
         }
     }
 
-    /// Review 1 F9: an intent-to-add entry a flag hides (assume-unchanged or
+    /// An intent-to-add entry a flag hides (assume-unchanged or
     /// skip-worktree) is in neither diff, and one over a HEAD path is still
     /// staged, as Git 2.50.1 answers.
     #[test]

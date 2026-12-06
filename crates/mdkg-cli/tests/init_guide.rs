@@ -189,7 +189,7 @@ fn ref_mode_readme_describes_ref_mode() {
         lead.contains("Never run\n`mdkg init` in an existing clone"),
         "{lead}"
     );
-    // A graph-only init adds the skill later, on the graph ref (#19581).
+    // A graph-only init adds the skill later, on the graph ref.
     assert!(guide.contains("publishes it on the graph ref"), "{guide}");
     // The integration recipe, as written, mirrors the skills from the
     // graph ref (`skills sync` would remove them here).
@@ -271,7 +271,7 @@ fn ref_mode_readme_describes_ref_mode() {
     assert!(!clean.contains("skill.mirror"), "{output}");
     assert!(foreign.contains("isn't another mirror"), "{output}");
     // After a --graph-only init, skills add publishes the skill on the
-    // graph ref (Terra #15099), never in the checkout.
+    // graph ref, never in the checkout.
     let bare_skills = scratch.0.join("bare-skills");
     test_git::init(&bare_skills, "main");
     let (ok, output) = sh(
@@ -787,7 +787,7 @@ fn documented_agent_setup_commits_the_definition_and_runs_from_the_graph_checkou
 }
 
 /// init writes the project files a repository commits with the umask's
-/// mode, as git and an editor do, not 0600 (e2e S7): 0644 under 022, and
+/// mode, as git and an editor do, not 0600: 0644 under 022, and
 /// 0600 under 077, so the mode isn't forced either way.
 #[test]
 fn init_writes_committed_files_with_the_umask_s_mode() {
@@ -951,6 +951,78 @@ fn readme_quick_start_runs_verbatim_and_again() {
         assert!(ok, "{bucket} rerun: {output}");
         assert!(output.contains("already made"), "{bucket} rerun: {output}");
         done(&work);
+    }
+}
+
+/// `mdkg init`'s printed next step `mdkg new task "..."` succeeds verbatim
+/// (backlog default, in both checkout and ref mode), and passing `--status todo`
+/// with an unfilled task template prints an actionable hint alongside `req.bad_line`.
+#[test]
+fn init_next_step_new_task_succeeds_and_unfilled_todo_hints() {
+    let (scratch, path) = fixture("init-next-step");
+    for (name, ref_mode) in [("checkout", false), ("ref", true)] {
+        let repo = scratch.0.join(format!("next-step-{name}"));
+        test_git::init(&repo, "main");
+        let setup = if ref_mode {
+            "set -eu\ngit commit -q --allow-empty -m initial\n\
+             git config mdkg.graph.ref refs/heads/mdkg-sync\n"
+        } else {
+            "set -eu\ngit commit -q --allow-empty -m initial\n"
+        };
+        let (ok, init_out) = sh(
+            &scratch,
+            &path,
+            &repo,
+            &format!("{setup}mdkg init --work local\n"),
+        );
+        assert!(ok, "{name} init: {init_out}");
+        assert!(
+            init_out.contains("  mdkg new task \"...\"\n"),
+            "{name} init next step should omit --status todo:\n{init_out}"
+        );
+        assert!(
+            !init_out.contains("new task \"...\" --status todo"),
+            "{name} init next step must not print failing --status todo:\n{init_out}"
+        );
+        // Verbatim printed next step succeeds immediately after `mdkg init`
+        // (even before committing `.mdkg` in checkout mode).
+        let (ok, created) = sh(
+            &scratch,
+            &path,
+            &repo,
+            "set -eu\nmdkg new task \"Write the first test\" --json\n",
+        );
+        assert!(ok, "{name} verbatim new task: {created}");
+        let envelope: serde_json::Value = serde_json::from_str(&created).expect("json");
+        assert_eq!(envelope["ok"], true, "{created}");
+        assert_eq!(envelope["data"]["node"]["status"], "backlog", "{created}");
+        if !ref_mode {
+            let (ok, commit_out) = sh(
+                &scratch,
+                &path,
+                &repo,
+                "set -eu\ngit add .mdkg && git commit -q -m 'Start graph'\n",
+            );
+            assert!(ok, "{name} commit: {commit_out}");
+        }
+
+        // Active `--status todo` with unfilled template refuses with `req.bad_line`
+        // and an actionable hint.
+        let (ok, refused) = sh(
+            &scratch,
+            &path,
+            &repo,
+            "mdkg new task \"Unfilled todo\" --status todo --json\n",
+        );
+        assert!(!ok, "{name} unfilled todo must fail: {refused}");
+        let envelope: serde_json::Value = serde_json::from_str(&refused).expect("json");
+        let diag = &envelope["diagnostics"][0];
+        assert_eq!(diag["code"], "req.bad_line", "{refused}");
+        let hint = diag["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains("backlog") && hint.contains("--body-file") && hint.contains("shall"),
+            "{name} missing actionable hint: {refused}"
+        );
     }
 }
 

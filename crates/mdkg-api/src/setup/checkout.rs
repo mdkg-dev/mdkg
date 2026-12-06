@@ -9,16 +9,15 @@ use super::{
 };
 use crate::leases::graph::graph_error;
 
-/// `--checkout-mode`: back to 0.7.0's checkout mode in this binary (Terra
-/// #6198 major 18). Unsets `mdkg.graph.ref`; the graph ref only moved
-/// forward, so checkout mode reads it as its graph ahead of main. A
-/// detached `.worktrees/graph` is reattached to the graph branch when it
-/// sits at the tip and is clean. With the view removed, the records naming
-/// it are unset first, and install's own graph checkout path makes and
-/// registers a new one, so authority never falls back to this checkout's
-/// HEAD (#15944). Rerun in checkout mode, it finishes an interrupted
-/// cleanup. `main` is the branch work settles on, as the caller resolves
-/// it (its `MDKG_MAIN_REF`, then `mdkg.mainRef`, then `main`).
+/// `--checkout-mode`: back to 0.7.0's checkout mode in this binary. Unsets
+/// `mdkg.graph.ref`; the graph ref only moved forward, so checkout mode reads
+/// it as its graph ahead of main. A detached `.worktrees/graph` is reattached
+/// to the graph branch when it sits at the tip and is clean. With the view
+/// removed, the records naming it are unset first, and install's own graph
+/// checkout path makes and registers a new one, so authority never falls back
+/// to this checkout's HEAD. Rerun in checkout mode, it finishes an
+/// interrupted cleanup. `main` is the branch work settles on, as the caller
+/// resolves it (its `MDKG_MAIN_REF`, then `mdkg.mainRef`, then `main`).
 pub fn checkout_mode(top: &Path, main: &str, dry_run: bool) -> Result<Vec<String>, GraphError> {
     let common_dir = mdkg_coord_sqlite::git::common_dir(top)
         .and_then(std::fs::canonicalize)
@@ -27,7 +26,7 @@ pub fn checkout_mode(top: &Path, main: &str, dry_run: bool) -> Result<Vec<String
         top: top.to_path_buf(),
         dir: common_dir.clone(),
     };
-    // Resolve short settings as branches, never same-named tags (#16207).
+    // Resolve short settings as branches, never same-named tags.
     let full = |v: String| graphref::graph_ref_name(&v).map_err(from_ref);
     let name = common.get("mdkg.graph.ref").map(full).transpose()?;
     // The graph being rolled back: the clone's ref, or after an
@@ -183,7 +182,7 @@ pub fn checkout_mode(top: &Path, main: &str, dry_run: bool) -> Result<Vec<String
 /// Switches the managed view, a linked worktree of this repository
 /// detached at the graph's commit `tip`, to its checkout branch, so install
 /// registers it as the graph checkout. Anything else (another clone in the
-/// slot, a branch elsewhere: #18056 major 1) is left as it is. In a dry
+/// slot, a branch elsewhere) is left as it is. In a dry
 /// run the branch may not exist yet; a real run's sits at `tip`.
 fn reattach(
     top: &Path,
@@ -195,21 +194,21 @@ fn reattach(
     notes: &mut Vec<String>,
 ) -> Result<(), GraphError> {
     let branch = graph.strip_prefix("refs/heads/").unwrap_or(graph);
-    // The slot itself, never a link to another worktree (#18506 major 2).
+    // The slot itself, never a link to another worktree.
     let linked =
         |p: &Path| std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_symlink());
     if std::fs::symlink_metadata(view).is_err() {
         return Ok(());
     }
-    // The link itself: the slot, or the folder holding it (#18724).
+    // The link itself: the slot, or the folder holding it.
     let link = if linked(view) {
         Some(view)
     } else {
         view.parent().filter(|p| linked(p))
     };
     if let Some(link) = link {
-        // Left alone, and install refuses a link there too: say how to
-        // clear it (#18535), naming the link, so `rm` removes only it.
+        // Left alone, and install refuses a link there too: say how to clear
+        // it, naming the link, so `rm` removes only it.
         notes.push(format!(
             "{} is a symlink, so {} isn't the managed view: it was left alone and no graph \
              checkout is made there; remove the link itself (`rm {}`, which keeps what it \
@@ -229,8 +228,8 @@ fn reattach(
         return Ok(());
     }
     // The view is detached, so the checked-out branch is elsewhere:
-    // occupied() let it through as a registered graph checkout, which is
-    // the graph checkout, and the view stays detached (#18506 major 1).
+    // occupied() let it through as a registered graph checkout, which is the
+    // graph checkout, and the view stays detached.
     if let Some(at) = checked_out(top, branch) {
         notes.push(format!(
             "{} stays detached: {branch} is checked out in the registered graph checkout {at}",
@@ -271,9 +270,8 @@ fn occupied(
         (std::fs::canonicalize(view), std::fs::canonicalize(&at)),
         (Ok(a), Ok(b)) if a == b
     );
-    // A `.worktree` record holds the checkout's admin name, not its path,
-    // so a registered checkout moved with `git worktree move` still
-    // matches (#18056 major 3).
+    // A `.worktree` record holds the checkout's admin name, not its path, so
+    // a registered checkout moved with `git worktree move` still matches.
     let registered = admin_name(common_dir, Path::new(&at))
         .is_some_and(|name| worktree_keys(common).iter().any(|(_, a)| *a == name));
     if same || registered {
@@ -358,9 +356,9 @@ fn graph_branch_for(top: &Path, custom: &str) -> Result<Option<String>, GraphErr
         }
         Some(at) if at == tip => Ok(None),
         Some(at) => {
-            // Moving a branch checked out in a worktree leaves its index
-            // and files at the old commit, so a later commit there could
-            // revert the graph (#17890 major 3): free it first.
+            // Moving a branch checked out in a worktree leaves its index and
+            // files at the old commit, so a later commit there could revert
+            // the graph: free it first.
             let branch = GRAPH.strip_prefix("refs/heads/").unwrap_or(GRAPH);
             let free = checked_out(top, branch)
                 .map(|wt| {
@@ -477,8 +475,8 @@ fn finish(
     Ok(notes)
 }
 
-/// The managed `.worktrees/graph` slot, under the primary checkout as
-/// install places it, whichever checkout runs the command (#16207).
+/// The managed `.worktrees/graph` slot, under the primary checkout as install
+/// places it, whichever checkout runs the command.
 pub(super) fn slot(top: &Path) -> Result<PathBuf, GraphError> {
     let primary = mdkg_session::install::worktree::primary_checkout(top)
         .map_err(mdkg_session::error::RunError::into_graph_error)?;
@@ -532,11 +530,11 @@ pub(super) fn worktree_keys(common: &Common) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The `.worktree` records rollback may drop (#15944, one rule): the
-/// record is the rolled-back graph's (its id is committed on `graph`),
-/// and its checkout is provably gone: the admin folder, or the `.git` its
-/// `gitdir` names (relative to the admin folder, as git resolves it), is
-/// NotFound. Any other read error keeps the record, with a repair note.
+/// The `.worktree` records rollback may drop: the record is the rolled-back
+/// graph's (its id is committed on `graph`), and its checkout is provably
+/// gone: the admin folder, or the `.git` its `gitdir` names (relative to the
+/// admin folder, as git resolves it), is NotFound. Any other read error keeps
+/// the record, with a repair note.
 fn gone_records(
     top: &Path,
     common: &Common,

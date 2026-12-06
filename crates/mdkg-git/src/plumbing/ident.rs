@@ -17,6 +17,29 @@ pub struct CommitConfig {
     pub has_inline_config: bool,
 }
 
+/// Where git reads a config file its environment names by a relative
+/// path, for a caller in `cwd`: git moves to the top of the worktree it
+/// runs in before it reads config, and stays put outside one. Fails when
+/// the caller's folder is unknown, or lies in a checkout that can't be
+/// resolved in process: what can't be resolved isn't guessed.
+pub fn caller_config_path(cwd: Option<&Path>, path: &Path) -> io::Result<PathBuf> {
+    if !path.is_relative() {
+        return Ok(path.to_owned());
+    }
+    let cwd =
+        cwd.ok_or_else(|| crate::failure("relative Git configuration needs the caller directory"))?;
+    let root = match crate::discover::locate(cwd) {
+        Some(layout) => layout.map_err(crate::failure)?.2,
+        None if cwd.ancestors().any(|p| p.join(".git").exists()) => {
+            return Err(crate::failure(
+                "cannot resolve relative Git configuration in process",
+            ));
+        }
+        None => cwd.to_path_buf(),
+    };
+    Ok(root.join(path))
+}
+
 /// Resolve the graph committer from Git configuration without executing Git.
 /// Only config files contribute identity. Inherited identity and inline Git
 /// config overrides do not select the author of a checkpoint.
@@ -31,23 +54,7 @@ pub fn configured(repo: &Path, settings: &CommitConfig) -> io::Result<super::Ide
         .map_err(crate::failure)?;
     let mut paths = Vec::new();
     for path in &settings.files {
-        let path = if path.is_relative() {
-            let cwd = settings.cwd.as_deref().ok_or_else(|| {
-                crate::failure("relative Git configuration needs the caller directory")
-            })?;
-            let root = match crate::discover::locate(cwd) {
-                Some(layout) => layout.map_err(crate::failure)?.2,
-                None if cwd.ancestors().any(|p| p.join(".git").exists()) => {
-                    return Err(crate::failure(
-                        "cannot resolve relative Git configuration in process",
-                    ));
-                }
-                None => cwd.to_path_buf(),
-            };
-            root.join(path)
-        } else {
-            path.to_owned()
-        };
+        let path = caller_config_path(settings.cwd.as_deref(), path)?;
         paths.push(Metadata::from(Source::User).at(path));
     }
     paths.push(Metadata::from(Source::Local).at(common.join("config")));

@@ -352,8 +352,8 @@ fn identity_serialization_and_schema_keep_the_shipped_values() {
     assert_eq!(schema["enum"], json!(["claude", "codex", "opencode"]));
 }
 
-/// The runner's side of a turn (edd-01a1a454, step 1), as each built-in
-/// adapter answers it: the vendor points turn.rs used to match on by name.
+/// The runner's side of a turn, as each built-in adapter answers it: the
+/// vendor points turn.rs used to match on by name.
 #[test]
 fn each_adapter_answers_the_runners_side_of_a_turn() {
     let fixture = Fixture::new();

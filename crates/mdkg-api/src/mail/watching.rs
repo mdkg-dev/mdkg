@@ -1,8 +1,8 @@
 //! Named watches (`msg wait --watch`): their names, the key of what they
-//! select, the position the store keeps for them, and the lease one
-//! waiter holds on a mailbox's watch across its loop's arms (TWOM-U1K),
-//! kept by its live process between them until it completes the watch
-//! (TWOM-U1K2); with how many failed handling attempts park a delivery.
+//! select, the position the store keeps for them, and the lease one waiter
+//! holds on a mailbox's watch across its loop's arms, kept by its live
+//! process between them until it completes the watch; with how many failed
+//! handling attempts park a delivery.
 
 use mdkg_coord_sqlite::Store;
 use mdkg_coord_sqlite::watch_cursor as wake_lease;
@@ -86,10 +86,9 @@ pub fn check_signal_name(name: &str) -> Result<(), GraphError> {
     .with_hint("a signal name is 1 to 128 of a-z, 0-9, `.`, `_`, `:` and `-`"))
 }
 
-/// The longest one arm of a named watch waits (TWOM-U1 R1): a longer
-/// `timeout` is cut to it, so an arm that stopped looking lapses within
-/// it. Between arms the lease stays with its live holder process until
-/// it completes the watch.
+/// The longest one arm of a named watch waits: a longer `timeout` is cut to
+/// it, so an arm that stopped looking lapses within it. Between arms the
+/// lease stays with its live holder process until it completes the watch.
 pub use wake_lease::WATCH_ARM_MAX_SECS;
 
 /// How long this arm can wait before the caller re-arms it.
@@ -166,10 +165,10 @@ pub(super) fn fenced_wait() -> GraphError {
     .with_hint("arm the watch again; the mail it would have delivered is still unacked")
 }
 
-/// Refuses a named watch the actor doesn't own (MAILBOXAUTH): only the
-/// mailbox's own actor, or the holder of the role it is, takes its watch
-/// lease. Reading another's mailbox (a human's, with leave to) gives no
-/// lease, so no reader can hold the owner's watch away from them.
+/// Refuses a named watch the actor doesn't own: only the mailbox's own actor,
+/// or the holder of the role it is, takes its watch lease. Reading another's
+/// mailbox (a human's, with leave to) gives no lease, so no reader can hold
+/// the owner's watch away from them.
 pub(super) fn check_watch_owner(actor: &str, mailbox: &str) -> Result<(), GraphError> {
     // A role's mailbox is read only while the role is held, checked first.
     if mailbox == actor || mailbox.starts_with("role:") {
@@ -648,8 +647,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A4 (MAILBOXAUTH): only a mailbox's own actor, or its role's holder,
-    /// takes its watch lease; a reader of another's mailbox doesn't.
+    /// Only a mailbox's own actor, or its role's holder, takes its watch
+    /// lease; a reader of another's mailbox doesn't.
     #[test]
     fn only_the_mailboxs_owner_takes_its_watch() {
         assert!(check_watch_owner("lane-a", "lane-a").is_ok());

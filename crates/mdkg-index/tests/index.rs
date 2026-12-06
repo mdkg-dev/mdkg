@@ -187,7 +187,7 @@ fn syncs_by_file_hash() {
 /// holds, and leaves the file's bytes, its folder and its side files as
 /// they were. A file it can't read that way (none, another schema's, one
 /// a process has open) gives `None`; one written while it was open isn't
-/// `unchanged` (READONLYREADS).
+/// `unchanged`.
 #[test]
 fn a_read_only_open_reads_as_it_stands_and_writes_nothing() {
     let g = write_graph("readonly", &three());
@@ -894,7 +894,7 @@ fn an_output_is_kept_only_for_the_version_it_was_derived_from() {
     };
     let stats = provider::refresh(&mut db, &g.0, &graph, &none(), &mut p).expect("refresh");
     assert_eq!(stats.derived, 3);
-    // task-1 changed under the provider: its output wasn't kept, so the
+    // `task-1` changed under the provider: its output wasn't kept, so the
     // next refresh shows it the new version.
     let stats = provider::refresh(&mut db, &g.0, &read(&g.0), &none(), &mut p).expect("refresh");
     assert_eq!(stats.derived, 1);
@@ -951,9 +951,14 @@ fn an_exact_legacy_id_wins_over_a_uuid_prefix_and_says_so() {
         r("TASK-1934"),
         Resolution::Ok(format!("root:{migrated_id}"))
     );
-    // A qualified legacy id names nothing (format 0.7, section 6), on a
-    // 0.7 graph too.
-    assert_eq!(r("root:task-1934"), Resolution::Missing(vec![]));
+    // A legacy id qualified with one of the graph's workspaces names that
+    // workspace's node, as 0.6 wrote refs (format 0.7, section 6); any other
+    // qualifier names nothing.
+    assert_eq!(
+        r("root:task-1934"),
+        Resolution::Ok(format!("root:{migrated_id}"))
+    );
+    assert_eq!(r("aux:task-1934"), Resolution::Missing(vec![]));
     let graph07 = Index::assemble_in(
         graph.nodes.clone(),
         vec!["root".into()],
@@ -964,7 +969,11 @@ fn an_exact_legacy_id_wins_over_a_uuid_prefix_and_says_so() {
         r07("task-1934"),
         Resolution::Ok(format!("root:{migrated_id}"))
     );
-    assert_eq!(r07("root:task-1934"), Resolution::Missing(vec![]));
+    assert_eq!(
+        r07("root:task-1934"),
+        Resolution::Ok(format!("root:{migrated_id}"))
+    );
+    assert_eq!(r07("aux:task-1934"), Resolution::Missing(vec![]));
     assert_eq!(
         r("task-1934a"),
         Resolution::Ok(format!("root:{fresh}")),
@@ -1025,9 +1034,9 @@ fn a_sync_before_the_refresh_doesnt_pair_old_documents_with_new_hashes() {
 
 #[test]
 fn an_ancestor_never_blocks_its_own_child() {
-    // ORR's shape (task-41 check on a migrated graph): a goal whose
-    // `blocks` lists its own child task, and a task whose blocked_by names
-    // its epic. Neither may keep the child from being ready.
+    // A migrated graph's shape: a goal whose `blocks` lists its own child
+    // task, and a task whose blocked_by names its epic. Neither may keep
+    // the child from being ready.
     let mut goal = mem("goal-1", "goal", "Ship");
     goal.edges.blocks = vec!["root:task-1".into()];
     let mut child = mem("task-1", "task", "Child of the goal");
@@ -1094,10 +1103,10 @@ fn ancestor_block_warnings_come_in_a_stable_order() {
 
 #[test]
 fn a_prerequisite_on_another_branch_still_blocks() {
-    // RC1 audit I3: in a format 0.7 graph, a blocked_by naming a local id
-    // no node here has (its node is on another branch) is an open
-    // blocker: the ready set doesn't offer the dependent. A ref into
-    // another graph still can't be checked, so it doesn't block.
+    // In a format 0.7 graph, a blocked_by naming a local id no node here
+    // has (its node is on another branch) is an open blocker: the ready set
+    // doesn't offer the dependent. A ref into another graph still can't be
+    // checked, so it doesn't block.
     let g = "0190aaaa-0000-7000-8000-000000000000";
     let elsewhere = "feat-01950000-0000-7000-8000-000000000000";
     let other_graph = "0191bbbb-0000-7000-8000-000000000000";

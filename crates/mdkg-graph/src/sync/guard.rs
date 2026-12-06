@@ -1,17 +1,16 @@
-//! The guards before every graph push (edd-01a18867, Sync, "Guards before
-//! every push" and "Destination guard"):
+//! The guards before every graph push:
 //!
 //! - [`destination`] and [`destinations`]: a remote's effective fetch and
 //!   push destinations, normalized, so two spellings of one repository
 //!   compare equal. Approval pins them, and every network write compares
-//!   them again (G23).
+//!   them again.
 //! - [`check_remote_ref`]: `remoteRef` is never a code ref.
 //! - [`check_destination`]: the graph remote is the code remote (the
 //!   personal setup) or shares no destination with any other remote.
 //! - [`graph_only`]: every outgoing commit's tree holds graph-owned paths
-//!   alone (G7), unless the remote is the code remote.
+//!   alone, unless the remote is the code remote.
 //! - [`unrelated_to_code`]: an existing remote ref that shares history with
-//!   `mainRef` is refused, except the personal full-shape graph (G20).
+//!   `mainRef` is refused, except the personal full-shape graph.
 //! - [`scan`]: the secret scan of every outgoing commit, which fails
 //!   closed, and [`size`]: the 64 MiB cap.
 //!
@@ -172,28 +171,27 @@ pub fn destination(url: &str) -> String {
         .unwrap_or(path)
         .trim_end_matches('/');
     // Without case: hosts like GitHub fold it, and folding can only add
-    // refusals to the sharing check, never remove one (design review).
+    // refusals to the sharing check, never remove one.
     format!("{host}/{}", path.to_lowercase())
 }
 
 /// A URL's exact endpoint, for the approval pin and the one-repository
-/// check (Terra #17986): the URL as `git remote get-url` gives it, local
-/// paths (plain or `file://`) resolved against `base` and canonical, and
-/// otherwise only what can't name another repository folded: the scheme
-/// and host's case, the scheme's default port, a password (never kept).
-/// An ssh user stays (`alice@host:g` and `bob@host:g` are two home
-/// folders), and so does every byte of the path (`repo` isn't
-/// `repo.git`). Any other scheme's user can be an access token
-/// (`https://<token>@host/x`), so it's kept only as a digest, `~<hex>@`:
-/// a changed user still changes the endpoint, and the pin, `sync.json`
-/// and every message never hold it (Terra #18102).
+/// check: the URL as `git remote get-url` gives it, local paths (plain or
+/// `file://`) resolved against `base` and canonical, and otherwise only
+/// what can't name another repository folded: the scheme and host's case,
+/// the scheme's default port, a password (never kept). An ssh user stays
+/// (`alice@host:g` and `bob@host:g` are two home folders), and so does
+/// every byte of the path (`repo` isn't `repo.git`). Any other scheme's
+/// user can be an access token (`https://<token>@host/x`), so it's kept
+/// only as a digest, `~<hex>@`: a changed user still changes the endpoint,
+/// and the pin, `sync.json` and every message never hold it.
 pub fn endpoint(url: &str, base: &Path) -> String {
     endpoint_exact(url, base).unwrap_or_else(|| "\u{FFFD}not-utf8".to_owned())
 }
 
 /// [`endpoint`], or `None` when `url` is a local path whose resolved form
 /// isn't UTF-8 and so can't be pinned exactly. The one resolver both the
-/// check and the pin use (Terra #18527).
+/// check and the pin use.
 pub fn endpoint_exact(url: &str, base: &Path) -> Option<String> {
     // Exact: [`url_problem`] refuses what trimming would change.
     let url = local_resolved(url, base)?;
@@ -253,10 +251,10 @@ pub fn endpoint_exact(url: &str, base: &Path) -> Option<String> {
 /// scp-like `host:` before the first `/`) made absolute against `base`,
 /// and canonical when it exists; anything else unchanged.
 fn local_resolved(url: &str, base: &Path) -> Option<String> {
-    // `file://` is a local path too (Terra #17986): `file:///srv/x` and a
-    // link to it are one repository. Its path is percent-decoded, as git
-    // opens it (Terra #18102); one with an authority is refused by
-    // [`file_url_problem`] and kept as written here.
+    // `file://` is a local path too: `file:///srv/x` and a link to it are
+    // one repository. Its path is percent-decoded, as git opens it; one
+    // with an authority is refused by [`file_url_problem`] and kept as
+    // written here.
     let decoded;
     let url = match url.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => {
@@ -283,20 +281,18 @@ fn local_resolved(url: &str, base: &Path) -> Option<String> {
     }
     let path = base.join(url);
     let path = std::fs::canonicalize(&path).unwrap_or(path);
-    // Exact or nothing: a path that isn't UTF-8 is `None`, never folded
-    // (Terra #18503).
+    // Exact or nothing: a path that isn't UTF-8 is `None`, never folded.
     path.into_os_string().into_string().ok()
 }
 
 /// The raw configuration a remote's URLs are made from, checked byte for
-/// byte before any is read through `git remote get-url` (Terra #18470,
-/// #18503): `remote.<name>.url` and `pushurl`, and every
-/// `url.<base>.insteadOf` / `pushInsteadOf` base and value, read
-/// NUL-separated (`git config -z`), must be UTF-8 with no control
-/// character. So no newline or invalid byte can make two repositories
-/// print as one URL, and the one-URL-per-line output that follows is
-/// unambiguous; the full URL rules ([`url_problem`]) then apply to each
-/// URL git prints, after rewriting (Terra #18527).
+/// byte before any is read through `git remote get-url`:
+/// `remote.<name>.url` and `pushurl`, and every `url.<base>.insteadOf` /
+/// `pushInsteadOf` base and value, read NUL-separated (`git config -z`),
+/// must be UTF-8 with no control character. So no newline or invalid byte
+/// can make two repositories print as one URL, and the one-URL-per-line
+/// output that follows is unambiguous; the full URL rules ([`url_problem`])
+/// then apply to each URL git prints, after rewriting.
 fn raw_url_problem(common: &Path, base: &Path, remote: &str) -> Result<Option<String>, Error> {
     let records = |args: &[&str]| -> Result<Vec<Vec<u8>>, Error> {
         let out = git_at(common, base, args)?;
@@ -315,8 +311,8 @@ fn raw_url_problem(common: &Path, base: &Path, remote: &str) -> Result<Option<St
             .collect())
     };
     // Byte safety only: a rewrite base or value is a prefix, not a URL,
-    // so full URL rules apply to the rewritten URL git prints, below
-    // (Terra #18527). Edge whitespace in a part shows up there too.
+    // so full URL rules apply to the rewritten URL git prints, below. Edge
+    // whitespace in a part shows up there too.
     let check = |bytes: &[u8]| -> Option<String> {
         match std::str::from_utf8(bytes) {
             Ok(text) if text.chars().any(char::is_control) => Some(format!(
@@ -368,8 +364,7 @@ fn percent_decoded(text: &str) -> Option<String> {
         if bytes[i] == b'%' {
             // Exactly two hex digits (`from_str_radix` alone takes `+0`),
             // and never NUL, which no path holds: either would let two
-            // distinct spellings git keeps literally decode to one pin
-            // (Terra #18602).
+            // distinct spellings git keeps literally decode to one pin.
             let hex = text.get(i + 1..i + 3)?;
             if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
@@ -390,7 +385,7 @@ fn percent_decoded(text: &str) -> Option<String> {
 
 /// Why `url` can't be a graph destination: leading or trailing
 /// whitespace, or any control character, which git would keep as part of
-/// a different path or host than the one shown (Terra #18470), or a
+/// a different path or host than the one shown, or a
 /// [`file_url_problem`].
 pub fn url_problem(url: &str) -> Option<String> {
     if url.trim() != url || url.chars().any(char::is_control) {
@@ -404,7 +399,7 @@ pub fn url_problem(url: &str) -> Option<String> {
 
 /// Why a `file://` URL can't be a graph destination, if it can't: one
 /// with an authority other than `localhost` (git doesn't open it as the
-/// path it seems to name), or a malformed escape (Terra #18102).
+/// path it seems to name), or a malformed escape.
 pub fn file_url_problem(url: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case("file") {
@@ -436,9 +431,9 @@ pub fn redacted(url: &str) -> String {
 }
 
 /// Git run as network git runs ([`super::net::config_command`]): `base`'s
-/// own git folder (a linked worktree's `config.worktree`, Terra #18297)
-/// and the network command's environment (`GIT_CONFIG_GLOBAL` and the
-/// rest cleared, Terra #18368), so the URLs read are the URLs contacted.
+/// own git folder (a linked worktree's `config.worktree`) and the network
+/// command's environment (`GIT_CONFIG_GLOBAL` and the rest cleared), so the
+/// URLs read are the URLs contacted.
 fn git_at(common: &Path, base: &Path, args: &[&str]) -> Result<std::process::Output, Error> {
     super::net::config_command(common, base)?
         .args(args)
@@ -446,27 +441,26 @@ fn git_at(common: &Path, base: &Path, args: &[&str]) -> Result<std::process::Out
         .map_err(|e| Error::new("graph.git", format!("git {}: {e}", args.join(" "))))
 }
 
-/// The git setup a push to `remote` runs with (DECISION 10,
-/// 2026-11-04): the system, global, local and worktree values (every
-/// scope but `command`, DECISION 16 (A')) of `core.sshCommand`, `core.hooksPath`,
-/// `remote.<remote>.receivepack` and `uploadpack`, every `credential.*`
-/// and `hook.*` key, and `include.*`/`includeIf.*`; and the pre-push hook
-/// the network command would run. Approval pins it, so any change is
-/// `graph.remote_changed`.
+/// The git setup a push to `remote` runs with: the system, global, local
+/// and worktree values (every scope but `command`) of `core.sshCommand`,
+/// `core.hooksPath`, `remote.<remote>.receivepack` and `uploadpack`, every
+/// `credential.*` and `hook.*` key, and `include.*`/`includeIf.*`; and the
+/// pre-push hook the network command would run. Approval pins it, so any
+/// change is `graph.remote_changed`.
 ///
-/// Nothing in it can hold a credential in the clear (Terra #18946): each
-/// entry is keyed `<scope> <section>.<name>`, with any subsection (a URL
-/// in `credential.<url>.helper`) replaced by `<sha256 prefix>`, and its
-/// value is the SHA-256 of every value's exact bytes, length-prefixed in
-/// git's order, so `["a", "b"]` and `["a\nb"]` differ.
+/// Nothing in it can hold a credential in the clear: each entry is keyed
+/// `<scope> <section>.<name>`, with any subsection (a URL in
+/// `credential.<url>.helper`) replaced by `<sha256 prefix>`, and its value
+/// is the SHA-256 of every value's exact bytes, length-prefixed in git's
+/// order, so `["a", "b"]` and `["a\nb"]` differ.
 ///
-/// What's checked is one more entry, [`SEQUENCE`] (DECISION 16 (A),
-/// Terra #19005): the SHA-256 of git's whole ordered record stream, each
-/// record its scope, exact key bytes, whether it has a value and the
-/// length-prefixed value. Git reads the order between keys (an empty
-/// `credential.helper` resets the helpers listed before it), and a key
-/// with no value isn't one with an empty value, so a reorder or either
-/// change moves the pin; the per-key entries only name what moved.
+/// What's checked is one more entry, [`SEQUENCE`]: the SHA-256 of git's
+/// whole ordered record stream, each record its scope, exact key bytes,
+/// whether it has a value and the length-prefixed value. Git reads the
+/// order between keys (an empty `credential.helper` resets the helpers
+/// listed before it), and a key with no value isn't one with an empty
+/// value, so a reorder or either change moves the pin; the per-key entries
+/// only name what moved.
 pub fn setup(
     common: &Path,
     base: &Path,
@@ -513,14 +507,14 @@ pub fn setup(
     };
     let mut fields = out.stdout.split(|&b| b == 0);
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
-        // Every scope git reads but `command` (DECISION 16 (A'), Terra
-        // #19100): an included file takes its includer's scope, so a
-        // global `includeIf` can point into a checkout an agent writes.
+        // Every scope git reads but `command`: an included file takes its
+        // includer's scope, so a global `includeIf` can point into a
+        // checkout an agent writes.
         if scope == b"command" {
             continue;
         }
         // `key\nvalue`, or the key alone for one with no value (`[x] y`),
-        // which git reads differently from `y =` (Terra #19005).
+        // which git reads differently from `y =`.
         let (key, value) = match entry.iter().position(|&b| b == b'\n') {
             Some(at) => (&entry[..at], Some(&entry[at + 1..])),
             None => (entry, None),
@@ -571,11 +565,10 @@ pub const SEQUENCE: &str = "the order of these settings";
 
 /// The pre-push hook [`setup`] pins: its blob id and whether git would
 /// run it, or `absent`. Git runs a hook when `access(path, X_OK)`
-/// succeeds, so that same call is pinned (DECISION 16 (B), Terra #19005):
-/// the permission bits, owner, an ACL, file flags or a noexec mount all
-/// reach it there, and none needs pinning apart. A hooks path git expands (`~/`,
-/// `~user/`, `%(prefix)/`) is expanded by git itself; one it can't expand
-/// is refused, never pinned as text.
+/// succeeds, so that same call is pinned: the permission bits, owner, an ACL,
+/// file flags or a noexec mount all reach it there, and none needs pinning
+/// apart. A hooks path git expands (`~/`, `~user/`, `%(prefix)/`) is expanded
+/// by git itself; one it can't expand is refused, never pinned as text.
 fn pre_push(common: &Path, base: &Path) -> Result<String, Error> {
     let mut hooks = super::net::hooks_path(common, base)?;
     if hooks.starts_with('~') || hooks.starts_with("%(") {
@@ -661,10 +654,10 @@ pub fn destinations(common: &Path, base: &Path, remote: &str) -> Result<Destinat
         if !out.status.success() {
             return Ok(Vec::new());
         }
-        // Each URL exactly as git prints it, one per line: never trimmed
-        // (Terra #18470), never decoded lossily, and with the raw settings
-        // already checked, any empty or non-UTF-8 record is refused as
-        // ambiguous rather than skipped (Terra #18503).
+        // Each URL exactly as git prints it, one per line: never trimmed,
+        // never decoded lossily, and with the raw settings already checked,
+        // any empty or non-UTF-8 record is refused as ambiguous rather than
+        // skipped.
         let ambiguous = || {
             Error::new(
                 "graph.remote_invalid",
@@ -738,16 +731,15 @@ pub fn code_remote(
 
 /// Whether the graph remote is the code remote (the personal setup), or
 /// `Err(graph.remote_is_code)` when it shares a destination with another
-/// remote, so a company remote is never pushed to by another name (Sync,
-/// "Destination guard").
+/// remote, so a company remote is never pushed to by another name.
 ///
 /// The graph remote has one destination: its fetch and push URLs name
-/// one repository (`Err(graph.remote_invalid)` otherwise, Terra #17687),
-/// since sync reads the tip it pushes against from where it fetches.
-/// Another remote counts as the code's only when that one destination is
-/// one the code remote pushes to; so full code history goes only where
-/// the code already goes, and a remote that merely fetches from the code
-/// repository is refused as sharing it.
+/// one repository (`Err(graph.remote_invalid)` otherwise), since sync reads
+/// the tip it pushes against from where it fetches. Another remote counts
+/// as the code's only when that one destination is one the code remote
+/// pushes to; so full code history goes only where the code already goes,
+/// and a remote that merely fetches from the code repository is refused as
+/// sharing it.
 pub fn check_destination(
     common: &Path,
     base: &Path,
@@ -898,10 +890,10 @@ pub fn graph_only_tree(common: &Path, commit: &str, prefixes: &[String]) -> Resu
         .all(|p| owned(p, prefixes)))
 }
 
-/// The graph-only proof (G7): every commit in `outgoing` holds
-/// graph-owned paths alone, and no graph folder holds a path `mainRef`'s
-/// tree holds. `Err(graph.shape)` names the first commit and path that
-/// fails, or `graph.overlapping_workspace` the folder.
+/// The graph-only proof: every commit in `outgoing` holds graph-owned paths
+/// alone, and no graph folder holds a path `mainRef`'s tree holds.
+/// `Err(graph.shape)` names the first commit and path that fails, or
+/// `graph.overlapping_workspace` the folder.
 pub fn graph_only(
     common: &Path,
     outgoing: &[String],
@@ -1061,7 +1053,7 @@ pub fn size(common: &Path, tip: &str, known: &[String]) -> Result<u64, Error> {
 /// `GIT_REPLACE_REF_BASE`'s, for every command but a transfer) or a
 /// grafts file. A scanner reads with the user's git, so a replacement of
 /// a secret-bearing blob would hide it while pack transfer sends the
-/// original (Terra #17687). `None` when there's neither.
+/// original. `None` when there's neither.
 fn substitutes(common: &Path) -> Result<Option<String>, Error> {
     let base = std::env::var("GIT_REPLACE_REF_BASE")
         .ok()
@@ -1178,7 +1170,7 @@ mod tests {
             endpoint("/nonexistent/graph%20private.git", base)
         );
         assert!(file_url_problem("file://host/srv/g.git").is_some());
-        // Terra #18602: a sign or a NUL is a malformed escape.
+        // A sign or a NUL is a malformed escape.
         assert!(file_url_problem("file://localhost/tmp/repo%+0.git").is_some());
         assert!(file_url_problem("file:///tmp/repo%00.git").is_some());
         assert!(file_url_problem("file:///tmp/repo%2B0.git").is_none());

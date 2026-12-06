@@ -1,7 +1,6 @@
-//! `mdkg entry` and `done`'s gate through the CLI, against real git
-//! (edd-01a1878e, A27 and A29): SHAs resolve through the repository's
-//! common directory, classes come from agent definitions, and `done`
-//! refuses while the gate fails.
+//! `mdkg entry` and `done`'s gate through the CLI, against real git: SHAs
+//! resolve through the repository's common directory, classes come from agent
+//! definitions, and `done` refuses while the gate fails.
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -10,7 +9,7 @@ use std::{
 };
 mod common;
 
-const NODE: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
+const NODE: &str = "task-0192f3a4-0000-7000-8000-00000000c104";
 const NODE_PATH: &str = ".mdkg/work/task-ledger.md";
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
@@ -102,7 +101,7 @@ impl Fixture {
         f.git(&["add", "."]);
         f.git(&["commit", "-qm", "fixture"]);
         // The graph checkout, on mdkg-graph, which classes come from once
-        // it's registered (checkout mode; the orchestrator on #10737).
+        // it's registered (checkout mode).
         f.git(&[
             "worktree",
             "add",
@@ -178,8 +177,8 @@ impl Fixture {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// A commit of NODE's touching `path`, returning its full SHA: a
-    /// review range over it holds the task's commit (EMPTYRANGE).
+    /// A commit of NODE's touching `path`, returning its full SHA: a review
+    /// range over it holds the task's commit.
     fn commit(&self, path: &str, text: &str) -> String {
         let file = self.repo.join(path);
         fs::create_dir_all(file.parent().expect("parent")).expect("dir");
@@ -485,12 +484,11 @@ fn an_attested_fix_settles_the_gate_once_main_holds_it() {
     assert_eq!(code, "entry.not_allowed");
 }
 
-/// K6c through the CLI and real git: a requirement review 2 left unmet,
-/// fixed after it on a reviewed path, is attested by the worker with its
-/// fix commits (`--commits a,b`, R1 and Terra's V1 F4) and stays unmet;
-/// the gate passes once main holds the fix, naming the requirement under
-/// `attested`, as text too, and the fix covers itself.
-/// Without a fix commit, with one the verdict's head holds (V1 F1), or
+/// Through the CLI and real git: a requirement review 2 left unmet, fixed
+/// after it on a reviewed path, is attested by the worker with its fix
+/// commits (`--commits a,b`) and stays unmet; the gate passes once main holds
+/// the fix, naming the requirement under `attested`, as text too, and the fix
+/// covers itself. Without a fix commit, with one the verdict's head holds, or
 /// before it lands, it doesn't.
 #[test]
 fn an_attested_unmet_requirement_settles_the_gate_once_main_holds_its_fix() {
@@ -678,8 +676,8 @@ fn the_gate_lists_open_reopened_and_disputed_findings_together() {
     );
 }
 
-/// P2PARAMS: the severity from which a fixed, unverified finding fails
-/// is the graph's committed `coordination.close.blocking_severity`.
+/// The severity from which a fixed, unverified finding fails is the graph's
+/// committed `coordination.close.blocking_severity`.
 #[test]
 fn the_close_gates_blocking_severity_is_the_graphs_committed_setting() {
     let f = Fixture::new("Body.\n");
@@ -728,14 +726,13 @@ fn the_close_gates_blocking_severity_is_the_graphs_committed_setting() {
     }
 }
 
-/// RC3 R5-R7: a severity word outside the four fails closed as `major`
-/// wherever the threshold applies, the same whichever interface recorded
-/// it. Every open finding blocks (CHECKGATEOPEN), so the five are fixed
-/// and left unverified: a finding recorded `high` by the CLI and one
-/// recorded `critical` over MCP both fail `entry gate`'s
-/// `fixes_unverified` at the default, as the major one does and the minor
-/// and info ones don't; with the blocking severity at `minor` the minor
-/// one fails it too, and the info one still doesn't (R6). MCP's
+/// A severity word outside the four fails closed as `major` wherever the
+/// threshold applies, the same whichever interface recorded it. Every open
+/// finding blocks, so the five are fixed and left unverified: a finding
+/// recorded `high` by the CLI and one recorded `critical` over MCP both fail
+/// `entry gate`'s `fixes_unverified` at the default, as the major one does
+/// and the minor and info ones don't; with the blocking severity at `minor`
+/// the minor one fails it too, and the info one still doesn't. MCP's
 /// `entry_gate` gives the same verdict as the CLI.
 #[test]
 fn an_unknown_severity_word_blocks_the_gate_like_major_from_cli_and_mcp() {
@@ -808,14 +805,13 @@ fn an_unknown_severity_word_blocks_the_gate_like_major_from_cli_and_mcp() {
     );
 }
 
-/// ATTESTUNREC through the CLI and real git: review 2 reported a finding
-/// no one recorded on the ledger, fixed after its round on a reviewed
-/// path. `entry attest` with `--title` and no entry records it as the
-/// worker's, fixed by `--commits` and attested at `--at`, and the gate
-/// passes once main holds the fix, covering the path as a recorded
-/// finding's attested fix does; the finding stays `fixed`. A commit the
-/// round's head holds is refused, a worker can't `add` a finding, and a
-/// reviewer can't attest.
+/// Through the CLI and real git: review 2 reported a finding no one recorded
+/// on the ledger, fixed after its round on a reviewed path. `entry attest`
+/// with `--title` and no entry records it as the worker's, fixed by
+/// `--commits` and attested at `--at`, and the gate passes once main holds
+/// the fix, covering the path as a recorded finding's attested fix does; the
+/// finding stays `fixed`. A commit the round's head holds is refused, a
+/// worker can't `add` a finding, and a reviewer can't attest.
 #[test]
 fn a_fix_no_one_recorded_is_attested_by_recording_its_finding() {
     let f = Fixture::new("Body.\n");
@@ -1012,10 +1008,9 @@ fn a_decisions_evidence_is_typed_and_shown() {
     assert!(!envelope.to_string().contains(token), "{envelope:#}");
 }
 
-/// A29 condition 2 through git: a verified fix landed by a merge is
-/// contained; `done`'s own edit of the node file after the landing is a
-/// graph write, and a later direct change to a landed path fails
-/// (GATELAND R4).
+/// The gate's condition 2 through git: a verified fix landed by a merge is
+/// contained; `done`'s own edit of the node file after the landing is a graph
+/// write, and a later direct change to a landed path fails.
 #[test]
 fn the_gate_compares_the_reviewed_walk_at_head() {
     let f = Fixture::new("Body.\n");
@@ -1062,8 +1057,8 @@ fn the_gate_compares_the_reviewed_walk_at_head() {
     assert_eq!(data["ok"], true, "{data:#}");
     // A later change to a reviewed path fails on content.
     f.commit("src/lib.rs", "changed after review\n");
-    // A failed gate is a check that found errors: exit 2, the envelope
-    // not ok, its data still the answer (e2e UX; orchestrator #17713).
+    // A failed gate is a check that found errors: exit 2, the envelope not
+    // ok, its data still the answer.
     let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
     assert_eq!(code, 2, "{envelope:#}");
     assert_eq!(envelope["ok"], false, "{envelope:#}");
@@ -1204,7 +1199,7 @@ fn a_class_refusal_names_the_rule_live_holder_and_previous_worker() {
             assert!(hint.contains(want), "missing {want}: {envelope:#}");
         }
         for want in [
-            "A27 rule 4",
+            "Who may record this entry",
             "reports_to",
             "claim",
             "body",
@@ -1353,8 +1348,8 @@ fn a_kind_an_op_refuses_is_named_with_the_kinds_it_takes() {
     );
 }
 
-/// `entry add` without `--title` names the missing flag, never "not a
-/// ledger op" (e2e N5).
+/// `entry add` without `--title` names the missing flag, never "not a ledger
+/// op".
 #[test]
 fn a_missing_title_is_named_with_its_flag() {
     let f = Fixture::new("Body.\n");
@@ -1445,7 +1440,7 @@ fn classes_come_from_graph_ref_objects_and_fail_closed() {
         "{envelope:#}"
     );
     // Nor with no record of one: never the invoking checkout's HEAD, which
-    // commits rev as a reviewer too (the orchestrator on #10737, option 1).
+    // commits rev as a reviewer too.
     f.git(&["config", "--unset", &format!("mdkg.graph.{GRAPH}.worktree")]);
     let envelope = no_ref();
     let d = &envelope["diagnostics"][0];
@@ -1466,9 +1461,8 @@ fn classes_come_from_graph_ref_objects_and_fail_closed() {
     );
 }
 
-/// The orchestrator on #10737, option 1 (graph.ref edd row 29): in ref
-/// mode, classes come from the graph ref's tip, pinned through g-core,
-/// never the registered graph checkout's HEAD.
+/// In ref mode, classes come from the graph ref's tip, pinned through the
+/// graph crate, never the registered graph checkout's HEAD.
 #[test]
 fn in_ref_mode_classes_come_from_the_graph_refs_tip() {
     let f = Fixture::new("Body.\n");
@@ -1534,8 +1528,8 @@ fn an_inline_agent_is_classed_by_the_launcher_rules_and_a_saved_spec_must_agree(
     assert_eq!(refused_class(&f, "inl"), "entry.not_allowed");
     f.commit_graph(".mdkg/config.json", &config(json!({})));
     // The launcher saved rev's spec as a worker (a user-layer override it
-    // applied): an op relying on rev's class is refused, never classed
-    // either way (Terra's code review #5973, finding 4).
+    // applied): an op relying on rev's class is refused, never classed either
+    // way.
     let run = f.repo.join(".git/mdkg/run");
     fs::create_dir_all(&run).expect("run dir");
     fs::write(
@@ -1580,11 +1574,10 @@ fn an_inline_agent_is_classed_by_the_launcher_rules_and_a_saved_spec_must_agree(
     );
 }
 
-/// READSEAM R2: the kernel checks a definition file's record, and the
-/// host's launcher read (this program's, `Options::launcher_read`) checks
-/// its launcher-owned section. A file whose record is sound but whose
-/// section the launcher can't run refuses every class, not only its own
-/// agent's.
+/// The kernel checks a definition file's record, and the host's launcher read
+/// (this program's, `Options::launcher_read`) checks its launcher-owned
+/// section. A file whose record is sound but whose section the launcher can't
+/// run refuses every class, not only its own agent's.
 #[test]
 fn a_definition_file_with_a_bad_launcher_value_refuses_every_class() {
     let f = Fixture::new("Body.\n");
@@ -1615,8 +1608,8 @@ fn a_definition_file_with_a_bad_launcher_value_refuses_every_class() {
     );
 }
 
-/// Terra's code review #6278, finding 4: a committed config the launcher
-/// would reject grants no class, even beside a valid definition file.
+/// A committed config the launcher would reject grants no class, even beside
+/// a valid definition file.
 #[test]
 fn a_malformed_committed_config_refuses_every_class() {
     let f = Fixture::new("Body.\n");
@@ -1639,9 +1632,8 @@ fn a_malformed_committed_config_refuses_every_class() {
     );
 }
 
-/// Terra's code review #6278, finding 1, with the orchestrator's call: a
-/// process with a live turn mark is in a turn whatever actor it names, so
-/// a worker's turn can't act as its coordinator with `--as`.
+/// A process with a live turn mark is in a turn whatever actor it names, so a
+/// worker's turn can't act as its coordinator with `--as`.
 #[test]
 fn a_marked_turn_never_acts_as_its_coordinator() {
     let f = Fixture::new("Body.\n");
@@ -1678,12 +1670,12 @@ fn a_marked_turn_never_acts_as_its_coordinator() {
     }
 }
 
-/// The orchestrator on Terra's #6919, call 2: leases match by the node's
-/// folder as the graph ref holds it, never the invoking checkout's, so a
-/// node the graph ref doesn't hold has no worker and no coordinator.
+/// Leases match by the node's folder as the graph ref holds it, never the
+/// invoking checkout's, so a node the graph ref doesn't hold has no worker
+/// and no coordinator.
 #[test]
 fn a_node_off_the_graph_ref_has_no_coordinator() {
-    const OFF: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+    const OFF: &str = "task-0192f3a4-0000-7000-8000-00000000c105";
     let f = Fixture::new("Body.\n");
     f.commit(
         ".mdkg/work/task-off.md",
@@ -1714,8 +1706,8 @@ fn a_node_off_the_graph_ref_has_no_coordinator() {
         envelope["diagnostics"][0]["code"], "entry.not_allowed",
         "{envelope:#}"
     );
-    // The id in a file outside the graph's document folders (a fixture)
-    // is never a node: it grants nothing (Terra's #8466, the blocker).
+    // The id in a file outside the graph's document folders (a fixture) is
+    // never a node: it grants nothing.
     f.commit_graph(
         "fixture-off.md",
         &format!("---\nid: {OFF}\ntype: task\ntitle: A fixture\nstatus: todo\n---\n"),
@@ -1726,8 +1718,8 @@ fn a_node_off_the_graph_ref_has_no_coordinator() {
         envelope["diagnostics"][0]["code"], "entry.not_allowed",
         "{envelope:#}"
     );
-    // Nor under `.mdkg` outside the document folders (a template, a
-    // fixture), nor an id-only file inside them (Terra's #8791).
+    // Nor under `.mdkg` outside the document folders (a template, a fixture),
+    // nor an id-only file inside them.
     for (path, text) in [
         (
             ".mdkg/templates/off.md",
@@ -1742,7 +1734,7 @@ fn a_node_off_the_graph_ref_has_no_coordinator() {
             format!("---\nid: {OFF}\n---\n"),
         ),
         // Nor a file the indexer skips: an upper-case `.MD`, or a core
-        // folder's `core.md` page (Terra's #9504, blocker 2).
+        // folder's `core.md` page.
         (
             ".mdkg/work/off-upper.MD",
             format!(
@@ -1768,8 +1760,8 @@ fn a_node_off_the_graph_ref_has_no_coordinator() {
             "{path}: {envelope:#}"
         );
     }
-    // A node the graph ref holds retyped, with space around its key, is
-    // still the node by its UUID (Terra's #8466).
+    // A node the graph ref holds retyped, with space around its key, is still
+    // the node by its UUID.
     let retyped = NODE.replacen("task-", "bug-", 1);
     f.commit_graph(
         NODE_PATH,
@@ -1782,15 +1774,14 @@ fn a_node_off_the_graph_ref_has_no_coordinator() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// Terra's code review #10220, blocker 1, with the orchestrator's call: a
-/// root node whose file sits in an enabled workspace's folder
+/// A root node whose file sits in an enabled workspace's folder
 /// (`.mdkg/work/nested`) is leased in that folder, and the gate reads its
 /// folder by the same rule. A subordinate's old lease, keyed in `.mdkg`
-/// before the workspace existed, never makes its coordinator a
-/// coordinator on a node the coordinator holds itself.
+/// before the workspace existed, never makes its coordinator a coordinator on
+/// a node the coordinator holds itself.
 #[test]
 fn a_node_in_a_nested_workspace_folder_is_read_where_its_lease_is() {
-    const NESTED: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e5";
+    const NESTED: &str = "task-0192f3a4-0000-7000-8000-00000000c106";
     const NESTED_PATH: &str = ".mdkg/work/nested/task-nested.md";
     let f = Fixture::new("Body.\n");
     let text = format!(
@@ -1891,14 +1882,13 @@ fn coordinator_add(f: &Fixture, node: &str, title: &str) -> (i32, Value) {
     )
 }
 
-/// Terra's code review #10490, the major, with the orchestrator's call:
-/// lease keys come from the graph ref's committed workspaces, the list
-/// the gate reads, so a checkout's uncommitted workspace whose folder
-/// holds the coordinator's own node keys its lease where the gate looks,
-/// and the coordinator class on that node stays refused.
+/// Lease keys come from the graph ref's committed workspaces, the list the
+/// gate reads, so a checkout's uncommitted workspace whose folder holds the
+/// coordinator's own node keys its lease where the gate looks, and the
+/// coordinator class on that node stays refused.
 #[test]
 fn an_uncommitted_workspace_edit_never_splits_a_lease_from_the_gate() {
-    const NESTED: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e6";
+    const NESTED: &str = "task-0192f3a4-0000-7000-8000-00000000c107";
     const NESTED_PATH: &str = ".mdkg/work/nested/task-nested.md";
     let f = Fixture::new("Body.\n");
     let text = format!(
@@ -1951,11 +1941,10 @@ fn an_uncommitted_workspace_edit_never_splits_a_lease_from_the_gate() {
     );
 }
 
-/// Terra's code review #10490: a node file the coordinator moved in its
-/// own checkout into another workspace's folder keys its lease apart from
-/// the folder the graph ref's file gives the gate; its own lease, matched
-/// by the node's id wherever it's keyed, still makes the node its own
-/// work, live or as its most recent.
+/// A node file the coordinator moved in its own checkout into another
+/// workspace's folder keys its lease apart from the folder the graph ref's
+/// file gives the gate; its own lease, matched by the node's id wherever it's
+/// keyed, still makes the node its own work, live or as its most recent.
 #[test]
 fn a_node_file_moved_in_the_checkout_is_still_its_own_work() {
     let f = Fixture::new("Body.\n");
@@ -2011,9 +2000,8 @@ fn a_node_file_moved_in_the_checkout_is_still_its_own_work() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// Terra's review of KM4 slice 4b, F2: an entry op runs in process on
-/// the CLI's own clock, so a clock the caller pins dates the entry as it
-/// did when the op ran in the CLI.
+/// An entry op runs in process on the CLI's own clock, so a clock the caller
+/// pins dates the entry as it did when the op ran in the CLI.
 #[test]
 fn an_entry_op_records_the_callers_pinned_clock() {
     let f = Fixture::new("Body.\n");
@@ -2039,8 +2027,7 @@ fn an_entry_op_records_the_callers_pinned_clock() {
     );
 }
 
-/// Terra's code review #6278, finding 3, with the orchestrator's call: an
-/// entry op reads classes under the graph lock, shared, taken before its
+/// An entry op reads classes under the graph lock, shared, taken before its
 /// store transaction, so it waits while a ref writer holds it exclusive.
 #[test]
 fn an_entry_op_waits_for_the_graph_lock() {
@@ -2077,11 +2064,10 @@ fn an_entry_op_waits_for_the_graph_lock() {
     assert_eq!(f.state("F1"), "open");
 }
 
-/// The orchestrator on Terra's #6548, call 6 (and Opus's #6482, finding
-/// 2): a merge declared as a fix is judged against its first parent only,
-/// so a revert of what it fixed is caught even when a path it differs in
-/// from its second parent changes later. `--commit` declares another
-/// commit of the fix.
+/// A merge declared as a fix is judged against its first parent only, so a
+/// revert of what it fixed is caught even when a path it differs in from its
+/// second parent changes later. `--commit` declares another commit of the
+/// fix.
 #[test]
 fn a_merge_fix_is_judged_against_its_first_parent() {
     let f = Fixture::new("Body.\n");
@@ -2130,10 +2116,10 @@ fn a_merge_fix_is_judged_against_its_first_parent() {
     let _ = side;
 }
 
-/// A29, "`done` refuses while the gate fails": the pre-check refuses with
+/// `done` refuses while the gate fails: the pre-check refuses with
 /// `entry.gate_failed` (exit 5) and nothing written; once a coordinator's
 /// residual settles the failure, `done` commits, and the settling transaction
-/// records the mark and its `ledger.settle` record together (A29 step 4).
+/// records the mark and its `ledger.settle` record together.
 #[test]
 fn done_refuses_while_the_gate_fails_and_settles_when_it_passes() {
     let f = Fixture::new("Body.\n");
@@ -2170,8 +2156,8 @@ fn done_refuses_while_the_gate_fails_and_settles_when_it_passes() {
             .expect("settles")
     };
     assert!(settles().is_empty());
-    // Recorded by the worker's coordinator, which needs no lease (A27
-    // rule 4); a worker's `done` then passes.
+    // Recorded by the worker's coordinator, which needs no lease; a worker's
+    // `done` then passes.
     f.ok(
         "orchestrator",
         &["entry", "residual", NODE, "F1", "--reason", "shipped as is"],
@@ -2193,10 +2179,10 @@ fn done_refuses_while_the_gate_fails_and_settles_when_it_passes() {
     );
 }
 
-/// A31: git work's `done` writes the generated `# Ledger` section into the
-/// node, in the same commit as `status: done`, and the settle still passes,
-/// since the strip takes the section back out. A later `done`, after the
-/// node is reopened, replaces it whole.
+/// Git work's `done` writes the generated `# Ledger` section into the node,
+/// in the same commit as `status: done`, and the settle still passes, since
+/// the strip takes the section back out. A later `done`, after the node is
+/// reopened, replaces it whole.
 #[test]
 fn done_writes_the_ledger_section_in_its_own_commit() {
     let f = Fixture::new("Body.\n\n# Requirements\n\n- R1: The writer shall render the ledger.\n");
@@ -2271,9 +2257,9 @@ impl Fixture {
         (d["node"]["status"].clone(), d["node"]["settled"].clone())
     }
 
-    /// Runs `work` on a new lane branch off the current one, then merges
-    /// the lane back with `--no-ff`: the reviewed work's landing (GATELAND
-    /// R1; a fast-forward is no landing).
+    /// Runs `work` on a new lane branch off the current one, then merges the
+    /// lane back with `--no-ff`: the reviewed work's landing (a fast-forward
+    /// is no landing).
     fn landed<T>(&self, work: impl FnOnce() -> T) -> T {
         let back = self.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
         let lane = format!("landing-{}", self.git(&["rev-parse", "--short", "HEAD"]));
@@ -2322,12 +2308,11 @@ impl Fixture {
     }
 }
 
-/// A29, "A done file that didn't settle reads as unsettled", with the
-/// orchestrator's call on #10251: a settled node reads done through later
-/// commits, one on a reviewed path included (the record's `at` is in
-/// HEAD's history); a done file committed by hand, never settled, reads
-/// `done (unsettled)` with `settled: false`, and isn't done for `list
-/// --status done`.
+/// A done file that didn't settle reads as unsettled: a settled node reads
+/// done through later commits, one on a reviewed path included (the record's
+/// `at` is in HEAD's history); a done file committed by hand, never settled,
+/// reads `done (unsettled)` with `settled: false`, and isn't done for
+/// `list --status done`.
 #[test]
 fn a_settled_node_stays_done_and_a_hand_committed_done_reads_unsettled() {
     let f = Fixture::new("Body.\n");
@@ -2389,10 +2374,10 @@ fn a_settled_node_stays_done_and_a_hand_committed_done_reads_unsettled() {
     assert_eq!(h.read_status(), (json!("done (unknown)"), Value::Null));
 }
 
-/// The other direction of #10251's call: the done revision brought onto
-/// another branch is checked where it arrived. A squash that brings the
-/// reviewed content with it reads settled; a cherry-pick of the done
-/// commit alone, onto a tree without the fix, reads `done (unsettled)`.
+/// The other direction: the done revision brought onto another branch is
+/// checked where it arrived. A squash that brings the reviewed content with
+/// it reads settled; a cherry-pick of the done commit alone, onto a tree
+/// without the fix, reads `done (unsettled)`.
 #[test]
 fn a_done_revision_off_its_settle_history_is_checked_where_it_arrived() {
     let f = Fixture::new("Body.\n");
@@ -2415,14 +2400,13 @@ fn a_done_revision_off_its_settle_history_is_checked_where_it_arrived() {
     assert_eq!(f.read_status(), (json!("done (unsettled)"), json!(false)));
 }
 
-/// Terra's #10357, minor 1 (the fault bar's path): a settle refused after
-/// `done`'s git commit leaves that commit unsettled: an error, no
-/// changeset, mark or settle record, and
-/// the lease still held. Once the gate passes, a rerun settles exactly
-/// once, at that commit, with no second commit. The settle is refused by
-/// the debug build's injection (`MDKG_FAIL_AFTER=settle`): the done
-/// commit changes only the node's file, a graph write the landing check
-/// trusts, so no real gate failure can be arranged there.
+/// The fault bar's path: a settle refused after `done`'s git commit leaves
+/// that commit unsettled: an error, no changeset, mark or settle record, and
+/// the lease still held. Once the gate passes, a rerun settles exactly once,
+/// at that commit, with no second commit. The settle is refused by the debug
+/// build's injection (`MDKG_FAIL_AFTER=settle`): the done commit changes only
+/// the node's file, a graph write the landing check trusts, so no real gate
+/// failure can be arranged there.
 #[test]
 fn a_settle_refused_after_the_commit_leaves_it_unsettled_until_a_rerun() {
     let f = Fixture::new("Body.\n");
@@ -2461,12 +2445,11 @@ fn a_settle_refused_after_the_commit_leaves_it_unsettled_until_a_rerun() {
     );
     let (status, _) = f.read_status();
     assert_eq!(status, json!("done (unsettled)"));
-    // The edit reviewed: a round over it, closed clean, requested from
-    // main's base so it anchors on main (the done commit is a
-    // fast-forward of its own, GATELINEAR F2) and holds the task's
-    // commit, as a round's range must (EMPTYRANGE): the done commit names
-    // no task on a `Task:` line. The rerun settles that commit and makes
-    // no new one.
+    // The edit reviewed: a round over it, closed clean, requested from main's
+    // base so it anchors on main (the done commit is a fast-forward of its
+    // own) and holds the task's commit, as a round's range must: the done
+    // commit names no task on a `Task:` line. The rerun settles that commit
+    // and makes no new one.
     let range = format!("{base}..{done_commit}");
     let (code, envelope) = f.request(&range, &["--id", "rr-2"]);
     assert_eq!(code, 0, "{envelope:#}");
@@ -2493,8 +2476,8 @@ fn a_settle_refused_after_the_commit_leaves_it_unsettled_until_a_rerun() {
     assert_eq!(settles.len(), 1, "{settles:#?}");
     assert_eq!(settles[0]["at"], json!(done_commit));
     assert_eq!(f.read_status(), (json!("done"), Value::Null));
-    // The settle alone: no work state written for the node, so nothing
-    // stands over a later status (Terra's #10631, findings 1 and 3).
+    // The settle alone: no work state written for the node, so nothing stands
+    // over a later status.
     let state = store().coordinator().expect("state");
     let leaf = mdkg_coord::Scope::new(NODE_PATH);
     assert!(state.work(&leaf).is_none());
@@ -2518,10 +2501,10 @@ fn a_settle_refused_after_the_commit_leaves_it_unsettled_until_a_rerun() {
     assert_eq!(f.read_status().0, json!("todo"));
 }
 
-/// The orchestrator on #10776, option 1: a done commit on a branch whose
-/// settle was refused, with its lease gone and main not holding it, gets
-/// the gate at HEAD first, writing nothing, and then the claim-then-done
-/// hint; the claimed rerun settles it once, with its changeset.
+/// A done commit on a branch whose settle was refused, with its lease gone
+/// and main not holding it, gets the gate at HEAD first, writing nothing, and
+/// then the claim-then-done hint; the claimed rerun settles it once, with its
+/// changeset.
 #[test]
 fn an_unleased_unsettled_done_on_a_branch_gates_then_hints() {
     let f = Fixture::new("Body.\n");
@@ -2591,10 +2574,10 @@ fn an_unleased_unsettled_done_on_a_branch_gates_then_hints() {
     assert_eq!(settles().len(), 1, "a further rerun adds none");
 }
 
-/// The orchestrator on #10776: a recorded changeset and its mark with no
-/// settle record, as an earlier build's `done` left them (injected in
-/// debug builds with `MDKG_FAIL_AFTER=unsettled`), are settled by the
-/// rerun, with that changeset, once.
+/// A recorded changeset and its mark with no settle record, as an earlier
+/// build's `done` left them (injected in debug builds with
+/// `MDKG_FAIL_AFTER=unsettled`), are settled by the rerun, with that
+/// changeset, once.
 #[test]
 fn a_legacy_mark_without_a_settle_is_settled_by_the_rerun() {
     let f = Fixture::new("Body.\n");
@@ -2667,9 +2650,9 @@ fn a_refused_recorded_done_recovery_writes_no_reason() {
     check_refused_recovery_reason(&f);
 }
 
-/// Terra's #10948, minor 1: the `unsettled` injection drops only the settle
-/// record, never the gate. A legacy mark's rerun under it, with a blocker
-/// open, refuses as the real settle would, and writes no record.
+/// The `unsettled` injection drops only the settle record, never the gate. A
+/// legacy mark's rerun under it, with a blocker open, refuses as the real
+/// settle would, and writes no record.
 #[test]
 fn the_unsettled_injection_still_evaluates_the_gate() {
     let f = Fixture::new("Body.\n");
@@ -2735,8 +2718,8 @@ impl Fixture {
         data["entries"].as_array().cloned().unwrap_or_default()
     }
 
-    /// Records `n` person's overrides of the review round cap on NODE
-    /// (K5), for a test that opens more than two rounds.
+    /// Records `n` person's overrides of the review round cap on NODE, for a
+    /// test that opens more than two rounds.
     fn allow_rounds(&self, n: usize) {
         // Each its own title: one ruling recorded twice grants it once.
         for i in 0..n {
@@ -2919,7 +2902,7 @@ fn a_packed_send_stays_one_request_after_its_body_is_purged() {
 #[test]
 fn goal_next_passes_over_an_item_with_an_open_review_round() {
     let f = Fixture::new("Body.\n");
-    let goal = "goal-01a1878e-3e6f-710b-9d01-68d002aed3f0";
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c108";
     fs::write(
         f.repo.join(".mdkg/work/goal-ledger.md"),
         format!(
@@ -2959,8 +2942,8 @@ fn goal_next_passes_over_an_item_with_an_open_review_round() {
             .is_some_and(|d| d.iter().any(|d| d["code"] == "node.none_ready")),
         "{envelope:#}"
     );
-    // `--read-only` reads the same round through a read-only store, never
-    // as "nothing is held", and leaves the store as it was (READONLYREADS).
+    // `--read-only` reads the same round through a read-only store, never as
+    // "nothing is held", and leaves the store as it was.
     let store = f.repo.join(".git/mdkg/coord.sqlite");
     let held = common::hold_store(&store);
     let bytes = fs::read(&store).expect("store bytes");
@@ -2995,7 +2978,7 @@ fn goal_next_passes_over_an_item_with_an_open_review_round() {
 #[test]
 fn goal_next_holds_a_reviewed_head_until_merged_or_abandoned() {
     let f = Fixture::new("Body.\n");
-    let goal = "goal-01a1878e-3e6f-710b-9d01-68d002aed3f0";
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c108";
     fs::write(
         f.repo.join(".mdkg/work/goal-ledger.md"),
         format!(
@@ -3044,9 +3027,9 @@ fn goal_next_holds_a_reviewed_head_until_merged_or_abandoned() {
 }
 
 /// A branch built on a dropped one carries its work, so `abandon --branch`
-/// closes a round whose head carries the dropped branch's tip even when
-/// that head is beyond it; a round on a branch that doesn't carry it stays
-/// as it was (Terra's #25084, F3).
+/// closes a round whose head carries the dropped branch's tip even when that
+/// head is beyond it; a round on a branch that doesn't carry it stays as it
+/// was.
 #[test]
 fn abandon_closes_a_round_whose_head_carries_the_dropped_branch() {
     let f = Fixture::new("Body.\n");
@@ -3074,10 +3057,9 @@ fn abandon_closes_a_round_whose_head_carries_the_dropped_branch() {
 }
 
 /// A head the dropped branch has but another branch also reaches, without
-/// carrying the dropped work, isn't orphaned: abandoning a branch stacked
-/// on another closes only its own round, and abandoning a branch that
-/// merged a candidate (an integration branch) closes none (review 2
-/// #25190, F1).
+/// carrying the dropped work, isn't orphaned: abandoning a branch stacked on
+/// another closes only its own round, and abandoning a branch that merged a
+/// candidate (an integration branch) closes none.
 #[test]
 fn abandon_leaves_a_round_another_branch_still_reaches() {
     let f = Fixture::new("Body.\n");
@@ -3109,9 +3091,9 @@ fn abandon_leaves_a_round_another_branch_still_reaches() {
 /// A goal over NODE and a second task, both ready: the fixture for the
 /// "taken" tests, returning the goal's id and the second task's.
 fn taken_fixture() -> (Fixture, &'static str, &'static str) {
-    const OTHER: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e6";
+    const OTHER: &str = "task-0192f3a4-0000-7000-8000-00000000c107";
     let f = Fixture::new("Body.\n");
-    let goal = "goal-01a1878e-3e6f-710b-9d01-68d002aed3f0";
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c108";
     fs::write(
         f.repo.join(".mdkg/work/task-other.md"),
         format!(
@@ -3182,9 +3164,8 @@ fn a_task_another_lane_leases_is_taken_everywhere() {
         vec![(NODE.to_string(), "taken by lane-a".to_string())],
         "{data:#}"
     );
-    // Marked in review or blocked by the lane holding it, it's still
-    // reported as taken, not hidden by a status `next` doesn't offer
-    // (review 1, F2).
+    // Marked in review or blocked by the lane holding it, it's still reported
+    // as taken, not hidden by a status `next` doesn't offer.
     for status in ["review", "blocked"] {
         f.ok("lane-a", &["update", NODE, "--status", status]);
         let data = f.ok("wrk", &["goal", "next", goal]);
@@ -3297,12 +3278,11 @@ fn a_task_only_main_s_merged_commits_name_is_not_held() {
     );
 }
 
-/// Terra's #6548, "the verify guard has no production round-opening
-/// path": a `review_request` sent with `--node` and `--range` opens the
-/// node's review round in the send's own transaction, with its recipients
-/// as reviewers, so a fixed finding can be verified through the CLI
-/// alone. A retry of the same send opens nothing more; the same id with
-/// another binding is another request.
+/// A `review_request` sent with `--node` and `--range` opens the node's
+/// review round in the send's own transaction, with its recipients as
+/// reviewers, so a fixed finding can be verified through the CLI alone. A
+/// retry of the same send opens nothing more; the same id with another
+/// binding is another request.
 #[test]
 fn a_review_request_with_a_node_opens_the_round_a_verify_needs() {
     let f = Fixture::new("Body.\n");
@@ -3345,7 +3325,7 @@ fn a_review_request_with_a_node_opens_the_round_a_verify_needs() {
     assert!(envelope["data"]["round"].is_null(), "{envelope:#}");
     assert_eq!(f.rounds().len(), 1);
     // The same id with another range is another request, never a silent
-    // duplicate keeping the old range (Terra's #11150).
+    // duplicate keeping the old range.
     let (code, envelope) = f.request(&format!("{base}..{base}"), &["--id", "rr-1"]);
     assert_ne!(code, 0, "{envelope:#}");
     assert_eq!(envelope["diagnostics"][0]["code"], "msg.id_reused");
@@ -3370,15 +3350,14 @@ fn a_review_request_with_a_node_opens_the_round_a_verify_needs() {
     assert_eq!(envelope["diagnostics"][0]["code"], "msg.id_reused");
 }
 
-/// A27 rule 8 and A23: a review request with `--node` names exactly one
-/// node (`msg.review_multi_node`) and needs `--range`
-/// (`msg.review_unranged`), each refused whole with nothing sent; one
-/// node named twice is one node; a range that doesn't resolve sends
-/// nothing; without `--node` a review request sends as before, and
-/// `--range` belongs to review requests alone.
+/// A review request with `--node` names exactly one node
+/// (`msg.review_multi_node`) and needs `--range` (`msg.review_unranged`),
+/// each refused whole with nothing sent; one node named twice is one node; a
+/// range that doesn't resolve sends nothing; without `--node` a review
+/// request sends as before, and `--range` belongs to review requests alone.
 #[test]
 fn review_requests_bind_one_node_with_a_range_or_send_nothing() {
-    const OTHER: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e5";
+    const OTHER: &str = "task-0192f3a4-0000-7000-8000-00000000c106";
     let f = Fixture::new("Body.\n");
     f.commit(
         ".mdkg/work/task-other.md",
@@ -3482,11 +3461,11 @@ fn review_requests_bind_one_node_with_a_range_or_send_nothing() {
     assert_eq!(inbox(), 2);
 }
 
-/// K5 R1-R3 through the send: a node's third review request is refused
-/// whole with `entry.round_cap` (nothing sent, no round), its message
-/// naming the node and the rounds counted and its hint how a person
-/// overrides; a person's decision naming the cap, made outside a turn,
-/// lets exactly one more request through.
+/// Through the send: a node's third review request is refused whole with
+/// `entry.round_cap` (nothing sent, no round), its message naming the node
+/// and the rounds counted and its hint how a person overrides; a person's
+/// decision naming the cap, made outside a turn, lets exactly one more
+/// request through.
 #[test]
 fn a_third_review_request_is_refused_until_a_person_overrides() {
     let f = Fixture::new("Body.\n");
@@ -3541,12 +3520,12 @@ fn a_third_review_request_is_refused_until_a_person_overrides() {
     assert_eq!(inbox(), 3);
 }
 
-/// P2CAP through the CLI: after two clean rounds, `msg send --verify`
-/// opens a third round past the cap with no override, marked in `entry
-/// list` (text and JSON) and `entry show`; `review rounds` counts it as
-/// the cap does; a plain request is still refused, its hint naming
-/// `--verify` and the typed override; and `entry decide --override
-/// round_cap` by a person lets exactly one more code request through.
+/// The round cap through the CLI: after two clean rounds, `msg send --verify`
+/// opens a third round past the cap with no override, marked in `entry list`
+/// (text and JSON) and `entry show`; `review rounds` counts it as the cap
+/// does; a plain request is still refused, its hint naming `--verify` and the
+/// typed override; and `entry decide --override round_cap` by a person lets
+/// exactly one more code request through.
 #[test]
 fn a_verify_request_opens_past_the_cap_and_review_rounds_counts_it() {
     let f = Fixture::new("Body.\n");
@@ -3650,10 +3629,9 @@ fn a_verify_request_opens_past_the_cap_and_review_rounds_counts_it() {
     );
 }
 
-/// Anchoring reads only the configured main ref, never `MDKG_MAIN_REF`
-/// (the orchestrator on Terra's #6548, call 2): a round from a base only
-/// the work branch holds stays unanchored with the override naming that
-/// branch, and the send says so.
+/// Anchoring reads only the configured main ref, never `MDKG_MAIN_REF`: a
+/// round from a base only the work branch holds stays unanchored with the
+/// override naming that branch, and the send says so.
 #[test]
 fn a_send_anchors_on_the_configured_main_never_mdkg_main_ref() {
     let f = Fixture::new("Body.\n");
@@ -3674,11 +3652,10 @@ fn a_send_anchors_on_the_configured_main_never_mdkg_main_ref() {
     assert!(f.rounds()[0]["anchored"].is_null());
 }
 
-/// The orchestrator on #11041, DECISION 2: a range whose head the graph
-/// commit holds and no main tip does is a graph range, anchored as the
-/// node's first round whatever main is; a range whose head main holds
-/// anchors on main, even when the graph shares that history (checkout
-/// mode, where mdkg-graph forked from main).
+/// A range whose head the graph commit holds and no main tip does is a graph
+/// range, anchored as the node's first round whatever main is; a range whose
+/// head main holds anchors on main, even when the graph shares that history
+/// (checkout mode, where mdkg-graph forked from main).
 #[test]
 fn graph_ranges_anchor_first_and_shared_history_anchors_on_main() {
     let f = Fixture::new("Body.\n");
@@ -3706,10 +3683,10 @@ fn graph_ranges_anchor_first_and_shared_history_anchors_on_main() {
     assert!(anchored(format!("{c1}..{g1}"), "rr-g2").is_null());
 }
 
-/// Terra's #11075, minor 1: the `# Ledger` section never pushes a node
-/// file over the graph's `index.limits.max_file_bytes`, which would fail
-/// every index read: `done` writes none, warns `entry.ledger_unwritten`,
-/// and settles; the graph still indexes.
+/// The `# Ledger` section never pushes a node file over the graph's
+/// `index.limits.max_file_bytes`, which would fail every index read: `done`
+/// writes none, warns `entry.ledger_unwritten`, and settles; the graph still
+/// indexes.
 #[test]
 fn the_ledger_section_never_pushes_a_file_over_the_index_limit() {
     let f = Fixture::new("Body.\n");
@@ -3760,10 +3737,10 @@ impl Fixture {
     }
 }
 
-/// A29, "Residuals" (F8): a coordinator's `done --residual` on a node no
-/// live lease holds records a residual for each failure, a finding's and
-/// a requirement's, all in one transaction, then completes and settles; a
-/// worker's is refused with nothing recorded.
+/// A coordinator's `done --residual` on a node no live lease holds records a
+/// residual for each failure, a finding's and a requirement's, all in one
+/// transaction, then completes and settles; a worker's is refused with
+/// nothing recorded.
 #[test]
 fn done_residual_is_a_coordinators_and_records_every_failure() {
     let f = Fixture::new("Body.\n\n# Requirements\n\n- R1: The thing shall work.\n");
@@ -3811,11 +3788,9 @@ fn complete_clean(f: &Fixture, id: &str, base: &str, head: &str) {
     f.git(&["checkout", "--quiet", &back]);
 }
 
-/// The orchestrator's ruling of 2026-11-11 on merges of main, with
-/// GATELAND R4: a lane's merge of main lands none of main's paths, so a
-/// file main changes after the landing (another task's, or one the wave
-/// regenerates) doesn't fail the gate at main; a lane path main changes
-/// does.
+/// A lane's merge of main lands none of main's paths, so a file main changes
+/// after the landing (another task's, or one the wave regenerates) doesn't
+/// fail the gate at main; a lane path main changes does.
 #[test]
 fn a_lanes_merge_of_main_counts_none_of_mains_later_changes() {
     let f = Fixture::new("Body.\n");
@@ -3846,8 +3821,8 @@ fn a_lanes_merge_of_main_counts_none_of_mains_later_changes() {
         json!(["src/lane.rs"]),
         "{envelope:#}"
     );
-    // A direct commit on main lies outside the landing (R4): a
-    // coordinator's walk residual may accept it.
+    // A direct commit on main lies outside the landing: a coordinator's walk
+    // residual may accept it.
     assert_eq!(
         failure["data"]["uncovered"][0]["why"], "main_unattributed",
         "{envelope:#}"
@@ -3855,12 +3830,11 @@ fn a_lanes_merge_of_main_counts_none_of_mains_later_changes() {
     assert_eq!(failure["residual"], true, "{envelope:#}");
 }
 
-/// The orchestrator, 2026-11-12, on the gate's third case, with GATELAND
-/// R4: a wave branch merges main in, then main fast-forwards to it, so the
-/// main tip the lane had merged is off main's first-parent line. The
-/// landing is the wave's merge of the lane, and its whole diff is landed,
-/// main's path the lane merged in included, so main's later direct change
-/// to it counts, as one to the lane's own path does.
+/// The gate's third case: a wave branch merges main in, then main
+/// fast-forwards to it, so the main tip the lane had merged is off main's
+/// first-parent line. The landing is the wave's merge of the lane, and its
+/// whole diff is landed, main's path the lane merged in included, so main's
+/// later direct change to it counts, as one to the lane's own path does.
 #[test]
 fn a_merge_of_a_main_tip_a_wave_fast_forward_left_counts_none_of_mains_changes() {
     let f = Fixture::new("Body.\n");
@@ -3886,8 +3860,8 @@ fn a_merge_of_a_main_tip_a_wave_fast_forward_left_counts_none_of_mains_changes()
     f.git(&["merge", "-q", "--ff-only", "wave"]);
     let line = f.git(&["rev-list", "--first-parent", "HEAD"]);
     assert!(!line.lines().any(|c| c == tip), "{tip} is off the line");
-    // R4's landed paths are the landing's whole diff, so main's path the
-    // lane merged in counts (GATELAND F3), and the lane's own path does.
+    // The landed paths are the landing's whole diff, so main's path the lane
+    // merged in counts, and the lane's own path does.
     let later = f.commit("docs/other.md", "later\n");
     let lane = f.commit("src/lane.rs", "changed on main\n");
     let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
@@ -3898,8 +3872,8 @@ fn a_merge_of_a_main_tip_a_wave_fast_forward_left_counts_none_of_mains_changes()
         json!(["docs/other.md", "src/lane.rs"]),
         "{envelope:#}"
     );
-    // Direct commits on main lie outside the landing (R4): a
-    // coordinator's walk residual may accept them.
+    // Direct commits on main lie outside the landing: a coordinator's walk
+    // residual may accept them.
     let mut got = uncovered(&envelope);
     got.sort();
     let mut want = vec![
@@ -3951,9 +3925,9 @@ fn a_merge_of_the_walks_own_base_counts_none_of_its_paths() {
 }
 
 /// The same ruling's other side: a merge whose second parent is lane work
-/// main never pointed at, such as a round over a wave's merge of the
-/// lane, still counts the lane's paths, though main holds that work now
-/// (main's merge of the wave is the landing: GATELAND R1).
+/// main never pointed at, such as a round over a wave's merge of the lane,
+/// still counts the lane's paths, though main holds that work now (main's
+/// merge of the wave is the landing).
 #[test]
 fn a_merge_of_lane_work_main_never_pointed_at_still_counts_its_paths() {
     let f = Fixture::new("Body.\n");
@@ -3980,10 +3954,9 @@ fn a_merge_of_lane_work_main_never_pointed_at_still_counts_its_paths() {
     );
 }
 
-/// The orchestrator, 2026-11-11 (several candidates in one wave), with
-/// GATELAND R4: another candidate's change to a landed file, merged
-/// cleanly after the landing, is its own landing's, so the gate passes; a
-/// later edit of the file straight on main fails.
+/// Several candidates in one wave: another candidate's change to a landed
+/// file, merged cleanly after the landing, is its own landing's, so the gate
+/// passes; a later edit of the file straight on main fails.
 #[test]
 fn two_candidates_in_one_wave_land_together() {
     let f = Fixture::new("Body.\n");
@@ -4016,7 +3989,7 @@ fn two_candidates_in_one_wave_land_together() {
     let data = f.ok("rev", &["entry", "gate", NODE]);
     assert_eq!(data["ok"], true, "{data:#}");
     // A later edit of the file straight on main, whatever it changes, is
-    // outside the landings (R4; content protection is GATESCOPE's).
+    // outside the landings (content protection is another check's).
     let mut undeleted = both.clone();
     undeleted.insert(4, "line 5".into());
     let edit = f.commit("src/shared.rs", &text(&undeleted));
@@ -4029,11 +4002,10 @@ fn two_candidates_in_one_wave_land_together() {
     );
 }
 
-/// GATELAND R4: main's later change to a path the landing didn't change
-/// counts for nothing; main's change to the lane's own file is outside
-/// the landing, which a coordinator's `done --residual` may accept,
-/// recorded as `waived`. A
-/// squash of main carrying that content reads settled; one that alters a
+/// Main's later change to a path the landing didn't change counts for
+/// nothing; main's change to the lane's own file is outside the landing,
+/// which a coordinator's `done --residual` may accept, recorded as `waived`.
+/// A squash of main carrying that content reads settled; one that alters a
 /// reviewed path the residual didn't accept reads unsettled.
 #[test]
 fn done_residual_accepts_a_main_edit_outside_the_landing() {
@@ -4281,13 +4253,12 @@ fn done_judges_at_the_merge_of_the_reviewed_head_after_a_later_edit_on_main() {
     assert_eq!(f.read_status(), (json!("done"), Value::Null));
 }
 
-/// A wave's shape: a lane merged into an integration branch, then
-/// a second lane's change to the same reviewed line merged after it,
-/// then the integration branch merged into main, with the wave's receipt.
-/// The landing is the wave's merge of the lane (GATELAND R1), and the
-/// second lane's commit is its own landing's, which its own gate judges
-/// (content protection is GATESCOPE's), so the gate at HEAD passes, and
-/// `done` does.
+/// A wave's shape: a lane merged into an integration branch, then a second
+/// lane's change to the same reviewed line merged after it, then the
+/// integration branch merged into main, with the wave's receipt. The landing
+/// is the wave's merge of the lane, and the second lane's commit is its own
+/// landing's, which its own gate judges (content protection is another
+/// check's), so the gate at HEAD passes, and `done` does.
 #[test]
 fn done_passes_at_the_integration_merge_of_its_lane() {
     let f = Fixture::new("Body.\n");
@@ -4477,7 +4448,7 @@ fn a_wave_merge_that_keeps_both_sides_of_a_list_holds_the_review() {
     assert_eq!(code, "entry.gate_failed");
     f.git(&["checkout", "-q", "main"]);
     f.git(&["merge", "-q", "--ff-only", "wave"]);
-    // The wave's hand resolution is its own: its receipt holds it (R3).
+    // The wave's hand resolution is its own: its receipt holds it.
     let (code, _) = f.run("rev", &["entry", "gate", NODE, "--at", &x1]);
     assert_eq!(code, 2);
     f.receipt("w1", &base, &wave, &[]);
@@ -4518,14 +4489,13 @@ fn done_fails_when_the_merge_of_the_head_altered_a_reviewed_line() {
     assert_eq!(code, "entry.gate_failed");
 }
 
-/// Main fast-forwarded to the lane: no merge brought the head in, so
-/// plain `done` can't tell a later task's edit from the lane's own
-/// unreviewed commits and judges HEAD. Its refusal names the reviewed
-/// head as no landing and says to land it with a merge, the same for a
-/// worker and a coordinator, with no `done --at` to try (F12). A worker's
-/// `done --at` the head is refused for its authority; the coordinator's
-/// judges it itself, where a fast-forward is no landing either (GATELAND
-/// R1, `linear_landing`).
+/// Main fast-forwarded to the lane: no merge brought the head in, so plain
+/// `done` can't tell a later task's edit from the lane's own unreviewed
+/// commits and judges HEAD. Its refusal names the reviewed head as no landing
+/// and says to land it with a merge, the same for a worker and a coordinator,
+/// with no `done --at` to try. A worker's `done --at` the head is refused for
+/// its authority; the coordinator's judges it itself, where a fast-forward is
+/// no landing either (`linear_landing`).
 #[test]
 fn done_after_a_fast_forward_judges_the_reviewed_head() {
     let f = Fixture::new("Body.\n");
@@ -4569,8 +4539,7 @@ fn done_after_a_fast_forward_judges_the_reviewed_head() {
             .is_some_and(|h| h.starts_with(&no_landing) && !h.contains("--at")),
         "the refusal names the reviewed head and why: {envelope:#}"
     );
-    // Judged at the reviewed head itself, a fast-forward is no landing
-    // (GATELAND R1).
+    // Judged at the reviewed head itself, a fast-forward is no landing.
     let (_, code) = f.refused("orchestrator", &["done", NODE, "--at", &x1]);
     assert_eq!(code, "entry.gate_failed");
     assert_eq!(f.read_status().0, json!("todo"));
@@ -4578,8 +4547,8 @@ fn done_after_a_fast_forward_judges_the_reviewed_head() {
 
 /// `done --at` must name a commit that holds the final round's head: the
 /// review's base, which HEAD holds, sees no round and would skip the
-/// reviewed-content walk, so it is refused, and the merge that dropped
-/// the reviewed line still fails.
+/// reviewed-content walk, so it is refused, and the merge that dropped the
+/// reviewed line still fails.
 #[test]
 fn done_at_a_commit_before_the_reviewed_head_is_refused() {
     let f = Fixture::new("Body.\n");
@@ -4645,9 +4614,9 @@ fn done_residual_takes_the_merge_whose_failures_it_may_accept() {
     f.git(&["add", "src/a.rs"]);
     f.git(&["commit", "-qm", "merge wave, keeping the reviewed line"]);
     let kept = f.git(&["rev-parse", "HEAD"]);
-    // The wave's receipt names the head main took from it, so main's
-    // merge of it is followed to the wave's merge of the lane, the
-    // landing, whose hand resolution the receipt holds (R1, R3).
+    // The wave's receipt names the head main took from it, so main's merge of
+    // it is followed to the wave's merge of the lane, the landing, whose hand
+    // resolution the receipt holds.
     f.receipt("w1", &base, &dropped, &[]);
     f.commit("src/d.rs", "later\n");
     let (code, gate) = f.run("rev", &["entry", "gate", NODE, "--at", &dropped]);
@@ -4820,10 +4789,9 @@ fn adopted_head_fix_needs_a_round(fast_forward: bool) {
     let failures = envelope["data"]["failures"].as_array().expect("failures");
     assert_eq!(failures.len(), 1, "{envelope:#}");
     assert_eq!(failures[0]["reason"], "not_covered", "{envelope:#}");
-    // Fast-forwarded, the adopter's merge of the head is the landing and
-    // the fix is on main's line after it; merged, main's merge is the
-    // landing (no receipt names the adopter), so the adopter's own commit
-    // is residue too (GATELAND F1).
+    // Fast-forwarded, the adopter's merge of the head is the landing and the
+    // fix is on main's line after it; merged, main's merge is the landing (no
+    // receipt names the adopter), so the adopter's own commit is residue too.
     let (paths, want) = if fast_forward {
         (
             json!(["src/lane.rs"]),
@@ -4866,10 +4834,10 @@ fn adopted_head_fix_needs_a_round(fast_forward: bool) {
     }
 }
 
-/// GATELAND R4 and R8: with nothing after the landing, the gate's walks,
-/// landings and tree reads start no git; a later commit on main that
-/// moves the landed file is outside the landings (`main_unattributed`),
-/// whatever it keeps (content protection is GATESCOPE's).
+/// With nothing after the landing, the gate's walks, landings and tree reads
+/// start no git; a later commit on main that moves the landed file is outside
+/// the landings (`main_unattributed`), whatever it keeps (content protection
+/// is another check's).
 #[test]
 fn a_reviewed_file_moved_after_the_landing_is_a_main_edit() {
     let f = Fixture::new("Body.\n");
@@ -4996,10 +4964,10 @@ fn done_on_main_is_refused_while_the_graph_branch_has_commits_main_lacks() {
     g.ok("wrk", &["done", NODE]);
 }
 
-/// S1 (e2e 0.7.1): a `done --residual` refused because someone else holds
-/// the node records no residual, so the holder's work isn't waived under
-/// them: neither a person's nor the holder's own coordinator's (`wrk`
-/// reports to `orchestrator`), each of whom may record one.
+/// A `done --residual` refused because someone else holds the node records no
+/// residual, so the holder's work isn't waived under them: neither a person's
+/// nor the holder's own coordinator's (`wrk` reports to `orchestrator`), each
+/// of whom may record one.
 #[test]
 fn done_residual_is_atomic_with_lease_refusal() {
     let f = Fixture::new("Body.\n");
@@ -5013,7 +4981,7 @@ fn done_residual_is_atomic_with_lease_refusal() {
     assert_eq!(f.state("F1"), "open", "nothing recorded");
 }
 
-/// A29: condition 2's out-of-range verified findings are never waived:
+/// Condition 2's out-of-range verified findings are never waived:
 /// `--residual` refuses with the gate's failure and records nothing.
 #[test]
 fn done_residual_never_waives_an_uncontained_verified_finding() {
@@ -5028,10 +4996,10 @@ fn done_residual_never_waives_an_uncontained_verified_finding() {
     assert_eq!(issues["entries"], json!([]), "nothing recorded");
 }
 
-/// The orchestrator on #11043: a person may run `done --residual` outside
-/// a turn; inside one it's refused, gate passing or not, and plain `done`
-/// as a person stays refused. A person's `entry residual` follows the same
-/// rule (Command::Entry in the human:* allowance).
+/// A person may run `done --residual` outside a turn; inside one it's
+/// refused, gate passing or not, and plain `done` as a person stays refused.
+/// A person's `entry residual` follows the same rule (Command::Entry in the
+/// human:* allowance).
 #[test]
 fn a_persons_residuals_run_outside_turns_only() {
     let f = Fixture::new("Body.\n");
@@ -5067,9 +5035,9 @@ fn a_persons_residuals_run_outside_turns_only() {
     assert_eq!(f.read_status(), (json!("done"), Value::Null));
 }
 
-/// Terra's #11125: a findings verdict with no backing finding, and a
-/// verify whose SHA undoes the fix, are refusals on the ledger's state:
-/// their own codes, exit 5, never a usage error.
+/// A findings verdict with no backing finding, and a verify whose SHA undoes
+/// the fix, are refusals on the ledger's state: their own codes, exit 5,
+/// never a usage error.
 #[test]
 fn ledger_state_refusals_exit_as_conflicts() {
     let f = Fixture::new("Body.\n");
@@ -5113,10 +5081,10 @@ fn ledger_state_refusals_exit_as_conflicts() {
     assert_eq!((code, refused.as_str()), (5, "entry.verdict_unbacked"));
 }
 
-/// Terra's #11173, major: only the exact lowercase `human:` is a person
-/// for ledger ops. `HUMAN:peer` is refused as `msg.human_actor`, inside a
-/// turn and out of one, for `done --residual` and `entry add`, and
-/// records nothing; so is a malformed name after the prefix (#11205).
+/// Only the exact lowercase `human:` is a person for ledger ops. `HUMAN:peer`
+/// is refused as `msg.human_actor`, inside a turn and out of one, for
+/// `done --residual` and `entry add`, and records nothing; so is a malformed
+/// name after the prefix.
 #[test]
 fn a_mixed_case_human_name_is_never_a_person() {
     let f = Fixture::new("Body.\n");
@@ -5127,7 +5095,7 @@ fn a_mixed_case_human_name_is_never_a_person() {
         ("human:", &[][..]),
         ("human:peer ", &[][..]),
         ("human:Ana", &[][..]),
-        ("human:ni\nck", &[][..]),
+        ("human:pe\ner", &[][..]),
     ] {
         for args in [
             &["done", NODE, "--residual", "x"][..],
@@ -5156,7 +5124,7 @@ fn typed_list_and_show_print_what_the_store_records_gave() {
     let f = Fixture::new("Body.\n\n# Requirements\n\n- R1: The thing shall work.\n");
     let checked = |actor: &str, args: &[&str]| -> Value {
         let (code, envelope) = f.run(actor, args);
-        // A failed gate exits 2 with its data (orchestrator #17713).
+        // A failed gate exits 2 with its data.
         let failed_gate = args[..2] == ["entry", "gate"] && envelope["data"]["ok"] == false;
         assert_eq!(
             code,
@@ -5165,9 +5133,8 @@ fn typed_list_and_show_print_what_the_store_records_gave() {
         );
         common::conforms_envelope(&envelope);
         // The producer check too: a nested key its type doesn't declare
-        // fails, so a context key that fell back to the record's `other`
-        // (its stored value not its type's) fails here, never passes as
-        // typed (Terra's review of bfc039d0, minor 1).
+        // fails, so a context key that fell back to the record's `other` (its
+        // stored value not its type's) fails here, never passes as typed.
         let command = args[..2].join(".");
         let schema = common::schema(&command);
         let mut errors = Vec::new();
@@ -5955,14 +5922,14 @@ fn verify_and_review_complete_from_a_checkout_at_another_head_are_refused() {
     assert_eq!(f.state("V1"), "closed");
 }
 
-/// ROUNDNODE: a node created on the graph after the candidate's base is in
-/// no tree the candidate has, yet its reviewer verifies, gives its verdict
-/// and completes the round from a checkout at the candidate's head: those
-/// ops resolve the node on the graph authority, and the head check stays
-/// exact, so a checkout at another head is still refused naming both.
+/// A node created on the graph after the candidate's base is in no tree the
+/// candidate has, yet its reviewer verifies, gives its verdict and completes
+/// the round from a checkout at the candidate's head: those ops resolve the
+/// node on the graph authority, and the head check stays exact, so a checkout
+/// at another head is still refused naming both.
 #[test]
 fn a_round_closes_from_the_candidate_checkout_on_a_node_newer_than_its_base() {
-    const NEWER: &str = "task-01a20a55-1403-7000-8000-0000000000aa";
+    const NEWER: &str = "task-01920a55-1403-7000-8000-0000000000aa";
     let f = Fixture::new("Body.\n");
     let base = f.git(&["rev-parse", "HEAD"]);
     f.commit_graph(
@@ -6124,17 +6091,16 @@ impl Fixture {
     }
 }
 
-/// ROUNDNODE review 1, F1: a candidate that predates the graph's switch to
-/// local work has the old config, which names no store work folder. A
-/// reviewer's verdict at its head reads the task's folder from the graph
-/// authority's config, as it reads the task: a first verdict is keyed to
-/// the graph's folder, where graph-scoped readers find it, and a verdict on
-/// a requirement a person already recorded there isn't refused as another
-/// graph's. Local work is named only by its full id too (V4 F5): a verdict
-/// by its title is refused, recording nothing.
+/// A candidate that predates the graph's switch to local work has the old
+/// config, which names no store work folder. A reviewer's verdict at its head
+/// reads the task's folder from the graph authority's config, as it reads the
+/// task: a first verdict is keyed to the graph's folder, where graph-scoped
+/// readers find it, and a verdict on a requirement a person already recorded
+/// there isn't refused as another graph's. Local work is named only by its
+/// full id too: a verdict by its title is refused, recording nothing.
 #[test]
 fn a_verdict_on_local_work_keys_the_requirement_by_the_graphs_config() {
-    const LOCAL: &str = "task-01a20a55-1403-7000-8000-0000000000bb";
+    const LOCAL: &str = "task-01920a55-1403-7000-8000-0000000000bb";
     let f = Fixture::new("Body.\n");
     let base = f.git(&["rev-parse", "HEAD"]);
     f.commit_graph(
@@ -6192,8 +6158,8 @@ fn a_verdict_on_local_work_keys_the_requirement_by_the_graphs_config() {
     assert_eq!(f.graph_folder(LOCAL, "R2"), folder);
 }
 
-/// The refusal of a head-checked op whose node isn't named by its full
-/// id (ROUNDNODE V4 F5): `entry.bad_op`, with the hint asking for it.
+/// The refusal of a head-checked op whose node isn't named by its full id:
+/// `entry.bad_op`, with the hint asking for it.
 fn refused_short_handle(code: i32, envelope: &Value) {
     assert_ne!(code, 0, "{envelope:#}");
     let refusal = envelope["diagnostics"]
@@ -6215,7 +6181,7 @@ fn refused_short_handle(code: i32, envelope: &Value) {
 }
 
 /// A task the graph gives NODE's old title to, after NODE is renamed there.
-const REUSED: &str = "task-01a20a55-1403-7000-8000-0000000000cc";
+const REUSED: &str = "task-01920a55-1403-7000-8000-0000000000cc";
 
 /// A fixture whose graph renames NODE and gives REUSED its old title,
 /// "Ledger fixture", after the base: the candidate checkout, at the
@@ -6242,11 +6208,11 @@ fn reused_title() -> (Fixture, String) {
     (f, head)
 }
 
-/// ROUNDNODE review 1, F2 (V4 F5): one head-checked row never moves the
-/// other rows of an `entry update` to another reading of the handle. A
-/// call with a head-checked op names its node by its full id or is refused
-/// whole, writing nothing; on its own the `add` reads a title in this
-/// checkout, and a mixed call by the full id applies each op.
+/// One head-checked row never moves the other rows of an `entry update` to
+/// another reading of the handle. A call with a head-checked op names its
+/// node by its full id or is refused whole, writing nothing; on its own the
+/// `add` reads a title in this checkout, and a mixed call by the full id
+/// applies each op.
 #[test]
 fn a_head_checked_row_never_moves_the_other_rows_node() {
     let (f, head) = reused_title();
@@ -6279,11 +6245,11 @@ fn a_head_checked_row_never_moves_the_other_rows_node() {
     assert_eq!(f.state("R1"), "met");
 }
 
-/// ROUNDNODE V2 F3 (V4 F5): a head-checked op alone, addressed by a title
-/// the checkout reads as NODE and the graph as REUSED, is refused before any
-/// node is read, recording nothing on either, though rounds on both name the
-/// reviewer at this head; so is a verify naming its finding by that title
-/// (`<title>#F1`). By REUSED's full id the verdict is recorded there alone.
+/// A head-checked op alone, addressed by a title the checkout reads as NODE
+/// and the graph as REUSED, is refused before any node is read, recording
+/// nothing on either, though rounds on both name the reviewer at this head;
+/// so is a verify naming its finding by that title (`<title>#F1`). By
+/// REUSED's full id the verdict is recorded there alone.
 #[test]
 fn a_lone_verdict_by_a_reused_title_is_refused() {
     let (f, head) = reused_title();
@@ -6310,16 +6276,15 @@ fn a_lone_verdict_by_a_reused_title_is_refused() {
     assert!(recorded(REUSED) && !recorded(NODE));
 }
 
-/// ROUNDNODE V3 F4 (V4 F5): the candidate predates both tasks. The graph
-/// renames task A after the base and gives A's old title to task B; rounds
-/// on both name the reviewer at this head. A verdict meant for A, sent by
-/// that title, and the round's completion by it, are refused before any
-/// node is read, recording nothing on either. By A's full id the verdict
-/// is recorded on A alone.
+/// The candidate predates both tasks. The graph renames task A after the base
+/// and gives A's old title to task B; rounds on both name the reviewer at
+/// this head. A verdict meant for A, sent by that title, and the round's
+/// completion by it, are refused before any node is read, recording nothing
+/// on either. By A's full id the verdict is recorded on A alone.
 #[test]
 fn a_verdict_by_a_title_the_candidate_cannot_confirm_is_refused() {
-    const A: &str = "task-01a20a55-1403-7000-8000-0000000000dd";
-    const B: &str = "task-01a20a55-1403-7000-8000-0000000000ee";
+    const A: &str = "task-01920a55-1403-7000-8000-0000000000dd";
+    const B: &str = "task-01920a55-1403-7000-8000-0000000000ee";
     let f = Fixture::new("Body.\n");
     let base = f.git(&["rev-parse", "HEAD"]);
     let task = |id: &str, title: &str| {
@@ -6371,9 +6336,9 @@ fn a_verdict_by_a_title_the_candidate_cannot_confirm_is_refused() {
 }
 
 /// The `review_finding` MCP tool reaches only a node with an open review
-/// round naming the caller (the orchestrator's ruling on review 1's F2):
-/// before a round, for a reviewer the round doesn't name, and after the
-/// round closes, it's refused with `entry.not_allowed` and adds nothing.
+/// round naming the caller: before a round, for a reviewer the round doesn't
+/// name, and after the round closes, it's refused with `entry.not_allowed`
+/// and adds nothing.
 #[test]
 fn review_finding_reaches_only_a_node_whose_open_round_names_you() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -6415,9 +6380,9 @@ fn review_finding_reaches_only_a_node_whose_open_round_names_you() {
     assert_eq!(findings().as_array().map(Vec::len), Some(1));
 }
 
-/// MCPAUTH F1: the `review_finding` MCP tool takes an explicit `null` for
-/// `text` or `anchor` as omitted, as it did before it ran on its own row:
-/// the named reviewer's finding is recorded without them.
+/// The `review_finding` MCP tool takes an explicit `null` for `text` or
+/// `anchor` as omitted, as it did before it ran on its own row: the named
+/// reviewer's finding is recorded without them.
 #[test]
 fn review_finding_takes_a_null_text_or_anchor_as_omitted() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -6446,13 +6411,13 @@ fn review_finding_takes_a_null_text_or_anchor_as_omitted() {
     );
 }
 
-/// MCPAUTH R1: `review_finding`'s round check is the ledger's, on its
-/// one op `review.finding`, so the CLI applies it exactly as the MCP tool
-/// does, through `entry finding` (the tool's own row) and an `entry update`
-/// op alike: before a round, for a reviewer the round doesn't name, and
-/// after the round closes it's refused with `entry.not_allowed` (the
-/// command exits non-zero, `ok: false`) and adds nothing; the named
-/// reviewer's finding is recorded in its name.
+/// `review_finding`'s round check is the ledger's, on its one op
+/// `review.finding`, so the CLI applies it exactly as the MCP tool does,
+/// through `entry finding` (the tool's own row) and an `entry update` op
+/// alike: before a round, for a reviewer the round doesn't name, and after
+/// the round closes it's refused with `entry.not_allowed` (the command exits
+/// non-zero, `ok: false`) and adds nothing; the named reviewer's finding is
+/// recorded in its name.
 #[test]
 fn a_review_finding_op_from_the_cli_needs_an_open_round_naming_you() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -6963,11 +6928,11 @@ fn a_clean_reply_answering_two_review_requests_completes_neither() {
     assert_eq!(f.state("V2"), "closed");
 }
 
-/// FINDINGSIMPORT R1: a non-clean reply answering exactly one request
-/// completes its round with verdict `findings`, every `F<n>` line a
-/// finding on the ledger opened by the reviewer with the import's
-/// provenance, an explicit severity marker over the line's first
-/// severity word. A later reply from the same reviewer adds nothing.
+/// A non-clean reply answering exactly one request completes its round with
+/// verdict `findings`, every `F<n>` line a finding on the ledger opened by
+/// the reviewer with the import's provenance, an explicit severity marker
+/// over the line's first severity word. A later reply from the same reviewer
+/// adds nothing.
 #[test]
 fn an_imported_findings_reply_records_its_findings_as_the_reviewer_and_completes() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -7033,9 +6998,9 @@ fn an_imported_findings_reply_records_its_findings_as_the_reviewer_and_completes
     assert!(f.run("rev", &["entry", "show", NODE, "F3"]).0 != 0);
 }
 
-/// FINDINGSIMPORT R1: all or nothing. One finding the ledger refuses (a
-/// text over its bound, never cut) leaves no finding and no completion,
-/// and the import record names the refused `F<n>` and why.
+/// A findings import is all or nothing. One finding the ledger refuses (a
+/// text over its bound, never cut) leaves no finding and no completion, and
+/// the import record names the refused `F<n>` and why.
 #[test]
 fn an_imported_findings_reply_with_a_refused_finding_records_nothing() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -7067,11 +7032,10 @@ fn an_imported_findings_reply_with_a_refused_finding_records_nothing() {
     );
 }
 
-/// FINDINGSIMPORT R2: the late-reply guard and the reply's binding. A
-/// findings reply to another message (not the request), one answering
-/// two requests (both attested, or only one of them: every review request
-/// it references counts), and one after the round closed each complete
-/// nothing and open no finding.
+/// The late-reply guard and the reply's binding. A findings reply to another
+/// message (not the request), one answering two requests (both attested, or
+/// only one of them: every review request it references counts), and one
+/// after the round closed each complete nothing and open no finding.
 #[test]
 fn an_imported_findings_reply_that_answers_no_one_open_request_completes_nothing() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -7118,10 +7082,9 @@ fn an_imported_findings_reply_that_answers_no_one_open_request_completes_nothing
     assert!(f.run("rev", &["entry", "show", NODE, "F1"]).0 != 0);
 }
 
-/// FINDINGSIMPORT review 2: a review 2 reply's audit (its disposition
-/// table and `F<n> fixed` lines) opens no finding; its one new finding
-/// does, at the stated verdict when its heading names no severity, a
-/// severity word in its prose (`info`) aside (F5).
+/// A review 2 reply's audit (its disposition table and `F<n> fixed` lines)
+/// opens no finding; its one new finding does, at the stated verdict when its
+/// heading names no severity, a severity word in its prose (`info`) aside.
 #[test]
 fn a_review_2_reply_records_only_its_new_finding_at_the_stated_verdict() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -7152,9 +7115,9 @@ fn a_review_2_reply_records_only_its_new_finding_at_the_stated_verdict() {
     assert!(f.run("rev", &["entry", "show", NODE, "F2"]).0 != 0);
 }
 
-/// FINDINGSIMPORT review 1 F1: with two open rounds for one reviewer on a
-/// node, the first round's imported findings don't stop the second's
-/// reply from recording its own findings and completing its round.
+/// With two open rounds for one reviewer on a node, the first round's
+/// imported findings don't stop the second's reply from recording its own
+/// findings and completing its round.
 #[test]
 fn a_reviewers_findings_replies_to_two_open_rounds_each_complete_their_round() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -7187,9 +7150,9 @@ fn a_reviewers_findings_replies_to_two_open_rounds_each_complete_their_round() {
     assert_eq!(f2["entry"]["severity"], "minor", "{f2}");
 }
 
-/// FINDINGSIMPORT review 1 F4: an imported finding that repeats an open
-/// one seconds it as the reviewer, with the import's provenance on the
-/// second (the finding's `seconds`) as on an opened one.
+/// An imported finding that repeats an open one seconds it as the reviewer,
+/// with the import's provenance on the second (the finding's `seconds`) as on
+/// an opened one.
 #[test]
 fn an_imported_finding_that_repeats_an_open_one_seconds_it_with_its_provenance() {
     let f = Fixture::new("# Requirements\n\n- R1: Works.\n");
@@ -7400,7 +7363,7 @@ fn a_fixes_trailer_records_the_fix_when_a_round_opens_and_a_clean_round_verifies
     );
     f.commit_message(
         Some(("src/handle.rs", "// closed\n")),
-        "handle: closed\n\nTask: task-01a1878e-3e6f-710b-9d01-000000000000\nFixes: F3\n",
+        "handle: closed\n\nTask: task-0192f3a4-0000-7000-8000-00000000c103\nFixes: F3\n",
     );
     let head = f.commit_message(
         Some(("src/name.rs", "// named\n")),
@@ -7673,13 +7636,12 @@ fn a_recorded_fixes_trailer_does_not_refix_a_reopened_finding() {
     assert_eq!(finding["entry"]["fix_commits"], json!([x, z]), "{finding}");
 }
 
-/// ENTRYREPOINT on real commits (credleft's F3): F1's fix x is amended
-/// only to change its author, giving y with x's tree. y's trailer
-/// declares it beside x, the clean round over h1..y verifies F1 at y, and
-/// the gate fails `needs_reverify` for x, its hint naming the re-point
-/// (R2). `entry fix --repoint` re-points x to y with no reopen and no new
-/// round, and the gate passes (R1); a re-point to a commit with another
-/// tree is refused (N).
+/// On real commits: F1's fix x is amended only to change its author, giving y
+/// with x's tree. y's trailer declares it beside x, the clean round over
+/// h1..y verifies F1 at y, and the gate fails `needs_reverify` for x, its
+/// hint naming the re-point. `entry fix --repoint` re-points x to y with no
+/// reopen and no new round, and the gate passes; a re-point to a commit with
+/// another tree is refused.
 #[test]
 fn an_identity_only_amend_is_re_pointed_with_entry_fix() {
     let f = Fixture::new("Body.\n");
@@ -7887,7 +7849,7 @@ fn entry_list_shows_body_requirements_before_any_verdict() {
 
 /// A requirement the body retires and no verdict has recorded lists as
 /// `retired`, not omitted and not `unverified`, on the CLI and over MCP
-/// alike, so `entry list` always matches the body (D1, 2026-11-13).
+/// alike, so `entry list` always matches the body.
 #[test]
 fn entry_list_shows_a_retired_body_requirement_as_retired() {
     let f = Fixture::new(
@@ -7933,8 +7895,8 @@ fn entry_list_shows_a_retired_body_requirement_as_retired() {
 /// named prints today's shape (a batch read for listings).
 #[test]
 fn entry_list_reads_several_nodes_or_all_of_them() {
-    const B: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
-    const C: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e5";
+    const B: &str = "task-0192f3a4-0000-7000-8000-00000000c105";
+    const C: &str = "task-0192f3a4-0000-7000-8000-00000000c106";
     let f = Fixture::new("Body.\n");
     for (id, path) in [(B, ".mdkg/work/task-b.md"), (C, ".mdkg/work/task-c.md")] {
         let text = format!(
@@ -8076,12 +8038,12 @@ fn entry_list_all_carries_body_requirement_rows() {
 }
 
 /// A second task, for covers by another task's review.
-const OTHER: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+const OTHER: &str = "task-0192f3a4-0000-7000-8000-00000000c105";
 
 impl Fixture {
-    /// Commits task OTHER's node on main, and brings the graph checkout up
-    /// to it: OTHER's round completes from a checkout at its head, which
-    /// resolves the node on the graph authority (ROUNDNODE).
+    /// Commits task OTHER's node on main, and brings the graph checkout up to
+    /// it: OTHER's round completes from a checkout at its head, which
+    /// resolves the node on the graph authority.
     fn add_other_node(&self) {
         self.commit(
             ".mdkg/work/task-other.md",
@@ -8177,11 +8139,11 @@ fn text_of(lines: &[String]) -> String {
     lines.join("\n") + "\n"
 }
 
-/// GATELAND R4 with F434's rule, (a): a landed path another task changed
-/// after NODE's landing, on its own lane off main, merged cleanly into the
-/// judged head, is that task's landing, which its own gate judges with
-/// its round open, clean or with findings (content protection is
-/// GATESCOPE's); NODE's gate passes, and `done` settles it.
+/// A landed path another task changed after NODE's landing, on its own lane
+/// off main, merged cleanly into the judged head, is that task's landing,
+/// which its own gate judges with its round open, clean or with findings
+/// (content protection is another check's); NODE's gate passes, and `done`
+/// settles it.
 #[test]
 fn another_tasks_later_landing_is_its_own_gates_to_judge() {
     for verdict in [Some("clean"), Some("findings"), None] {
@@ -8217,10 +8179,9 @@ fn another_tasks_later_landing_is_its_own_gates_to_judge() {
     }
 }
 
-/// F434's rule, (b), with GATELAND R4: a wave's fix commit that changed
-/// a landed path is covered once a main tip holds it and the wave's
-/// recorded receipt holds it (WAVERCPTREQ), whatever its message says;
-/// judged at a head main doesn't hold, or with no receipt, it isn't.
+/// A wave's fix commit that changed a landed path is covered once a main tip
+/// holds it and the wave's recorded receipt holds it, whatever its message
+/// says; judged at a head main doesn't hold, or with no receipt, it isn't.
 #[test]
 fn a_wave_fix_commit_main_holds_is_covered() {
     let f = Fixture::new("Body.\n");
@@ -8248,11 +8209,10 @@ fn a_wave_fix_commit_main_holds_is_covered() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// WAVERCPTREQ R1 (WAVECOVER's review 1 F1) with GATELAND R2: a worker's
-/// own commit on its lane after its final round, whatever its message
-/// says (a `Wave-fix:` line or none), is that worker's word alone. Landed
-/// with the reviewed head, it is residue: with no receipt for the wave,
-/// with the wave's receipt, which holds the landing's resolution, and
+/// A worker's own commit on its lane after its final round, whatever its
+/// message says (a `Wave-fix:` line or none), is that worker's word alone.
+/// Landed with the reviewed head, it is residue: with no receipt for the
+/// wave, with the wave's receipt, which holds the landing's resolution, and
 /// with a receipt listing it, it stays `not_covered` (a receipt covers no
 /// residue). A round over it covers it. The gate starts no git.
 #[test]
@@ -8306,7 +8266,7 @@ fn a_workers_own_wave_fix_line_covers_only_what_a_wave_receipt_holds() {
         // came in through the merge's other parent.
         f.receipt("wave-1", &start, &merge, &[]);
         not_covered("a receipt that doesn't hold it");
-        // The coordinator lists it: a receipt covers no residue (R2).
+        // The coordinator lists it: a receipt covers no residue.
         let r = f.receipt("wave-1", &start, &merge, &[&w]);
         assert_eq!(r["commits"], json!([w]), "{r:#}");
         assert_eq!(r["changed"], true, "{r:#}");
@@ -8324,10 +8284,9 @@ fn a_workers_own_wave_fix_line_covers_only_what_a_wave_receipt_holds() {
     }
 }
 
-/// WAVERCPTREQ review 1's F1: a receipt stands only for a wave that
-/// landed. A receipt recorded for a wave head main doesn't hold covers
-/// nothing, even when main fast-forwards to a commit on that head's line;
-/// once main holds the head, it covers.
+/// A receipt stands only for a wave that landed. A receipt recorded for a
+/// wave head main doesn't hold covers nothing, even when main fast-forwards
+/// to a commit on that head's line; once main holds the head, it covers.
 #[test]
 fn a_receipt_for_a_wave_that_never_landed_covers_nothing() {
     let f = Fixture::new("Body.\n");
@@ -8364,8 +8323,8 @@ fn a_receipt_for_a_wave_that_never_landed_covers_nothing() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// WAVERCPTREQ review 1's F3: a person records a wave's receipt outside a
-/// turn, as the design says; inside a turn it's refused.
+/// A person records a wave's receipt outside a turn, as the design says;
+/// inside a turn it's refused.
 #[test]
 fn a_person_records_a_wave_receipt_outside_a_turn_only() {
     let f = Fixture::new("Body.\n");
@@ -8386,10 +8345,10 @@ fn a_person_records_a_wave_receipt_outside_a_turn_only() {
     assert_eq!(r["changed"], true, "{r:#}");
 }
 
-/// WAVERCPTREQ: a wave's receipt has one range. Recording it again with
-/// that range changes nothing, or adds the commits not yet listed; another
-/// range, a base the head doesn't hold, a commit outside the range and a
-/// name that isn't one word are refused, and change nothing.
+/// A wave's receipt has one range. Recording it again with that range changes
+/// nothing, or adds the commits not yet listed; another range, a base the
+/// head doesn't hold, a commit outside the range and a name that isn't one
+/// word are refused, and change nothing.
 #[test]
 fn a_wave_receipt_has_one_range_and_takes_only_commits_in_it() {
     let f = Fixture::new("Body.\n");
@@ -8445,14 +8404,13 @@ fn a_wave_receipt_has_one_range_and_takes_only_commits_in_it() {
     assert_eq!(kept["seq"], listed["seq"], "{kept:#}");
 }
 
-/// WAVECOVER with GATELAND R4: the wave's own commits on its integrate
-/// branch, a merge whose resolution of a landed path is its own (no empty
-/// remerge) and the regeneration, are covered once main holds them and the
-/// wave's receipt is recorded (WAVERCPTREQ; before it, nothing), whatever
-/// message each wave runner writes (the host's `Wave:` lines, wave.sh's
-/// integrate branch, a `Wave-fix:` line, or none). What the wave merged
-/// from another lane off main is that lane's landing, judged by its own
-/// gate, even a change to NODE's landed line.
+/// The wave's own commits on its integrate branch, a merge whose resolution
+/// of a landed path is its own (no empty remerge) and the regeneration, are
+/// covered once main holds them and the wave's receipt is recorded (before
+/// it, nothing), whatever message each wave runner writes (the host's `Wave:`
+/// lines, wave.sh's integrate branch, a `Wave-fix:` line, or none). What the
+/// wave merged from another lane off main is that lane's landing, judged by
+/// its own gate, even a change to NODE's landed line.
 #[test]
 fn the_waves_own_merge_and_regeneration_cover_as_the_wave_runners_write_them() {
     let host = (
@@ -8503,7 +8461,7 @@ fn the_waves_own_merge_and_regeneration_cover_as_the_wave_runners_write_them() {
         assert_eq!(code, 2, "not on main yet: {envelope:#}");
         f.git(&["checkout", "-q", "main"]);
         f.git(&["merge", "-q", "--ff-only", "integrate/wave-w1"]);
-        // Main holds them, but no receipt does yet (WAVERCPTREQ).
+        // Main holds them, but no receipt does yet.
         let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
         assert_eq!(code, 2, "{merge_msg}, no receipt: {envelope:#}");
         f.receipt("w1", &from, &regen, &[]);
@@ -8512,17 +8470,17 @@ fn the_waves_own_merge_and_regeneration_cover_as_the_wave_runners_write_them() {
     }
 }
 
-/// WAVECOVER's backfill for a wave's fix already landed with no wave line
-/// (TRUSTCHECK's and K4's Linux-leg fixes on 2026-11-17, which name only
-/// their task): a coordinator records it as a finding's fix commit and
-/// attests it at main, and K6b's attested fix covers itself. wave.sh's
-/// regeneration beside it needs nothing beyond its wave's receipt.
+/// The backfill for a wave's fix already landed with no wave line (a fix
+/// whose message names only its task): a coordinator records it as a
+/// finding's fix commit and attests it at main, and the attested fix covers
+/// itself. wave.sh's regeneration beside it needs nothing beyond its wave's
+/// receipt.
 #[test]
 fn a_coordinator_attests_landed_wave_commits_without_the_line() {
     let f = Fixture::new("Body.\n");
     let (mut lines, _) = f.reviewed_lane();
-    // The wave's fix, made on the lane after its final round, and landed
-    // with it.
+    // The wave's fix, made on the lane after its final round, and landed with
+    // it.
     lines[9] = "line 10, a Linux-leg fix".into();
     let leg = f.commit_message(
         Some(("src/a.rs", &text_of(&lines))),
@@ -8566,10 +8524,10 @@ fn a_coordinator_attests_landed_wave_commits_without_the_line() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// K6b through the CLI and real git: review 2's finding, fixed after
-/// NODE's landing on the line its round reviewed, covers itself once the
-/// worker attests the fix and main holds it. Unattested or not yet on
-/// main, the path is `not_covered`; a later commit is, named as text.
+/// Through the CLI and real git: review 2's finding, fixed after NODE's
+/// landing on the line its round reviewed, covers itself once the worker
+/// attests the fix and main holds it. Unattested or not yet on main, the path
+/// is `not_covered`; a later commit is, named as text.
 #[test]
 fn an_attested_fix_main_holds_covers_the_reviewed_line_it_changed() {
     let f = Fixture::new("Body.\n");
@@ -8611,8 +8569,8 @@ fn an_attested_fix_main_holds_covers_the_reviewed_line_it_changed() {
             "{envelope:#}"
         );
     }
-    // A clean merge lands it (R4), and main holding the attested fix
-    // settles `fixes_unverified`.
+    // A clean merge lands it, and main holding the attested fix settles
+    // `fixes_unverified`.
     f.git(&["checkout", "-q", "main"]);
     f.git(&["merge", "-q", "--no-ff", "--no-edit", "agent/w"]);
     let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
@@ -8646,12 +8604,12 @@ fn an_attested_fix_main_holds_covers_the_reviewed_line_it_changed() {
     );
 }
 
-/// R3 kept, with GATELAND R4: a commit after NODE's final round straight on
-/// main's line, whatever its message names (NODE's task or nothing),
-/// covers nothing (`main_unattributed`). On NODE's lane, landed late by a
-/// later clean merge of the lane, R4 takes the merge as main's writer's
-/// (WAVERCPTREQ's stricter rule is GATESCOPE's). Another task's later
-/// landing of the same path is its own gate's.
+/// A commit after NODE's final round straight on main's line, whatever its
+/// message names (NODE's task or nothing), covers nothing
+/// (`main_unattributed`). On NODE's lane, landed late by a later clean merge
+/// of the lane, the gate takes the merge as main's writer's (the stricter
+/// receipt rule is another check's). Another task's later landing of the same
+/// path is its own gate's.
 #[test]
 fn own_and_unnamed_commits_after_the_final_round_cover_nothing() {
     for (message, on_lane) in [
@@ -8690,7 +8648,7 @@ fn own_and_unnamed_commits_after_the_final_round_cover_nothing() {
         };
         let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
         if on_lane {
-            // A later clean merge of the lane is a main-line cover (R4).
+            // A later clean merge of the lane is a main-line cover.
             assert_eq!(code, 0, "{message} (lane): {envelope:#}");
             continue;
         }
@@ -8711,14 +8669,13 @@ fn own_and_unnamed_commits_after_the_final_round_cover_nothing() {
     }
 }
 
-/// GATELAND R2: a merge of main into the lane after its final round,
-/// whose result is what a clean three-way merge of its parents gives (an
-/// empty remerge diff), is covered in the landing's residue; what main
-/// brought in was main's already. Here main already held the lane's first
-/// commit, another task changed that reviewed line on main under its own
-/// clean round, and the lane's merge of main combined it with the lane's
-/// later reviewed line. The same merge with a hand edit of its own, on
-/// the reviewed path or another, is residue.
+/// A merge of main into the lane after its final round, whose result is what
+/// a clean three-way merge of its parents gives (an empty remerge diff), is
+/// covered in the landing's residue; what main brought in was main's already.
+/// Here main already held the lane's first commit, another task changed that
+/// reviewed line on main under its own clean round, and the lane's merge of
+/// main combined it with the lane's later reviewed line. The same merge with
+/// a hand edit of its own, on the reviewed path or another, is residue.
 #[test]
 fn a_clean_remerge_of_main_after_the_final_round_is_covered() {
     for edit in [None, Some("src/a.rs"), Some("src/b.rs")] {
@@ -8800,7 +8757,7 @@ fn a_clean_remerge_of_main_after_the_final_round_is_covered() {
 /// Writes and commits an active goal whose scope is `scope`, and brings
 /// the graph checkout up to main: its id.
 fn scoped_goal(f: &Fixture, scope: &[&str]) -> &'static str {
-    let goal = "goal-01a1f1ad-bb5c-777b-b5a6-0000000000a0";
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c114";
     fs::write(
         f.repo.join(".mdkg/work/goal-ready.md"),
         format!(
@@ -8887,8 +8844,8 @@ fn gate_in_process(f: &Fixture, actor: &str, node: &str) -> (Value, Vec<(String,
     (serde_json::to_value(&report.data).expect("data"), said)
 }
 
-/// Every ref, both checkouts' HEADs and both working trees' changes:
-/// what a gate that synced anything would move (GATEGRAPH N1).
+/// Every ref, both checkouts' HEADs and both working trees' changes: what a
+/// gate that synced anything would move.
 fn refs_and_trees(f: &Fixture) -> Vec<String> {
     let graph = f.graph();
     let g = graph.to_str().expect("graph");
@@ -8901,14 +8858,14 @@ fn refs_and_trees(f: &Fixture) -> Vec<String> {
     ]
 }
 
-/// GATEGRAPH R1 and N1: a node filed on the room's graph, which this
-/// checkout's tree doesn't have yet, is gated from this checkout through
-/// the CLI and the in-process kernel call alike: it's resolved on the
-/// graph, and nothing is synced or moved to find it. A node both hold,
-/// whose copies agree, is the one node, with no warning (N2).
+/// A node filed on the room's graph, which this checkout's tree doesn't have
+/// yet, is gated from this checkout through the CLI and the in-process kernel
+/// call alike: it's resolved on the graph, and nothing is synced or moved to
+/// find it. A node both hold, whose copies agree, is the one node, with no
+/// warning.
 #[test]
 fn the_gate_finds_a_node_filed_on_the_graph_before_the_checkout_syncs() {
-    const FILED: &str = "task-01a21faf-9b42-7000-8000-0000000000a1";
+    const FILED: &str = "task-01921faf-9b42-7000-8000-0000000000a1";
     let f = Fixture::new("Body.\n");
     f.commit_graph(
         ".mdkg/work/task-filed.md",
@@ -8950,11 +8907,11 @@ fn the_gate_finds_a_node_filed_on_the_graph_before_the_checkout_syncs() {
     assert!(calls.is_empty(), "started git: {calls:?}");
 }
 
-/// GATEGRAPH N2: where the graph's copy of a node differs from this
-/// checkout's in what the gate judges, the gate judges the graph's (its
-/// requirement, which this checkout's copy lacks, is open) and says so
-/// with `node.graph_copy`, through the CLI and the in-process call. Copies
-/// that differ only in what the gate never reads (prose, dates) agree.
+/// Where the graph's copy of a node differs from this checkout's in what the
+/// gate judges, the gate judges the graph's (its requirement, which this
+/// checkout's copy lacks, is open) and says so with `node.graph_copy`,
+/// through the CLI and the in-process call. Copies that differ only in what
+/// the gate never reads (prose, dates) agree.
 #[test]
 fn the_gate_judges_the_graphs_copy_where_the_checkouts_differs() {
     let f = Fixture::new("Body.\n");
@@ -9009,8 +8966,8 @@ fn the_gate_judges_the_graphs_copy_where_the_checkouts_differs() {
             .any(|(c, m)| c == "node.graph_copy" && m.contains(NODE) && m.contains(&at)),
         "{said:?}"
     );
-    // V1 F2: this checkout holds the same requirement, moved down by
-    // prose (it agrees), then reworded under the same id (it differs).
+    // This checkout holds the same requirement, moved down by prose (it
+    // agrees), then reworded under the same id (it differs).
     let checkout_copy = |requirement: &str| {
         format!(
             "---\nid: {NODE}\ntype: task\ntitle: Ledger fixture\nstatus: todo\n\
@@ -9052,13 +9009,12 @@ fn the_gate_judges_the_graphs_copy_where_the_checkouts_differs() {
     );
 }
 
-/// GATEGRAPH R2: a handle on neither the graph nor this checkout is
-/// `node.not_found`, naming the handle when it's a full id and both places
-/// looked in; any other handle is "that handle", quoting nothing typed
-/// (the orchestrator's E2/E4 ruling).
+/// A handle on neither the graph nor this checkout is `node.not_found`,
+/// naming the handle when it's a full id and both places looked in; any other
+/// handle is "that handle", quoting nothing typed.
 #[test]
 fn a_gate_on_a_node_neither_holds_names_both_places() {
-    const NOWHERE: &str = "task-01a21faf-9b42-7000-8000-0000000000ff";
+    const NOWHERE: &str = "task-01921faf-9b42-7000-8000-0000000000ff";
     let f = Fixture::new("Body.\n");
     let at = f.git(&[
         "-C",
@@ -9089,8 +9045,8 @@ fn a_gate_on_a_node_neither_holds_names_both_places() {
             .contains("markerhandle7"),
         "{envelope:#}"
     );
-    // V1 F1: with no graph ref or graph checkout recorded, this checkout
-    // is the one place there is, and the miss names it.
+    // With no graph ref or graph checkout recorded, this checkout is the one
+    // place there is, and the miss names it.
     f.git(&["config", "--unset", &format!("mdkg.graph.{GRAPH}.worktree")]);
     let (code, envelope) = f.run("rev", &["entry", "gate", NOWHERE]);
     assert_eq!(code, 3, "{envelope:#}");
@@ -9104,15 +9060,14 @@ fn a_gate_on_a_node_neither_holds_names_both_places() {
     );
 }
 
-/// READYHOLD R1 (task-01a1f1ad-bb5c): with no store (missing) or a
-/// readable one, the item is offered. When the review ledger exists but
-/// can't be read, the assigning reads (`goal next`, `next`, and the kernel
-/// call the host's dispatch makes) offer nothing and pass every item over as
-/// `review history unreadable`, with a `goal.ledger_unreadable` warning,
-/// while the display reads (`graph ready`, `goal current`) still show the
-/// item, with the same warning marking it unverified. Once the ledger reads
-/// again, the item is offered as before. The CLI's and the in-process
-/// kernel call's answers are the same (R3).
+/// With no store (missing) or a readable one, the item is offered. When the
+/// review ledger exists but can't be read, the assigning reads (`goal next`,
+/// `next`, and the kernel call the host's dispatch makes) offer nothing and
+/// pass every item over as `review history unreadable`, with a
+/// `goal.ledger_unreadable` warning, while the display reads (`graph ready`,
+/// `goal current`) still show the item, with the same warning marking it
+/// unverified. Once the ledger reads again, the item is offered as before.
+/// The CLI's and the in-process kernel call's answers are the same.
 #[test]
 fn an_unreadable_review_ledger_holds_every_item_from_assigning_reads() {
     let f = Fixture::new("Body.\n");
@@ -9147,7 +9102,7 @@ fn an_unreadable_review_ledger_holds_every_item_from_assigning_reads() {
     // read, but the review rounds don't.
     sql(
         "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, opened_ms, updated_ms) \
-             VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', 'V1', 'review', 'requested', 'r', jsonb('{}'), 0, 0)",
+             VALUES ('0192f3a4-0000-7000-8000-00000000c118', 'V1', 'review', 'requested', 'r', jsonb('{}'), 0, 0)",
     );
     let held = json!([{"id": NODE, "reason": "review history unreadable"}]);
     let (code, envelope) = f.run("wrk", &["goal", "next", goal]);
@@ -9196,7 +9151,7 @@ fn an_unreadable_review_ledger_holds_every_item_from_assigning_reads() {
         "{envelope:#}"
     );
     // Readable again: offered, with no warning.
-    sql("DELETE FROM entries WHERE node_uuid = '01a1f1ad-bb5c-777b-b5a6-0000000000ff'");
+    sql("DELETE FROM entries WHERE node_uuid = '0192f3a4-0000-7000-8000-00000000c118'");
     let (code, envelope) = f.run("wrk", &["goal", "next", goal]);
     assert_eq!(code, 0, "{envelope:#}");
     assert_eq!(envelope["data"]["node"]["id"], NODE, "{envelope:#}");
@@ -9208,20 +9163,20 @@ fn an_unreadable_review_ledger_holds_every_item_from_assigning_reads() {
     );
     let (data, _) = goal_next_in_process(&f, "wrk", goal);
     assert_eq!(data, envelope["data"], "in-process parity");
-    // A completed round whose data SQLite's JSON takes (JSON5) but that
-    // isn't JSON: its head can't be read, so nothing is offered (F1).
+    // A completed round whose data SQLite's JSON takes (JSON5) but that isn't
+    // JSON: its head can't be read, so nothing is offered.
     sql(
         "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, opened_ms, updated_ms) \
-             VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', 'V1', 'review', 'closed', 'r', \
+             VALUES ('0192f3a4-0000-7000-8000-00000000c118', 'V1', 'review', 'closed', 'r', \
              '{range: {sha: ''abc''}, request: ''r1''}', 0, 0)",
     );
     let (code, envelope) = f.run("wrk", &["goal", "next", goal]);
     assert_eq!(code, 0, "{envelope:#}");
     assert_eq!(envelope["data"]["passed_over"], held, "{envelope:#}");
     // The store file is cut to nothing, with no log to recover: the reads
-    // never make it again; the assigning ones fail with the store's error
-    // and still answer in the hold shape, every item held; the display
-    // ones show it, warned (F2, F6).
+    // never make it again; the assigning ones fail with the store's error and
+    // still answer in the hold shape, every item held; the display ones show
+    // it, warned.
     fs::write(&store, b"").expect("truncate");
     for end in ["-wal", "-shm"] {
         let mut side = store.clone().into_os_string();
@@ -9267,27 +9222,27 @@ fn an_unreadable_review_ledger_holds_every_item_from_assigning_reads() {
     );
 }
 
-/// READYHOLD R2 (task-01a1f1ad-bb5c): an archived, folded or superseded
-/// task (a withdrawing tag) is never offered by `goal next` or `next`
-/// whatever its status; `goal next` passes it over with the reason and the
-/// command that reopens it. Running that command (a batch that takes the
-/// tags off) reopens it, and it's offered again.
+/// An archived, folded or superseded task (a withdrawing tag) is never
+/// offered by `goal next` or `next` whatever its status; `goal next` passes
+/// it over with the reason and the command that reopens it. Running that
+/// command (a batch that takes the tags off) reopens it, and it's offered
+/// again.
 #[test]
 fn an_archived_folded_or_superseded_task_is_offered_only_once_reopened() {
     let f = Fixture::new("Body.\n");
     let tasks = [
         (
-            "task-01a1f1ad-bb5c-777b-b5a6-0000000000b1",
+            "task-0192f3a4-0000-7000-8000-00000000c115",
             "process, archived-2026-11-16",
             "archived",
         ),
         (
-            "task-01a1f1ad-bb5c-777b-b5a6-0000000000b2",
+            "task-0192f3a4-0000-7000-8000-00000000c116",
             "folded-into-672d",
             "folded",
         ),
         (
-            "task-01a1f1ad-bb5c-777b-b5a6-0000000000b3",
+            "task-0192f3a4-0000-7000-8000-00000000c117",
             "superseded, later-realign1116",
             "superseded",
         ),
@@ -9327,7 +9282,7 @@ fn an_archived_folded_or_superseded_task_is_offered_only_once_reopened() {
     assert_eq!(code, 0, "{envelope:#}");
     let data = &envelope["data"];
     assert!(data["node"].is_null(), "next offers none: {data:#}");
-    // It says what holds each, as `goal next` does (F5).
+    // It says what holds each, as `goal next` does.
     let held: Vec<&Value> = data["passed_over"]
         .as_array()
         .expect("held")
@@ -9518,26 +9473,22 @@ fn gate_cites_the_mail_sequences_and_effective_ranges_of_its_used_rounds() {
         .replace(NODE, &retyped)
         .replace("type: task", "type: bug");
     f.commit(NODE_PATH, &file);
-    // On the room's graph too, which the gate reads the node on first
-    // (GATEGRAPH).
+    // On the room's graph too, which the gate reads the node on first.
     f.commit_graph(NODE_PATH, &file);
     let gate = f.ok("rev", &["entry", "gate", &retyped]);
     assert_eq!(gate["final_round"], "V2");
     assert_eq!(gate["rounds"][1]["node"], retyped);
 }
 
-/// GATELAND R1 and R2 (ANALYSIS-opus §3(e), s1-s4, s7, F4 and F7): a
-/// no-ff landing of the reviewed head passes and names its landing, and
-/// `entry landing` answers what the gate's condition 2 judged. Anything
-/// else the landing's merged side brought fails as residue, whatever its
-/// message says: an unreviewed commit of the lane after its final round,
-/// trailered or not (s1, rc6 h2), a branch the lane merged in that no
-/// review holds (s4, rc6 i1/i2), even through an `-s ours` merge that
-/// threw it away, the lane's evil merge of main (s3, rc6 h1), its `-s
-/// ours` merge of advanced main (s7, F4), and a criss-cross merge (F7),
-/// never clean. The lane's clean merge of main
-/// passes (s2). A landed wave receipt listing them covers none (R2's four
-/// covers).
+/// A no-ff landing of the reviewed head passes and names its landing, and
+/// `entry landing` answers what the gate's condition 2 judged. Anything else
+/// the landing's merged side brought fails as residue, whatever its message
+/// says: an unreviewed commit of the lane after its final round, trailered or
+/// not, a branch the lane merged in that no review holds, even through an
+/// `-s ours` merge that threw it away, the lane's evil merge of main, its
+/// `-s ours` merge of advanced main, and a criss-cross merge, never clean.
+/// The lane's clean merge of main passes. A landed wave receipt listing them
+/// covers none.
 #[test]
 fn a_landing_brings_only_reviewed_work() {
     for plant in [
@@ -9657,12 +9608,11 @@ fn a_landing_brings_only_reviewed_work() {
     }
 }
 
-/// GATELAND R1 with V1's F3 history: a wrapper merge on main is followed
-/// to the wave's merge of the reviewed head only when a landed receipt's
-/// head is the wrapper's merged side. Without one the wrapper is the
-/// landing, so an adopting branch's own commit is residue and the
-/// wrapper's hand resolution is judged (F1); with the receipt, the wave's
-/// merge is the landing and its own line is the wave's.
+/// A wrapper merge on main is followed to the wave's merge of the reviewed
+/// head only when a landed receipt's head is the wrapper's merged side.
+/// Without one the wrapper is the landing, so an adopting branch's own commit
+/// is residue and the wrapper's hand resolution is judged; with the receipt,
+/// the wave's merge is the landing and its own line is the wave's.
 #[test]
 fn a_wrapper_merge_lands_through_a_receipt_only() {
     for plant in ["adopt", "evil", "wave"] {
@@ -9717,11 +9667,10 @@ fn a_wrapper_merge_lands_through_a_receipt_only() {
     }
 }
 
-/// GATELAND R3, with R4's landed paths (F3): a landing merge that changed
-/// what a clean merge of its parents gives (an evil merge) fails on its
-/// resolution until a recorded wave receipt holds it. The file that
-/// resolution added is a landed path: a later direct main edit of it is
-/// `main_unattributed`.
+/// A landing merge that changed what a clean merge of its parents gives (an
+/// evil merge) fails on its resolution until a recorded wave receipt holds
+/// it. The file that resolution added is a landed path: a later direct main
+/// edit of it is `main_unattributed`.
 #[test]
 fn a_hand_resolved_landing_needs_a_receipt() {
     let f = Fixture::new("Body.\n");
@@ -9767,15 +9716,14 @@ fn a_hand_resolved_landing_needs_a_receipt() {
     );
 }
 
-/// GATELAND R1 as GATELINEAR D1 (2026-11-23) amends it: a reviewed
-/// head on main's own first-parent line is no landing. With no walk to it
-/// from a round anchored on main (this fixture's rounds anchor "first"),
-/// nothing bounds what a fast-forward brought: one to the reviewed head
-/// fails closed as `linear_landing`, and so does one past it, with a note
-/// and a hint that name the remedy. A round reviewing a main commit after
-/// a no-ff landing is judged too, as a fast-forward of its own head (F2):
-/// it passes when its walk is anchored on main, as a review request from
-/// a main commit anchors it, and only the merge is a landing.
+/// A reviewed head on main's own first-parent line is no landing. With no
+/// walk to it from a round anchored on main (this fixture's rounds anchor
+/// "first"), nothing bounds what a fast-forward brought: one to the reviewed
+/// head fails closed as `linear_landing`, and so does one past it, with a
+/// note and a hint that name the remedy. A round reviewing a main commit
+/// after a no-ff landing is judged too, as a fast-forward of its own head: it
+/// passes when its walk is anchored on main, as a review request from a main
+/// commit anchors it, and only the merge is a landing.
 #[test]
 fn an_unanchored_fast_forward_fails_closed() {
     for past in [false, true] {
@@ -9856,18 +9804,17 @@ fn anchored_lane(f: &Fixture) -> (String, String) {
     (base, x1)
 }
 
-/// GATELINEAR D1, R2 (review 1's F4): a fast-forward of a walk whose
-/// first round is anchored on main is judged from that round's base. The
-/// reviewed head H passes before it lands (GITPARITYFX's `--at H`). The
-/// lane then merges another task's branch cleanly on top of H (M, first
-/// parent H: N4X's shape), and main fast-forwards from the base straight
-/// to M. The other task's commit O came in by M with no review, so the
-/// gate fails it as `residue` (D2: a merge after H has its side checked,
-/// as a `--no-ff` landing of M would); once OTHER's clean round covers
-/// O, the gate passes with no landing recorded, and still does after a
-/// graph write. An unreviewed code commit on main after H then fails as
-/// `fast_forward`, which no residual takes, and `done`'s refusal says the
-/// head was judged from its walk's main base.
+/// A fast-forward of a walk whose first round is anchored on main is judged
+/// from that round's base. The reviewed head H passes before it lands
+/// (`--at H`). The lane then merges another task's branch cleanly on top of H
+/// (M, first parent H), and main fast-forwards from the base straight to M.
+/// The other task's commit O came in by M with no review, so the gate fails
+/// it as `residue` (a merge after H has its side checked, as a `--no-ff`
+/// landing of M would); once OTHER's clean round covers O, the gate passes
+/// with no landing recorded, and still does after a graph write. An
+/// unreviewed code commit on main after H then fails as `fast_forward`, which
+/// no residual takes, and `done`'s refusal says the head was judged from its
+/// walk's main base.
 #[test]
 fn an_anchored_fast_forward_passes_and_a_later_unreviewed_commit_fails() {
     let f = Fixture::new("Body.\n");
@@ -9938,12 +9885,11 @@ fn an_anchored_fast_forward_passes_and_a_later_unreviewed_commit_fails() {
     );
 }
 
-/// GATELINEAR F9, with real git: after the reviewed head H fast-forwarded,
-/// octopus M merges H, A (the task's other reviewed head, V2) and U, which
-/// nothing reviewed, all with H's tree. M lands A, and before F9 the gate
-/// judged M as A's two-parent merge alone and passed. Now U fails as
-/// `residue`; once OTHER's clean round covers U the gate passes, M's tree
-/// being each parent's.
+/// With real git: after the reviewed head H fast-forwarded, octopus M merges
+/// H, A (the task's other reviewed head, V2) and U, which nothing reviewed,
+/// all with H's tree. M lands A, and the gate once judged M as A's two-parent
+/// merge alone and passed. Now U fails as `residue`; once OTHER's clean round
+/// covers U the gate passes, M's tree being each parent's.
 #[test]
 fn an_octopus_after_a_fast_forward_judges_every_side() {
     let f = Fixture::new("Body.\n");
@@ -9987,11 +9933,11 @@ fn an_octopus_after_a_fast_forward_judges_every_side() {
     );
 }
 
-/// GATELINEAR review 1's F1, through main's real reflog: V1 opened over
-/// b0..x1 while main held b0 (anchored on main). Main then went back to
-/// the base and fast-forwarded to x1, bringing b0 again with no review of
-/// it: the tip x1 arrived on, read from main's reflog, doesn't hold b0, so
-/// the gate fails closed (4bc154bf passed it).
+/// Through main's real reflog: V1 opened over b0..x1 while main held b0
+/// (anchored on main). Main then went back to the base and fast-forwarded to
+/// x1, bringing b0 again with no review of it: the tip x1 arrived on, read
+/// from main's reflog, doesn't hold b0, so the gate fails closed (an earlier
+/// build passed it).
 #[test]
 fn a_fast_forward_from_a_tip_without_the_main_base_fails_closed() {
     let f = Fixture::new("Body.\n");
@@ -10026,9 +9972,9 @@ fn a_fast_forward_from_a_tip_without_the_main_base_fails_closed() {
     );
 }
 
-/// GATELINEAR review 1's F5: an octopus merge a landing brought, whose
-/// tree matches every parent, is never a clean remerge, and with no path
-/// to name its note says why (4bc154bf gave it empty paths and no note).
+/// An octopus merge a landing brought, whose tree matches every parent, is
+/// never a clean remerge, and with no path to name its note says why (an
+/// earlier build gave it empty paths and no note).
 #[test]
 fn an_uncovered_octopus_merge_says_why_it_names_no_paths() {
     let f = Fixture::new("Body.\n");
@@ -10065,10 +10011,9 @@ fn an_uncovered_octopus_merge_says_why_it_names_no_paths() {
     );
 }
 
-/// GATELINEAR D1: an unreviewed commit between the main base and the
-/// head leaves a gap no walk crosses: V1's own fast-forward names it as
-/// `fast_forward`, and the later round, which anchors nothing, fails
-/// closed as `linear_landing`.
+/// An unreviewed commit between the main base and the head leaves a gap no
+/// walk crosses: V1's own fast-forward names it as `fast_forward`, and the
+/// later round, which anchors nothing, fails closed as `linear_landing`.
 #[test]
 fn an_unreviewed_commit_inside_a_fast_forward_fails_closed() {
     let f = Fixture::new("Body.\n");
@@ -10097,15 +10042,14 @@ fn an_unreviewed_commit_inside_a_fast_forward_fails_closed() {
     assert_eq!(envelope["data"]["failures"][0]["residual"], false);
 }
 
-/// GATELAND R4 (s5, s6 and s9): after the landing, a commit on main's
-/// first-parent line that changes a path the task landed is covered only
-/// by a landed receipt that holds it (a wave fix with no `Wave-fix` line
-/// on a receipted line), a graph write (a later config change) or a clean
-/// merge (another task's landing, or the lane's own later merge). Any
-/// other is `main_unattributed`, which a walk residual may accept: a
-/// direct main edit, even one another task's clean round holds, or one an
-/// unreceipted wave made. One that changes another path is not the task's
-/// to judge.
+/// After the landing, a commit on main's first-parent line that changes a
+/// path the task landed is covered only by a landed receipt that holds it (a
+/// wave fix with no `Wave-fix` line on a receipted line), a graph write (a
+/// later config change) or a clean merge (another task's landing, or the
+/// lane's own later merge). Any other is `main_unattributed`, which a walk
+/// residual may accept: a direct main edit, even one another task's clean
+/// round holds, or one an unreceipted wave made. One that changes another
+/// path is not the task's to judge.
 #[test]
 fn a_main_edit_of_a_landed_path_needs_a_receipt() {
     let f = Fixture::new("Body.\n");
@@ -10131,11 +10075,10 @@ fn a_main_edit_of_a_landed_path_needs_a_receipt() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// GATELAND R4's other covers: a graph write of a landed path (a config
-/// change, as `config set` commits it) passes, and the same change with a
-/// code path in it doesn't; a clean later merge passes, the lane's own
-/// later commit included (main's writers are trusted: WAVERCPTREQ's
-/// stricter rule is GATESCOPE's).
+/// A graph write of a landed path (a config change, as `config set` commits
+/// it) passes, and the same change with a code path in it doesn't; a clean
+/// later merge passes, the lane's own later commit included (main's writers
+/// are trusted: the stricter receipt rule is another check's).
 #[test]
 fn a_main_line_graph_write_or_clean_merge_passes() {
     let f = Fixture::new("Body.\n");
@@ -10187,10 +10130,9 @@ fn a_main_line_graph_write_or_clean_merge_passes() {
     );
 }
 
-/// GATELAND R6 (F7): a verified fix path the lane's later merge resolved
-/// by hand to the side's version touched it, though the merge equals that
-/// side there, so the verification needs a re-verify even when a later
-/// review covers the merge.
+/// A verified fix path the lane's later merge resolved by hand to the side's
+/// version touched it, though the merge equals that side there, so the
+/// verification needs a re-verify even when a later review covers the merge.
 #[test]
 fn a_merge_resolving_a_fix_path_to_the_side_needs_a_reverify() {
     let f = Fixture::new("Body.\n");
@@ -10222,10 +10164,10 @@ fn a_merge_resolving_a_fix_path_to_the_side_needs_a_reverify() {
     );
 }
 
-/// GATELAND R5 (F8): the settle record keeps the task's landings and the
-/// residue a walk residual accepted (none here), each listed. A squash
-/// that drops a file the receipted landing resolution added reads
-/// unsettled; one that keeps the landing's every path reads done.
+/// The settle record keeps the task's landings and the residue a walk
+/// residual accepted (none here), each listed. A squash that drops a file the
+/// receipted landing resolution added reads unsettled; one that keeps the
+/// landing's every path reads done.
 #[test]
 fn a_squash_missing_a_landed_file_reads_unsettled() {
     let f = Fixture::new("Body.\n");
@@ -10266,11 +10208,10 @@ fn a_squash_missing_a_landed_file_reads_unsettled() {
     }
 }
 
-/// GATELAND review 2's F11 (its plant A): the final round's base isn't
-/// the previous round's head (a stacked lane's round based on its
-/// predecessor's head), so no anchored walk ends at it. The landing check
-/// runs all the same: the lane's commit between the rounds, which no
-/// round holds, is residue, the gate fails, and `done` is refused.
+/// The final round's base isn't the previous round's head (a stacked lane's
+/// round based on its predecessor's head), so no anchored walk ends at it.
+/// The landing check runs all the same: the lane's commit between the rounds,
+/// which no round holds, is residue, the gate fails, and `done` is refused.
 #[test]
 fn a_final_round_off_every_walk_is_still_checked_on_its_landing() {
     let f = Fixture::new("Body.\n");
@@ -10521,10 +10462,10 @@ impl Fixture {
             .expect("round");
     }
 
-    /// GATEWALK's stacked shape: OTHER's clean round `base..p1` on branch
-    /// `pred`, and NODE's V1 `p1..head` on branch `lane` off it, opened
-    /// while main lacked p1 (stored unanchored) and completed clean.
-    /// Leaves the checkout on main; gives `(base, p1, head)`.
+    /// OTHER's clean round `base..p1` on branch `pred`, and NODE's V1
+    /// `p1..head` on branch `lane` off it, opened while main lacked p1
+    /// (stored unanchored) and completed clean. Leaves the checkout on main;
+    /// gives `(base, p1, head)`.
     fn stacked_on_other(&self) -> (String, String, String) {
         self.add_other_node();
         self.ok("wrk", &["claim", NODE]);
@@ -10551,13 +10492,12 @@ fn names_other_round(gate: &Value) -> bool {
         .is_some_and(|r| r.iter().any(|r| r["node"] == OTHER && r["round"] == "V1"))
 }
 
-/// GATEWALK R1 in real git: NODE's V1 is stacked on OTHER's clean head
-/// p1 and stored unanchored. Main fast-forwards to the lane's head,
-/// through p1 first or in one move: before GATEWALK both were
-/// `linear_landing`, no walk having a main start. With p1 on main under
-/// OTHER's clean round, V1 starts a walk at gate time and bounds the
-/// fast-forward (one move: `head ^base ∪ head ^p1`, p1 covered by
-/// OTHER's round), so the gate passes at HEAD with OTHER's round as the
+/// NODE's V1 is stacked on OTHER's clean head p1 and stored unanchored. Main
+/// fast-forwards to the lane's head, through p1 first or in one move: before
+/// gate-time starts both were `linear_landing`, no walk having a main start.
+/// With p1 on main under OTHER's clean round, V1 starts a walk at gate time
+/// and bounds the fast-forward (one move: `head ^base ∪ head ^p1`, p1 covered
+/// by OTHER's round), so the gate passes at HEAD with OTHER's round as the
 /// witness, and `done` settles with that walk's range.
 #[test]
 fn a_stacked_round_whose_base_landed_bounds_a_fast_forward() {
@@ -10584,14 +10524,14 @@ fn a_stacked_round_whose_base_landed_bounds_a_fast_forward() {
     }
 }
 
-/// GATEWALK §2.3, Astra r3's counterexample in real git: the stacked
-/// lane's head F lands by main's merge M, bringing p1 and F, and a later
-/// commit T on main edits a landed path. At T, V1 starts a walk at gate
-/// time, but where `done` judges is chosen from the stored starts, as
-/// before: the plain gate and default `done` judge T and refuse it
-/// (`main_unattributed`), and nothing is settled at M. Named explicitly,
-/// `entry gate --at F` and `done --at F` judge M as before, which passes
-/// with OTHER's round in the evidence, and `done --at F` settles there.
+/// A counterexample in real git: the stacked lane's head F lands by main's
+/// merge M, bringing p1 and F, and a later commit T on main edits a landed
+/// path. At T, V1 starts a walk at gate time, but where `done` judges is
+/// chosen from the stored starts, as before: the plain gate and default
+/// `done` judge T and refuse it (`main_unattributed`), and nothing is settled
+/// at M. Named explicitly, `entry gate --at F` and `done --at F` judge M as
+/// before, which passes with OTHER's round in the evidence, and `done --at F`
+/// settles there.
 #[test]
 fn a_gate_time_walk_never_moves_where_done_judges() {
     let f = Fixture::new("Body.\n");
@@ -10639,15 +10579,14 @@ fn a_gate_time_walk_never_moves_where_done_judges() {
     assert_eq!(settles[0]["range"], json!({"base": p1, "head": head}));
 }
 
-/// GATEWALK review 1's F1: where `done --at` and `entry gate --at` judge
-/// is chosen by the gate from stored starts, so a promotion changes the
-/// verdict at a target and never picks one. NODE's V1 p1..E is stacked
-/// on OTHER's clean head p1 and V2 E..F on V1, both stored unanchored.
-/// An integration branch fast-forwards to E and merges the lane at F
-/// (M), and main merges it (W). From stored starts, M fails (E reached
-/// it with no merge and no main start) and W passes, so W is where F is
-/// judged, as before GATEWALK. At M, promoting V1 would pass too, and
-/// cb43beda judged and settled there.
+/// Where `done --at` and `entry gate --at` judge is chosen by the gate from
+/// stored starts, so a promotion changes the verdict at a target and never
+/// picks one. NODE's V1 p1..E is stacked on OTHER's clean head p1 and V2 E..F
+/// on V1, both stored unanchored. An integration branch fast-forwards to E
+/// and merges the lane at F (M), and main merges it (W). From stored starts,
+/// M fails (E reached it with no merge and no main start) and W passes, so W
+/// is where F is judged, as before gate-time starts. At M, promoting V1 would
+/// pass too, and an earlier build judged and settled there.
 #[test]
 fn a_promotion_never_picks_the_merge_done_judges_at() {
     let f = Fixture::new("Body.\n");

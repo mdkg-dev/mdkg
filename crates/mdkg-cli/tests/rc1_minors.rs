@@ -1,8 +1,8 @@
-//! RC1's minor findings (task-45), each reproduced on the RC binary first:
-//! MCP's list filters take lists as the CLI does (U5); `store` usage
-//! errors carry their own schema (U6); a short title's card fits 80
-//! columns (U8); `--fields refs` reads as `edges` (F4); `goal current`
-//! names the goal (F6).
+//! Minor fixes from the first release candidate, each reproduced on the
+//! RC binary first: MCP's list filters take lists as the CLI does;
+//! `store` usage errors carry their own schema; a short title's card fits
+//! 80 columns; `--fields refs` reads as `edges`; `goal current` names the
+//! goal.
 
 mod common;
 

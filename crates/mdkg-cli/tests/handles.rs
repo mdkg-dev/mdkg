@@ -1,6 +1,6 @@
-//! Handles in every command that takes a node (edd-6; task-41): a full
-//! id, a unique id prefix, an exact legacy id and a title fragment, on a
-//! format 0.7 graph, through the binary in throwaway repositories.
+//! Handles in every command that takes a node: a full id, a unique id prefix,
+//! an exact legacy id and a title fragment, on a format 0.7 graph, through
+//! the binary in throwaway repositories.
 
 use std::fs;
 use std::path::Path;
@@ -196,7 +196,7 @@ fn claim_release_and_sync_take_every_handle() {
         );
         notes_name_the_node(&out, h, PARSER);
         ok(&r.0, &["sync", h]);
-        // Released by the same handle it was claimed with (RC1 audit U1).
+        // Released by the same handle it was claimed with.
         let out = ok(&r.0, &["release", h]);
         assert_eq!(out["data"]["lease"]["status"], "released", "{h}: {out}");
     }
@@ -211,7 +211,7 @@ fn claim_release_and_sync_take_every_handle() {
     ok(&r.0, &["release", "parser front"]);
     // A fragment naming several nodes refuses and lists them.
     let (code, out) = run(&r.0, &["claim", "er"]);
-    // A 0.7 graph's ids are unique: matches are listed bare (lane 1 #138).
+    // A 0.7 graph's ids are unique: matches are listed bare.
     assert!(!out["diagnostics"].to_string().contains("root:"), "{out}");
     assert!(out["diagnostics"].to_string().contains(PARSER), "{out}");
     assert_eq!(
@@ -241,7 +241,7 @@ fn an_existing_path_stays_a_path_and_says_what_else_it_names() {
         .flatten()
         .find(|d| d["code"] == "node.ambiguous")
         .unwrap_or_else(|| panic!("a warning: {out}"));
-    // A note in a 0.7 graph (RC1 F3); a 0.6 graph keeps the warning
+    // A note in a 0.7 graph; a 0.6 graph keeps the warning
     // (write_commands.rs).
     assert_eq!(warning["severity"], "info");
     assert!(
@@ -852,10 +852,9 @@ fn recorded_and_refused_paths_never_fall_back_to_titles() {
 
 #[test]
 fn a_goal_blocking_its_own_task_neither_hides_it_nor_hides_the_edge() {
-    // ORR's shape (task-41 check on the migrated graph): the goal's
-    // `blocks` lists its own child task. `next` still offers the task,
-    // validate warns about the edge, and with two active goals
-    // critical-path names them by bare id.
+    // A shape seen in a migrated graph: the goal's `blocks` lists its own
+    // child task. `next` still offers the task, validate warns about the
+    // edge, and with two active goals critical-path names them by bare id.
     let r = repo("ancestor");
     let goal2 = "goal-019e0000-0000-7000-8000-00000000000e";
     let lone = "task-019f0000-0000-7000-8000-00000000000f";
@@ -917,7 +916,7 @@ fn a_goal_blocking_its_own_task_neither_hides_it_nor_hides_the_edge() {
 
 #[test]
 fn a_path_that_also_names_a_node_is_only_a_note() {
-    // A fresh agent (RC1 F3): `claim <path>` whose text also matches a
+    // A fresh agent's case: `claim <path>` whose text also matches a
     // title warned node.ambiguous with a `root:` id. A 0.7 id can't be
     // mistaken, so it's a note naming the bare id; the path is leased.
     let r = repo("path-note");
@@ -938,7 +937,7 @@ fn a_path_that_also_names_a_node_is_only_a_note() {
 
 #[test]
 fn pack_shows_bare_ids() {
-    // RC1 F3: pack's markdown names nodes as the rest of a 0.7 graph's
+    // Pack's markdown names nodes as the rest of a 0.7 graph's
     // output does, without the workspace.
     let r = repo("pack-ids");
     let out = ok(&r.0, &["pack", PARSER]);

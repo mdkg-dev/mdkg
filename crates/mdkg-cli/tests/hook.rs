@@ -508,7 +508,7 @@ fn a_launchers_turn_gets_the_edit_guard_but_not_the_mail_hooks() {
         String::from_utf8_lossy(&child.wait_with_output().expect("wait").stdout).into_owned()
     };
     // A mark nobody recorded (a daemon's, inherited from a turn long over)
-    // proves nothing: the mail hooks speak (review of 19335c8).
+    // proves nothing: the mail hooks speak.
     assert!(turn(&["start", "--harness", "claude"], &json!({})).contains("handoff"));
     // A launcher's turn records its mark while it runs.
     let _mark = mdkg_session::hooks::record_turn(
@@ -597,7 +597,7 @@ fn a_legacy_commit_message_is_an_ordinary_leased_file() {
     );
 }
 
-/// KAUDITREC: OpenCode's plugin queues a stop's block as a prompt and
+/// OpenCode's plugin queues a stop's block as a prompt and
 /// reports the next stop with no sign it follows that block. With a
 /// damaged audit record (rewritten, task D1) and an unleased change, the
 /// audit blocks once per set in the session, never at every stop, and
@@ -646,7 +646,7 @@ fn opencode_stops_block_once_per_set_with_a_damaged_audit_record() {
 #[test]
 fn the_audit_checks_a_link_by_its_own_path() {
     // A link inside a held folder is the folder's, whatever it points at;
-    // an unheld link to a held file is unheld (review of b02b639).
+    // an unheld link to a held file is unheld.
     let (_dir, repo) = repo();
     fs::write(repo.join("shared.txt"), "x\n").expect("w");
     git(&repo, &["add", "shared.txt"]);
@@ -1302,7 +1302,7 @@ fn an_unlisted_checkout_with_a_nested_git_fifo_still_requires_a_lease() {
 fn a_hook_with_no_cwd_checks_its_own_folder_against_a_binding() {
     // A live attach binds session s to worker-a in the main checkout; a
     // hook from a sibling worktree naming s but no cwd is refused, not
-    // taken for worker-a (review of 19335c8).
+    // taken for worker-a.
     let (_dir, repo) = repo();
     let me = mdkg_run::turn::lease_record("test".into());
     mdkg_run::hooks::record_thread(
@@ -1943,7 +1943,7 @@ fn git_hooks_guard_agents_commits_and_pushes_and_keep_the_repositorys_own() {
 }
 
 /// A code checkout with no `.mdkg`, in ref mode: its graph ref holds a
-/// config mapping the checkout to `agent-a` (#6484 major 5).
+/// config mapping the checkout to `agent-a`.
 fn graphless() -> (Scratch, PathBuf) {
     let dir = temp::dir("mdkg-cli-hook-graphless");
     let dir = dir.canonical();
@@ -1979,8 +1979,8 @@ fn graphless() -> (Scratch, PathBuf) {
     (Scratch(dir), repo)
 }
 
-/// The graphless binding (#6484 major 5): in a ref-mode checkout with no
-/// `.mdkg`, the edit guard runs on every harness instead of going silent.
+/// The graphless binding: in a ref-mode checkout with no `.mdkg`, the edit
+/// guard runs on every harness instead of going silent.
 #[test]
 fn a_graphless_checkout_gets_the_edit_guard_on_each_harness() {
     let (_dir, repo) = graphless();
@@ -2047,7 +2047,7 @@ fn git_hooks_allow_an_absent_graph_and_refuse_a_broken_graph_ref() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("credential-shaped string to key.txt"), "{err}");
     git(&repo, &["reset", "-q", "key.txt"]);
-    // git.protect needs no graph either (review of f063a8b2).
+    // git.protect needs no graph either.
     let bare = dir.join("origin.git");
     test_git::init_with(&bare, "main", &["--bare"]);
     git(
@@ -2078,10 +2078,9 @@ fn git_hooks_allow_an_absent_graph_and_refuse_a_broken_graph_ref() {
     }
 }
 
-/// Orchestrator #11871: an orphan branch in a repository whose main ref
-/// commits a graph isn't an absent graph. It reads main's graph, so an
-/// agent's commit still gets the lease check, at git's hook and the edit
-/// guard alike.
+/// An orphan branch in a repository whose main ref commits a graph isn't an
+/// absent graph. It reads main's graph, so an agent's commit still gets the
+/// lease check, at git's hook and the edit guard alike.
 #[test]
 fn an_orphan_branch_reads_the_main_refs_graph_and_keeps_the_lease_check() {
     let (_dir, repo) = repo();
@@ -2110,9 +2109,8 @@ fn an_orphan_branch_reads_the_main_refs_graph_and_keeps_the_lease_check() {
     assert!(format!("{out}{err}").contains("lease"), "{out}{err}");
 }
 
-/// Review of f063a8b2: graph-ref settings that can't be read bind a
-/// graphless checkout, so a harness hook there fails closed instead of
-/// going silent.
+/// Graph-ref settings that can't be read bind a graphless checkout, so a
+/// harness hook there fails closed instead of going silent.
 #[test]
 fn broken_graph_ref_settings_keep_the_edit_guard() {
     let (_dir, repo) = graphless();
@@ -2232,7 +2230,7 @@ fn ref_mode_refuses_an_agents_commit_of_graph_files_on_a_code_branch() {
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("`.mdkg-edit/`"), "{err}");
     // On the graph ref's own branch an agent's commit is refused and a
-    // person's passes (orchestrator #11241, on review of b2132376).
+    // person's passes.
     git(&repo, &["checkout", "-q", "mdkg-graph"]);
     fs::write(repo.join(".mdkg/design/plan.md"), "graph edit\n").expect("graph edit");
     git(&repo, &["add", ".mdkg/design/plan.md"]);
@@ -2344,9 +2342,9 @@ fn an_agents_push_to_the_graph_ref_or_a_remote_main_is_refused() {
     assert_eq!(code, 0, "{err}");
 }
 
-/// Checkout mode's main ref from the common config only (R33; review of
-/// 570f01e1): with `mdkg.mainRef trunk`, an agent's push to trunk is
-/// refused whatever `$MDKG_MAIN_REF` or a `git -c` override says.
+/// Checkout mode's main ref from the common config only: with
+/// `mdkg.mainRef trunk`, an agent's push to trunk is refused whatever
+/// `$MDKG_MAIN_REF` or a `git -c` override says.
 #[test]
 fn checkout_mode_protects_the_configured_main_ref() {
     let (dir, repo) = repo();
@@ -2451,7 +2449,7 @@ fn an_agents_direct_update_of_the_graph_ref_is_refused() {
         ],
     );
     // With HEAD on the graph branch, moves that skip pre-commit are still
-    // the guard's (review of c81ed490): `commit --no-verify`, and a reset.
+    // the guard's: `commit --no-verify`, and a reset.
     git(
         &repo,
         &[
@@ -2591,7 +2589,7 @@ fn git_hooks_refuse_a_credential_in_a_commit_or_a_push() {
     let (code, err) = git_as(&repo, Some("agent-a"), &["push", "-q", "origin", "work"]);
     assert_eq!(code, 0, "{err}");
     // A blob over the scan's 16 MiB cap isn't read: the commit passes,
-    // with a warning naming it (orchestrator #11600).
+    // with a warning naming it.
     let mut big = vec![b'x'; 16 * 1024 * 1024 + 1];
     big.extend_from_slice(format!("\n{token}\n").as_bytes());
     fs::write(repo.join("big.bin"), &big).expect("big");
@@ -2727,8 +2725,8 @@ fn git_hooks_fail_closed_when_the_worktrees_identity_cant_be_read() {
     commit_fixture_config(&repo, "restore actors");
     // The worktree's `.mdkg` gone from disk: identity and rules read the
     // committed graph (HEAD still commits its config), so the hooks still
-    // check it, never refuse for want of a checkout (G24, dec-01a188da). An
-    // agent's push of its branch passes, and one to main is refused.
+    // check it, never refuse for want of a checkout. An agent's push of its
+    // branch passes, and one to main is refused.
     let aside = dir.0.join("graph-aside");
     fs::rename(repo.join(".mdkg"), &aside).expect("move the graph");
     let (code, err) = git_as(&repo, Some("agent-a"), &["push", "-q", "origin", "work"]);
@@ -3092,7 +3090,7 @@ fn assert_stopped(repo: &Path, ran: &Path, code: i32, err: &str) {
 
 /// An mdkg binary that's gone (moved or uninstalled) can't scan, and
 /// `hooks:git` never breaks a commit for it: a warning, then the
-/// repository's own hook, and the commit (task-01a1f11c, recalibrated).
+/// repository's own hook, and the commit.
 #[test]
 fn a_git_hook_whose_mdkg_is_missing_warns_and_commits() {
     let (dir, repo, ran) = git_hooks_running("/nonexistent/mdkg-moved/mdkg");
@@ -3149,7 +3147,7 @@ fn a_git_hook_whose_mdkg_exits_unexpectedly_stops_the_commit() {
 
 /// A file at mdkg's path that can't run (its execute bit gone) isn't a
 /// missing mdkg: the commit stops, and the repository's own hook never
-/// runs (review 1 F1).
+/// runs.
 #[test]
 fn a_git_hook_whose_mdkg_isnt_executable_stops_the_commit() {
     use std::os::unix::fs::PermissionsExt;
@@ -3167,8 +3165,7 @@ fn a_git_hook_whose_mdkg_isnt_executable_stops_the_commit() {
 }
 
 /// An empty executable file at mdkg's path (an interrupted copy) would
-/// run as an empty script and pass: it stops the commit instead (review 2
-/// F4).
+/// run as an empty script and pass: it stops the commit instead.
 #[test]
 fn a_git_hook_whose_mdkg_is_an_empty_file_stops_the_commit() {
     use std::os::unix::fs::PermissionsExt;
@@ -3187,8 +3184,7 @@ fn a_git_hook_whose_mdkg_is_an_empty_file_stops_the_commit() {
 }
 
 /// The real scanner on input it can't read (a staged blob whose object is
-/// gone) refuses, and the hook stops the commit on that refusal (review 1
-/// F2).
+/// gone) refuses, and the hook stops the commit on that refusal.
 #[test]
 fn a_git_hook_whose_real_scanner_cant_read_the_input_stops_the_commit() {
     let (_dir, repo, ran) = git_hooks_running(env!("CARGO_BIN_EXE_mdkg"));
@@ -3214,7 +3210,7 @@ fn a_git_hook_whose_real_scanner_cant_read_the_input_stops_the_commit() {
 }
 
 /// git's input that can't be copied (stdin a folder, here) stops the hook
-/// before mdkg or the repository's own hook runs (review 1 F3).
+/// before mdkg or the repository's own hook runs.
 #[test]
 fn a_git_hook_whose_input_copy_fails_stops_before_any_scan() {
     let (dir, repo, ran) = git_hooks_running("/unused");
@@ -3797,7 +3793,7 @@ fn an_agents_shell_commit_or_push_of_a_credential_is_refused_on_each_harness() {
             "cd src && git commit -m wip lib.rs",
             "git add src/lib.rs && git commit -m wip",
             "git commit -a -m wip && git push origin work",
-            // Review of 689b8498: an add's paths from its own folder.
+            // An add's paths from its own folder.
             "git -C src add lib.rs && git commit -m wip",
             "cd src && git add lib.rs && cd .. && git commit -m wip",
         ] {
@@ -3821,7 +3817,7 @@ fn an_agents_shell_commit_or_push_of_a_credential_is_refused_on_each_harness() {
             "credential-shaped string to src/",
         );
         // `git add -f` takes an ignored file, and a folder the shell
-        // expands can't be read, so the scan refuses (review of 689b8498).
+        // expands can't be read, so the scan refuses.
         refused(
             harness,
             native,
@@ -3861,10 +3857,9 @@ fn an_agents_shell_commit_or_push_of_a_credential_is_refused_on_each_harness() {
     }
 }
 
-/// Review of e070c96c: a magic pathspec added in one folder and committed
-/// from another can't be placed, so the scan reads the whole tree: an
-/// untracked root `top.env` the add stages is still found, on every
-/// harness.
+/// A magic pathspec added in one folder and committed from another can't be
+/// placed, so the scan reads the whole tree: an untracked root `top.env` the
+/// add stages is still found, on every harness.
 #[test]
 fn a_moved_magic_pathspec_still_scans_the_untracked_file_it_adds() {
     let (_dir, repo) = repo();

@@ -1,5 +1,5 @@
-//! Mail and leases through the mdkg CLI's JSON contract (the M1 draft:
-//! `msg inbox`, `msg wait`, `msg import`, `msg ack`, `claim`, `release`).
+//! Mail and leases through the mdkg CLI's JSON contract (`msg inbox`, `msg
+//! wait`, `msg import`, `msg ack`, `claim`, `release`).
 //!
 //! The launcher reads and acks as the agent (`--as <agent>`), since it is
 //! the agent's runtime, and imports as itself, so the reply's `via` names
@@ -32,7 +32,7 @@ pub struct ReceiptCallbacks {
         &str,
     ) -> Result<mdkg_api::store::ActivitySnapshot, RunError>,
     pub deliver: fn(&CliMail, &Receipt<'_>) -> Result<String, RunError>,
-    /// Sends one fault occurrence (A26).
+    /// Sends one fault occurrence.
     pub fault: fn(&CliMail, &crate::fault::Fault) -> Result<FaultSent, RunError>,
     /// Clears an agent's faults reporting a condition seen to end (their
     /// `clears`); returns the occurrences cleared.
@@ -86,7 +86,7 @@ pub trait LauncherMail: Mail {
     ) -> Result<crate::turn::receipt::tasks::Evidence, RunError> {
         Err(no_receipts())
     }
-    /// Sends one fault occurrence from `mdkg:supervisor` (A26).
+    /// Sends one fault occurrence from `mdkg:supervisor`.
     fn fault_send(&mut self, _fault: &crate::fault::Fault) -> Result<FaultSent, RunError> {
         Err(no_receipts())
     }
@@ -146,7 +146,7 @@ const SENDER_PAGE_MAX: u64 = 8 << 20;
 /// How long a lookup's pages may take altogether.
 const SENDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `wait` ran out of time (the M1 draft's exit 6, question Q4).
+/// `wait` ran out of time (exit 6).
 const EXIT_WAIT_TIMEOUT: i32 = 6;
 
 // One shared cap for holds, the local heartbeat and its verification, not
@@ -223,9 +223,9 @@ fn fmt_secs(d: Duration) -> String {
 }
 
 /// The same cap for a start's check of the lease it just claimed, before
-/// anything runs on it: under load a few seconds weren't enough (friction
-/// 87), and the fresh lease has two hours left, so a longer wait can't let
-/// it lapse. [`renewal_deadline`] still keeps half the lease in hand.
+/// anything runs on it: under load a few seconds weren't enough, and the
+/// fresh lease has two hours left, so a longer wait can't let it lapse.
+/// [`renewal_deadline`] still keeps half the lease in hand.
 pub(crate) const RECEIVER_START_BUDGET: Duration = Duration::from_secs(60);
 
 fn renewal_deadline(
@@ -498,8 +498,8 @@ impl CliMail {
         if let Some(w) = &self.trusted_worktree {
             cmd.env(mdkg_git::TRUSTED_WORKTREE_ENV, w);
         }
-        // A launcher allowed to upgrade the store passes that on (lane 2's
-        // guard): its own mail calls run the same build.
+        // A launcher allowed to upgrade the store passes that on: its own
+        // mail calls run the same build.
         if mdkg_api::store::store_upgrades_allowed() {
             cmd.arg("--allow-store-upgrade");
         }
@@ -1705,7 +1705,7 @@ mod tests {
     use super::*;
 
     /// Each row of the design's version and fault tables, as a wait routes
-    /// it (R5, R6, R8).
+    /// it.
     #[test]
     fn each_look_routes_as_the_tables_say() {
         use mdkg_api::store::StoreError;
@@ -1895,10 +1895,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A supervisor older than the store (ROUTENEWER): it reports it once,
-    /// in its supervisor record too, and its CLI looks follow the safety
-    /// poll across waits instead of every ring. Ten rings a second for 6 s,
-    /// over three waits, make one CLI look; a short cadence looks again.
+    /// A supervisor older than the store: it reports it once, in its
+    /// supervisor record too, and its CLI looks follow the safety poll
+    /// across waits instead of every ring. Ten rings a second for 6 s, over
+    /// three waits, make one CLI look; a short cadence looks again.
     #[test]
     fn a_newer_store_is_reported_once_and_looked_at_on_the_safety_poll() {
         use crate::supervise::{Control, registry, with_agent, with_control};
@@ -2079,9 +2079,9 @@ mod tests {
         assert_eq!(command.get_args().count(), 0);
     }
 
-    /// R2 of the idle hour: with no safety poll, a write a sandboxed agent
-    /// made without ringing is seen when its turn ends, since the
-    /// supervisor's transport rings every waiter of the store then.
+    /// With no safety poll, a write a sandboxed agent made without ringing
+    /// is seen when its turn ends, since the supervisor's transport rings
+    /// every waiter of the store then.
     #[test]
     fn a_turns_end_rings_every_waiter_of_the_store() {
         use mdkg_api::wake::{Waiter, Woke};
@@ -2355,7 +2355,7 @@ esac
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// friction 87: a start retries only a lease call that ran out of time
+    /// A start retries only a lease call that ran out of time
     /// unanswered, so the timeout is told apart from every other failure.
     #[test]
     fn a_renewal_stopped_unanswered_says_it_timed_out() {
@@ -2387,9 +2387,9 @@ esac
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// friction 87: production's checks failed on a slow `holds`, before
-    /// the renewal. Past its budget it's a timeout like a blocked renewal;
-    /// a start's larger budget waits it out.
+    /// Production's checks once failed on a slow `holds`, before the
+    /// renewal. Past its budget it's a timeout like a blocked renewal; a
+    /// start's larger budget waits it out.
     #[test]
     fn a_slow_holds_times_out_past_its_budget_and_a_start_budget_waits_it_out() {
         let (dir, mut mail) = fake_mdkg("slow-holds", &["9999999999999", "9999999999999"]);
@@ -2412,7 +2412,7 @@ esac
     /// and never repeats a value that could carry mail.
     #[test]
     fn a_stopped_call_names_the_call_and_its_bound() {
-        let program = Path::new("/opt/bin/mdkg-next");
+        let program = Path::new("/opt/bin/mdkg-beta");
         let stopped = std::io::Error::new(std::io::ErrorKind::TimedOut, "stopped unanswered");
         let read = Bound::new("one-shot mail read", WAIT_SLACK);
         assert_eq!(
@@ -2430,19 +2430,19 @@ esac
                 ],
                 &stopped,
             ),
-            "`mdkg-next msg wait --timeout 0` timed out (stopped unanswered) under the \
+            "`mdkg-beta msg wait --timeout 0` timed out (stopped unanswered) under the \
              one-shot mail read's 10 s bound"
         );
         let clean = Bound::new("clean lease release", RELEASE_CLEAN_BUDGET);
         assert_eq!(
             clean.stopped(program, &["release", "--clean"], &stopped),
-            "`mdkg-next release --clean` timed out (stopped unanswered) under the clean lease \
+            "`mdkg-beta release --clean` timed out (stopped unanswered) under the clean lease \
              release's 30 s bound"
         );
         let check = Bound::new("turn lease check", Duration::from_millis(500));
         assert_eq!(
             check.stopped(program, &["holds", "--", "run:x"], &stopped),
-            "`mdkg-next holds` timed out (stopped unanswered) under the turn lease check's \
+            "`mdkg-beta holds` timed out (stopped unanswered) under the turn lease check's \
              0.5 s bound"
         );
         assert!(

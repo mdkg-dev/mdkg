@@ -55,7 +55,7 @@
       ]
     },
     "EntryRecord": {
-      "description": "One entry as `list` and `show` print it (A27, \"Fields\"): the names and\nvalues [`Entry::to_json`] gives, typed. Each context key is present\nonly when the entry holds it. A stored value that doesn't read back\nas its type here byte for byte stays in `other` as stored, so the\noutput never loses or changes one. Such a value prints under its own\nkey and doesn't fit that key's schema; no current writer stores one,\nand the sample-ledger test in tests/entry.rs fails on a new one.",
+      "description": "One entry as `list` and `show` print it: the names and values of its\nfields, typed. Each context key is present only when the entry holds\nit. A stored value that doesn't read back as its type here byte for\nbyte stays in `other` as stored, so the output never loses or changes\none. Such a value prints under its own key and doesn't fit that key's\nschema; no current writer stores one, and the sample-ledger test in\ntests/entry.rs fails on a new one.",
       "type": "object",
       "properties": {
         "node": {
@@ -196,7 +196,7 @@
           "$ref": "#/$defs/Attested"
         },
         "recorded": {
-          "description": "A finding its fixer recorded by attesting its fix (ATTESTUNREC):\none a review reported that no one recorded, opened by the attester,\nnever by a reviewer.",
+          "description": "A finding its fixer recorded by attesting its fix: one a review\nreported that no one recorded, opened by the attester, never by a\nreviewer.",
           "$ref": "#/$defs/Recorded"
         },
         "review_receipt": {
@@ -245,7 +245,7 @@
           }
         },
         "verify": {
-          "description": "A verify round's mark (`--verify`, VELOCITY1119): it judges only\nthe commits after `after`, the head of `round`, the node's newest\nclosed round when it opened, and the round cap doesn't count it.",
+          "description": "A verify round's mark (`--verify`): it judges only the commits after\n`after`, the head of `round`, the node's newest closed round when it\nopened, and the round cap doesn't count it.",
           "$ref": "#/$defs/VerifyMark"
         },
         "override": {
@@ -457,7 +457,14 @@
           }
         },
         "fix_paths": {
-          "description": "A finding's: the paths they changed.",
+          "description": "A finding's: the paths they changed, or those its fix declared\nfor each, when the verifier confirmed a scope.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "watch_paths": {
+          "description": "A finding's, when its verifier confirmed a scope\n(`confirm_fix_paths`): the paths it adds past `fix_paths`, whose\nlater edit re-flags the finding as theirs does.",
           "type": "array",
           "items": {
             "type": "string"
@@ -479,7 +486,7 @@
           "type": "string"
         },
         "commits": {
-          "description": "A requirement's fix commits, as the attestation names them (K6c);\na finding's are its `fix_commits`.",
+          "description": "A requirement's fix commits, as the attestation names them; a\nfinding's are its `fix_commits`.",
           "type": "array",
           "items": {
             "type": "string"
@@ -892,6 +899,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -1254,6 +1262,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

@@ -1,5 +1,5 @@
 //! `xtask check --ci-env <dir> --receipt <file>`: the CI-like run of a
-//! receipted export (docs/design/xcheck.md §6.4-6.5, task-01a21113-30d6).
+//! receipted export.
 //!
 //! The integration wave exports a head into `<dir>` and writes its receipt.
 //! This verifies the receipt against this checkout's HEAD and the tree, commits
@@ -16,9 +16,9 @@
 //! it for its tests. The child stays in the outer's process group, so a
 //! group signal reaches both.
 //!
-//! Designed against mistakes, not a hostile candidate (dec-01a2118b-1d00):
-//! this verifier is built from the candidate's own checkout, so it holds
-//! "before the export's build and tests run".
+//! Designed against mistakes, not a hostile candidate: this verifier is
+//! built from the candidate's own checkout, so it holds "before the
+//! export's build and tests run".
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -37,7 +37,7 @@ use crate::check::Failure;
 use crate::env::{GIT_USER_EMAIL, GIT_USER_NAME, seed_git_config};
 use crate::machine::{Flags, Machine};
 
-/// The refusals' exit codes (xcheck.md §6.4).
+/// The refusals' exit codes.
 pub mod exit {
     /// No `--receipt`, or no file there.
     pub const NO_RECEIPT: u8 = 10;
@@ -429,7 +429,7 @@ fn launch_check(dir: &Path, own_git: FileId, commit: &str) -> Result<(), Failure
 }
 
 /// The test seam between the commit (step 8) and the final inventory
-/// (step 10), the R4 hook.
+/// (step 10).
 #[cfg(test)]
 type Hook = Box<dyn FnMut()>;
 

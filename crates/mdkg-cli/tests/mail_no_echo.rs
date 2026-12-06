@@ -1,6 +1,6 @@
-//! Mail and store refusals quote nothing the caller typed (edd-4: no id,
+//! Mail and store refusals quote nothing the caller typed (no id,
 //! context, room or mailbox, and the actor is a mailbox too), and a store
-//! copy that can't be read isn't reported as missing (task-45).
+//! copy that can't be read isn't reported as missing.
 
 mod common;
 
@@ -220,8 +220,8 @@ fn a_store_copy_that_cant_be_read_is_not_reported_missing() {
     assert_eq!(out["diagnostics"][0]["code"], "io.read_failed", "{out}");
 }
 
-/// The audit's E1, E2, E4 and E17 (task-45): coordinator refusals say what
-/// to do next, and none quotes what was typed.
+/// Coordinator refusals say what to do next, and none quotes what was
+/// typed.
 #[test]
 fn coordinator_refusals_have_hints_and_quote_nothing_typed() {
     let repo = repo("coord");
@@ -254,16 +254,15 @@ fn coordinator_refusals_have_hints_and_quote_nothing_typed() {
     }
 }
 
-/// The orchestrator's E2/E4 ruling (2026-10-25): a handle that matches
-/// nothing, or several nodes, is reported in one wording everywhere,
-/// 0.6.0's aliases too, without quoting what was typed; the matches go in
-/// the hint.
+/// A handle that matches nothing, or several nodes, is reported in one
+/// wording everywhere, 0.6.0's aliases too, without quoting what was typed;
+/// the matches go in the hint.
 #[test]
 fn unresolved_handles_use_one_wording_and_quote_nothing() {
     let repo = repo("handles");
     // A claim reads a name that's no node and no path as a path it may be
-    // about to create (friction item 43): its own code and wording, still
-    // quoting nothing. The 0.6.0 `task start` takes only tasks.
+    // about to create: its own code and wording, still quoting nothing. The
+    // 0.6.0 `task start` takes only tasks.
     for (args, code_name, message) in [
         (
             &["show", "markerhandle7"][..],
@@ -296,10 +295,9 @@ fn unresolved_handles_use_one_wording_and_quote_nothing() {
     );
 }
 
-/// The write commands, under the same rulings (D2, D3, E2/E4): an edge
-/// flag's unknown handle, an unknown type and a node that isn't a goal are
-/// refused with their codes and nothing typed quoted, and each goal
-/// subcommand has its own schema.
+/// The write commands, under the same rules: an edge flag's unknown handle,
+/// an unknown type and a node that isn't a goal are refused with their codes
+/// and nothing typed quoted, and each goal subcommand has its own schema.
 #[test]
 fn write_commands_use_one_code_each_and_quote_nothing() {
     let repo = repo("writes");

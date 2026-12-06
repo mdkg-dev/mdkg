@@ -7,11 +7,11 @@ use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::GraphError;
 
-/// The store, its errors and labels, the switches that hold its upgrades
-/// and writes, and where it lives, for a launcher that opens it or names
-/// its types (mdkg-run's turn receipts, supervisors and tests). Defined
-/// once, in the store; this is the one place mdkg-api exposes them, so a
-/// launcher names them from here (RUNWAKE).
+/// The store, its errors and labels, the switches that hold its upgrades and
+/// writes, and where it lives, for a launcher that opens it or names its
+/// types (mdkg-run's turn receipts, supervisors and tests). Defined once, in
+/// the store; this is the one place mdkg-api exposes them, so a launcher
+/// names them from here.
 pub use mdkg_coord_sqlite::git::{store_in, store_path};
 pub use mdkg_coord_sqlite::{
     ActivityCursor, ActivitySnapshot, Completion, DEFAULT_TTL_MS, Store, StoreError, build_label,
@@ -103,7 +103,7 @@ pub fn store_error(e: mdkg_coord_sqlite::StoreError) -> GraphError {
 /// schema (an empty file, one cut short, or one never finished), and no
 /// write-ahead log an open could recover one from. Read only: it opens
 /// nothing for writing, so a read never initializes a store that lost its
-/// records (READYHOLD F2). `false` when there's no file.
+/// records. `false` when there's no file.
 pub fn uninitialized(path: &Path) -> Result<bool, StoreError> {
     if !path.try_exists()? {
         return Ok(false);
@@ -192,14 +192,13 @@ impl OpenFailure {
 /// crash recovery left it unchanged, in every mode; under --read-only that
 /// is a refused write (`store.read_only`), as the flag documents.
 ///
-/// Store errors name no command (#17360): the instruction is only in this
-/// hint, which says what must happen and where, not a command to copy. A
-/// copied command would run in the current folder's repository, and with
-/// whatever build answers to the name, which needn't be one that can
-/// upgrade this store (#17297). It names the graph root, not the git
-/// checkout, since a graph may sit in a folder inside it (#17326), and
-/// `the same --root` when the caller doesn't know it. `status` never
-/// writes, so it is named as not enough.
+/// Store errors name no command: the instruction is only in this hint, which
+/// says what must happen and where, not a command to copy. A copied command
+/// would run in the current folder's repository, and with whatever build
+/// answers to the name, which needn't be one that can upgrade this store. It
+/// names the graph root, not the git checkout, since a graph may sit in a
+/// folder inside it, and `the same --root` when the caller doesn't know it.
+/// `status` never writes, so it is named as not enough.
 pub fn store_error_in(e: mdkg_coord_sqlite::StoreError, root: Option<&Path>) -> GraphError {
     OpenFailure::new(e, root).into_error()
 }
@@ -221,8 +220,9 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
     let writer = match &e {
         mdkg_coord_sqlite::StoreError::ReadUpgradeRequired { .. } => Some(format!(
             "this store needs an upgrade (it is copied first), which only a writing command \
-             does: run one with {place}{without} (`renew`, not `status`), with the installed \
-             build for this store, then {again}"
+             does: when ready to upgrade (without `MDKG_REFUSE_STORE_UPGRADE`), run one with \
+             {place}{without} (`renew`, not `status`), with the installed build for this store, \
+             then {again}"
         )),
         mdkg_coord_sqlite::StoreError::ReadAbsent => Some(format!(
             "only a writing command creates the store: run one with {place}{without} (`msg \
@@ -318,12 +318,12 @@ pub fn git_error(e: std::io::Error) -> GraphError {
     GraphError::failure(Code::IoGitFailed, e.to_string())
 }
 
-/// The clone's store, opened one way for every caller (#14475): never past
-/// a link to a store that isn't there, where SQLite would start an empty
-/// one. [`upgrade_notices`] says what the open did. A store it creates
-/// gets leases of `ttl_ms`, which the caller supplies. An older store is
-/// upgraded only as the running call's graph options allow, or outside a
-/// call as this process's policy does ([`mdkg_coord_sqlite::Upgrade::in_force`]).
+/// The clone's store, opened one way for every caller: never past a link to a
+/// store that isn't there, where SQLite would start an empty one.
+/// [`upgrade_notices`] says what the open did. A store it creates gets leases
+/// of `ttl_ms`, which the caller supplies. An older store is upgraded only as
+/// the running call's graph options allow, or outside a call as this
+/// process's policy does ([`mdkg_coord_sqlite::Upgrade::in_force`]).
 pub fn open_for(top: &Path, ttl_ms: u64) -> Result<Store, GraphError> {
     let path = git::store_path(top).map_err(git_error)?;
     unreachable_store(&path)?;
@@ -393,9 +393,8 @@ pub fn read_only_notice(skipped: &str) -> Diagnostic {
     .with_hint("use a session with store write access to mark mail shown or change the store")
 }
 
-/// Says so when opening the store just upgraded it, with where the copy
-/// of it as it was went; and when it just created it with a plain fsync
-/// only (Terra #16506).
+/// Says so when opening the store just upgraded it, with where the copy of it
+/// as it was went; and when it just created it with a plain fsync only.
 pub fn upgrade_notices(store: &Store) -> Vec<Diagnostic> {
     let mut notices = Vec::new();
     if store.created_weak() {
@@ -413,8 +412,7 @@ pub fn upgrade_notices(store: &Store) -> Vec<Diagnostic> {
     }
     if let Some(copy) = store.backup() {
         // The override's weaker guarantee, which the upgraded store also
-        // records as `meta.upgrade_barrier` (Terra's code review #5973,
-        // finding 5).
+        // records as `meta.upgrade_barrier`.
         let weak = if store.backup_weak() {
             format!(
                 ", synced with a plain fsync only ({}=1), a weaker guarantee than the full barrier",

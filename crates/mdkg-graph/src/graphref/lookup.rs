@@ -39,13 +39,11 @@ pub fn lookup_config_file_in(
 
 fn lookup(repo: &Path, graph_root: &str, read: Read) -> Result<(Lookup, String, String), Error> {
     // The root is checked before any probe: a bad spelling is an error,
-    // never absence. One config snapshot for the whole lookup (Terra
-    // #8516, #8551).
+    // never absence. One config snapshot for the whole lookup.
     let root = checked_root(graph_root)?;
     let common = mdkg_git::common_dir(repo)?;
     let keys = common_config(repo, &common)?;
-    // The folder at this root is settled before any absence is decided
-    // (Terra #9705).
+    // The folder at this root is settled before any absence is decided.
     let dir = dir_for(&keys, &root)?;
     let found = lookup_snapshot(repo, &root, &common, &keys, &dir, read)?;
     Ok((found, root, dir))
@@ -61,7 +59,7 @@ fn lookup_snapshot(
 ) -> Result<Lookup, Error> {
     if resolve_from(repo, common.to_owned(), keys)?.is_none() {
         // A checkout record anywhere registers the clone; a `.root` record
-        // only for the root it names (Opus #8729), so a partial record is a
+        // only for the root it names, so a partial record is a
         // refusal at its own root and never hides absence elsewhere.
         let registered = keys.iter().any(|(k, v)| {
             k.starts_with("mdkg.graph.")
@@ -70,8 +68,8 @@ fn lookup_snapshot(
         if !registered {
             let Some(head) = rev(repo, "HEAD")? else {
                 // Unborn only when proven: HEAD is a symbolic ref to a
-                // branch that doesn't exist yet (Terra #6964). A HEAD
-                // naming a missing or unreadable commit is an error.
+                // branch that doesn't exist yet. A HEAD naming a missing or
+                // unreadable commit is an error.
                 return if unborn(repo)? {
                     Ok(Lookup::Absent(Absent::Unborn))
                 } else {
@@ -80,7 +78,7 @@ fn lookup_snapshot(
             };
             // Every folder on the way to the graph folder must be a real
             // folder at HEAD: a committed link or file there is an error,
-            // never "no graph" (Terra #7885).
+            // never "no graph".
             let mut path = String::new();
             let graph = if root.is_empty() {
                 dir.to_owned()

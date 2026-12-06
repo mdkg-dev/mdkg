@@ -67,6 +67,7 @@ codes! {
     ContextNoLifetime => "context.no_lifetime", "A session-context pin needs exactly one lifetime, --until <date> or --permanent; nothing was written.";
     ContextPastUntil => "context.past_until", "A session-context pin's --until date has already passed; nothing was written.";
     ContextOverLimit => "context.over_limit", "The pin would take the session context over its size limit; nothing was written.";
+    ContextNearLimit => "context.near_limit", "AGENTS.md is approaching its session-context size limit.";
     ContextForeignPin => "context.foreign_pin", "A pin names a node of this graph only, by its id; nothing was written.";
     ContextStalePin => "context.stale_pin", "A pinned node is missing, not accepted, or superseded.";
     ContextNotPinned => "context.not_pinned", "No pin names that node, so an unpin changes nothing.";
@@ -196,7 +197,7 @@ codes! {
     CoordClaimedInTurn => "coord.claimed_in_turn", "The actor claimed this node during its running turn: its next turn starts fresh on it, and this one can't write it.";
     CoordContainsAbandoned => "coord.contains_abandoned", "A changeset's commit contains abandoned work, which would reach main with it.";
     CoordStoreFailed => "coord.store_failed", "The coordinator store can't be opened or read.";
-    CoordStoreRestored => "coord.store_restored", "The restored store is older than this build: the next command this build runs upgrades it again, copying it first.";
+    CoordStoreRestored => "coord.store_restored", "The restored store is older than this build: the next command that opens the store for writing with upgrades allowed copies and upgrades it.";
     CoordStoreUpgraded => "coord.store_upgraded", "This command upgraded the coordinator store, after copying it as it was beside it; `store restore` brings the copy back.";
     CoordStoreTooNew => "coord.store_too_new", "The coordinator store was written by a newer build than this one, so it is refused untouched.";
     CoordStoreUpgradeNeeded => "coord.store_upgrade_needed", "The coordinator store is older than this build, and opening it would upgrade it, which this caller didn't allow; nothing changed.";
@@ -248,7 +249,7 @@ codes! {
     RoomNotMember => "room.not_member", "The mailbox isn't a member of the room: only members post or add and remove others, and an explicit --member must be a member to leave (leaving yourself again only warns).";
     RoomHumanMember => "room.human_member", "Only the human can remove a human:* member from a room.";
 
-    // mdkg flow: the ledger and its gate (edd-01a1878e, A27, A29, A32)
+    // mdkg flow: the ledger and its gate
     EntryBadOp => "entry.bad_op", "A ledger op object doesn't parse: an unknown op or field, a wrong type, or a missing field.";
     EntryBadText => "entry.bad_text", "An entry's title isn't 1 to 200 bytes on one line, or a text is over 4 KiB.";
     EntryNotFound => "entry.not_found", "No entry has this id on the node.";
@@ -276,7 +277,7 @@ codes! {
     McpCliFailed => "mcp.cli_failed", "The tool's CLI call couldn't run or printed no JSON envelope.";
     McpNoActor => "mcp.no_actor", "The MCP server has no actor, so a tool that acts as one refuses: start it with --as <name> or MDKG_ACTOR set, or from a folder an agent definition or the worktree pattern maps.";
 
-    // mdkg run and install (harness v0.1, M3 and M5)
+    // mdkg run and install
     RunUnknownAgent => "run.unknown_agent", "No agent has this name yet; start it with --harness and --role.";
     RunAgentFailed => "run.agent_failed", "The agent process failed, timed out, or reported an error.";
     RunLimitReached => "run.limit_reached", "The harness's login hit its usage limit; the turn's receipt names the window and when it resets.";
@@ -323,19 +324,19 @@ codes! {
     MigrateDirty => "migrate.dirty", "The worktree has changes, or the graph changed while the migration ran.";
     MigrateInProgress => "migrate.in_progress", "A migration stopped part way, or another migrate is running; finish it or roll it back.";
     MigrateNotMigrated => "migrate.not_migrated", "There is no migration to roll back or show.";
-    MigrateMovedOn => "migrate.moved_on", "HEAD names neither the migration's base nor its commit.";
+    MigrateMovedOn => "migrate.moved_on", "HEAD names neither the migration's base nor its commit, or another branch already has the migration commit, so rollback can't undo it.";
     MigrateStoreChanged => "migrate.store_changed", "The coordinator store changed since the migration; rolling back would lose that.";
     MigrateUnsupported => "migrate.unsupported", "The graph has a shape or a node this migration can't convert.";
     MigrateAlreadyMigrated => "migrate.already_migrated", "The graph is already on format 0.7.";
     MigrateStepFailed => "migrate.step_failed", "A migration step failed; the journal says where, and the graph is the old one or the new one.";
 
-    // mdkg serve, client mode and machines (the serve edd, edd-01a18803).
-    // API v1's codes other than its cursor codes, which a-events adds.
+    // mdkg serve, client mode and machines: API v1's codes other than its
+    // cursor codes, which are listed first.
     ApiOutputGone => "api.output_gone", "The turn's output was purged; the receipt is the lasting record.";
     ApiUnknownResource => "api.unknown_resource", "No resource has this path.";
     ApiUnsupported => "api.unsupported", "This build, or this coordinator, doesn't implement the operation or capability.";
 
-    // A checkout that reaches its graph's store on another machine (REACH1):
+    // A checkout that reaches its graph's store on another machine:
     // the machine-local config's `reach.<graph_id>` names the transport.
     RemoteUnsupported => "remote.unsupported", "The operation, or the actor, isn't served over a reach transport: only `any`-class operations by agent actors are, never an operator, launcher or host operation, a stream, or a `human:*` actor.";
     RemoteAuthRequired => "remote.auth_required", "The transport requires interactive authentication.";
@@ -384,11 +385,11 @@ codes! {
     RunNothingToDo => "run.nothing_to_do", "turn.admit found no candidates, so no turn was admitted and nothing was written.";
     ApiAttestationFailed => "api.attestation_failed", "The key's attestation evidence is present but doesn't verify; approve it at machine grade with --machine-grade, or enrol again.";
     ApiMachineGradeRequired => "api.machine_grade_required", "The key is machine grade; approve with --machine-grade to acknowledge it.";
-    // a-flow's R33 code, which serve-store's import check already returns
-    // (S29); registered here so every code it returns is one (#10686).
+    // The ledger's block code, which the serve store's import check already
+    // returns; registered here so every code it returns is one.
     LedgerBlockInvalid => "ledger.block_invalid", "A turn's ledger block was refused whole and applied as nothing; the fault says why.";
 
-    // The graph ref (edd-01a18867), every lane's codes in one block.
+    // The graph ref's codes, in one block.
     GraphRefMissing => "graph.ref_missing", "The graph ref doesn't exist; run install to create or adopt it.";
     GraphRefInvalid => "graph.ref_invalid", "The graph ref is symbolic, a protected or tracking branch, the main ref, or not a plain branch.";
     GraphRefExists => "graph.ref_exists", "A request that creates the graph ref found it already there.";
@@ -458,6 +459,7 @@ codes! {
     GraphWriteNoop => "graph.write_noop", "A graph write's content is what the graph already holds; nothing was written.";
     GraphUnmerged => "graph.unmerged", "Checkout mode: the graph checkout's branch has commits the main ref lacks, so a node commit on the main ref would diverge them.";
     GraphNeedsRepair => "graph.needs_repair", "Checkout mode: the graph checkout needs repair, so graph writes are refused; a status read says what it could not trust (a warning).";
+    GraphMigratingRef => "graph.migrating_ref", "A graph ref migration is in progress; run graph migrate-ref to finish it.";
     // Foreign graph refs checked against a caller's map (0.7.5).
     RefsForeignMissing => "refs.foreign_missing", "A graph ref into another graph names a node that graph doesn't have.";
     RefsForeignStaleType => "refs.foreign_stale_type", "A graph ref into another graph names a node by a type it no longer has.";
@@ -488,10 +490,10 @@ codes! {
     RunSupervisorExited => "run.supervisor_exited", "An agent's supervisor exited with an error, or gave up on its startup sync or lease check.";
     RunMailSetAside => "run.mail_set_aside", "Mail shown in three turns that failed before acking it was set aside, acked unanswered; the fault's suggested command shows it, to send again once the agent's turns succeed.";
     RunLoopPaused => "run.loop_paused", "The loop guard paused a thread that used its automatic turns for the hour; it runs again when a person runs the agent or the hour cools down.";
-    // The launch wrapper (API v1 A19).
+    // The launch wrapper.
     RunSpawnGuard => "run.spawn_guard", "A supervisor stopped itself: an agent's loop started child processes faster than its spawn-rate guard allows (MDKG_SPAWN_LIMIT, per second and per minute), or MDKG_SPAWN_LIMIT is set wrong.";
     RunWrapperRefused => "run.wrapper_refused", "The launch wrapper refused the turn (exit 125) before starting the harness; the agent isn't run again.";
-    // The base resolver (edd graph-ref-authority, L5b).
+    // The base resolver.
     // A turn refused before it ran for want of a sign-in (0.7.3).
     RunLoginRequired => "run.login_required", "The agent's harness has no usable sign-in, so its turn was refused before the harness ran.";
     // A person's msg list or msg send refused by the live-turn guard (0.7.3).
@@ -502,14 +504,14 @@ codes! {
     RunCallerUnreadable => "run.caller_unreadable", "--as-caller-pid was refused: the process it names has exited or isn't this user's, so it can't be judged.";
     RunNoBase => "run.no_base", "No commit to start a worker's worktree from: the code base is unborn, or no base, mainRef or checkout branch names one.";
     FlowDigestTooLarge => "flow.digest_too_large", "The digest exceeds the harness prompt cap, so no turn was admitted.";
-    // mdkg flow (edd-01a1878e), a-flow's codes.
+    // mdkg flow's codes.
     EntryVerdictUnbacked => "entry.verdict_unbacked", "A findings verdict needs a finding the completing reviewer opened, reopened or seconded on the node since the round opened.";
     EntryFixAbsent => "entry.fix_absent", "A verify's SHA undoes the fix: some fix commit's paths are back as they were at its first parent.";
     MsgReviewUnranged => "msg.review_unranged", "A review_request with --node needs --range <base>..<sha>; nothing was sent.";
     MsgReviewMultiNode => "msg.review_multi_node", "A review_request names exactly one node; one naming more is refused whole, with nothing sent.";
     EntryRoundUnanchored => "entry.round_unanchored", "The review round opened unanchored: its walks need an anchored round before it.";
     EntryLedgerUnwritten => "entry.ledger_unwritten", "done wrote no # Ledger section: the node file can't take one that compares equal without it, or would go over index.limits.max_file_bytes with it.";
-    // a-flow-p4's requirement lint (A28).
+    // The requirement lint.
     ReqMissing => "req.missing", "A task, bug, feat or spike has no requirement items (a warning).";
     ReqBadLine => "req.bad_line", "A requirement item doesn't parse as R<n>, or Markdown around it may change what parses (a warning).";
     ReqDuplicateId => "req.duplicate_id", "Two requirement items in one node share an id (a warning).";

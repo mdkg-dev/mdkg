@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.lease.v1",
-  "description": "Draft (mdkg API v1; A5/A6). The lease record used in event payloads, from its frozen CLI definition plus uri; new API records omit the deprecated compatibility field.",
+  "description": "Draft (mdkg API v1; see docs/api.md). The lease record used in event payloads, from its frozen CLI definition plus uri; new API records omit the deprecated compatibility field.",
   "x-mdkg-status": "draft",
   "type": "object",
   "properties": {
@@ -138,7 +138,7 @@
         },
         "uri": {
           "type": "string",
-          "description": "Canonical coordinator-relative resource path (A2)."
+          "description": "Canonical coordinator-relative resource path."
         }
       },
       "required": [

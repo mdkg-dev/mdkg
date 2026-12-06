@@ -1,34 +1,32 @@
-//! `node edit` and `node save` (edd-01a18867, "Editing a node body"): in
-//! ref mode the graph's files live in the read-only cache, so a node body
-//! is edited through a writable copy outside `.git` and published through
-//! the write path. One implementation, the `node.edit` and `node.save`
-//! registry handlers (Host class: they read and write files by path, so
-//! there's no serve route and no MCP tool).
+//! `node edit` and `node save`: in ref mode the graph's files live in the
+//! read-only cache, so a node body is edited through a writable copy outside
+//! `.git` and published through the write path. One implementation, the
+//! `node.edit` and `node.save` registry handlers (Host class: they read and
+//! write files by path, so there's no serve route and no MCP tool).
 //!
 //! - **Where.** `dir`, else `<worktree>/.mdkg-edit/<graph path>`; never
-//!   the launcher's turn scratch, which is under `.git` (Opus #6237).
-//!   A `dir` with `..` is refused. One inside the worktree (by spelling,
-//!   or an outside one by its real path) is reached from it without
-//!   following a link, never under `.git` or `.mdkg`, and `node edit`
-//!   makes it when missing; a missing one anywhere else is refused with a
-//!   `mkdir -p` hint (S10); `node save` never makes one. The repository's
-//!   git folders and another worktree's `.git`, `.mdkg` or top are refused
-//!   too. A copy folder that is the node's own folder in any worktree is
-//!   refused, `dir` or the default. The copy is recorded by real path.
-//! - **Held folders** (Terra #6377, #6455). The copy's folder is reached
-//!   by opening each folder relative to the one before, without following
-//!   a link, and every read, write, rename and removal of the copy is made
-//!   relative to that held folder. A link anywhere is refused
-//!   (`graph.edit_path_unsafe`), and a folder swapped for a link after it
-//!   was opened changes nothing: the held handle still names the original.
-//! - **A trusted record, not a sidecar** (Terra #6455). The preimage lives
-//!   in an mdkg-private record under the common git folder
-//!   (`mdkg/graph/edits/`), never beside the copy, so nothing in a checkout
-//!   can redirect or rewrite it. It also records the blob mdkg wrote to the
-//!   copy. The copy is written first and the record second: a crash
-//!   between them leaves a copy that no longer matches the record, which is
-//!   kept with the old preimage, and its save is refused as stale (it
-//!   fails closed).
+//!   the launcher's turn scratch, which is under `.git`. A `dir` with `..` is
+//!   refused. One inside the worktree (by spelling, or an outside one by its
+//!   real path) is reached from it without following a link, never under
+//!   `.git` or `.mdkg`, and `node edit` makes it when missing; a missing one
+//!   anywhere else is refused with a `mkdir -p` hint; `node save` never makes
+//!   one. The repository's git folders and another worktree's `.git`, `.mdkg`
+//!   or top are refused too. A copy folder that is the node's own folder in
+//!   any worktree is refused, `dir` or the default. The copy is recorded by
+//!   real path.
+//! - **Held folders.** The copy's folder is reached by opening each folder
+//!   relative to the one before, without following a link, and every read,
+//!   write, rename and removal of the copy is made relative to that held
+//!   folder. A link anywhere is refused (`graph.edit_path_unsafe`), and a
+//!   folder swapped for a link after it was opened changes nothing: the held
+//!   handle still names the original.
+//! - **A trusted record, not a sidecar.** The preimage lives in an
+//!   mdkg-private record under the common git folder (`mdkg/graph/edits/`),
+//!   never beside the copy, so nothing in a checkout can redirect or rewrite
+//!   it. It also records the blob mdkg wrote to the copy. The copy is written
+//!   first and the record second: a crash between them leaves a copy that no
+//!   longer matches the record, which is kept with the old preimage, and its
+//!   save is refused as stale (it fails closed).
 //! - **Never overwritten.** A rerun refreshes a copy still holding what
 //!   mdkg wrote, keeps a modified one (`graph.edit_copy_kept`), and
 //!   `discard` starts over.
@@ -375,21 +373,20 @@ fn checkout_parts(rel: &Path) -> Option<Vec<&str>> {
         .filter(|p| !p.is_empty())
 }
 
-/// The `--dir` folder held open (S10). A `..` anywhere in it is refused,
-/// so the path walked is the path reported. Inside the checkout's
-/// worktree, existing or not, it's reached from the worktree by plain
-/// names, each folder opened (or, with `create`, made) relative to the
-/// last and never through a link, so a link or a file on the way is
-/// refused (`graph.edit_path_unsafe`), and no folder named `.git` or
-/// `.mdkg` (any case) may be on the way, nor the worktree itself (the
-/// copy would be under its `.mdkg/`). Outside the worktree an existing
-/// folder is still accepted, but by its real path: one whose links lead
-/// back into the checkout is walked as a checkout folder, so it can't
-/// land under `.git` or `.mdkg`; a missing one is refused (exit 3),
-/// nothing made. Every git folder of the repository, and another
-/// worktree's `.git`, `.mdkg` or top, is refused wherever it is. The held
-/// folder shows the real path, so the record names one folder whichever
-/// folder a save runs from.
+/// The `--dir` folder held open. A `..` anywhere in it is refused, so the
+/// path walked is the path reported. Inside the checkout's worktree, existing
+/// or not, it's reached from the worktree by plain names, each folder opened
+/// (or, with `create`, made) relative to the last and never through a link,
+/// so a link or a file on the way is refused (`graph.edit_path_unsafe`), and
+/// no folder named `.git` or `.mdkg` (any case) may be on the way, nor the
+/// worktree itself (the copy would be under its `.mdkg/`). Outside the
+/// worktree an existing folder is still accepted, but by its real path: one
+/// whose links lead back into the checkout is walked as a checkout folder, so
+/// it can't land under `.git` or `.mdkg`; a missing one is refused (exit 3),
+/// nothing made. Every git folder of the repository, and another worktree's
+/// `.git`, `.mdkg` or top, is refused wherever it is. The held folder shows
+/// the real path, so the record names one folder whichever folder a save runs
+/// from.
 fn given_dir(repo: &Repo, dir: &Path, create: bool) -> Result<Dir, GraphError> {
     let word = mdkg_format::shell::hint_word;
     if dir.components().any(|c| c == Component::ParentDir) {
@@ -636,12 +633,10 @@ fn earlier_save(
         .then_some(commit))
 }
 
-/// A replay of `request_id`, which an earlier save published at `commit`
-/// (R41): read-only, it returns that receipt and touches no lease, record
-/// or copy (orchestrator's closing rule on Terra #16828). The receipt
-/// stands only when it published these very bytes; otherwise the id was
-/// reused for a different save, refused with nothing applied (Terra
-/// #10293).
+/// A replay of `request_id`, which an earlier save published at `commit`:
+/// read-only, it returns that receipt and touches no lease, record or copy.
+/// The receipt stands only when it published these very bytes; otherwise the
+/// id was reused for a different save, refused with nothing applied.
 fn replayed(
     mode: &RefMode,
     request_id: &str,
@@ -675,9 +670,9 @@ fn replayed(
 /// the file can be written; otherwise a warning naming the exposure
 /// (install provisions it).
 fn exclude(place: &Place) -> Option<Diagnostic> {
-    // The one writer install and init use: git decides whether the rule
-    // is effective, the file keeps its mode, and a read-only file is left
-    // alone (with the warning below) rather than replaced (Terra #16445).
+    // The one writer install and init use: git decides whether the rule is
+    // effective, the file keeps its mode, and a read-only file is left alone
+    // (with the warning below) rather than replaced.
     let added = crate::setup::exclude(&place.checkout, &place.common, EXCLUDE_LINE).map(drop);
     added.err().map(|e| {
         graph_warning(
@@ -706,12 +701,12 @@ struct Taken {
     broader: Option<String>,
 }
 
-/// Takes (or renews) the actor's exclusive lease on the node's file. A
-/// lease taken fresh is released again when the command then fails or a
-/// save commits nothing ([`settle_lease`]), so neither leaves one behind
-/// (e2e N2, Terra #16757); a lease held before is never released. One
-/// another session than the caller's (`session`) holds is never renewed
-/// nor written under: refused with `coord.held_by_session` (LEASESESSION).
+/// Takes (or renews) the actor's exclusive lease on the node's file. A lease
+/// taken fresh is released again when the command then fails or a save
+/// commits nothing ([`settle_lease`]), so neither leaves one behind; a lease
+/// held before is never released. One another session than the caller's
+/// (`session`) holds is never renewed nor written under: refused with
+/// `coord.held_by_session`.
 fn lease(
     repo: &Repo,
     store: &mut Store,
@@ -787,13 +782,13 @@ fn release(
         .map_err(store_error)
 }
 
-/// `result`, after releasing the lease when this run acquired it and
-/// leaves nothing to hold it for: on any failure, and on a success that
-/// doesn't keep it (`kept` false: an unchanged copy, or a retry replaying
-/// an earlier save's receipt). A lease that existed before the command
-/// started (`node edit`'s, a claim, a broader claim) is never released, on
-/// any path (orchestrator decision on Terra #16768). A release that fails
-/// is reported: added to the failure's hint, or as a warning on success.
+/// `result`, after releasing the lease when this run acquired it and leaves
+/// nothing to hold it for: on any failure, and on a success that doesn't keep
+/// it (`kept` false: an unchanged copy, or a retry replaying an earlier
+/// save's receipt). A lease that existed before the command started
+/// (`node edit`'s, a claim, a broader claim) is never released, on any path.
+/// A release that fails is reported: added to the failure's hint, or as a
+/// warning on success.
 fn settle_lease<T>(
     repo: &Repo,
     store: &mut Store,
@@ -809,9 +804,8 @@ fn settle_lease<T>(
     } else {
         None
     };
-    // With an authority configured, `release <id>` goes to it and can't
-    // reach this worktree's lease (Terra #16828): that lease ends when it
-    // expires.
+    // With an authority configured, `release <id>` goes to it and can't reach
+    // this worktree's lease: that lease ends when it expires.
     let remote =
         failed.is_some() && matches!(crate::leases::authority::find(repo, env), Ok(Some(_)));
     let kept = |e: &GraphError| {
@@ -823,8 +817,8 @@ fn settle_lease<T>(
                 "run `{} release {} --as={}`",
                 BIN,
                 taken.id,
-                // One word to paste, quoted when the actor holds a space
-                // or a shell metacharacter (Terra #16828).
+                // One word to paste, quoted when the actor holds a space or a
+                // shell metacharacter.
                 mdkg_format::shell::posix_word(
                     actor,
                     Some("._-@:+/,="),
@@ -1073,13 +1067,12 @@ fn save_node(
         None => {
             let r = record.as_ref().filter(|r| r.copy == shown);
             let copy = held.read(&name)?;
-            // A retry of a save that already published (its copy and
-            // record are gone, or only the copy after a crash between the
-            // two): its receipt, never an error (Terra #11543). A record
-            // for a copy somewhere else (another `--dir`) is another edit:
-            // it's left alone, and this save is refused as "no copy" so the
-            // caller finds it (Terra #11611). A graph kept as the
-            // checkout's files has no receipts to replay.
+            // A retry of a save that already published (its copy and record
+            // are gone, or only the copy after a crash between the two): its
+            // receipt, never an error. A record for a copy somewhere else
+            // (another `--dir`) is another edit: it's left alone, and this
+            // save is refused as "no copy" so the caller finds it. A graph
+            // kept as the checkout's files has no receipts to replay.
             let other_copy = record.is_some() && r.is_none();
             if let Some(mode) = place.mode
                 && !other_copy
@@ -1096,16 +1089,15 @@ fn save_node(
             // Nothing to act on: exit 3, as for any missing thing (e2e B16).
             // The hint's command runs as shown, from anywhere: this save's
             // graph and actor, the node, and the `--dir` it looked in, each
-            // value attached so one starting with `-` stays a value (Terra
-            // #15584, #15805).
+            // value attached so one starting with `-` stays a value.
             let word = mdkg_format::shell::hint_word;
             let again = format!(
                 "{} --root={} --as={} node edit {}{}",
                 BIN,
-                // In ref mode the checkout, not the graph cache under
-                // .git (e2e N1). `--dir` stays as given: an edit record
-                // keeps the folder as typed, so a save retried with the
-                // same `--dir` finds the copy (review of e1045284).
+                // In ref mode the checkout, not the graph cache under. git
+                // (e2e N1). `--dir` stays as given: an edit record keeps the
+                // folder as typed, so a save retried with the same `--dir`
+                // finds the copy (review of e1045284).
                 word(
                     &if repo.mode.is_some() {
                         &repo.top
@@ -1199,7 +1191,7 @@ fn save_node(
             fx,
         );
     };
-    // A replay of a save already published takes no lease (R41).
+    // A replay of a save already published takes no lease.
     if let Some(commit) = earlier_save(mode, request_id, &node.id)? {
         return replayed(mode, request_id, node, commit, &bytes);
     }
@@ -1215,9 +1207,8 @@ fn save_node(
     )?;
     let lease = taken.id.clone();
     let clock = fx.clock;
-    // Published or refused under the lease, and whether the publish
-    // committed it; [`settle_lease`] releases what's left (e2e N2, Terra
-    // #16757).
+    // Published or refused under the lease, and whether the publish committed
+    // it; [`settle_lease`] releases what's left.
     let result = (|| -> Result<(Saved, bool), GraphError> {
         let leaf = repo.leaf(&path)?;
         let digest = Digest::of_bytes(&bytes).to_string();
@@ -1249,8 +1240,7 @@ fn save_node(
                 // Publishing commits the lease, and committing a broader
                 // claim would end it for everything under it: a lease this
                 // command didn't take is never committed, so the save is
-                // refused with nothing published (orchestrator, Terra
-                // #16840).
+                // refused with nothing published.
                 if let Some(scope) = &taken.broader {
                     return Err(broader_claim(&node.id, scope, from_copy));
                 }
@@ -1291,8 +1281,8 @@ fn save_node(
             Wrote::Done(_, written) => written,
         };
         // The copy goes when it's what was saved, or still what mdkg wrote.
-        // Best effort: the save is published, so a failure here keeps the copy
-        // and still returns the receipt (Terra #11611).
+        // Best effort: the save is published, so a failure here keeps the
+        // copy and still returns the receipt.
         let unmodified = match (&record, held.read(&name).ok().flatten()) {
             (Some(r), Some(now)) => {
                 r.copy == shown && blob_of(&mode.checkout, &now).is_ok_and(|b| b == r.written)
@@ -1844,8 +1834,8 @@ mod tests {
             .expect("store")
     }
 
-    /// Terra #16828: the actor in a recovery hint is one shell word; the
-    /// hint's `--as=` keeps a leading `-` a value.
+    /// The actor in a recovery hint is one shell word; the hint's `--as=`
+    /// keeps a leading `-` a value.
     fn tmp() -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("mdkg-node-edit-{}", mdkg_format::Uuid7::now()));
@@ -1944,7 +1934,7 @@ mod tests {
     /// A repository whose graph is the checkout's files, holding one task.
     struct Checkout(PathBuf);
 
-    const TASK: &str = "task-01a18900-0000-7000-8000-0000000000c1";
+    const TASK: &str = "task-01918900-0000-7000-8000-0000000000c1";
 
     impl Checkout {
         fn new() -> Self {
@@ -1957,7 +1947,7 @@ mod tests {
             let config = json!({
                 "schema_version": mdkg_graph::config::V07_SCHEMA_VERSION,
                 "format_version": mdkg_graph::config::FORMAT_VERSION_07,
-                "graph_id": "01a18900-0000-7000-8000-0000000000c0",
+                "graph_id": "01918900-0000-7000-8000-0000000000c0",
                 "work": {"location": "git"},
             });
             fs::write(
@@ -2016,9 +2006,9 @@ mod tests {
         }
     }
 
-    /// R3: on a checkout graph, a release that fails after the node is
-    /// written leaves the save a success (the warning names the lease); the
-    /// file holds the new content and the lease is still there to release.
+    /// On a checkout graph, a release that fails after the node is written
+    /// leaves the save a success (the warning names the lease); the file
+    /// holds the new content and the lease is still there to release.
     #[test]
     fn a_failed_release_after_a_checkout_save_is_not_a_failed_save() {
         let c = Checkout::new();
@@ -2073,10 +2063,10 @@ mod tests {
         assert_eq!(c.active_leases(&repo, "tester"), 0);
     }
 
-    /// Terra #16757: a release that fails after a refused save is named in
-    /// the refusal's hint, with the lease to release by hand; Terra #16828:
-    /// an actor with a space is one quoted shell word there. (Moved from
-    /// the CLI's ref-mode tests: the settle is the same in both modes.)
+    /// A release that fails after a refused save is named in the refusal's
+    /// hint, with the lease to release by hand, and an actor with a space is
+    /// one quoted shell word there. (Moved from the CLI's ref-mode tests: the
+    /// settle is the same in both modes.)
     #[test]
     fn a_failed_release_is_named_in_the_refusal() {
         let c = Checkout::new();
@@ -2419,9 +2409,9 @@ mod tests {
         })
     }
 
-    /// S10 R1: a missing `--dir` inside the checkout is made, folder by
-    /// folder, and the copy goes there; a save with the same `--dir`
-    /// finds it and writes the node.
+    /// A missing `--dir` inside the checkout is made, folder by folder, and
+    /// the copy goes there; a save with the same `--dir` finds it and writes
+    /// the node.
     #[test]
     fn a_missing_dir_inside_the_checkout_is_made() {
         let c = Checkout::new();
@@ -2440,9 +2430,9 @@ mod tests {
         assert_eq!(c.active_leases(&repo, "tester"), 0);
     }
 
-    /// S10 R1 and N1: a missing `--dir` outside the checkout, or one
-    /// that `..` takes out of it, is refused (exit 3) with a hint naming
-    /// the command that makes it, before any lease: nothing is made.
+    /// A missing `--dir` outside the checkout, or one that `..` takes out of
+    /// it, is refused (exit 3) with a hint naming the command that makes it,
+    /// before any lease: nothing is made.
     #[test]
     fn a_missing_dir_outside_the_checkout_is_refused_with_a_hint() {
         let c = Checkout::new();
@@ -2464,10 +2454,9 @@ mod tests {
         fs::remove_dir_all(&outside).ok();
     }
 
-    /// S10 review F2 and F4: a `--dir` under `.git` or `.mdkg` (any case),
-    /// existing or not, or the checkout itself, is refused for edit and
-    /// save before any lease, with a hint naming a permitted folder;
-    /// nothing is made or written there.
+    /// A `--dir` under `.git` or `.mdkg` (any case), existing or not, or the
+    /// checkout itself, is refused for edit and save before any lease, with a
+    /// hint naming a permitted folder; nothing is made or written there.
     #[test]
     fn a_dir_under_git_or_mdkg_is_refused_existing_or_not() {
         let c = Checkout::new();
@@ -2510,9 +2499,9 @@ mod tests {
         assert_eq!(c.active_leases(&repo, "tester"), 0);
     }
 
-    /// S10 review F3: a `--dir` whose copy would be the live node's file
-    /// (the graph root, reached however) is refused, so `--discard` then
-    /// save can never record the node as its copy and unlink it.
+    /// A `--dir` whose copy would be the live node's file (the graph root,
+    /// reached however) is refused, so `--discard` then save can never record
+    /// the node as its copy and unlink it.
     #[test]
     fn a_dir_that_makes_the_copy_the_node_itself_is_refused() {
         let c = Checkout::new();
@@ -2544,10 +2533,10 @@ mod tests {
         fs::remove_dir_all(&outside).ok();
     }
 
-    /// S10 review F2: an existing `--dir` reached through a linked folder
-    /// in the checkout is refused, never opened through the link, and a
-    /// missing one behind a link or a file is refused naming what's in
-    /// the way; nothing is made through the link.
+    /// An existing `--dir` reached through a linked folder in the checkout is
+    /// refused, never opened through the link, and a missing one behind a
+    /// link or a file is refused naming what's in the way; nothing is made
+    /// through the link.
     #[test]
     fn a_missing_dir_behind_a_link_or_a_file_is_refused() {
         let c = Checkout::new();
@@ -2597,8 +2586,8 @@ mod tests {
         fs::remove_dir_all(&outside).ok();
     }
 
-    /// S10 review F5: a `--dir` with `..` is refused outright, for edit
-    /// and save, so the path walked is the path reported; nothing is made.
+    /// A `--dir` with `..` is refused outright, for edit and save, so the
+    /// path walked is the path reported; nothing is made.
     #[test]
     fn a_dir_with_dot_dot_is_refused() {
         let c = Checkout::new();
@@ -2623,10 +2612,9 @@ mod tests {
         assert_eq!(c.active_leases(&repo, "tester"), 0);
     }
 
-    /// S10 review F2: an existing outside folder whose link leads back
-    /// into the checkout's `.git` or `.mdkg` is refused by its real path,
-    /// never written there; one leading to a plain checkout folder is
-    /// walked there and works.
+    /// An existing outside folder whose link leads back into the checkout's
+    /// `.git` or `.mdkg` is refused by its real path, never written there;
+    /// one leading to a plain checkout folder is walked there and works.
     #[test]
     fn an_outside_link_into_git_or_mdkg_is_refused() {
         let c = Checkout::new();
@@ -2663,9 +2651,9 @@ mod tests {
         fs::remove_dir_all(&outside).ok();
     }
 
-    /// S10 review F3: the default `.mdkg-edit/` is checked too: a graph
-    /// kept as files rooted there would have its copy be its live node,
-    /// so edit (with `--discard`) and save are refused and the node stays.
+    /// The default `.mdkg-edit/` is checked too: a graph kept as files rooted
+    /// there would have its copy be its live node, so edit (with `--discard`)
+    /// and save are refused and the node stays.
     #[test]
     fn a_default_copy_that_is_the_node_itself_is_refused() {
         let c = Checkout::new();
@@ -2802,7 +2790,7 @@ mod tests {
         fs::remove_dir_all(linked.parent().expect("parent")).ok();
     }
 
-    /// S10: `node save` never makes a missing `--dir`.
+    /// `node save` never makes a missing `--dir`.
     #[test]
     fn save_never_makes_a_missing_dir() {
         let c = Checkout::new();

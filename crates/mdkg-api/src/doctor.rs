@@ -476,8 +476,8 @@ pub fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
 /// store with no git process ([`store_location`]), refusing a layout the
 /// caller's git variables (`env`) would read differently.
 pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
-    // A folder that isn't there (a removed checkout, an unmounted volume)
-    // is a failed read, never "not in a git repository" (#20870).
+    // A folder that isn't there (a removed checkout, an unmounted volume) is
+    // a failed read, never "not in a git repository".
     match std::fs::metadata(root) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => {
@@ -583,9 +583,9 @@ pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
     let have_mail = have_mail.unwrap_or(0);
     let want_mail = want_mail.unwrap_or(0);
     let upgrade = have <= want && have_mail <= want_mail && (have < want || have_mail < want_mail);
-    // A newer store is reported, not failed: its versions are the answer
-    // a client asked for (orchestrator #20626). Commands that use it
-    // still refuse it (coord.store_failed).
+    // A newer store is reported, not failed: its versions are the answer a
+    // client asked for. Commands that use it still refuse it
+    // (coord.store_failed).
     let c = if have > want || have_mail > want_mail {
         check(
             "store",
@@ -595,7 +595,7 @@ pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
         .hint("a newer build upgraded this store, so this one refuses it: install that build")
     } else if upgrade {
         check("store", Status::Warning, format!("{at}: older than this build ({build})")).hint(format!(
-            "the next coordinator command this build runs upgrades it, copying it first; `{BIN} store restore` puts a copy back"
+            "the next command that opens the store for writing with upgrades allowed copies and upgrades it; `{BIN} store restore` puts a copy back"
         ))
     } else {
         check("store", Status::Ok, at)
@@ -637,11 +637,10 @@ pub fn legacy_projections_warning() -> Diagnostic {
     ))
 }
 
-/// The command the hint names (orchestrator #20070): `config set` publishes
-/// on the graph ref in ref mode and commits where the committed config is
-/// read in checkout mode, writes no projection file (so a setup's
-/// AGENTS.md is left alone), and leaves no dirty config to freeze a later
-/// graph write.
+/// The command the hint names: `config set` publishes on the graph ref in ref
+/// mode and commits where the committed config is read in checkout mode,
+/// writes no projection file (so a setup's AGENTS.md is left alone), and
+/// leaves no dirty config to freeze a later graph write.
 fn legacy_projections_command() -> String {
     format!(
         "`{BIN} config set {} '{}'`",
@@ -689,7 +688,7 @@ mod tests {
         let plain = dir.join("plain/sub");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(found(&plain), None);
-        // With GIT_DIR set too: it names no repository here (#20870).
+        // With GIT_DIR set too: it names no repository here.
         assert_eq!(store_location(&plain, &["GIT_DIR"]).unwrap(), None);
 
         // A main checkout, from its top and from a folder inside it.
@@ -864,9 +863,9 @@ mod tests {
         std::fs::remove_dir_all(&main).unwrap();
     }
 
-    /// A folder is a repository as `git rev-parse --git-dir` says: a plain
-    /// or detached `HEAD` is read in process, and a malformed one is git's
-    /// to judge, which refuses it (GITSPAWNS-DOCTOR F5).
+    /// A folder is a repository as `git rev-parse --git-dir` says: a plain or
+    /// detached `HEAD` is read in process, and a malformed one is git's to
+    /// judge, which refuses it.
     #[test]
     fn a_repository_needs_a_head_git_accepts() {
         let dir = std::fs::canonicalize(std::env::temp_dir())
@@ -977,8 +976,7 @@ mod tests {
             ..Default::default()
         };
         // The caller names `trunk`, which exists: nothing to fix, read in
-        // process (GITSPAWNS-DOCTOR). The worktree check is cached, so the
-        // first call warms it.
+        // process. The worktree check is cached, so the first call warms it.
         assert!(main_branch_problem(&dir, &env(Some("trunk"))).is_none());
         let runs = mdkg_git::git_runs();
         assert!(main_branch_problem(&dir, &env(Some("trunk"))).is_none());

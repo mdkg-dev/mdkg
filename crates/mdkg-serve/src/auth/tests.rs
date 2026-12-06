@@ -617,8 +617,8 @@ fn a_pending_key_signs_only_its_own_enrolment() {
 
 #[test]
 fn a_pending_key_is_bound_to_its_own_route() {
-    // Terra 2 #6713: the identity a pending key proves must be the one the
-    // route names, for the reveal's and the poll's method only.
+    // The identity a pending key proves must be the one the route names,
+    // for the reveal's and the poll's method only.
     let f = fixture();
     let b = boot(&f);
     let pk = key_of("m-a");
@@ -670,9 +670,9 @@ fn a_pending_key_is_bound_to_its_own_route() {
 
 #[test]
 fn a_pending_key_cannot_pass_as_an_approved_machine() {
-    // Terra 6 #6667: a pending key that signs as an approved machine's id
-    // still gets only a pending origin, which the kernel never takes; and
-    // the normal path checks the directory's key, not the pending one.
+    // A pending key that signs as an approved machine's id still gets only
+    // a pending origin, which the kernel never takes; and the normal path
+    // checks the directory's key, not the pending one.
     let f = fixture();
     let b = boot(&f);
     let attacker = key_of("attacker");
@@ -813,7 +813,7 @@ fn person_signatures() {
         ),
         (Code::ApiUnauthenticated, "bad_person_signature")
     );
-    // A revoked person key: the transport refuses it (Terra #6271's race is
+    // A revoked person key: the transport refuses it (the race is
     // closed by the kernel's recheck inside the write; this is layer 1).
     f.persons
         .0
@@ -898,10 +898,10 @@ fn a_revoked_machine_is_refused_at_the_next_request() {
 
 #[test]
 fn a_transient_forward_jump_seen_by_a_prune_cannot_reopen_a_replay() {
-    // Terra 6 #6612: after 120 monotonic seconds, a prune that sees the
-    // wall clock jumped ahead drops the nonce; the clock is then corrected
-    // before the next request. The prune's observation raised the mark, so
-    // the correction rotates the boot id and the captured copy is refused.
+    // After 120 monotonic seconds, a prune that sees the wall clock jumped
+    // ahead drops the nonce; the clock is then corrected before the next
+    // request. The prune's observation raised the mark, so the correction
+    // rotates the boot id and the captured copy is refused.
     let f = fixture();
     let b = boot(&f);
     let mut r = Req::get("/v1", &b);
@@ -947,10 +947,10 @@ impl Verifier for BlockingVerifier {
 
 #[test]
 fn a_slow_verification_cannot_insert_after_a_prune_dropped_its_nonce() {
-    // Terra 1 #6697: a copy passes the window check just before 120 s,
-    // stalls in verification, a prune at 125 s drops the original's nonce,
-    // and the copy resumes. Its insert re-reads the clocks under the nonce
-    // lock and finds `created` outside the window.
+    // A copy passes the window check just before 120 s, stalls in
+    // verification, a prune at 125 s drops the original's nonce, and the
+    // copy resumes. Its insert re-reads the clocks under the nonce lock and
+    // finds `created` outside the window.
     let base = fixture();
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -986,7 +986,7 @@ fn a_slow_verification_cannot_insert_after_a_prune_dropped_its_nonce() {
     let (g, h) = (gate.clone(), signed.clone());
     let copy = std::thread::spawn(move || g.authenticate(&h));
     // Bounded, so a regression that refuses before verifying fails the
-    // test instead of hanging it (Terra 3 #6773).
+    // test instead of hanging it.
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the copy is verifying");
@@ -1002,8 +1002,8 @@ fn a_slow_verification_cannot_insert_after_a_prune_dropped_its_nonce() {
 
 #[test]
 fn a_rate_limited_flood_takes_no_nonces() {
-    // Terra 3 #6700: requests over the machine's rate are refused before
-    // their nonce is inserted, and so is a malformed digest.
+    // Requests over the machine's rate are refused before their nonce is
+    // inserted, and so is a malformed digest.
     let base = fixture();
     let rate = Arc::new(crate::limits::RateLimiter::new(
         crate::limits::Rate {
@@ -1049,9 +1049,9 @@ fn a_rate_limited_flood_takes_no_nonces() {
 
 #[test]
 fn a_pending_key_cannot_reserve_an_approved_machines_nonce() {
-    // Terra 2 #6713: a pending request that carries an approved machine's
-    // in-flight nonce, even naming that machine's id, uses its own cache,
-    // under the key it proved; the genuine request stays fresh.
+    // A pending request that carries an approved machine's in-flight nonce,
+    // even naming that machine's id, uses its own cache, under the key it
+    // proved; the genuine request stays fresh.
     let f = fixture();
     let b = boot(&f);
     let attacker = key_of("attacker");
@@ -1127,10 +1127,10 @@ fn an_enrolment_for_a_known_id_is_refused_and_its_replay_is_a_replay() {
         e.keyid = known.into();
         e.sign_with = attacker;
         e.nonce = b64::encode_url(&[0x6b + n as u8; 16]);
-        // Another key learns only that the id exists, whatever its state
-        // (#7853). An enrolled or revoked machine is the directory's
-        // answer; a pending entry, whatever its key, is the store's, as
-        // the entry may be stale (Terra 3 #8179).
+        // Another key learns only that the id exists, whatever its state.
+        // An enrolled or revoked machine is the directory's answer; a
+        // pending entry, whatever its key, is the store's, as the entry may
+        // be stale.
         asked.store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
             reason_e(f.gate.authenticate_enroll(&e.signed(), &body, &store)),
@@ -1143,7 +1143,7 @@ fn an_enrolment_for_a_known_id_is_refused_and_its_replay_is_a_replay() {
             "{known}"
         );
         // The refusal used the nonce: sent again, the request is a replay,
-        // before any lookup (Terra 7 #8463, orchestrator #8480).
+        // before any lookup.
         asked.store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
             reason_e(f.gate.authenticate_enroll(&e.signed(), &body, &store)),
@@ -1194,8 +1194,8 @@ fn a_full_pending_cache_refuses_enrolment_requests_never_api_requests() {
         reason_e(enrol("m-new-2")),
         (Code::ApiRateLimited, "nonce_cache_full")
     );
-    // A reveal and a poll of the machine already pending are refused too
-    // (#6911): every pending request shares the bounded cache.
+    // A reveal and a poll of the machine already pending are refused too:
+    // every pending request shares the bounded cache.
     let pk = key_of("m-new-1");
     for (post, path) in [(true, "/enroll/m-new-1:reveal"), (false, "/enroll/m-new-1")] {
         let mut r = if post {
@@ -1216,7 +1216,7 @@ fn a_full_pending_cache_refuses_enrolment_requests_never_api_requests() {
     gate.authenticate(&Req::get("/v1/nodes", &b).signed())
         .expect("approved machines keep their own cache");
     // But an approved machine polling its own enrolment goes through the
-    // pending cache, and is refused while it is full (#7147).
+    // pending cache, and is refused while it is full.
     let ok = key_of("m-ok");
     let poll = Req::get("/enroll/m-ok", &b).signed();
     assert_eq!(
@@ -1230,8 +1230,8 @@ fn a_full_pending_cache_refuses_enrolment_requests_never_api_requests() {
 
 #[test]
 fn replays_spend_none_of_the_machines_rate() {
-    // Terra 4 #6786: a copy of a signed request, repeated, is refused as a
-    // replay before the bucket is charged, so the machine keeps its budget.
+    // A copy of a signed request, repeated, is refused as a replay before
+    // the bucket is charged, so the machine keeps its budget.
     let base = fixture();
     let gate = Gate::new(
         GRAPH.into(),
@@ -1272,9 +1272,9 @@ fn replays_spend_none_of_the_machines_rate() {
 
 #[test]
 fn a_known_id_is_answered_only_after_the_origin_graph_and_signature() {
-    // Terra 6 #6939: a request for another graph, from a refused origin,
-    // or with a bad signature learns nothing of this graph's ids and uses
-    // no nonce; a known id's refusal uses its nonce (orchestrator #8480).
+    // A request for another graph, from a refused origin, or with a bad
+    // signature learns nothing of this graph's ids and uses no nonce; a
+    // known id's refusal uses its nonce.
     let f = fixture();
     let b = boot(&f);
     let attacker = key_of("attacker");
@@ -1306,9 +1306,9 @@ fn a_known_id_is_answered_only_after_the_origin_graph_and_signature() {
 
 #[test]
 fn a_replay_refused_after_a_rotation_names_the_new_boot() {
-    // Terra 3 #7115: a copy stalls in verification while a backward clock
-    // step rotates the boot id; its replay refusal must carry the new id,
-    // which a client needs to sign its retry.
+    // A copy stalls in verification while a backward clock step rotates the
+    // boot id; its replay refusal must carry the new id, which a client
+    // needs to sign its retry.
     let base = fixture();
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -1357,9 +1357,9 @@ fn a_replay_refused_after_a_rotation_names_the_new_boot() {
 
 #[test]
 fn concurrent_copies_of_one_request_charge_one_token() {
-    // Orchestrator #7118, Terra 3 #7115: the replay check, the charge and
-    // the insert are one step, so of eight copies sent at once exactly one
-    // passes and is charged; the machine keeps the rest of its burst.
+    // The replay check, the charge and the insert are one step, so of eight
+    // copies sent at once exactly one passes and is charged; the machine
+    // keeps the rest of its burst.
     let base = fixture();
     let gate = Arc::new(Gate::new(
         GRAPH.into(),
@@ -1411,10 +1411,9 @@ fn concurrent_copies_of_one_request_charge_one_token() {
 
 #[test]
 fn a_refusing_store_hook_runs_only_after_the_origin_graph_and_signature() {
-    // #7182: with a store hook that refuses (an id already pending), the
+    // With a store hook that refuses (an id already pending), the
     // refusal still comes only after the origin, graph and signature
-    // checks; those refusals use no nonce, and the hook's own refusal does
-    // (orchestrator #8480).
+    // checks; those refusals use no nonce, and the hook's own refusal does.
     let f = fixture();
     let b = boot(&f);
     let pk = key_of("m-new-7");
@@ -1452,20 +1451,20 @@ fn a_refusing_store_hook_runs_only_after_the_origin_graph_and_signature() {
         enrol(&|e| e.sign_with = key_of("someone-else")),
         (Code::ApiUnauthenticated, "bad_signature")
     );
-    // The hook never ran for those (#7800): not run and discarded, but not
+    // The hook never ran for those: not run and discarded, but not
     // run at all.
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(f.gate.nonces_held(), 0, "none of those used a nonce");
     assert_eq!(enrol(&|_| {}), (Code::ApiEnrollPending, "pending"));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(f.gate.nonces_held(), 1, "the refused one did (#8480)");
+    assert_eq!(f.gate.nonces_held(), 1, "the refused one did");
 }
 
 #[test]
 fn a_pending_entry_for_its_own_key_asks_the_store_and_a_wrong_graph_wins() {
-    // Terra 3 #7835: a pending directory entry for the key that signed is
-    // checked with the store, which may know it expired; and a directory
-    // hit still answers graph_unknown for a body naming another graph.
+    // A pending directory entry for the key that signed is checked with the
+    // store, which may know it expired; and a directory hit still answers
+    // graph_unknown for a body naming another graph.
     let f = fixture();
     let b = boot(&f);
     let own = key_of("m-pending");
@@ -1502,9 +1501,9 @@ fn a_pending_entry_for_its_own_key_asks_the_store_and_a_wrong_graph_wins() {
 
 #[test]
 fn of_concurrent_copies_of_a_first_enrolment_only_one_reaches_the_store() {
-    // Terra 7 #8463, orchestrator #8480: the replay check and the insert
-    // are one critical section, and the known-id check runs after it, so
-    // copies released together reach the store once; the rest are replays.
+    // The replay check and the insert are one critical section, and the
+    // known-id check runs after it, so copies released together reach the
+    // store once; the rest are replays.
     let f = fixture();
     let b = boot(&f);
     let pk = key_of("m-copies");
@@ -1555,8 +1554,7 @@ fn of_concurrent_copies_of_a_first_enrolment_only_one_reaches_the_store() {
 
 #[test]
 fn a_host_key_request_over_serve_is_an_approved_machines() {
-    // Orchestrator #8984 (revising #8901 item 5), Terra 2 #8979: a serve
-    // listener never produces Local. The host key's request, on any
+    // A serve listener never produces Local. The host key's request, on any
     // listener, is the host machine acting as an approved machine, its
     // verified person key kept.
     let f = fixture();
@@ -1580,7 +1578,7 @@ fn a_host_key_request_over_serve_is_an_approved_machines() {
     let with_person = gate
         .authenticate(&signed.person_signed("pk-ann", key_of("pk-ann")))
         .expect("person");
-    // The whole verified key, its id and grade too (Terra 1 #9025).
+    // The whole verified key, its id and grade too.
     assert_eq!(
         with_person.origin(),
         Origin::Remote {
@@ -1596,8 +1594,8 @@ fn a_host_key_request_over_serve_is_an_approved_machines() {
 
 #[test]
 fn a_host_row_with_another_key_refuses_the_start() {
-    // #8901 item 5, kept by #8984: a start whose host row holds another
-    // key, isn't approved, or is missing is refused.
+    // A start whose host row holds another key, isn't approved, or is
+    // missing is refused.
     let mk = || Arc::try_unwrap(fixture().gate).expect("one owner");
     assert!(mk().with_host("m-ok", key_of("someone-else")).is_err());
     assert!(mk().with_host("m-revoked", key_of("m-revoked")).is_err());
@@ -1622,9 +1620,9 @@ fn parts(actor: &str) -> mdkg_ops::Parts {
 
 #[test]
 fn a_request_reaches_the_kernel_s_context_only_through_the_gate_s_verified() {
-    // #10448, orchestrator #10750: the gate's whole S5 pass is the one way
-    // into `Verified`, and `Ctx::remote` binds a person signature to the
-    // actor, so a person-signed request acting as anyone else is refused.
+    // The gate's whole authentication pass is the one way into `Verified`,
+    // and `Ctx::remote` binds a person signature to the actor, so a
+    // person-signed request acting as anyone else is refused.
     let f = fixture();
     let b = boot(&f);
     let body = b"{}";

@@ -1,10 +1,10 @@
 //! Agent definitions (`agents.add`, `agents.edit`, `agents.rm`): the
-//! committed `.mdkg/agents/<name>.json` records, written under an
-//! exclusive lease on the file, then committed in checkout mode or
-//! published on the graph ref in ref mode (edd-01a18867 row 25).
+//! committed `.mdkg/agents/<name>.json` records, written under an exclusive
+//! lease on the file, then committed in checkout mode or published on the
+//! graph ref in ref mode.
 //!
-//! A definition splits by owner (KERNELFIRST P2AGENTDEF), with no change
-//! to its file, which stays one `mdkg.agent.v1` object:
+//! A definition splits by owner, with no change to its file, which stays one
+//! `mdkg.agent.v1` object:
 //! - the kernel's [`Record`]: who the agent is (the file's name), its
 //!   `role` and whom it `reports_to`, which the coordinator class reads;
 //! - the launcher-owned section: every other field (harness, model,
@@ -772,12 +772,12 @@ impl Writing<'_> {
     }
 }
 
-/// The lease a write claimed, released when this drops unless the write
-/// made what it reports ([`Unmade::made`]): on every other exit, a
-/// panic's unwind included (AGENTSUNWIND), so a host check that panics
-/// never leaves the name leased until its TTL. A lease the actor held
-/// before the write is never released, and a failed release is ignored,
-/// as the Err path always did: the write's own error is what's reported.
+/// The lease a write claimed, released when this drops unless the write made
+/// what it reports ([`Unmade::made`]): on every other exit, a panic's unwind
+/// included, so a host check that panics never leaves the name leased until
+/// its TTL. A lease the actor held before the write is never released, and a
+/// failed release is ignored, as the Err path always did: the write's own
+/// error is what's reported.
 struct Unmade<'s, 'w, 'c> {
     w: &'w Writing<'c>,
     store: &'s mut Store,
@@ -800,11 +800,11 @@ impl Drop for Unmade<'_, '_, '_> {
     }
 }
 
-/// Writes `name`'s definition as `change` makes it, under an exclusive
-/// lease on the file, so another staged definition can never be absorbed:
-/// committed in a checkout, published on the graph ref in ref mode, where
-/// the definition is read from the graph cache, never the checkout's
-/// files or HEAD (edd-01a18867 row 25). `action` names the commit.
+/// Writes `name`'s definition as `change` makes it, under an exclusive lease
+/// on the file, so another staged definition can never be absorbed: committed
+/// in a checkout, published on the graph ref in ref mode, where the
+/// definition is read from the graph cache, never the checkout's files or
+/// HEAD. `action` names the commit.
 fn record(
     call: &Call,
     inputs: &Inputs,
@@ -902,10 +902,10 @@ fn record(
     Ok(report)
 }
 
-/// The actor's exclusive lease on the definition file: one it holds
-/// already, reused and then committed (refused when another session than
-/// the call's holds it, before anything is written: LEASESESSION), else
-/// one claimed now (`true`), within the lease cap.
+/// The actor's exclusive lease on the definition file: one it holds already,
+/// reused and then committed (refused when another session than the call's
+/// holds it, before anything is written), else one claimed now (`true`),
+/// within the lease cap.
 fn leased(
     repo: &Repo,
     store: &mut Store,
@@ -1262,10 +1262,10 @@ mod tests {
         }
     }
 
-    /// READSEAM R1: the committed records are read from the record only.
-    /// A launcher field the kernel doesn't know leaves them readable, and
-    /// a legacy inline entry is split with its schema implied and a null
-    /// `reports_to` read as none; a record that doesn't validate refuses.
+    /// The committed records are read from the record only. A launcher field
+    /// the kernel doesn't know leaves them readable, and a legacy inline
+    /// entry is split with its schema implied and a null `reports_to` read as
+    /// none; a record that doesn't validate refuses.
     #[test]
     fn committed_records_read_only_the_record() {
         use mdkg_graph::graphref::{Authority, Def};
@@ -1312,8 +1312,8 @@ mod tests {
             assert!(records(&authority).is_err(), "{name}: {bad}");
             authority.definitions.remove(name);
         }
-        // READSEAM F1: a refusal names the agent and the field, never the
-        // value. Assembled, never whole in source.
+        // A refusal names the agent and the field, never the value.
+        // Assembled, never whole in source.
         let planted = format!("{}{}", "ghp_", "Q7rT2vX9mK4pL8wN3sY6bD1fH5jG0cZa");
         for (field, bad) in [
             ("role", json!(planted)),
@@ -1512,7 +1512,7 @@ mod tests {
 
     /// A launcher check that changes the kernel's record (the role, a
     /// `reports_to` naming the agent itself) or gives back no object is
-    /// refused, and nothing is written (review 1 F2).
+    /// refused, and nothing is written.
     #[test]
     fn a_launcher_check_that_changes_the_record_is_refused() {
         let f = Fixture::new("misbehaving");
@@ -1529,9 +1529,9 @@ mod tests {
         panic!("a host's launcher check panics")
     }
 
-    /// AGENTSUNWIND R1: a launcher check that panics inside `agents.add`
-    /// leaves no lease on the definition file, so the next add of the
-    /// same name is granted its lease and commits.
+    /// A launcher check that panics inside `agents.add` leaves no lease on
+    /// the definition file, so the next add of the same name is granted its
+    /// lease and commits.
     #[test]
     fn a_launcher_check_that_panics_leaves_no_lease_behind() {
         let f = Fixture::new("unwind");
@@ -1561,9 +1561,8 @@ mod tests {
     }
 
     /// Editing a legacy inline agent reads no other agent's definition: a
-    /// definition whose launcher fields only its own host's launcher
-    /// knows doesn't stop it, and the edit's own launcher check is the
-    /// host's (review 1 F1).
+    /// definition whose launcher fields only its own host's launcher knows
+    /// doesn't stop it, and the edit's own launcher check is the host's.
     #[test]
     fn editing_a_legacy_entry_never_checks_another_agents_launcher_fields() {
         let f = Fixture::new("legacy");

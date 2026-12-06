@@ -69,8 +69,7 @@ impl Drop for Repo {
 }
 
 /// The gate on a fixture checkout, with the machine profile beside it
-/// (`machine.json`, empty unless a test writes one), never the operator's
-/// (review 1 F4).
+/// (`machine.json`, empty unless a test writes one), never the operator's.
 fn gate(root: &Path) -> Result<(), String> {
     let profile = root.parent().unwrap().join("machine.json");
     check_with(root, &|name| {
@@ -90,7 +89,7 @@ fn a_clean_tree_passes() {
     repo.check().unwrap();
 }
 
-/// F4: the gate's limits come from the profile it is given: the fixture's
+/// The gate's limits come from the profile it is given: the fixture's
 /// own, so a clean tree passes whatever the operator's profile says, and
 /// a 12-byte cap there passes its 9-byte `.gitignore` and refuses its
 /// 15-byte `clean.txt`.
@@ -140,7 +139,7 @@ fn exceptions_excuse_their_file_or_value_and_a_stale_one_fails() {
     let repo = Repo::new("exceptions");
     repo.write("fixture.txt", &format!("keep {}\n", token()));
     fails(&repo.0, "no exception yet");
-    let owner = "task-01a20a36-4cc8-77a2-8ba9-232f9e5cb169";
+    let owner = "task-0192f3a4-0000-7000-8000-00000000c125";
     let value_entry = format!(
         "[[exception]]\npath = \"fixture.txt\"\nvalue = [\"gh\", \"p_{}\"]\nowner = \"{owner}\"\nexpires = 2099-01-01\nreason = \"a test fixture\"\n",
         "a1B2".repeat(9)
@@ -168,7 +167,7 @@ fn exceptions_excuse_their_file_or_value_and_a_stale_one_fails() {
     repo.check().unwrap();
 }
 
-/// The gate's recorded corpus (D2), shared with mdkg-api's detector tests.
+/// The gate's recorded corpus, shared with mdkg-api's detector tests.
 const CORPUS: &str = include_str!("../../../mdkg-api/tests/fixtures/credentials/gate-corpus.json");
 
 /// A corpus text's bytes: its fragments, joined. A fragment is text,
@@ -243,12 +242,12 @@ fn put(path: &Path, what: &serde_json::Value) {
     }
 }
 
-/// D2 and F2: every case of the recorded corpus, on a checkout made with
-/// git, gives exactly its recorded problems, or a refusal holding its
-/// recorded text before anything is scanned: a linked `guard` folder or
-/// parent, an exception list that is a link or a FIFO, and a tracked path
-/// through a link or replaced by a special file are refused; the detector
-/// cases hold end to end.
+/// Every case of the recorded corpus, on a checkout made with git, gives
+/// exactly its recorded problems, or a refusal holding its recorded text
+/// before anything is scanned: a linked `guard` folder or parent, an
+/// exception list that is a link or a FIFO, and a tracked path through a
+/// link or replaced by a special file are refused; the detector cases hold
+/// end to end.
 #[test]
 fn the_recorded_corpus_holds_on_checkouts() {
     let corpus: serde_json::Value = serde_json::from_str(CORPUS).expect("corpus JSON");

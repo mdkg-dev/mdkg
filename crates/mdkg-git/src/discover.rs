@@ -17,17 +17,16 @@
 //! refuses it; the worktree check then checks the answer as it checks
 //! git's.
 //!
-//! Only config this understands fully is answered here (root ruling
-//! TRUST-FALLBACK: when unsure, git decides). Anything else is left to
-//! git, which answers as before: `None` sends the caller there. That
-//! covers, with `core.worktree` applied, an include or `includeIf` in a
-//! config file git reads for these keys (with none applied, included
-//! files are read as before), an extension git doesn't know, a bare repository, a `core.bare`
-//! setting with no `core.worktree`, an unknown repository format or object
-//! format, a folder another user owns (git's `safe.directory`), and
-//! `$GIT_CEILING_DIRECTORIES` or `$GIT_DISCOVERY_ACROSS_FILESYSTEM` set,
-//! which git honours. Every answer still goes through the worktree check's
-//! structural checks.
+//! Only config this understands fully is answered here: when unsure, git
+//! decides. Anything else is left to git, which answers as before: `None` sends
+//! the caller there. That covers, with `core.worktree` applied, an include or
+//! `includeIf` in a config file git reads for these keys (with none applied,
+//! included files are read as before), an extension git doesn't know, a bare
+//! repository, a `core.bare` setting with no `core.worktree`, an unknown
+//! repository format or object format, a folder another user owns (git's
+//! `safe.directory`), and `$GIT_CEILING_DIRECTORIES` or
+//! `$GIT_DISCOVERY_ACROSS_FILESYSTEM` set, which git honours. Every answer
+//! still goes through the worktree check's structural checks.
 
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
@@ -326,16 +325,15 @@ struct Topology {
 
 /// What the git folder's config says, when it's config this understands
 /// fully; an error for config git refuses. `None` for anything this
-/// leaves to git, which then decides (root ruling TRUST-FALLBACK: when
-/// unsure, git answers, never a guess): with `core.worktree` applied, an
-/// include or `includeIf` in a file git reads here; with none applied,
-/// an included file that sets a key that could move the worktree or the
-/// format, as before; with `core.worktree` applied, any extension but
-/// `worktreeConfig` and `objectFormat`; an extension git doesn't know, or
-/// `compatObjectFormat`, or a value of one
-/// this doesn't read, a `core.bare` set with no `core.worktree` applied,
-/// a per-worktree config that names the format, or a format this doesn't
-/// know.
+/// leaves to git, which then decides (when unsure, git answers, never a
+/// guess): with `core.worktree` applied, an include or `includeIf` in a
+/// file git reads here; with none applied, an included file that sets a key
+/// that could move the worktree or the format, as before; with
+/// `core.worktree` applied, any extension but `worktreeConfig` and
+/// `objectFormat`; an extension git doesn't know, or `compatObjectFormat`,
+/// or a value of one this doesn't read, a `core.bare` set with no
+/// `core.worktree` applied, a per-worktree config that names the format, or
+/// a format this doesn't know.
 ///
 /// git reads `core.worktree` and `core.bare` from the common config, and
 /// applies them only for the main worktree or a separate git folder;
@@ -385,7 +383,7 @@ fn settings(
         match key.as_str() {
             "core.repositoryformatversion" => version = value?.parse().ok()?,
             // Every occurrence, exactly as git spells it (case matters):
-            // anything else is git's to refuse (review V5 F9).
+            // anything else is git's to refuse.
             "extensions.objectformat" => match value? {
                 known @ ("sha1" | "sha256") => format = known.to_owned(),
                 _ => return None,
@@ -458,9 +456,9 @@ fn settings(
     };
     // With `core.worktree` applied, an include could make git refuse the
     // config in ways this doesn't model (an `includeIf` condition, a
-    // value git refuses there): git decides, as before (TRUST-FALLBACK).
-    // Likewise any extension but `worktreeConfig` and `objectFormat`: the
-    // in-process answer covers only that minimal allowlist.
+    // value git refuses there): git decides, as before. Likewise any
+    // extension but `worktreeConfig` and `objectFormat`: the in-process
+    // answer covers only that minimal allowlist.
     if !includes.is_empty() || other_extension {
         return None;
     }
@@ -1315,7 +1313,7 @@ mod tests {
 
     /// Every occurrence of a value git reads for the worktree is checked,
     /// as git checks it: one git refuses refuses the config even when a
-    /// later one is valid (review V1 F1).
+    /// later one is valid.
     #[test]
     fn checks_every_occurrence_as_git_does() {
         let s = scratch();
@@ -1366,7 +1364,7 @@ mod tests {
     }
 
     /// Booleans and integers read as git reads them: units, hex, octal,
-    /// signs, white space and `int`'s range (review V1 F2).
+    /// signs, white space and `int`'s range.
     #[test]
     fn reads_booleans_as_git_does() {
         let s = scratch();
@@ -1450,8 +1448,8 @@ mod tests {
 
     /// With `core.worktree` set, any include directive in a config file
     /// git reads for it, and any extension git doesn't know, leaves the
-    /// answer to git, which decides (root ruling TRUST-FALLBACK; review V3 F5 and F6): the
-    /// answer is git's, through one git process, never a guess.
+    /// answer to git, which decides: the answer is git's, through one git
+    /// process, never a guess.
     #[test]
     fn includes_and_unknown_extensions_go_to_git() {
         let s = scratch();
@@ -1524,9 +1522,9 @@ mod tests {
         .unwrap();
         assert_eq!(locate(&repo), None);
         // With `core.worktree` applied, the extension allowlist is
-        // `worktreeConfig` and `objectFormat` alone (review V4): any other,
-        // known to git or not, goes to git, which decides. Without one,
-        // the extensions git knows are answered here.
+        // `worktreeConfig` and `objectFormat` alone: any other, known to
+        // git or not, goes to git, which decides. Without one, the
+        // extensions git knows are answered here.
         fs::remove_file(gd.join("config.worktree")).unwrap();
         // Without one, the answer is that of the git that knows each
         // extension: `refStorage` since 2.45, `relativeWorktrees` since
@@ -1555,8 +1553,8 @@ mod tests {
             assert!(crate::git_runs() > runs, "{case}: git didn't decide");
             assert_eq!(top, git_answer(&repo).map(|t| t.2), "{case}");
         }
-        // Review V4: `noop-v1` in a version 0 repository (F7), and a
-        // `compatObjectFormat` (F8), whatever its value: git decides (it
+        // `noop-v1` in a version 0 repository, and a
+        // `compatObjectFormat`, whatever its value: git decides (it
         // refuses these), with or without `core.worktree`.
         for worktree in ["", "[core]\n\tworktree = ..\n"] {
             for case in [
@@ -1571,8 +1569,8 @@ mod tests {
                 assert_eq!(top, git_answer(&repo).map(|t| t.2), "{worktree}{case}");
             }
         }
-        // Review V5 F9: every `objectFormat` occurrence, case-sensitive:
-        // git refuses these, so git decides.
+        // Every `objectFormat` occurrence, case-sensitive: git refuses
+        // these, so git decides.
         for case in [
             format!("{v1}[extensions]\n\tobjectFormat = SHA1\n"),
             format!("{v1}[extensions]\n\tobjectFormat = junk\n\tobjectFormat = sha1\n"),
@@ -1605,8 +1603,7 @@ mod tests {
     }
 
     /// The common config's values are checked for a linked worktree too,
-    /// though git doesn't apply them there: git refuses one it can't read
-    /// (review V2 F4).
+    /// though git doesn't apply them there: git refuses one it can't read.
     #[test]
     fn checks_the_common_config_for_a_linked_worktree() {
         let s = scratch();

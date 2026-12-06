@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 /// A round [`open_round_in`](super::rounds::open_round_in) opened, and how it's anchored (`main`,
-/// `first`, or none: A27 rule 8's anchoring).
+/// `first`, or none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoundOpened {
     pub changed: Changed,

@@ -17,10 +17,10 @@ enum Reading {
     Strict,
     /// The format, except that an update hunk may have no change.
     EmptyUpdates,
-    /// Only the file headers, as mdkg read OpenCode's patches before
-    /// KHOOKMAP: each raw line that starts with a hunk header or
-    /// `*** Move to: ` names its path, trimmed; every other line, the
-    /// markers among them, is skipped, and nothing is refused.
+    /// Only the file headers, as mdkg read OpenCode's patches before the
+    /// native hook formats moved here: each raw line that starts with a hunk
+    /// header or `*** Move to: ` names its path, trimmed; every other line,
+    /// the markers among them, is skipped, and nothing is refused.
     HeadersOnly,
 }
 
@@ -63,10 +63,10 @@ pub fn patch_paths_allowing_empty_updates(patch: &str) -> Result<Vec<String>, St
     read(patch, Reading::EmptyUpdates)
 }
 
-/// The paths of OpenCode's patch as mdkg read them before KHOOKMAP: the
-/// file headers alone, each path trimmed, every other line skipped. This is
-/// the `mdkg hooks` router's reading, and the port keeps its output
-/// (dec-01a20f60-e5f0); an empty result is the caller's to refuse.
+/// The paths of OpenCode's patch as mdkg read them before the native hook
+/// formats moved here: the file headers alone, each path trimmed, every other
+/// line skipped. This is the `mdkg hooks` router's reading, and the port
+/// keeps its output; an empty result is the caller's to refuse.
 pub(super) fn patch_paths_as_before(patch: &str) -> Vec<String> {
     read(patch, Reading::HeadersOnly).unwrap_or_default()
 }

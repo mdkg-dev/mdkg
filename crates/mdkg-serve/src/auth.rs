@@ -1,24 +1,24 @@
-//! Request authentication: S5's verification order, after the size limits.
+//! Request authentication: the signing profile's verification order, after
+//! the size limits.
 //!
-//! 0. browser headers (`Origin`, `Sec-Fetch-*`) unless allowed (S21);
+//! 0. browser headers (`Origin`, `Sec-Fetch-*`) unless allowed;
 //! 1. parse `Signature-Input` and `Signature`, refusing anything outside
 //!    the profile (`api.unauthenticated`), and the write rules: a write
-//!    without `Idempotency-Key` is `api.key_required` (R8);
+//!    without `Idempotency-Key` is `api.key_required`;
 //! 2. look up `keyid` (unknown, revoked, pending);
 //! 3. `Mdkg-Graph` against this process's graph (`api.graph_unknown`),
 //!    then `Mdkg-Boot` against the current boot id (`api.replayed`);
 //! 4. `created` within 60 s (`api.clock_skew`);
-//! 5. verify the machine signature, then a person signature if one came
-//!    (S41);
+//! 5. verify the machine signature, then a person signature if one came;
 //! 6. check and insert the nonce in one step (`api.replayed`);
 //!    a pending key's nonces are kept apart, in their own bounded cache
 //!    keyed by its fingerprint, so a self-signed enrolment can never
-//!    reserve an approved machine's nonce (Terra 2 #6713);
+//!    reserve an approved machine's nonce;
 //! 7. once the body is read, its digest ([`Gate::check_body`]).
 //!
 //! A request that fails any step never reaches the kernel. Only this
 //! module makes an [`Authenticated`], so a remote origin is set only by
-//! verification (Decided: Terra 1 #6537).
+//! verification.
 
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ use crate::nonce::{self, Check, NonceCache};
 use crate::refusal::Refusal;
 use crate::sf::{self, Entry, Item, Member};
 
-/// The person signature's label (S41).
+/// The person signature's label.
 pub const PERSON_LABEL: &str = "mdkg-person";
 /// The header naming the person key.
 pub const PERSON_HEADER: &str = "mdkg-person";
@@ -70,13 +70,12 @@ const SINGLETONS: [&str; 10] = [
 /// Ed25519 verification, behind a trait until the crypto crate is
 /// approved; `mdkg-wire` implements it. It must be strict (RFC 8032 with
 /// ed25519-dalek's `verify_strict` rules): a small-order public key, such
-/// as the all-zero one, or a non-canonical signature never verifies
-/// (#6951).
+/// as the all-zero one, or a non-canonical signature never verifies.
 pub trait Verifier: Send + Sync {
     fn verify(&self, public_key: &[u8; 32], base: &[u8], signature: &[u8; 64]) -> bool;
 }
 
-/// A verified person key (S41).
+/// A verified person key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonKey {
     pub key_id: String,
@@ -96,8 +95,8 @@ pub enum PersonCheck {
     Invalid,
 }
 
-/// Person-signature verification (L16 owns the algorithms and the
-/// presence flags).
+/// Person-signature verification (the implementation owns the algorithms
+/// and the presence flags).
 pub trait PersonVerifier: Send + Sync {
     fn verify(&self, key_id: &str, alg: &str, base: &[u8], signature: &[u8]) -> PersonCheck;
 }
@@ -110,23 +109,23 @@ pub type Admit<'a> = dyn Fn(&str) -> Result<(), Refusal> + 'a;
 enum KeySource<'a> {
     /// An approved machine of this graph, from the key directory.
     Enrolled,
-    /// An enrolment request, signed by its own pending key (S6).
+    /// An enrolment request, signed by its own pending key.
     Pending {
         machine_id: &'a str,
         public_key: &'a [u8; 32],
         /// Charged in the nonce's critical section: a reveal's or poll's
-        /// per-id rate (Terra 1 #6726, #7118).
+        /// per-id rate.
         admit: Option<&'a Admit<'a>>,
         /// Run once the nonce is used (after the signature, the replay
         /// check and the insert), outside the nonce's lock: a first
-        /// enrolment's known-id refusal, which reads the store (Terra 6
-        /// #6939, orchestrator #8480, Terra 1 #8723). Authentication is
-        /// complete at the insert; the hook rechecks no clock (#8728).
+        /// enrolment's known-id refusal, which reads the store.
+        /// Authentication is complete at the insert; the hook rechecks no
+        /// clock.
         pre: Option<&'a Admit<'a>>,
     },
 }
 
-/// Who a verified request came from: set only here (Decided, #6537).
+/// Who a verified request came from: set only here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     /// An approved machine of this graph.
@@ -135,7 +134,7 @@ pub enum Origin {
         person: Option<PersonKey>,
     },
     /// A pending enrolment's key: good only for its own enrolment
-    /// endpoints, never for the kernel (Decided, #6673).
+    /// endpoints, never for the kernel.
     Pending { machine: String },
 }
 
@@ -143,7 +142,7 @@ pub enum Origin {
 // the host's own machine key that arrives over serve, on the socket or
 // TCP, is the host machine acting as an approved machine, `Remote`;
 // host-class operations run only in-process, through the direct host CLI
-// or MCP (orchestrator #8984, revising #8901 item 5; Terra 2 #8979).
+// or MCP.
 
 /// A request from an approved machine whose head passed every check.
 /// Fields are private: the only constructor is [`Gate::authenticate`].
@@ -159,7 +158,7 @@ pub struct Authenticated {
     digest: Option<[u8; 32]>,
     write: bool,
     /// Set once [`Gate::check_body`] has matched the body to its signed
-    /// digest; a connection is promoted only after that (#7678).
+    /// digest; a connection is promoted only after that.
     body_checked: bool,
 }
 
@@ -229,8 +228,8 @@ impl Authenticated {
     /// (`mdkg_ops::Ctx::remote`, which binds a person signature to the
     /// actor). `None` until [`Gate::check_body`] has matched the body.
     /// This is the one way from a request to a `Verified`: after the
-    /// gate's whole S5 pass, the boot id, window and nonce included
-    /// (#10448, orchestrator #10750).
+    /// gate's whole authentication pass, the boot id, window and nonce
+    /// included.
     pub fn verified(&self) -> Option<mdkg_ops::wire::Verified> {
         self.body_checked.then(|| {
             mdkg_ops::wire::Verified::new(
@@ -244,7 +243,7 @@ impl Authenticated {
     }
 }
 
-/// A request signed by a pending enrolment's key (S6). It is a distinct
+/// A request signed by a pending enrolment's key. It is a distinct
 /// type from [`Authenticated`], so no enrolment can reach the kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAuth {
@@ -280,8 +279,8 @@ struct Verified {
     digest: Option<[u8; 32]>,
 }
 
-/// Whether a request is a write at transport: every `POST` but a `:read`
-/// (S4). The kernel still decides what each operation needs.
+/// Whether a request is a write at transport: every `POST` but a `:read`.
+/// The kernel still decides what each operation needs.
 pub fn is_write(head: &RequestHead) -> bool {
     head.method == "POST" && !head.path.ends_with(":read")
 }
@@ -291,9 +290,9 @@ pub fn is_write(head: &RequestHead) -> bool {
 /// so this is reached only by a flood, which then refuses every request
 /// on the enrolment endpoints until nonces age out: a machine part-way
 /// through enrolling, and an approved machine polling its own enrolment
-/// to learn it was approved, which binds later (#6911, #7147). An approved
-/// machine's requests to the API itself use the other cache and are never
-/// refused by this one.
+/// to learn it was approved, which binds later. An approved machine's
+/// requests to the API itself use the other cache and are never refused by
+/// this one.
 pub const PENDING_NONCES: usize = 1 << 14;
 
 /// The authentication state of one `serve` process.
@@ -310,12 +309,11 @@ pub struct Gate {
     allow_origins: Vec<String>,
     /// Per-machine buckets, charged after the signature verifies and
     /// before the nonce is used, so a rate-limited flood can't fill the
-    /// nonce cache (Terra 3 #6700). Required: no gate runs without one
-    /// (Terra 4 #6786).
+    /// nonce cache. Required: no gate runs without one.
     rate: Arc<RateLimiter>,
     /// The host's own machine id and public key, once checked against
     /// the store's row ([`Gate::with_host`]). It grants nothing: over
-    /// serve, the host key's requests are an approved machine's (#8984).
+    /// serve, the host key's requests are an approved machine's.
     host: Option<(String, [u8; 32])>,
 }
 
@@ -405,8 +403,7 @@ impl Gate {
     /// Names the host's own machine identity, after checking it against
     /// the key directory: a start whose host-id row holds another key, or
     /// a key not approved, is refused, so the host's own requests are
-    /// verified against the key it holds (Terra 3 #8892, orchestrator
-    /// #8901 item 5, kept by #8984).
+    /// verified against the key it holds.
     pub fn with_host(mut self, machine: &str, public_key: [u8; 32]) -> Result<Self, String> {
         match self.keys.machine(machine) {
             Some(k) if k.public_key == public_key && k.state == MachineState::Approved => {}
@@ -446,7 +443,7 @@ impl Gate {
         &*self.clocks
     }
 
-    /// The current boot id, as hex; checks the clocks first (S7).
+    /// The current boot id, as hex; checks the clocks first.
     pub fn boot_id(&self) -> Result<String, Refusal> {
         self.boot
             .current(&*self.clocks)
@@ -455,7 +452,7 @@ impl Gate {
     }
 
     /// The 60 s timer's nonce pruning, at one observation of the clocks
-    /// that also moves the boot id's rotation mark (Terra 6 #6612).
+    /// that also moves the boot id's rotation mark.
     pub fn prune_nonces(&self) -> Result<usize, Refusal> {
         let observe = || self.boot.observe(&*self.clocks);
         let failed = |_| Refusal::new(Code::ApiCheckFailed, ErrorKind::Failure, "boot_rotation");
@@ -482,7 +479,7 @@ impl Gate {
             .map_err(|_| Refusal::new(Code::ApiCheckFailed, ErrorKind::Failure, "boot_rotation"))
     }
 
-    /// Step 0: no browser surface (S21, R44).
+    /// Step 0: no browser surface.
     pub fn check_origin(&self, head: &RequestHead) -> Result<(), Refusal> {
         let refused = || Refusal::new(Code::ApiOriginRefused, ErrorKind::Usage, "origin");
         let origins: Vec<&str> = head.all("origin").collect();
@@ -524,13 +521,12 @@ impl Gate {
     }
 
     /// A request signed by a pending enrolment's key: the reveal and the
-    /// poll (S6). `public_key` is the pending row's. The write rules don't
+    /// poll. `public_key` is the pending row's. The write rules don't
     /// apply, and a person signature is refused. The request's method and
     /// path must be `machine_id`'s own reveal or poll, so a pending key
-    /// authenticates nothing addressed to another id (Terra 2 #6713).
-    /// `admit` (the id's rate) runs after the signature verified and
-    /// before the nonce is used, so a request over its rate takes no place
-    /// in the cache (Terra 1 #6726).
+    /// authenticates nothing addressed to another id. `admit` (the id's
+    /// rate) runs after the signature verified and before the nonce is
+    /// used, so a request over its rate takes no place in the cache.
     pub fn authenticate_pending(
         &self,
         head: &RequestHead,
@@ -558,8 +554,8 @@ impl Gate {
         })
     }
 
-    /// The first `POST /enroll`, the one documented exception to S5's
-    /// order (Decided, #6673): its key is in its body, so the body (at
+    /// The first `POST /enroll`, the one documented exception to the
+    /// verification order: its key is in its body, so the body (at
     /// most the enrolment cap, already read) comes first. It must match
     /// its signed digest; then the request must verify under the key it
     /// carries, as proof of possession, before the nonce is used and
@@ -569,10 +565,9 @@ impl Gate {
     /// origin, graph, boot, window and signature checks and after the
     /// nonce is used, so a request for another graph or from a refused
     /// origin learns nothing of this graph's ids, and a replay or a
-    /// concurrent copy is refused as a replay before any lookup (#6725,
-    /// orchestrator #8197, #8480). The key directory is checked first;
-    /// then `known`, the caller's look at the store itself, which is
-    /// authoritative when the directory lags it (Terra 6 #6939).
+    /// concurrent copy is refused as a replay before any lookup. The key
+    /// directory is checked first; then `known`, the caller's look at the
+    /// store itself, which is authoritative when the directory lags it.
     pub fn authenticate_enroll(
         &self,
         head: &RequestHead,
@@ -593,7 +588,7 @@ impl Gate {
         }
         let key = enroll_key(body).ok_or_else(|| Refusal::unauthenticated("enroll_key"))?;
         // An id the enrolment routes can't carry could never be revealed
-        // or polled, yet would hold a pending slot (#6717).
+        // or polled, yet would hold a pending slot.
         if !valid_id(&key.machine_id) {
             return Err(Refusal::new(
                 Code::UsageInvalidArguments,
@@ -603,7 +598,7 @@ impl Gate {
         }
         let unknown = |id: &str| {
             // The signed body's graph first: a request for another graph
-            // learns nothing of this one's ids (Terra 2 #7204).
+            // learns nothing of this one's ids.
             let body_graph = serde_json::from_slice::<Value>(body)
                 .ok()
                 .and_then(|v| v.get("graph_id")?.as_str().map(str::to_owned));
@@ -618,8 +613,7 @@ impl Gate {
                 // A pending entry, whatever its key, goes to the store,
                 // which is authoritative: the entry may be stale, its row
                 // expired or rejected, and the store tells the key that
-                // signed alone it is pending (Terra 3 #7835, #8179,
-                // orchestrator #7853).
+                // signed alone it is pending.
                 Some(k) if k.state == MachineState::Pending => known(&key),
                 // An enrolled or revoked machine: any key learns only that
                 // the id exists.
@@ -653,7 +647,7 @@ impl Gate {
     /// A reveal's or poll's form, checked before the store is read: its
     /// origin, its route, and the signature and digest headers' syntax. A
     /// request that fails here never reaches the lookup, so it can't time
-    /// it (orchestrator #7278, Terra 3 #7247, Terra 1 #8339).
+    /// it.
     pub fn precheck_pending(&self, head: &RequestHead) -> Result<(), Refusal> {
         self.check_origin(head)?;
         if !matches!(Route::of(head), Some(Route::Reveal(_) | Route::Poll(_))) {
@@ -664,8 +658,7 @@ impl Gate {
             return Err(Refusal::unauthenticated("profile"));
         }
         // The digest's syntax too: a malformed one never reaches the
-        // lookup (Terra 1 #8339).
-        // Repeated, it is refused too, never read as absent (Opus #8547).
+        // lookup. Repeated, it is refused too, never read as absent.
         match head.one("content-digest") {
             Ok(None) => {}
             Ok(Some(v)) if parse_digest(v).is_some() => {}
@@ -766,7 +759,7 @@ impl Gate {
                     .persons
                     .verify(&p.key_id, &p.alg, base.as_bytes(), &p.signature)
                 {
-                    // Unknown or revoked: S5's layer-1 code, with the
+                    // Unknown or revoked: the key lookup's code, with the
                     // enrolment-state kind api.machine_revoked has.
                     PersonCheck::Unknown => {
                         return Err(Refusal::new(
@@ -794,13 +787,13 @@ impl Gate {
 
         // The digest's form, and the machine's rate, before the nonce is
         // used: neither a malformed digest nor a request over its rate
-        // takes a place in the cache (Terra 3 #6700).
+        // takes a place in the cache.
         let digest = match head.one("content-digest").ok().flatten() {
             None => None,
             Some(v) => Some(parse_digest(v).ok_or_else(|| Refusal::unauthenticated("bad_digest"))?),
         };
         // A pending key's nonce goes in its own cache, under the key it
-        // proved, never the id it claims (Terra 2 #6713).
+        // proved, never the id it claims.
         let (cache, scope) = match source {
             KeySource::Enrolled => (&self.nonces, parsed.keyid.clone()),
             KeySource::Pending { .. } => (
@@ -815,7 +808,7 @@ impl Gate {
         // The rate is charged inside the nonce's critical section, after
         // the replay check and before the insert: of concurrent copies of
         // one request only the first is charged, a replay never is, and a
-        // request over its rate takes no nonce (#6700, #6786, #7118).
+        // request over its rate takes no nonce.
         let charge = || match source {
             KeySource::Enrolled => self.rate.admit(&parsed.keyid, write, self.clocks.mono()),
             KeySource::Pending {
@@ -825,7 +818,7 @@ impl Gate {
         };
         // 6. The nonce, only now that every signature verified.
         // The boot and the window are checked again under the nonce lock,
-        // against a fresh reading (Terra 1 #6697).
+        // against a fresh reading.
         match cache.check_charge_insert(
             &scope,
             &parsed.nonce,
@@ -868,8 +861,7 @@ impl Gate {
         // outside the nonce lock, and only once the nonce is used: of
         // concurrent copies only the first gets here, the rest are
         // replays, and a request the check refuses keeps its nonce used,
-        // so a relay holding it learns nothing by sending it again (Terra
-        // 3 #8179, Terra 7 #8463, orchestrator #8197, #8480).
+        // so a relay holding it learns nothing by sending it again.
         if let KeySource::Pending { pre: Some(pre), .. } = source {
             pre(&parsed.keyid)?;
         }
@@ -884,7 +876,7 @@ impl Gate {
     }
 
     /// Step 7: the body's digest. A failure leaves the nonce used, which
-    /// costs the sender one retry (S5).
+    /// costs the sender one retry.
     pub fn check_body(&self, auth: &mut Authenticated, body: &[u8]) -> Result<(), Refusal> {
         digest_ok(&auth.digest, body)?;
         auth.body_checked = true;

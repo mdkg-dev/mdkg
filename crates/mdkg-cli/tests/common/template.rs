@@ -24,8 +24,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// can name its own folder wherever the build named that one.
 const ORIGIN: &str = ".mdkg-template-origin";
 
-/// A template's git folder, renamed from `.git` (orchestrator, after
-/// #13438): never a repository while it sits in the worktree.
+/// A template's git folder, renamed from `.git` (orchestrator):
+/// never a repository while it sits in the worktree.
 pub const GIT_DIR: &str = "git-dir";
 
 /// Copies the template `name` into the empty folder `dest`, building it

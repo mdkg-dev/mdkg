@@ -767,7 +767,7 @@ pub(crate) fn write_refused(e: &std::io::Error) -> bool {
 /// What install would do to the skill mirrors, planned exactly as install
 /// plans them (the same `skills` and managed-list planners) and filtered by
 /// the setup's `keep` rule, with nothing written: `skills validate`'s
-/// verdict in ref mode (f-adopt #15953). `changes` are the mirror files
+/// verdict in ref mode. `changes` are the mirror files
 /// install would create, update or remove; `left_alone` the planned ones
 /// `keep` leaves (the professional setup's tracked or linked files).
 pub fn preview_skill_mirrors(

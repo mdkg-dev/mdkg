@@ -1,12 +1,12 @@
-//! graph.remote sync for a person (edd-01a18867, section 4): `graph remote
-//! approve`, `graph sync`, `graph conflicts` and `graph resolve`, each an
-//! operation every interface reaches through the registry. The engine is
-//! `mdkg_graph::sync`; this module adds the person check, the protected
-//! list (doctor's [`crate::doctor::remote::protected`], whose rows stand on
-//! the same pieces), the secret scanner and the reports. A launcher's
-//! background sync uses them too: the
-//! launcher holds the [`Timer`] and decides when a sync is due (its
-//! startup pull, its cadence), and runs each due one with [`run_once`].
+//! graph.remote sync for a person: `graph remote approve`, `graph sync`,
+//! `graph conflicts` and `graph resolve`, each an operation every interface
+//! reaches through the registry. The engine is `mdkg_graph::sync`; this
+//! module adds the person check, the protected list (doctor's
+//! [`crate::doctor::remote::protected`], whose rows stand on the same
+//! pieces), the secret scanner and the reports. A launcher's background sync
+//! uses them too: the launcher holds the [`Timer`] and decides when a sync is
+//! due (its startup pull, its cadence), and runs each due one with
+//! [`run_once`].
 //!
 //! **Who.** Each of these operations is refused inside an agent's turn
 //! (`graph.remote_unapproved` for approve, `graph.sync_in_turn` for the
@@ -126,7 +126,7 @@ pub struct SyncData {
     pub pushed: bool,
     /// The local graph holds commits the remote doesn't.
     pub ahead: bool,
-    /// Paths a merge took the remote's version of (G12).
+    /// Paths a merge took the remote's version of.
     pub conflicts: Vec<ConflictRecord>,
 }
 
@@ -163,11 +163,11 @@ fn from_ref(e: graphref::Error) -> GraphError {
     graph_error(e.code, e.message)
 }
 
-/// Ends this thread's graph binding, which holds the shared graph lock
-/// while the cache is at the tip: a sync's fast-forward or merge and a
-/// resolution take the exclusive lock, which this thread's own shared one
-/// would block forever (Terra #17687). Neither reads the cache; the next
-/// command binds again and catches its cache up.
+/// Ends this thread's graph binding, which holds the shared graph lock while
+/// the cache is at the tip: a sync's fast-forward or merge and a resolution
+/// take the exclusive lock, which this thread's own shared one would block
+/// forever. Neither reads the cache; the next command binds again and catches
+/// its cache up.
 fn unbind() {
     crate::leases::graph::unbind();
 }
@@ -268,7 +268,7 @@ fn effects<'a>(
 
 /// One sync, for the launcher's timers or a person: `definitions` is the
 /// agent definition check strict validation runs, `fx` the caller's write
-/// effects, which a replay of pending graph writes (R13) runs with.
+/// effects, which a replay of pending graph writes runs with.
 pub fn run_once(
     top: &Path,
     graph: &GraphRef,
@@ -281,8 +281,8 @@ pub fn run_once(
     let protected = protected(top, graph);
     let net = sync::net::Git::new(&graph.common, top);
     let fx = RefCell::new(fx);
-    // R13: pending write intents are replayed, with the store's record,
-    // before sync moves the local graph.
+    // Pending write intents are replayed, with the store's record, before
+    // sync moves the local graph.
     let replay = |writer: &mdkg_graph::refwrite::RefWriter,
                   lock: &mdkg_graph::refwrite::GraphLock|
      -> Result<(), graphref::Error> {
@@ -319,8 +319,8 @@ pub fn local_tip(top: &Path, graph: &GraphRef) -> Option<String> {
     graphref::tip(top, graph).ok()
 }
 
-/// The `graph.remote_approve` operation: shows graph.remote's destination
-/// and pins it, so graph pushes may go there (G23).
+/// The `graph.remote_approve` operation: shows graph.remote's destination and
+/// pins it, so graph pushes may go there.
 pub(crate) fn remote_approve(call: &Call, req: &ApproveRequest) -> Report<ApproveData> {
     approve_in(call, req.dry_run).map_or_else(crate::op::failed, Report::ok)
 }
@@ -464,12 +464,11 @@ fn conflicts_in(call: &Call) -> Result<ConflictsData, GraphError> {
     })
 }
 
-/// The command that keeps the local version of `path` from `merge`, safe
-/// to paste (Terra #19803, #19859): options first, then `--`, then the
-/// path always single-quoted, so `$(...)`, a quote, a space, a leading `-`
-/// or `=` is passed as typed. Hidden characters are escaped, as `graph
-/// conflicts` shows them, and `graph resolve` accepts that form for a
-/// path recorded with them (Terra #19906).
+/// The command that keeps the local version of `path` from `merge`, safe to
+/// paste: options first, then `--`, then the path always single-quoted, so
+/// `$(...)`, a quote, a space, a leading `-` or `=` is passed as typed.
+/// Hidden characters are escaped, as `graph conflicts` shows them, and
+/// `graph resolve` accepts that form for a path recorded with them.
 fn resolve_command(path: &str, merge: &str) -> String {
     format!(
         "{} graph resolve --take local --merge {} -- {}",

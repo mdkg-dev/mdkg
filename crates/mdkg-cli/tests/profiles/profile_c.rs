@@ -1,6 +1,6 @@
-//! `work.committed: none` (edd-5 profile C, task-39): work-type nodes live
-//! beside the coordinator store, which git never sees, and every command
-//! reads them with the rest of the graph.
+//! `work.committed: none`: work-type nodes live beside the coordinator store,
+//! which git never sees, and every command reads them with the rest of the
+//! graph.
 
 use std::fs;
 use std::path::Path;
@@ -222,10 +222,10 @@ fn worktrees_share_the_work_folder() {
     assert!(listed.to_string().contains(&id), "{listed}");
 }
 
-/// Review of 541f23b: creators in different worktrees take turns, so a
-/// node is checked before anyone can see it and never taken back. With
-/// room for only a few more files, exactly that many succeed, each one
-/// stays, and the graph still loads.
+/// Creators in different worktrees take turns, so a node is checked before
+/// anyone can see it and never taken back. With room for only a few more
+/// files, exactly that many succeed, each one stays, and the graph still
+/// loads.
 #[test]
 fn concurrent_creators_take_turns() {
     let repo = repo(false, &[]);
@@ -308,8 +308,8 @@ fn walk_md(dir: &Path) -> u64 {
     n
 }
 
-/// Orchestrator ruling (2026-10-25): a shared work node naming knowledge
-/// only another branch holds is a warning there, never a broken graph.
+/// A shared work node naming knowledge only another branch holds is a warning
+/// there, never a broken graph.
 #[test]
 fn a_shared_node_naming_another_branch_s_knowledge_warns() {
     let repo = repo(false, &[]);
@@ -369,19 +369,19 @@ fn a_shared_node_naming_another_branch_s_knowledge_warns() {
             "edd",
             "Broken",
             "--refs",
-            "edd-01a1710b-0000-7000-8000-000000000000",
+            "edd-0191710b-0000-7000-8000-000000000000",
         ],
     );
     assert_ne!(code, 0, "{v}");
 }
 
-/// Orchestrator, 2026-10-25: commands running at once wait for the store,
-/// never failing with `database is locked`. Every open used to run
-/// `PRAGMA journal_mode = WAL`, which SQLite refuses at once (it never
-/// waits on its busy handler for a journal-mode change) while another
-/// process commits or closes. Three rounds of eight `new` from two
-/// worktrees, all of which must land, and a moment where another
-/// connection holds the store exclusively, which `new` must wait out.
+/// Commands running at once wait for the store, never failing with
+/// `database is locked`. Every open used to run `PRAGMA journal_mode = WAL`,
+/// which SQLite refuses at once (it never waits on its busy handler for a
+/// journal-mode change) while another process commits or closes. Three rounds
+/// of eight `new` from two worktrees, all of which must land, and a moment
+/// where another connection holds the store exclusively, which `new` must
+/// wait out.
 #[test]
 fn concurrent_commands_wait_for_the_store() {
     let repo = repo(false, &[]);

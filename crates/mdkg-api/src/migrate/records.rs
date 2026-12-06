@@ -111,8 +111,8 @@ pub fn actor_name(name: &str) -> String {
     }
 }
 
-/// Unix milliseconds of a timestamp in the form [`normalize_ts`] writes,
-/// as lane 2's store import takes them.
+/// Unix milliseconds of a timestamp in the form [`normalize_ts`] writes, as
+/// the store's import takes them.
 pub fn ts_ms(ts: &str) -> u64 {
     let num =
         |r: std::ops::Range<usize>| ts.get(r).and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
@@ -215,8 +215,8 @@ pub fn import_events(
             .iter()
             .map(|r| map(r).map_or(Value::Null, Value::String))
             .collect();
-        // The nodes it names: by new id, or as `legacy:<id>` (lane 2's typed
-        // ref) where this graph has no node by that id now.
+        // The nodes it names: by new id, or as `legacy:<id>` (the store's
+        // typed ref) where this graph has no node by that id now.
         let mut subject: Vec<String> = refs
             .iter()
             .zip(&mapped)

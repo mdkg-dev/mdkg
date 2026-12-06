@@ -135,12 +135,12 @@ impl Graph {
     /// no actor ([`OpSpec::needs_actor`]); any other is refused when it
     /// runs.
     ///
-    /// A caller other than this process is judged under the
-    /// trusted-callers rule (DECISION 3, 2026-11-12): this program, or the
-    /// program that ran this process (the `--as-caller-pid` rule), must be
-    /// one `coordination.trusted_callers` in the user config names, or the
-    /// call is `run.caller_untrusted`; a caller that has exited is
-    /// `run.caller_unreadable`. [`Caller::this_process`] needs no listing.
+    /// A caller other than this process is judged under the trusted-callers
+    /// rule: this program, or the program that ran this process (the
+    /// `--as-caller-pid` rule), must be one `coordination.trusted_callers` in
+    /// the user config names, or the call is `run.caller_untrusted`; a caller
+    /// that has exited is `run.caller_unreadable`. [`Caller::this_process`]
+    /// needs no listing.
     ///
     /// Each call checks the graph's store as opening the graph does
     /// ([`Kernel::open`](crate::Kernel::open)), so a handle kept across
@@ -209,6 +209,7 @@ impl Graph {
             traceparent: None,
             local_store_failure,
             snapshot: Mutex::new(None),
+            store_notices: Mutex::new(Vec::new()),
             ref_lock: Mutex::new(None),
         })
     }
@@ -272,6 +273,7 @@ impl Folder {
             traceparent: None,
             local_store_failure: None,
             snapshot: Mutex::new(None),
+            store_notices: Mutex::new(Vec::new()),
             ref_lock: Mutex::new(None),
         })
     }
@@ -354,8 +356,8 @@ pub(crate) enum CallScope {
 
 /// One operation's context on one graph, or in one folder: who acts, for
 /// which caller, with its own notices. Opaque: only [`Graph::call`] and
-/// [`Folder::call`] build one, and nothing changes its actor, turn or
-/// caller after (DECISION 2, 2026-11-12).
+/// [`Folder::call`] build one, and nothing changes its actor, turn or caller
+/// after.
 pub struct Call {
     ctx: Ctx,
     /// The actor named, if any: a call that names none runs only an
@@ -372,6 +374,8 @@ pub struct Call {
     /// The graph's snapshot store, while the operation it was opened for
     /// runs ([`Call::take_snapshot`]).
     snapshot: Mutex<Option<Option<Store>>>,
+    /// Upgrade notices from a store opened inside this call's handler.
+    store_notices: Mutex<Vec<Diagnostic>>,
     /// The graph-ref binding the call made for itself
     /// ([`Call::bind_ref_context`]), held until the call ends.
     ref_lock: Mutex<Option<crate::kernel::FilesLock>>,
@@ -424,12 +428,12 @@ impl Call {
     /// bound the graph's files and the cache is already at the graph ref's
     /// tip, holding its shared lock until the call ends: a session's lease
     /// move ([`crate::leases::session`]), on an operation that reads the
-    /// graph's files only when it has leases to move, so its interface
-    /// binds nothing (REFMODEREAD). It starts no git process, refreshes
-    /// nothing and never waits: with the cache behind the tip, or a write
-    /// holding the graph, it binds nothing, and the lease move is
-    /// [`crate::leases::inputs::Inputs::of`]'s refusal as before. Nothing
-    /// on a checkout's graph, or one already bound.
+    /// graph's files only when it has leases to move, so its interface binds
+    /// nothing. It starts no git process, refreshes nothing and never waits:
+    /// with the cache behind the tip, or a write holding the graph, it binds
+    /// nothing, and the lease move is [`crate::leases::inputs::Inputs::of`]'s
+    /// refusal as before. Nothing on a checkout's graph, or one already
+    /// bound.
     pub(crate) fn bind_ref_context(&self) -> Result<(), GraphError> {
         let graph = self.graph()?;
         let bound = graph
@@ -707,8 +711,8 @@ impl Call {
     }
 
     /// Runs `op` on `request`: its one implementation, or `api.unsupported`
-    /// while its family still runs as its CLI command. Every interface
-    /// runs an operation through here (D1, 2026-11-13).
+    /// while its family still runs as its CLI command. Every interface runs
+    /// an operation through here.
     ///
     /// A read-only graph's call runs with store writes forbidden on this
     /// thread (`OpenOptions::read_only`), and its report carries a
@@ -824,6 +828,26 @@ impl Call {
         current.then_some(store)
     }
 
+    /// Record upgrade notices from a store opened inside this call's handler.
+    pub(crate) fn record_store_notices(&self, store: &Store) {
+        self.store_notices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(crate::store::upgrade_notices(store));
+    }
+
+    /// Takes the graph's snapshot store or opens read-only without creating,
+    /// upgrading, or recovering it (`Ok(None)` when absent).
+    pub(crate) fn open_read_only_store(&self) -> Result<Option<Store>, GraphError> {
+        self.open_store_for_read()
+    }
+
+    pub(crate) fn open_store_for_read(&self) -> Result<Option<Store>, GraphError> {
+        let graph = self.graph()?;
+        let snap = self.take_snapshot(graph.store()?);
+        graph.open_store_for_read(snap)
+    }
+
     /// [`run`](Self::run) for a linked host that holds the typed request
     /// and keeps the typed reply (to print it as text, say): the registry
     /// handler of the operation `op` names is given `req` as its request in
@@ -932,6 +956,12 @@ impl Call {
         let (actor, trace) = (&self.ctx.actor, self.traceparent.as_deref());
         let f = || mdkg_coord_sqlite::log::with_call_record(actor, trace, f);
         let mut report = self.inputs.scope(|| switch.guarded(f));
+        report.diagnostics.extend(std::mem::take(
+            &mut *self
+                .store_notices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        ));
         if let CallScope::Graph(graph) = &self.scope {
             report.diagnostics.extend(graph.take_open_notices());
         }
@@ -994,15 +1024,14 @@ fn is_mail(op: &OpSpec) -> bool {
 
 /// The refusal of a person's (any spelling of `human:`) `op` from a caller
 /// whose process the interface couldn't identify
-/// ([`CallInputs::caller_unidentified`]: serve's loopback), the one rule
-/// for it. A person is refused inside a turn, and no turn check can judge
-/// such a caller, so a person makes no ledger write there (an `entry`
-/// write, or `done` with a `residual`) and sends no mail (`msg send`):
-/// those come from the CLI, or over serve's socket, whose peer check
-/// judges the caller (orchestrator #12136, decision 1 (a), part three;
-/// DECISION 39, 2026-11-04). `body` is the request; `None`, a typed one,
-/// can't be read for its residual, so a typed `done` is refused too (no
-/// interface sends one). `None` when `op` isn't refused for it.
+/// ([`CallInputs::caller_unidentified`]: serve's loopback), the one rule for
+/// it. A person is refused inside a turn, and no turn check can judge such a
+/// caller, so a person makes no ledger write there (an `entry` write, or
+/// `done` with a `residual`) and sends no mail (`msg send`): those come from
+/// the CLI, or over serve's socket, whose peer check judges the caller.
+/// `body` is the request; `None`, a typed one, can't be read for its
+/// residual, so a typed `done` is refused too (no interface sends one).
+/// `None` when `op` isn't refused for it.
 pub fn unidentified_person_refusal(
     op: &OpSpec,
     actor: &str,

@@ -3,7 +3,7 @@
   "scenario": "worker-turn",
   "summary": "A Claude worker woken by its orchestrator's handoff: the launcher places its worktree (.worktrees/w on agent/w), the worker edits a file and replies; the reply is imported and the handoff acked, and a receipt goes to the orchestrator.",
   "oracle": {
-    "owner": "task-01a1f4db-f5b5-76d7-b847-3c1cdca26227",
+    "owner": "task-0192f3a4-0000-7000-8000-00000000c122",
     "expires": "2027-03-01",
     "recorded_from": "5b19170b9bb7d1364f508cefc189e9601c4b5436",
     "implementation": "mdkg-run, the frozen launcher, as `mdkg agents up`",

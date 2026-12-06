@@ -1,6 +1,5 @@
-//! The schemas in `schemas/` match what the code generates (edd-4). After
-//! changing an output type, regenerate them:
-//! `cargo run -p mdkg -- schema --out schemas`.
+//! The schemas in `schemas/` match what the code generates. After changing an
+//! output type, regenerate them: `cargo run -p mdkg -- schema --out schemas`.
 
 mod common;
 
@@ -23,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "graph.resolve",
     "graph.commit",
     "graph.sync-checkout",
+    "graph.migrate-ref",
     "scratch.path",
     "main.observe",
     "main.contains",
@@ -31,12 +31,14 @@ const COMMANDS: &[&str] = &[
     "session.list",
     "session.show",
     "session.boot",
+    "session.clear-boot-disposition",
     "session.open",
     "session.transition",
     "session.touch",
     "queue.list",
     "queue.show",
     "queue.summary",
+    "queue.due",
     "queue.enqueue",
     "queue.claim",
     "queue.complete",
@@ -49,6 +51,7 @@ const COMMANDS: &[&str] = &[
     "context.show",
     "context.pin",
     "context.unpin",
+    "context.prune",
     "context.render",
     "pack",
     "handover",
@@ -298,8 +301,8 @@ fn agent_schema_agrees_with_required_execution_fields_and_reserved_extends() {
     }
 }
 
-/// Orchestrator, 2026-10-21: the commands a lease authority runs say which
-/// contract this build speaks, with no repository needed.
+/// The commands a lease authority runs say which contract this build speaks,
+/// with no repository needed.
 #[test]
 fn authority_commands_carry_the_contract_marker() {
     for command in ["claim", "release", "renew", "holds", "status"] {
@@ -363,7 +366,7 @@ fn a_faults_data_part_conforms_to_its_schema() {
         "mdkg agents status lane".into(),
     );
     turn.turn_id = Some("01a19078-d386-7ef9-b864-3230f0e22f00".into());
-    turn.nodes = vec!["task-01a1878e-3e6f-710b-9d01-68d002aed3e3".into()];
+    turn.nodes = vec!["task-0192f3a4-0000-7000-8000-00000000c104".into()];
     turn.worktree = Some(Worktree {
         path: "/w/lane".into(),
         dirty: true,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.graph.v1",
-  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. A graph or subgraph the coordinator hosts (A3).",
+  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. A graph or subgraph the coordinator hosts.",
   "x-mdkg-status": "draft",
   "type": "object",
   "properties": {
@@ -85,7 +85,7 @@
             "string",
             "null"
           ],
-          "description": "A mounted graph's alias; null for the root graph (A3)."
+          "description": "A mounted graph's alias; null for the root graph."
         },
         "head": {
           "type": [

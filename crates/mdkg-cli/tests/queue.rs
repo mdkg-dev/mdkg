@@ -369,3 +369,111 @@ fn an_external_sessions_claim_survives_a_boot_and_only_its_holder_completes_it()
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["data"]["item"]["state"], "cancelled");
 }
+
+/// Schema "9" earliest-due query: `queue due` returns the earliest-due pending
+/// item (with optional `--handler` and `--due` filtering), returns empty
+/// cleanly when no matching due items exist, and excludes completed, cancelled,
+/// live claimed, and mismatched-handler items.
+#[test]
+fn queue_due_cli_filters_handlers_and_deadline_windows() {
+    let f = Fixture::new();
+    let store_path = f.0.join(".git/mdkg/coord.sqlite");
+    assert!(!store_path.exists());
+    let empty = f.ok(&["queue", "due"]);
+    assert!(empty.get("deadline_ms").is_none(), "{empty}");
+    assert!(empty.get("item").is_none(), "{empty}");
+    assert_eq!(empty["due_now"], false, "{empty}");
+    assert!(
+        !store_path.exists(),
+        "queue due must not create a missing store (F4)"
+    );
+
+    f.boot();
+    let enqueue_due = |key: &str, handler: &str, deadline: &str| {
+        f.ok(&[
+            "queue",
+            "enqueue",
+            "--incarnation",
+            "1",
+            "--key",
+            key,
+            "--kind",
+            "interrupted",
+            "--class",
+            "resume",
+            "--subject",
+            TASK,
+            "--handler",
+            handler,
+            "--deadline-ms",
+            deadline,
+        ])["item"]["item"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let past = enqueue_due("past", "turn-resume", "1000");
+    let claimed = enqueue_due("claimed", "turn-resume", "500");
+    let _other = enqueue_due("other", "other-handler", "200");
+    let far_future = enqueue_due("future", "turn-resume", "9999999999999");
+
+    // Claim `claimed` so it is in-flight and excluded by N2.
+    f.ok(&[
+        "queue",
+        "claim",
+        "--incarnation",
+        "1",
+        "--by",
+        "svc",
+        "--item",
+        &claimed,
+    ]);
+
+    // `queue due --handler turn-resume`: skips `claimed` (500) and `other` (200),
+    // returns `past` (1000) with `due_now = true`.
+    let any = f.ok(&["queue", "due", "--handler", "turn-resume"]);
+    assert_eq!(any["deadline_ms"], 1000, "{any}");
+    assert_eq!(any["due_now"], true, "{any}");
+    assert_eq!(any["item"]["item"], past, "{any}");
+
+    // `--due future` skips `past` (1000) and returns `far_future`.
+    let fut = f.ok(&[
+        "queue",
+        "due",
+        "--handler",
+        "turn-resume",
+        "--due",
+        "future",
+    ]);
+    assert_eq!(fut["deadline_ms"], 9_999_999_999_999_u64, "{fut}");
+    assert_eq!(fut["due_now"], false, "{fut}");
+    assert_eq!(fut["item"]["item"], far_future, "{fut}");
+
+    // Cancel `far_future` -> `--due future` now returns empty cleanly.
+    f.ok(&[
+        "queue",
+        "cancel",
+        &far_future,
+        "--incarnation",
+        "1",
+        "--reason",
+        "superseded",
+    ]);
+    let none = f.ok(&[
+        "queue",
+        "due",
+        "--handler",
+        "turn-resume",
+        "--due",
+        "future",
+    ]);
+    assert!(none.get("deadline_ms").is_none(), "{none}");
+    assert!(none.get("item").is_none(), "{none}");
+    assert_eq!(none["due_now"], false, "{none}");
+
+    // Blank handler entry is rejected instead of silently broadening (F9).
+    let (bad, exit) = f.run(&["queue", "due", "--handler", " "]);
+    assert_eq!(exit, 1, "{bad}");
+    assert_eq!(code(&bad), "usage.invalid_arguments", "{bad}");
+}

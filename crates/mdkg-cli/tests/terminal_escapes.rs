@@ -1,7 +1,7 @@
-//! Node text in human-readable output can't drive the terminal (RC1
-//! security finding SEC2): ESC, CSI, OSC and C1 controls in a title, a
-//! field or a body print escaped in `show`, `list`, `next`, the graph
-//! cards and `goal`. JSON output keeps the text as it is.
+//! Node text in human-readable output can't drive the terminal: ESC, CSI, OSC
+//! and C1 controls in a title, a field or a body print escaped in `show`,
+//! `list`, `next`, the graph cards and `goal`. JSON output keeps the text as
+//! it is.
 
 mod common;
 
@@ -159,8 +159,8 @@ fn node_text_prints_escaped_in_every_text_view() {
 }
 
 /// A multi-line hint keeps its lines, indented under `hint:`, while ESC
-/// and bidi characters a path brings stay escaped (e2e B8: every line
-/// break printed as `\u{a}`).
+/// and bidi characters a path brings stay escaped (an earlier build
+/// printed every line break as `\u{a}`).
 #[test]
 fn multiline_hints_render_as_lines() {
     let dir = common::temp::dir("mdkg-cli-multiline-hint");
@@ -213,7 +213,7 @@ fn multiline_hints_render_as_lines() {
 }
 
 /// A file name's newline stays escaped in a message, so it can't start a
-/// line that reads as mdkg's own hint (review of 58b3610e).
+/// line that reads as mdkg's own hint.
 #[test]
 fn a_newline_in_a_message_stays_one_line() {
     let (scratch, repo, _) = graph();
@@ -237,8 +237,8 @@ fn a_newline_in_a_message_stays_one_line() {
 }
 
 /// Text `validate --changed-only` prints the run's notices, as JSON
-/// carries them: in ref mode with no code base, graph.no_code_base (e2e
-/// B11: text printed only "validation ok").
+/// carries them: in ref mode with no code base, graph.no_code_base (text
+/// once printed only "validation ok").
 #[test]
 fn changed_only_text_shows_no_code_base_warning() {
     let dir = common::temp::dir("mdkg-cli-no-code-base");
@@ -276,8 +276,8 @@ fn changed_only_text_shows_no_code_base_warning() {
 }
 
 /// Text `validate` prints a single warning of its code through the same
-/// escaping as every other diagnostic (Terra #15588: the summary printed
-/// its message raw, so a requirement's relation could clear the screen).
+/// escaping as every other diagnostic (the summary once printed its
+/// message raw, so a requirement's relation could clear the screen).
 #[test]
 fn validate_warnings_print_escaped() {
     let (scratch, repo, id) = graph();

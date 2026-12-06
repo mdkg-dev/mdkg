@@ -19,7 +19,7 @@ no projections. The `projections` list in `.mdkg/config.json` tells
   `--hooks` or `--enable hooks:<name>` on their first install in each
   checkout.
 
-In 0.7.5 and 0.7.6, a config missing `projections` still gets the legacy
+From 0.7.5 through 0.7.7, a config missing `projections` still gets the legacy
 defaults (every projection except hooks), and install warns with
 `install.legacy_projections`. To keep the projections you use in future
 releases, set the list explicitly with

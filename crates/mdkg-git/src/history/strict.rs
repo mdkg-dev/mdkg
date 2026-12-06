@@ -101,6 +101,14 @@ pub fn bounded_blob(common: &Path, oid: &str, max_bytes: usize) -> io::Result<Ve
         .ok_or_else(|| failure(format!("{oid} names no readable blob")))
 }
 
+/// Reads up to `max_bytes` from the start of an existing blob by full ID
+/// without inflating the rest of a loose object.
+pub fn blob_prefix(common: &Path, oid: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+    let repo = strict_history(common)?;
+    let id = full_oid(&repo, oid)?;
+    crate::objects::blob_prefix(&repo, id, max_bytes)
+}
+
 pub(super) fn stored_ancestor(
     repo: &gix::Repository,
     ancestor: gix::ObjectId,

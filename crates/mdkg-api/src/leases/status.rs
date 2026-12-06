@@ -526,7 +526,7 @@ fn status_notes(
     if let Ok(state) = sync::State::load(&graph.common) {
         if let Some(r) = &state.refused {
             // The latch of a push whose outcome is unknown says so; only a
-            // recorded refusal names a hook (Terra #17986).
+            // recorded refusal names a hook.
             let why = if r.code == sync::UNRECORDED {
                 r.shown()
             } else {
@@ -562,8 +562,8 @@ fn status_notes(
             ),
         )),
         Ok(_) => {}
-        // Shown, never read as none (Terra #19873), under the listing
-        // error's own code: no conflict is known yet (Terra #19929).
+        // Shown, never read as none, under the listing error's own code: no
+        // conflict is known yet.
         Err(e) => notes.push(graph_warning(
             e.code,
             format!("the graph sync conflicts can't be listed: {}", e.message),

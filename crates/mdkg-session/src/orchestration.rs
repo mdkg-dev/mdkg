@@ -25,8 +25,8 @@ pub fn authority(root: &Path) -> Result<mdkg_graph::graphref::Authority, RunErro
 }
 
 /// [`authority`], or `None` when the checkout positively has no graph: an
-/// unborn or unregistered checkout-mode HEAD that commits no graph config
-/// (dec-01a188da). Every other failure stays an error.
+/// unborn or unregistered checkout-mode HEAD that commits no graph config.
+/// Every other failure stays an error.
 pub fn authority_or_absent(
     root: &Path,
 ) -> Result<Option<mdkg_graph::graphref::Authority>, RunError> {
@@ -38,7 +38,7 @@ pub fn authority_or_absent(
 
 /// [`authority_or_absent`] reading only the committed config, for runtime
 /// settings: no agent definition is parsed, so a broken one doesn't
-/// refuse them (orchestrator, 2026-11-02, #15433).
+/// refuse them.
 pub fn config_authority_or_absent(
     root: &Path,
 ) -> Result<Option<mdkg_graph::graphref::Authority>, RunError> {
@@ -132,9 +132,9 @@ pub fn defined_agents(root: &Path) -> Result<Option<std::collections::BTreeSet<S
     })
 }
 
-/// [`authority`] reading only the committed config (#15706): the ref-mode
+/// [`authority`] reading only the committed config: the ref-mode
 /// entry gate for coordination commands, which a broken agent definition
-/// must not refuse (#15433).
+/// must not refuse.
 pub fn config_authority(root: &Path) -> Result<mdkg_graph::graphref::Authority, RunError> {
     config_authority_or_absent(root)?.ok_or_else(|| {
         RunError::failure(
@@ -153,8 +153,7 @@ fn graph_read<T>(
     let root =
         std::fs::canonicalize(root).map_err(|e| RunError::io("can't resolve the graph root", e))?;
     // A fresh check unless the caller checked this command already:
-    // callers decide writes and admissions from what this reads
-    // (dec-01a18ee0 item 9; #13401).
+    // callers decide writes and admissions from what this reads.
     let checked = if fresh {
         mdkg_git::check_worktree_with_trust(&root, &trust)
     } else {
@@ -194,7 +193,7 @@ fn graph_read<T>(
     }
     let prefix = parts.join("/");
     // Read with this check itself: the shared cache's entry for the top
-    // may be another thread's by now (#13510). The binding matches the top
+    // may be another thread's by now. The binding matches the top
     // exactly, so `read` gets `checkout.top`, never `root`.
     mdkg_graph::graphref::with_git_trust(trust.common, trust.worktree, || {
         mdkg_git::with_checkout(&checkout, || read(&checkout.top, &prefix))

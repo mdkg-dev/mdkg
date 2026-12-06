@@ -1,23 +1,23 @@
-//! The listeners (S4, S21): the Unix socket and TCP, each connection's
-//! request loop, and the timer that ends a pre-auth connection on time.
+//! The listeners: the Unix socket and TCP, each connection's request loop,
+//! and the timer that ends a pre-auth connection on time.
 //!
-//! Every request on either listener goes through one path, in S5's
-//! order: the size limits (with the route's own body cap), then the
-//! route's authentication, then the body, its digest, and the handler.
-//! No listener produces `Origin::Local` (#8984): host-class operations
-//! are refused by the router whoever signed.
+//! Every request on either listener goes through one path, in the signing
+//! profile's order: the size limits (with the route's own body cap), then
+//! the route's authentication, then the body, its digest, and the handler.
+//! No listener produces `Origin::Local`: host-class operations are refused
+//! by the router whoever signed.
 //!
 //! On a signed request, a route or path-parameter refusal is reported
 //! only once the signature verified, so a tampered path gets the
-//! authentication error (R12, SC6, S4). After any refusal that leaves a
-//! declared body unread, the connection is closed: its bytes are never
-//! read as another request (orchestrator #9464, Terra 4 #9457).
+//! authentication error. After any refusal that leaves a declared body
+//! unread, the connection is closed: its bytes are never read as another
+//! request.
 //!
 //! HTTP/1.1 framing and TLS are `mdkg-wire`'s: its [`Codec`] and
 //! [`HttpConnection`] (`codec::Http1` in production), its [`Io`] over the
 //! Unix socket and TLS, and its [`TlsAcceptor`] (`tls::HostAcceptor`).
 //! The listener keeps its own [`Closer`] per connection and the pre-auth
-//! timer; the TLS handshake gets what is left of the 10 s (#10448).
+//! timer; the TLS handshake gets what is left of the 10 s.
 
 use std::io;
 use std::net::TcpListener;
@@ -63,10 +63,10 @@ impl std::fmt::Debug for StreamStart {
 /// bootstrap's first request, the registry's operations, and the fan-out
 /// of ephemeral events.
 pub trait Handlers: Send + Sync {
-    /// `GET /` (S4): unsigned, the public fields only (`auth` is
-    /// `None`); signed by an approved machine, the graph record too.
+    /// `GET /`: unsigned, the public fields only (`auth` is `None`); signed
+    /// by an approved machine, the graph record too.
     fn root(&self, auth: Option<&Authenticated>) -> Response;
-    /// `POST /persons:enroll` (S41), from an approved machine whose body
+    /// `POST /persons:enroll`, from an approved machine whose body
     /// matched its digest.
     fn person_enroll(
         &self,
@@ -75,7 +75,7 @@ pub trait Handlers: Send + Sync {
         body: &[u8],
     ) -> Result<Response, Refusal>;
     /// A registry operation the router routed to, its `{name}` values
-    /// decoded once (S4).
+    /// decoded once.
     fn op(
         &self,
         auth: &Authenticated,
@@ -111,22 +111,21 @@ pub struct Service {
     handlers: Arc<dyn Handlers>,
     timer: Arc<Timer>,
     /// Our own effective uid, as the state folder's ownership is
-    /// checked: the only peer user the socket serves (R9, Terra 5 #9795).
+    /// checked: the only peer user the socket serves.
     uid: u32,
     /// Connection threads, each listener's bounded by its own pool: a
     /// thread holds its permit until it exits, so threads stay bounded
-    /// even when the timer has given back a stalled connection's slots
-    /// (Terra 5 #9795).
+    /// even when the timer has given back a stalled connection's slots.
     tcp_workers: Arc<Workers>,
     unix_workers: Arc<Workers>,
     /// TCP threads not yet authenticated, at most the pre-auth slots
     /// (64), so authenticated work always has the rest of the pool even
-    /// while verifications stall (orchestrator #9931, Terra 2 #9922).
+    /// while verifications stall.
     preauth_workers: Arc<Workers>,
     /// Part of a fallback request id, so two services' ids differ.
     salt: [u8; 4],
-    /// The drain (S3): refusing new turns; no longer reading new
-    /// requests; the grace cut short by a second signal.
+    /// The drain: refusing new turns; no longer reading new requests; the
+    /// grace cut short by a second signal.
     draining: AtomicBool,
     stopping: AtomicBool,
     grace_ended: AtomicBool,
@@ -148,28 +147,26 @@ struct Shared {
     conn: Mutex<Option<Conn>>,
     closer: Box<dyn Closer>,
     /// A TCP connection's pre-auth worker permit: given back once it is
-    /// promoted, or when its thread exits, never when the timer cuts it
-    /// (orchestrator #9931).
+    /// promoted, or when its thread exits, never when the timer cuts it.
     preauth: Mutex<Option<Permit>>,
     /// A new TCP connection's 5 s pre-auth header budget, from accept:
     /// the timer cuts it then unless a whole head has arrived, since the
-    /// codec measures a head's own deadline from its first byte
-    /// (orchestrator #10194, Terra 3 #10182). `None` once one has.
+    /// codec measures a head's own deadline from its first byte. `None`
+    /// once one has.
     head_by: Mutex<Option<Duration>>,
     /// While a stream frame is being written: since when. The timer cuts
     /// a stream whose write has been stuck past the stall limit, 30 s
-    /// (S4's backpressure).
+    /// (the stream's backpressure).
     writing_since: Mutex<Option<Duration>>,
     /// Whether the connection carries a stream, so the timer keeps
     /// watching it.
     streaming: AtomicBool,
     /// A stream's cut was asked for (a revocation, an overflow): a write
     /// under way is cut at once, and one that starts later cuts itself,
-    /// so a cut landing between `next` and the write isn't lost (Terra 4
-    /// #10604).
+    /// so a cut landing between `next` and the write isn't lost.
     cut_requested: AtomicBool,
     /// A request is being handled: its head read, its response not yet
-    /// written. The drain lets these finish (S3 step 3).
+    /// written. The drain lets these finish.
     busy: AtomicU8,
 }
 
@@ -343,8 +340,7 @@ impl Service {
     /// Accepts on TCP until `stop`. Each connection holds a TCP slot and
     /// a pre-auth slot from accept, and the timer closes it at its 10 s
     /// pre-auth deadline, the TLS handshake included, and at 5 s from
-    /// accept unless a whole head has arrived by then (S21, orchestrator
-    /// #10194).
+    /// accept unless a whole head has arrived by then.
     pub fn run_tcp(
         self: &Arc<Self>,
         listener: TcpListener,
@@ -417,7 +413,7 @@ impl Service {
     /// slots go back when it ends, or when the timer cuts it.
     fn connection(&self, mut http: Box<dyn HttpConnection>, shared: &Arc<Shared>, peer: &Peer) {
         loop {
-            // Draining: no new request on any connection (S3 step 3).
+            // Draining: no new request on any connection.
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
@@ -432,8 +428,7 @@ impl Service {
             let head = match http.read_head(first_byte, whole) {
                 Ok(Some(h)) => {
                     // One swap decides it against the drain's: a request
-                    // either runs to its answer or is cut before it runs
-                    // (Terra 4 #10626, #10644).
+                    // either runs to its answer or is cut before it runs.
                     if !shared.claim_request() || shared.lock().is_none() {
                         break;
                     }
@@ -445,8 +440,7 @@ impl Service {
                 }
                 Err(ReadError::TooLarge { reason, head }) => {
                     // A head has come, if refused: the budget is spent, so
-                    // the timer can't cut the refusal mid-write (Terra 4
-                    // #10375).
+                    // the timer can't cut the refusal mid-write.
                     shared.head_arrived();
                     let r = Refusal::new(Code::ApiTooLarge, ErrorKind::Usage, reason);
                     self.refuse_unread(&mut *http, &r, head);
@@ -480,8 +474,7 @@ impl Service {
     }
 
     /// A head that couldn't be read: its refusal, without a body when the
-    /// request was a `HEAD` (Terra 2 #9894), and then the connection
-    /// closes.
+    /// request was a `HEAD`, and then the connection closes.
     fn refuse_unread(&self, http: &mut dyn HttpConnection, r: &Refusal, head: bool) {
         let mut response = self.finish(r.response());
         if head {
@@ -491,8 +484,7 @@ impl Service {
     }
 
     /// A UUIDv7, never blank: should the system's randomness fail, a
-    /// counter fills its random bits (Claude #9754, Terra 5 #9795, Terra 2
-    /// #9894).
+    /// counter fills its random bits.
     fn request_id(&self, random: io::Result<[u8; 10]>) -> String {
         let random = random.unwrap_or_else(|_| {
             fallback_bits(self.salt, self.requests.fetch_add(1, Ordering::Relaxed))
@@ -523,25 +515,25 @@ impl Service {
     }
 
     /// The first SIGTERM or SIGINT: from now `turn.admit` is refused with
-    /// `api.draining` (503), every other request still served (S3 step
-    /// 1). The process's signal handling calls it, then [`Service::drain`].
+    /// `api.draining` (503), every other request still served. The
+    /// process's signal handling calls it, then [`Service::drain`].
     pub fn begin_drain(&self) {
         self.draining.store(true, Ordering::SeqCst);
     }
 
-    /// A second signal: the drain grace ends at once (S3 step 2).
+    /// A second signal: the drain grace ends at once.
     pub fn end_grace(&self) {
         self.grace_ended.store(true, Ordering::SeqCst);
     }
 
-    /// The drain, after [`Service::begin_drain`] (S3):
+    /// The drain, after [`Service::begin_drain`]:
     /// 2. the grace: requests are served until `plan.grace` passes, no
     ///    supervisor reports a running turn, or a second signal ends it;
     /// 3. the listeners stop (`plan.stop`), idle connections close, and
     ///    requests under way get up to [`DRAIN_INFLIGHT`] to finish;
     ///    those still running then are cut;
     /// 4. every SSE stream ends with a normal close, so clients resume
-    ///    from their cursors (A15).
+    ///    from their cursors.
     ///
     /// Then the caller removes the socket and `serve.json` and releases
     /// the lock ([`finish_drain`]), and exits 0 for [`Drained::Clean`],
@@ -586,8 +578,7 @@ impl Service {
         if let Some(fanout) = plan.fanout {
             fanout.close_all(Closed::Draining);
         }
-        // On the gate's clock, as the other drain limits are (Terra 4
-        // #10626).
+        // On the gate's clock, as the other drain limits are.
         let until = self.gate.observe_mono() + CUT_GRACE * 2;
         while self
             .live_conns()
@@ -639,7 +630,7 @@ impl Service {
         }
     }
 
-    /// The route's own body cap, inside the global one (S21).
+    /// The route's own body cap, inside the global one.
     fn body_cap(&self, routed: &Result<Routed, Refusal>) -> Option<u64> {
         match routed {
             Ok(Routed::Enroll(_)) => Some(self.limits.enroll_body_bytes),
@@ -657,14 +648,14 @@ impl Service {
         peer: &Peer,
         head: &RequestHead,
     ) -> Step {
-        // Each request reads the repository fresh (#13066 D2).
+        // Each request reads the repository fresh.
         mdkg_api::git_env::fresh_reads();
         // Whether a body is declared: a refusal before it is read closes
         // the connection.
         let declared =
             matches!(head.body_length(), Ok(Some(n)) if n > 0) || head.body_length().is_err();
         // No HEAD: answered before routing or authentication, with no
-        // body, and the connection closed (S4, orchestrator #9774).
+        // body, and the connection closed.
         if head.method == "HEAD" {
             return Step::Respond(self.no_head(head), true);
         }
@@ -675,7 +666,7 @@ impl Service {
         let routed = match routed {
             // Unsigned, the public fields; a signed `GET /` is
             // authenticated as any request, so a tampered one is refused
-            // and a valid one sees the graph too (S4, Terra 5 #9795).
+            // and a valid one sees the graph too.
             Ok(Routed::Root) if !signed(head) => {
                 if let Err(e) = self
                     .gate
@@ -690,7 +681,7 @@ impl Service {
             other => other,
         };
         // Signed: authenticate first, so a tampered path gets the
-        // authentication error, never the route's (R12, SC6).
+        // authentication error, never the route's.
         let mut auth = match self.gate.authenticate(head) {
             Ok(a) => a,
             Err(e) => return refused(&e, declared),
@@ -699,13 +690,12 @@ impl Service {
             Ok(r) => r,
             Err(e) => return refused(&e, declared),
         };
-        // After the origin, which authentication checked first (Terra 2
-        // #9922).
+        // After the origin, which authentication checked first.
         if let Err(e) = media(head, declared) {
             return refused(&e, declared);
         }
         // A later request is charged on its head; the first only once its
-        // body matched its digest (S21, Conn::charge).
+        // body matched its digest (Conn::charge).
         let charged_first = match shared.lock().as_mut() {
             None => return Step::Abort,
             Some(c) if c.machine().is_some() => {
@@ -738,8 +728,8 @@ impl Service {
         let done = match &routed {
             Routed::PersonProve(id) => self.proofs.prove(&auth, id, &body, &|| self.gate.now_ms()),
             Routed::PersonEnroll => self.handlers.person_enroll(&auth, head, &body),
-            // Draining: no new turn (S3 step 1); every other request is
-            // still served through the grace.
+            // Draining: no new turn; every other request is still served
+            // through the grace.
             Routed::Op { op, .. } if op.name == TURN_ADMIT && self.draining() => {
                 Err(Refusal::new(Code::ApiDraining, ErrorKind::Conflict, "draining").retry_after(1))
             }
@@ -758,11 +748,11 @@ impl Service {
 
     /// A stream operation: the handler opens it, and its frames are
     /// written as SSE until it closes or the connection does. It holds
-    /// one of the machine's 32 stream slots (S21) while it runs; a
+    /// one of the machine's 32 stream slots while it runs; a
     /// revocation or an overflow cuts its connection through the frames'
     /// cut hook, and a write stuck past the stall limit is cut by the
-    /// timer (S4). A refusal before the stream starts is an ordinary
-    /// envelope (A15).
+    /// timer. A refusal before the stream starts is an ordinary
+    /// envelope.
     fn stream(
         &self,
         http: &mut dyn HttpConnection,
@@ -785,8 +775,7 @@ impl Service {
         };
         // The cut releases a writer blocked in a write; an idle one, waiting
         // in `next`, is left to write the stream's last error frame. Without
-        // a closer the 1 s bound couldn't hold, so the stream isn't started
-        // (Terra 4 #10578).
+        // a closer the 1 s bound couldn't hold, so the stream isn't started.
         let Ok(closer) = http.closer() else {
             return Step::Abort;
         };
@@ -817,7 +806,7 @@ impl Service {
                 }
                 Next::TooLarge { id, seq } => {
                     // The frame's own cursor and head are the skipped
-                    // record's, as its `id:` is (Terra 4 #10578).
+                    // record's, as its `id:` is.
                     cursor = Some(id.clone());
                     let data = self.stream_error(
                         "api.too_large",
@@ -831,7 +820,7 @@ impl Service {
                     let data = self.heartbeat(cursor.as_deref());
                     (None, STREAM_HEARTBEAT.to_owned(), data, false)
                 }
-                // A drain is a normal close: the client resumes (A15).
+                // A drain is a normal close: the client resumes.
                 Next::Closed(Closed::Draining) => break,
                 Next::Closed(why) => {
                     let (code, reason) = closed_code(why);
@@ -859,10 +848,9 @@ impl Service {
 
     /// A stream write, marked for the timer's stall check while it runs.
     /// Once a cut is asked for, a frame write starting after it cuts
-    /// itself: it is the in-flight one (#10141) and mustn't block (Terra 4
-    /// #10604). The stream's last error frame (`last`) is still written,
-    /// since an idle writer owes it, and the timer then gives it only
-    /// [`CUT_GRACE`].
+    /// itself: it is the in-flight one and mustn't block. The stream's last
+    /// error frame (`last`) is still written, since an idle writer owes it,
+    /// and the timer then gives it only [`CUT_GRACE`].
     fn timed_write(
         &self,
         shared: &Shared,
@@ -878,7 +866,7 @@ impl Service {
         r
     }
 
-    /// An ephemeral event's frame (A9): `durable` false, its `cursor` the
+    /// An ephemeral event's frame: `durable` false, its `cursor` the
     /// last durable one the stream sent.
     fn ephemeral_frame(&self, kind: &str, cursor: Option<&str>, data: Value) -> String {
         let id = self.request_id(crate::random::bytes::<10>());
@@ -896,13 +884,13 @@ impl Service {
         .to_string()
     }
 
-    /// `mdkg.stream.heartbeat`, with the stream's head cursor (A9).
+    /// `mdkg.stream.heartbeat`, with the stream's head cursor.
     fn heartbeat(&self, cursor: Option<&str>) -> String {
         self.ephemeral_frame(STREAM_HEARTBEAT, cursor, json!({"head": cursor}))
     }
 
-    /// `mdkg.stream.error`: `{diagnostics, head}` (A15), and the `seq` of
-    /// a record skipped as too large (orchestrator #10487).
+    /// `mdkg.stream.error`: `{diagnostics, head}`, and the `seq` of a
+    /// record skipped as too large.
     fn stream_error(
         &self,
         code: &str,
@@ -911,7 +899,7 @@ impl Service {
         cursor: Option<&str>,
     ) -> String {
         // The code's registered message, as an envelope's diagnostic has;
-        // the reason word is apart (Terra 4 #10578).
+        // the reason word is apart.
         let message =
             Code::parse(code).map_or_else(|| reason.to_owned(), |c| c.summary().to_owned());
         let mut data = json!({
@@ -934,13 +922,13 @@ impl Service {
         route: &crate::enroll::Route,
     ) -> Step {
         let declared = !matches!(head.body_length(), Ok(None | Some(0)));
-        // The origin on the head, before the source's rate or the body
-        // (Terra 5 #9795); `handle` checks it again.
+        // The origin on the head, before the source's rate or the body;
+        // `handle` checks it again.
         if let Err(e) = self.gate.check_origin(head) {
             return refused(&e, declared);
         }
         // Admitted first, so a request refused for its media type is still
-        // charged to its source (Terra 2 #9922).
+        // charged to its source.
         if let Err(e) = self.enroller.admit(route, head, peer) {
             return refused(&e, declared);
         }
@@ -990,8 +978,8 @@ impl Service {
 
 /// The waits for the next head: its first byte, then all of it. Idle
 /// keep-alive for the first byte once the connection may keep alive (the
-/// socket's always, TCP's once authenticated; Terra 5 #9795), else the
-/// pre-auth header deadline for both.
+/// socket's always, TCP's once authenticated), else the pre-auth header
+/// deadline for both.
 fn read_deadlines(c: &Conn, limits: &Limits, now: Duration) -> (Duration, Duration) {
     let whole = c.header_deadline(limits, now);
     if c.preauth_deadline().is_none() {
@@ -1007,7 +995,7 @@ fn signed(head: &RequestHead) -> bool {
     head.has("signature") || head.has("signature-input")
 }
 
-/// Every body is JSON (S4): a declared body with another media type is
+/// Every body is JSON: a declared body with another media type is
 /// refused, unread.
 fn media(head: &RequestHead, declared: bool) -> Result<(), Refusal> {
     if !declared || json_body(head) {
@@ -1021,7 +1009,7 @@ fn media(head: &RequestHead, declared: bool) -> Result<(), Refusal> {
     .with_status(415))
 }
 
-/// `Content-Type: application/json`, parameters allowed (S4).
+/// `Content-Type: application/json`, parameters allowed.
 fn json_body(head: &RequestHead) -> bool {
     match head.one("content-type") {
         Ok(Some(v)) => v
@@ -1036,7 +1024,7 @@ fn json_body(head: &RequestHead) -> bool {
 /// differ: fresh randomness; else, should that fail, a hash of the boot
 /// id; else, should the boot id fail too (a rotation that found no
 /// randomness), a hash of the process and the monotonic time, never a
-/// fixed value (Terra 4 #10077).
+/// fixed value.
 fn salt_for(gate: &Gate) -> [u8; 4] {
     use sha2::Digest;
     if let Ok(b) = crate::random::bytes::<4>() {
@@ -1057,7 +1045,7 @@ fn salt_for(gate: &Gate) -> [u8; 4] {
 
 /// A fallback id's random bits: the salt whole, where the UUID's version
 /// and variant bits don't fall (random bytes 3 to 6, the id's bytes 9 to
-/// 12), and a 24-bit counter after it (Terra 4 #10077).
+/// 12), and a 24-bit counter after it.
 fn fallback_bits(salt: [u8; 4], n: u64) -> [u8; 10] {
     let mut b = [0u8; 10];
     b[3..7].copy_from_slice(&salt);
@@ -1138,7 +1126,7 @@ fn pause_after(e: &io::Error) {
     }
 }
 
-/// The socket peer's user (`getpeereid` or `SO_PEERCRED`; R9). `None`
+/// The socket peer's user (`getpeereid` or `SO_PEERCRED`). `None`
 /// when it can't be read, which refuses the connection.
 pub fn peer_uid(s: &UnixStream) -> Option<u32> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
@@ -1166,8 +1154,8 @@ pub fn peer_uid(s: &UnixStream) -> Option<u32> {
 }
 
 /// The socket peer's process id, as the kernel recorded it at connect
-/// (`LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux): for serve-local's
-/// turn check, which walks the caller's ancestry (dec-01a18dd9). `None`
+/// (`LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux): for the local
+/// socket's turn check, which walks the caller's ancestry. `None`
 /// when it can't be read; the caller then refuses what needs it. The pid
 /// is the connecting process's: one that exits and whose pid is reused
 /// before the check runs is a stated residual, as is a connecting process
@@ -1242,9 +1230,8 @@ fn http_date(secs: u64) -> String {
 }
 
 /// The pre-auth timer: closes a TCP connection at its 10 s deadline and
-/// frees its slots, even while its thread is still verifying (S21,
-/// orchestrator #7678). One thread for every connection, on the gate's
-/// monotonic clock.
+/// frees its slots, even while its thread is still verifying. One thread
+/// for every connection, on the gate's monotonic clock.
 struct Timer {
     gate: Arc<Gate>,
     /// How long a stream write may be stuck before the stream is cut.
@@ -1254,26 +1241,25 @@ struct Timer {
 }
 
 /// How long a cut stream's last frame may take to write before the timer
-/// cuts the connection (Terra 4 #10604).
+/// cuts the connection.
 const CUT_GRACE: Duration = Duration::from_secs(1);
 
 /// A connection's request state: one compare-and-swap decides between a
-/// request and the drain's cut of an idle connection (Terra 4 #10644).
+/// request and the drain's cut of an idle connection.
 const IDLE: u8 = 0;
 const BUSY: u8 = 1;
 const CUT: u8 = 2;
 
-/// The operation the drain refuses: a new turn (S3 step 1).
+/// The operation the drain refuses: a new turn.
 pub const TURN_ADMIT: &str = "turn.admit";
 
-/// How long requests under way may take to finish once the listeners stop
-/// (S3 step 3).
+/// How long requests under way may take to finish once the listeners stop.
 pub const DRAIN_INFLIGHT: Duration = Duration::from_secs(10);
 
 const DRAIN_POLL: Duration = Duration::from_millis(20);
 
 /// How often the grace asks whether a turn still runs: that may read the
-/// store, and the grace lasts up to 120 s (Terra 4 #10626).
+/// store, and the grace lasts up to 120 s.
 const GRACE_POLL: Duration = Duration::from_millis(250);
 
 /// What the drain needs from the process.
@@ -1301,12 +1287,13 @@ impl std::fmt::Debug for DrainPlan<'_> {
 pub enum Drained {
     /// Every request under way finished: exit 0.
     Clean,
-    /// The 10 s limit cut off a request: exit non-zero (S3 step 5).
+    /// The 10 s limit cut off a request: exit non-zero.
     CutOff,
 }
 
-/// S3 step 5: removes the socket and `serve.json`, then releases the lock
-/// (dropping it). Each is attempted; the first failure is returned.
+/// The drain's last step: removes the socket and `serve.json`, then
+/// releases the lock (dropping it). Each is attempted; the first failure is
+/// returned.
 pub fn finish_drain(lock: crate::state::ServeLock, socket: &std::path::Path) -> io::Result<()> {
     let socket = match std::fs::remove_file(socket) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -1363,7 +1350,7 @@ impl Timer {
             let preauth_due =
                 preauth.is_some_and(|d| now >= d || s.head_by().is_some_and(|h| now >= h));
             // A stream whose cut was asked for gets only CUT_GRACE for the
-            // write under way, its last frame (Terra 4 #10604).
+            // write under way, its last frame.
             let limit = if s.cut_requested.load(Ordering::SeqCst) {
                 CUT_GRACE
             } else {

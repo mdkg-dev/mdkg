@@ -36,7 +36,7 @@
   ],
   "$defs": {
     "LandingData": {
-      "description": "`entry landing`'s answer (GATELAND R1): the task's landing check at\n`at`, the one the close gate's condition 2 runs.",
+      "description": "`entry landing`'s answer: the task's landing check at `at`, the one the\nclose gate's condition 2 runs.",
       "type": "object",
       "properties": {
         "node": {
@@ -106,7 +106,7 @@
           "type": "string"
         },
         "why": {
-          "description": "`residue` (R2), `resolution` (R3), `main_unattributed` (R4),\n`linear_landing` (R1: a fast-forward no walk anchored on main\nbounds) or `fast_forward` (D1: a commit after a reviewed head a\nfast-forward landed).",
+          "description": "`residue`, `resolution`, `main_unattributed`, `linear_landing` (a\nfast-forward that no review walk anchored on main bounds) or\n`fast_forward` (a commit after a reviewed head that a fast-forward\nlanded).",
           "type": "string"
         },
         "paths": {
@@ -229,6 +229,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -591,6 +592,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

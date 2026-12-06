@@ -1,5 +1,5 @@
-//! `done`'s gate and settle (A29, "Completion steps"), which the node
-//! recording engine runs in the settling transaction.
+//! The completion gate and settlement check that the node recording
+//! engine runs inside the settling transaction.
 
 use mdkg_coord_sqlite::entries::{self, EntryError, Env};
 use mdkg_coord_sqlite::{Store, ledger::NodeLink};
@@ -13,12 +13,12 @@ use crate::entries::gate::{gate_failed, requirement_ids};
 use crate::git_env::git_error;
 use crate::leases::repo::Repo;
 
-/// The settling transaction's check (A29 step 4).
+/// The settling transaction's check.
 pub trait SettleCheck {
     /// Before the transaction opens, at the commit just made: reads what
     /// [`SettleCheck::check`] will, so the check, which runs holding the
-    /// coordinator's write lock, spawns no git for it (Terra's code review
-    /// #10357, minor 2). Its answer is dropped; only the check decides.
+    /// coordinator's write lock, spawns no git for it. Its answer is dropped;
+    /// only the check decides.
     fn warm(&mut self, store: &Store, at: &str);
 
     /// Run in the mark's transaction before it commits: the commit made
@@ -32,7 +32,7 @@ pub trait SettleCheck {
     ) -> Result<bool, mdkg_coord_sqlite::StoreError>;
 }
 
-/// `done`'s gate and settle (A29, "Completion steps"): the node, its
+/// `done`'s gate and settle: the node, its
 /// requirements and the env its git reads go through. The gate reads only
 /// commits, trees and blobs, so the env takes no graph lock
 /// ([`RepoEnv::git_only`]): a graph writer holding the writers' lock can
@@ -145,14 +145,13 @@ impl<'a> Settling<'a> {
         self.precheck_at(store, &at)
     }
 
-    /// The node file `text` with its `# Ledger` section (A31), for git
-    /// work's `done` to commit with `status: done`: every entry and
-    /// requirement as the store holds them now, `upto` this read's `S`.
-    /// `None` for a node without a UUID, a local node, or a node with no
-    /// ledger, as in 0.7.0. A file that can't take a section the strip
-    /// removes again ([`entries::section::with_ledger_section`]) gets none, with a
-    /// warning: the section is display only, and the ledger settles all
-    /// the same.
+    /// The node file `text` with its `# Ledger` section, for git work's
+    /// `done` to commit with `status: done`: every entry and requirement as
+    /// the store holds them now, `upto` this read's `S`. `None` for a node
+    /// without a UUID, a local node, or a node with no ledger, as in 0.7.0. A
+    /// file that can't take a section the strip removes again
+    /// ([`entries::section::with_ledger_section`]) gets none, with a warning:
+    /// the section is display only, and the ledger settles all the same.
     pub fn ledger_text(
         &self,
         store: &Store,
@@ -171,7 +170,7 @@ impl<'a> Settling<'a> {
             return Ok((None, None));
         };
         // No new section: an earlier one of the writer's goes too, so an
-        // out-of-date ledger never stays in the body (Terra's #11158).
+        // out-of-date ledger never stays in the body.
         let unwritten = |why: &str| {
             let old = entries::section::without_ledger_section(text.as_bytes())
                 .and_then(|b| String::from_utf8(b).ok());
@@ -198,8 +197,8 @@ impl<'a> Settling<'a> {
                  another `# Ledger` heading, or no final newline)",
             ));
         };
-        // A file over the graph's per-file limit fails every index read,
-        // so the section never pushes one over (Terra's #11075, minor 1).
+        // A file over the graph's per-file limit fails every index read, so
+        // the section never pushes one over.
         let limit = mdkg_graph::config::load(&self.repo.root)?
             .limits
             .max_file_bytes;
@@ -212,7 +211,7 @@ impl<'a> Settling<'a> {
     }
 
     /// The pre-check at `at`, a commit the caller already pinned
-    /// (`already_done`'s HEAD; Terra's #10948, minor 2).
+    /// (`already_done`'s HEAD).
     pub fn precheck_at(&self, store: &Store, at: &str) -> Result<(), GraphError> {
         let Some((env, link)) = &self.ledger else {
             return Ok(());
@@ -232,8 +231,8 @@ impl<'a> Settling<'a> {
         }
         if let Some((h, forwarded)) = &self.straight {
             let h = &h[..h.len().min(12)];
-            // A fast-forward is judged from its walk's main base (D1);
-            // only one no such walk bounds is no landing.
+            // A fast-forward is judged from its walk's main base; only one no
+            // such walk bounds is no landing.
             let unbounded = gate.failures.iter().any(|f| {
                 f.data["uncovered"]
                     .as_array()
@@ -312,21 +311,21 @@ impl<'a> Settling<'a> {
         let Some((env, link)) = &self.ledger else {
             return Ok(true);
         };
-        // A settle refused once its node is written, for the recovery
-        // tests of a local node, whose gate ignores its file so no real
-        // failure can be arranged (Terra's code review #10357, minor 1):
-        // debug builds only, as `write::fault` injects a failed write.
+        // A settle refused once its node is written, for the recovery tests
+        // of a local node, whose gate ignores its file so no real failure can
+        // be arranged: debug builds only, as `write::fault` injects a failed
+        // write.
         if cfg!(debug_assertions) && self.fail_after.as_deref() == Some("settle") {
             self.refused = Some(entries::settle::SettleError::Entry(EntryError::Git(
                 "the settle was refused (injected)".into(),
             )));
             return Ok(false);
         }
-        // A done as an earlier build made it, with no settle record, for
-        // the test of `already_done` settling a legacy mark: debug builds
-        // only. The gate is still evaluated, as the settle would, and only
-        // the record is rolled back, so the injection never passes a done
-        // whose gate fails (Terra's #10948, minor 1).
+        // A done as an earlier build made it, with no settle record, for the
+        // test of `already_done` settling a legacy mark: debug builds only.
+        // The gate is still evaluated, as the settle would, and only the
+        // record is rolled back, so the injection never passes a done whose
+        // gate fails.
         let unsettled = cfg!(debug_assertions) && self.fail_after.as_deref() == Some("unsettled");
         let settle = entries::settle::Settle {
             node: link,

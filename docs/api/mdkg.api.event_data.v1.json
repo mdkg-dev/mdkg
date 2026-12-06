@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.event_data.v1",
-  "description": "Draft API v1 A9 payload objects. The event schema selects the matching definition by type. Body parts and raw record bodies are untrusted opaque data.",
+  "description": "Draft API v1 event payload objects. The event schema selects the matching definition by type. Body parts and raw record bodies are untrusted opaque data.",
   "x-mdkg-status": "draft",
   "type": "object",
   "$defs": {
@@ -40,7 +40,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "description": "A canonical resource path (A2)."
+            "description": "A canonical resource path."
           }
         }
       },
@@ -95,11 +95,11 @@
             "properties": {
               "message": {
                 "type": "string",
-                "description": "A canonical resource path (A2)."
+                "description": "A canonical resource path."
               },
               "mailbox": {
                 "type": "string",
-                "description": "A canonical resource path (A2)."
+                "description": "A canonical resource path."
               },
               "age_ms": {
                 "type": "integer",
@@ -120,7 +120,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "description": "A canonical resource path (A2)."
+            "description": "A canonical resource path."
           }
         }
       },
@@ -137,7 +137,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "description": "A canonical resource path (A2)."
+            "description": "A canonical resource path."
           }
         },
         "reason": {
@@ -163,7 +163,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "description": "A canonical resource path (A2)."
+            "description": "A canonical resource path."
           }
         }
       },
@@ -177,7 +177,7 @@
       "properties": {
         "node": {
           "type": "string",
-          "description": "A canonical resource path (A2)."
+          "description": "A canonical resource path."
         },
         "status": {
           "type": [

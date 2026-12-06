@@ -39,8 +39,8 @@ pub(super) fn parse(event: Event, v: &Value) -> Result<Input, String> {
     read(event, v, false)
 }
 
-/// [`parse`] as mdkg read Codex's input before KHOOKMAP: a Stop without
-/// `stop_hook_active` still reads, as a first stop.
+/// [`parse`] as mdkg read Codex's input before the native hook formats moved
+/// here: a Stop without `stop_hook_active` still reads, as a first stop.
 pub(super) fn parse_as_before(event: Event, v: &Value) -> Result<Input, String> {
     read(event, v, true)
 }

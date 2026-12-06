@@ -1278,8 +1278,7 @@ fn identity_review_moved_checkout_missing_record_is_visible_to_all_diagnostics()
 
 /// A tracked path holding a newline can't print a line of the repair
 /// guidance: its commands quote it as `$'...'`, in a refused writer
-/// (`new`) and in doctor from the main checkout (e2e B8, Terra #16073,
-/// orchestrator #16197).
+/// (`new`) and in doctor from the main checkout.
 #[test]
 fn a_path_s_newline_never_prints_a_guidance_line() {
     let f = fixture();
@@ -1423,8 +1422,8 @@ fn a_lane_s_save_in_the_graph_checkout_is_committed_and_leaves_it_writable() {
     assert!(!copy.exists(), "the saved copy is removed");
     // The lane's own checkout is untouched.
     assert_eq!(git(&lane, &["status", "--porcelain"]), "");
-    // Every graph command still runs: F472's next steps were refused with
-    // "graph worktree needs repair".
+    // Every graph command still runs: these next steps were once refused
+    // with "graph worktree needs repair".
     let (out, review) = run_from(&lane, &f.graph, &["update", &id, "--status", "review"], &[]);
     assert!(out.status.success(), "{review}");
     let (out, status) = run(&f.graph, &["status"]);
@@ -1481,7 +1480,8 @@ fn a_graph_checkout_save_that_fails_after_its_rename_puts_the_node_back() {
 
 /// `format --write` aimed at the graph checkout commits its fix on the
 /// graph branch instead of leaving the node changed there, which would
-/// freeze every graph writer (F472's outcome by another writer).
+/// freeze every graph writer (as a repair left it once, through another
+/// writer).
 #[test]
 fn format_write_in_the_graph_checkout_commits_and_leaves_it_writable() {
     let f = fixture();
@@ -1539,10 +1539,10 @@ fn misorder(f: &Fixture, path: &str) -> String {
     moved
 }
 
-/// Review of the fix above: with a lease authority, `format --write` in the
-/// graph checkout writes only what the authority says the actor holds,
-/// as everywhere else. The checked writer takes a local lease, which an
-/// authority's holder never shows, so the authority is asked first.
+/// With a lease authority, `format --write` in the graph checkout writes only
+/// what the authority says the actor holds, as everywhere else. The checked
+/// writer takes a local lease, which an authority's holder never shows, so
+/// the authority is asked first.
 #[test]
 fn format_write_in_the_graph_checkout_asks_the_lease_authority_first() {
     let f = fixture();

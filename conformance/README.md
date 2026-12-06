@@ -1,6 +1,6 @@
 # Format conformance suite
 
-The mdkg file format is the kernel's only compatibility promise (edd-1).
+The mdkg file format is the kernel's only compatibility promise.
 This suite pins it down with small fixture graphs and golden outputs from
 the reference implementation, the TypeScript mdkg **0.6.0** CLI.
 
@@ -20,7 +20,7 @@ the reference implementation, the TypeScript mdkg **0.6.0** CLI.
 
 ## How mdkg is compared
 
-mdkg has its own output contract (edd-4), so it is held to the goldens
+mdkg has its own output contract, so it is held to the goldens
 by facts, not bytes (`crates/mdkg-cli/tests/conformance.rs`):
 
 - the exit code is identical;
@@ -28,7 +28,7 @@ by facts, not bytes (`crates/mdkg-cli/tests/conformance.rs`):
   mdkg lists them in byte order of their qids;
 - `search` finds every node 0.6.0 found, with the same field values. It
   may find more, since 0.7.0 searches bodies too, and it ranks them by
-  relevance (edd-6, lane 4);
+  relevance;
 - errors and warnings are the same codes at the same paths, lines and nodes.
   A table maps each 0.6.0 message to its code; a message the table doesn't
   know fails the test.
@@ -74,5 +74,4 @@ Tests never run the oracle.
 
 ## Out of scope for phase 1
 
-Archive sidecars, bundles, subgraph snapshots, db and work contracts; see the
-scope tiers in edd-3.
+Archive sidecars, bundles, subgraph snapshots, db and work contracts.

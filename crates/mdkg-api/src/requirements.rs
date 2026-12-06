@@ -160,7 +160,7 @@ impl Ledger {
             .ok_or_else(|| unknown_states("the repository can't be opened"))?;
         let leaf = repo.leaf(&node.path).map_err(|e| *e.diagnostic)?;
         let key = repo.node_key(&leaf, &node.qid);
-        // A folder may hold `#`; an id never does (a-flow's #6919).
+        // A folder may hold `#`; an id never does.
         Ok(key
             .rsplit_once('#')
             .map_or(key.as_str(), |(f, _)| f)

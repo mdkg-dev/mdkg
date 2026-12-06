@@ -657,7 +657,7 @@ pub fn decide(
 /// branch `main`; `None` when nothing was given and neither names a
 /// commit. In strict mode, the verified gate, only an explicit main
 /// argument naming a branch or remote-tracking ref counts, so no ambient setting
-/// can shrink a verified selection (orchestrator, #12089).
+/// can shrink a verified selection.
 fn main_ref(
     repo: &git::Repo,
     given: Option<&str>,

@@ -1,4 +1,4 @@
-//! The codes serve adds (the serve edd's "New codes", and API v1's A12
+//! The codes serve adds (the serve design's new codes, and API v1's
 //! codes other than the cursor codes), and how a refusal maps to an HTTP
 //! status.
 
@@ -52,15 +52,15 @@ pub const SERVE: &[Code] = &[
     Code::ApiPersonUnknown,
     Code::ApiPersonSignatureRequired,
     Code::RunNothingToDo,
-    // The serve edd's two stated exceptions to #6731 (orchestrator #9241,
-    // #9401): 422, Validation.
+    // The serve design's two stated exceptions: 422, Validation.
     Code::ApiAttestationFailed,
     Code::ApiMachineGradeRequired,
 ];
 
-/// The HTTP status of `op`'s response: A12's table from the exit code, with
-/// the exceptions A12 and the serve edd give per code, 201 for a create,
-/// and 503 for a busy store. Clients read `ok` and codes, not the status.
+/// The HTTP status of `op`'s response: API v1's table from the exit code,
+/// with the exceptions API v1 and the serve design give per code, 201 for a
+/// create, and 503 for a busy store. Clients read `ok` and codes, not the
+/// status.
 pub fn http_status<T>(op: Option<&OpSpec>, report: &Report<T>) -> u16 {
     let Some(kind) = report.failure else {
         return if op.is_some_and(OpSpec::creates) {

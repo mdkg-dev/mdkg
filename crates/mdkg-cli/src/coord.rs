@@ -36,8 +36,8 @@ use mdkg_api::place::Place;
 use crate::output;
 use mdkg_format::program::BIN;
 
-// Declared here until `main.rs` is free to declare it (ref mode's seam,
-// edd-01a18867); `crate::coord::graph_git`.
+// Declared here until `main.rs` is free to declare it (ref mode's seam);
+// `crate::coord::graph_git`.
 #[path = "graph_git.rs"]
 pub(crate) mod graph_git;
 #[path = "node_edit.rs"]
@@ -98,10 +98,7 @@ pub(crate) fn git_config_files() -> Option<Vec<PathBuf>> {
             files.extend(xdg.map(|x| x.join("git").join("config")));
         }
     }
-    // Git reads it as a boolean: only a true one skips the system config.
-    let no_system = std::env::var("GIT_CONFIG_NOSYSTEM")
-        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if !no_system {
+    if !no_system_config() {
         files.push(
             named("GIT_CONFIG_SYSTEM")
                 .ok()?
@@ -111,27 +108,49 @@ pub(crate) fn git_config_files() -> Option<Vec<PathBuf>> {
     Some(files)
 }
 
-/// The graph committer uses configured identities, including the user's
-/// usual files when the launcher substitutes /dev/null as its global config.
+/// Whether git skips the system config: `$GIT_CONFIG_NOSYSTEM` read as
+/// git reads a boolean, so only a true one skips it.
+fn no_system_config() -> bool {
+    std::env::var("GIT_CONFIG_NOSYSTEM")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// The config files the in-process graph committer reads its identity
+/// from, as `git` reads them for this caller, lowest precedence first:
+/// the system file unless `$GIT_CONFIG_NOSYSTEM` is true (the one
+/// `$GIT_CONFIG_SYSTEM` names; none when it's set empty), then the global
+/// ones: the file `$GIT_CONFIG_GLOBAL` names, or `$XDG_CONFIG_HOME/git/config`
+/// (an empty `XDG_CONFIG_HOME` is unset, to git) and `~/.gitconfig`. A
+/// `GIT_CONFIG_GLOBAL` set empty or to `/dev/null` names no global file,
+/// as for `git`: nothing falls back to `$HOME`'s, so a caller that hid its
+/// global config commits only with an identity configured elsewhere.
 pub(crate) fn commit_config(
     env: &mdkg_api::config::CallerEnv,
 ) -> mdkg_git::plumbing::ident::CommitConfig {
     let mut files = Vec::new();
-    if std::env::var_os("GIT_CONFIG_NOSYSTEM").as_deref() != Some("1".as_ref()) {
-        files.push(PathBuf::from("/etc/gitconfig"));
+    if !no_system_config() {
+        match std::env::var_os("GIT_CONFIG_SYSTEM") {
+            Some(file) if file.is_empty() => {}
+            Some(file) => files.push(PathBuf::from(file)),
+            None => files.push(PathBuf::from("/etc/gitconfig")),
+        }
     }
-    let global = std::env::var_os("GIT_CONFIG_GLOBAL")
-        .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty() && p.as_path() != Path::new("/dev/null"));
-    if let Some(global) = global {
-        files.push(global);
-    } else {
-        let xdg = env
-            .xdg_config_home
-            .clone()
-            .or_else(|| env.home.as_ref().map(|p| p.join(".config")));
-        files.extend(xdg.map(|p| p.join("git/config")));
-        files.extend(env.home.as_ref().map(|p| p.join(".gitconfig")));
+    match std::env::var_os("GIT_CONFIG_GLOBAL").map(PathBuf::from) {
+        Some(global) => {
+            if !global.as_os_str().is_empty() && global != Path::new("/dev/null") {
+                files.push(global);
+            }
+        }
+        None => {
+            let home = env.home.as_ref().filter(|h| !h.as_os_str().is_empty());
+            let xdg = env
+                .xdg_config_home
+                .clone()
+                .filter(|x| !x.as_os_str().is_empty())
+                .or_else(|| home.map(|h| h.join(".config")));
+            files.extend(xdg.map(|x| x.join("git/config")));
+            files.extend(home.map(|h| h.join(".gitconfig")));
+        }
     }
     mdkg_git::plumbing::ident::CommitConfig {
         files,
@@ -824,9 +843,9 @@ mod tests {
     use mdkg_graph::config;
 
     /// Only mdkg's node-file driver, exactly as install writes it for this
-    /// binary, leaves the merge advisory on; any other driver, ours with
-    /// any other command (a worker's script given the driver's arguments,
-    /// say), or ours as the default turns it off (#17101).
+    /// binary, leaves the merge advisory on; any other driver, ours with any
+    /// other command (a worker's script given the driver's arguments, say),
+    /// or ours as the default turns it off.
     #[test]
     fn only_mdkg_s_own_merge_driver_keeps_the_advisory() {
         let ours = mdkg_git::merge::driver_command("/opt/my tools/mdkg");
@@ -1245,9 +1264,9 @@ mod tests {
         }
     }
 
-    /// #53: a root is checked once per process, and only its own canonical
-    /// path is served what was found; another root, a subfolder or a path
-    /// that can't be canonicalized is checked afresh.
+    /// A root is checked once per process, and only its own canonical path is
+    /// served what was found; another root, a subfolder or a path that can't
+    /// be canonicalized is checked afresh.
     #[test]
     #[cfg(unix)]
     fn an_open_repo_is_kept_only_for_its_own_root() {

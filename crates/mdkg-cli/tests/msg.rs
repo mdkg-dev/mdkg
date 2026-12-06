@@ -458,7 +458,7 @@ fn a_named_watch_resumes_where_it_stopped_and_gets_the_mail_sent_meanwhile() {
     );
     assert_ne!(code, 0, "{out}");
     assert_eq!(codes(&out), vec!["store.read_only".to_string()]);
-    // TWOM-U1K A1: a named watch holds its lease, which `--read-only` can't
+    // A named watch holds its lease, which `--read-only` can't
     // take, so it's refused rather than delivering beside the lease's holder.
     let (code, out) = run(
         &wb,
@@ -656,13 +656,13 @@ fn a_named_watch_gets_every_message_once_while_mail_arrives_during_its_arms() {
     assert_eq!(got, sent, "each message once, in order");
 }
 
-/// TWOM-U1K R1, N1, N2: a named watch's lease is held on the hub across
-/// processes while a wait waits. A second waiter in another process, with
-/// another filter, is refused busy; the first wait's delivery releases the
-/// lease, so the next arm takes it at once and gets the unacked mail again
-/// under its own attempt. An ack or failure report naming an attempt that
-/// didn't deliver the message is fenced, with nothing written; one naming
-/// the attempt that did, in any spelling, acks it.
+/// A named watch's lease is held on the hub across processes while a wait
+/// waits. A second waiter in another process, with another filter, is refused
+/// busy; the first wait's delivery releases the lease, so the next arm takes
+/// it at once and gets the unacked mail again under its own attempt. An ack
+/// or failure report naming an attempt that didn't deliver the message is
+/// fenced, with nothing written; one naming the attempt that did, in any
+/// spelling, acks it.
 #[test]
 fn a_watch_has_one_waiter_across_processes_and_binds_acks_to_their_attempt() {
     let (_dir, wa, wb) = short_two_worktrees();
@@ -757,11 +757,10 @@ fn a_watch_has_one_waiter_across_processes_and_binds_acks_to_their_attempt() {
     assert_eq!(acked["data"]["acked"][0]["messageId"], id.as_str());
 }
 
-/// TWOM-U1K R3, F4: a watch that narrows its filter and carries the
-/// cursor its matches earned into a broader filter, across restarts,
-/// still gets the earlier unresolved delivery the narrow filter skipped:
-/// an arm with another filter than the last restarts from the
-/// filter-independent prefix.
+/// A watch that narrows its filter and carries the cursor its matches earned
+/// into a broader filter, across restarts, still gets the earlier unresolved
+/// delivery the narrow filter skipped: an arm with another filter than the
+/// last restarts from the filter-independent prefix.
 #[test]
 fn a_watch_whose_filter_changes_restarts_from_its_prefix_and_strands_nothing() {
     let (_dir, wa, wb) = short_two_worktrees();
@@ -806,9 +805,9 @@ fn a_watch_whose_filter_changes_restarts_from_its_prefix_and_strands_nothing() {
     }
 }
 
-/// TWOM-U1K F6: a CLI waiter killed while it waits (SIGKILL, so nothing
-/// of it runs) leaves its lease behind, and the next arm takes it at once,
-/// its holder process gone, instead of waiting for the lease to lapse.
+/// A CLI waiter killed while it waits (SIGKILL, so nothing of it runs) leaves
+/// its lease behind, and the next arm takes it at once, its holder process
+/// gone, instead of waiting for the lease to lapse.
 #[test]
 fn a_killed_waiters_lease_is_taken_at_once_by_its_replacement() {
     let (_dir, _wa, wb) = short_two_worktrees();
@@ -865,12 +864,12 @@ fn a_killed_waiters_lease_is_taken_at_once_by_its_replacement() {
     assert_eq!((code, codes(&out)), (6, vec!["msg.wait_timeout".into()]));
 }
 
-/// TWOM-U1K R2, R3, R4, N3: a filtered named watch finds a match beyond a
-/// page of misses; the watch's position never passes the earlier misses,
-/// so the next arm without a filter gets the first one, and after a plain
-/// ack (no arm moved the position) the next arm resumes at the earliest
-/// unresolved delivery. Explicit failures, once per attempt, park a
-/// message at the configured N with one notice, and later arms skip it.
+/// A filtered named watch finds a match beyond a page of misses; the watch's
+/// position never passes the earlier misses, so the next arm without a filter
+/// gets the first one, and after a plain ack (no arm moved the position) the
+/// next arm resumes at the earliest unresolved delivery. Explicit failures,
+/// once per attempt, park a message at the configured N with one notice, and
+/// later arms skip it.
 #[test]
 fn a_filtered_watch_strands_no_miss_and_parks_a_message_after_failures() {
     let (_dir, wa, wb) = short_two_worktrees();
@@ -1502,7 +1501,7 @@ fn humans_are_never_actors_and_their_mail_stays() {
     assert_eq!((code, codes(&out)), (5, vec!["msg.not_holder".to_string()]));
     // An agent's read of a person's mailbox marks nothing shown for them,
     // by inbox or wait, and its explicit mark is refused: the person's
-    // ack still needs their own read (#20942).
+    // ack still needs their own read.
     ok(
         &wa,
         "b",
@@ -1686,9 +1685,8 @@ fn bodies_are_checked_before_anything_is_stored() {
     };
     let (code, out) = send("gossip", "x");
     assert_eq!((code, codes(&out)), (1, vec!["msg.bad_kind".to_string()]));
-    // The hint offers only kinds this sender may send (e2e UX): never
-    // mdkg's own receipt or fault, and decision mail with its condition
-    // (review of 562a74e3).
+    // The hint offers only kinds this sender may send: never mdkg's own
+    // receipt or fault, and decision mail with its condition.
     let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
     assert_eq!(
         hint,
@@ -1697,7 +1695,7 @@ fn bodies_are_checked_before_anything_is_stored() {
         "{out}"
     );
     // Import makes a message too: only the kinds it can make, and never
-    // decision (review of 562a74e3).
+    // decision.
     let (code, out) = run(
         &wa,
         "a",
@@ -1823,9 +1821,8 @@ fn text_output_fences_bodies_with_a_random_boundary() {
     assert!(text.contains("untrusted body from a"), "{text}");
 }
 
-/// Review of a76dd2c: nobody acts as a role, a run or a human (in any
-/// case); role names are lowercase; a role holder posts to a room its role
-/// is in.
+/// Nobody acts as a role, a run or a human (in any case); role names are
+/// lowercase; a role holder posts to a room its role is in.
 #[test]
 fn reserved_names_and_role_holders() {
     let (_dir, wa, wb) = two_worktrees();
@@ -2039,8 +2036,7 @@ fn rooms_join_leave_and_list() {
     assert_eq!((code, codes(&out)), (3, vec!["room.unknown".to_string()]));
 }
 
-/// Review round 2 of a76dd2c: reserved actors are refused by every command,
-/// not only mail and `claim`.
+/// Reserved actors are refused by every command, not only mail and `claim`.
 #[test]
 fn reserved_actors_are_refused_everywhere() {
     let (_dir, wa, _wb) = two_worktrees();
@@ -2063,8 +2059,8 @@ fn reserved_actors_are_refused_everywhere() {
     }
 }
 
-/// Review round 3 of a76dd2c: a reserved actor is refused however it's
-/// named: by `$MDKG_ACTOR`, or by the worktree's folder name, the default.
+/// A reserved actor is refused however it's named: by `$MDKG_ACTOR`, or by
+/// the worktree's folder name, the default.
 #[test]
 fn a_reserved_actor_from_the_environment_or_the_folder_is_refused() {
     let (dir, wa, _wb) = two_worktrees();
@@ -2197,10 +2193,10 @@ fn names_ids_and_room_threads_cant_be_forged() {
     assert_eq!(out["schema"], "mdkg.room.list.v1");
 }
 
-/// Review round 5 of a76dd2c: a valid help hint for `msg`/`room` parse
-/// errors; a folder-name actor that isn't a valid mailbox is told why; a
-/// role can't be claimed under a name that isn't a mailbox; `room leave`
-/// refuses a name that isn't a member (round 6).
+/// A valid help hint for `msg`/`room` parse errors; a folder-name actor that
+/// isn't a valid mailbox is told why; a role can't be claimed under a name
+/// that isn't a mailbox; `room leave` refuses a name that isn't a member
+/// (round 6).
 #[test]
 fn round_5_hints_and_names() {
     let (dir, wa, _wb) = two_worktrees();
@@ -2254,9 +2250,9 @@ fn round_5_hints_and_names() {
     assert_eq!((code, codes(&out)), (1, vec!["msg.bad_id".to_string()]));
 }
 
-/// Review round 6 of a76dd2c: a role claim refused for the actor's name says
-/// it's the actor, or the worktree folder it came from; a blank `--as`
-/// hides `$MDKG_ACTOR`, as everywhere else.
+/// A role claim refused for the actor's name says it's the actor, or the
+/// worktree folder it came from; a blank `--as` hides `$MDKG_ACTOR`, as
+/// everywhere else.
 #[test]
 fn bad_actor_names_are_explained_wherever_they_come_from() {
     let (dir, wa, _wb) = two_worktrees();
@@ -2265,7 +2261,7 @@ fn bad_actor_names_are_explained_wherever_they_come_from() {
     let message = out["diagnostics"][0]["message"]
         .as_str()
         .unwrap_or_default();
-    // Not quoted (task-36): the name is what was wrong.
+    // Not quoted: the name is what was wrong.
     assert!(
         message.starts_with("the actor isn't a valid mailbox name")
             && !message.contains("human:peer"),
@@ -2310,9 +2306,8 @@ fn bad_actor_names_are_explained_wherever_they_come_from() {
     }
 }
 
-/// Review round 7 of a76dd2c: leaving yourself again is done already, with
-/// a warning; a mistyped `--member` is refused with a hint to check the
-/// members, never to join.
+/// Leaving yourself again is done already, with a warning; a mistyped
+/// `--member` is refused with a hint to check the members, never to join.
 #[test]
 fn leaving_twice_warns_and_a_typo_is_refused() {
     let (_dir, wa, _wb) = two_worktrees();
@@ -2341,7 +2336,7 @@ fn leaving_twice_warns_and_a_typo_is_refused() {
 
 /// The launcher holds each agent's turn with `claim run:<agent>`: a named
 /// scope like `role:`, exclusive, lowercase, with names that may contain
-/// `:`, and no mailbox (orchestrator, 2026-10-21).
+/// `:`, and no mailbox.
 #[test]
 fn run_scopes_hold_a_turn_and_are_not_mailboxes() {
     let (_dir, wa, wb) = two_worktrees();
@@ -2377,8 +2372,7 @@ fn run_scopes_hold_a_turn_and_are_not_mailboxes() {
         );
     }
 
-    // Review of 8fab682: a turn is never a mailbox to read, and never a
-    // path, even with --new.
+    // A turn is never a mailbox to read, and never a path, even with --new.
     let (code, out) = run(
         &wb,
         "other",
@@ -2402,8 +2396,8 @@ fn run_scopes_hold_a_turn_and_are_not_mailboxes() {
     }
 }
 
-/// Review of 8fab682: roles and turns stay exclusive when the config
-/// shares everything, so two launchers never hold the same turn.
+/// Roles and turns stay exclusive when the config shares everything, so two
+/// launchers never hold the same turn.
 #[test]
 fn roles_and_turns_stay_exclusive_under_a_shared_default() {
     let (_dir, wa, wb) = two_worktrees();
@@ -2432,11 +2426,10 @@ fn roles_and_turns_stay_exclusive_under_a_shared_default() {
     }
 }
 
-/// `coordination.messages.ack_grace_days` (friction item 72): 0 purges
-/// a body at the ack that ends it, as before 0.7.1; a value that isn't a
-/// whole number of days up to 3650 is refused before anything is acked
-/// or sent, and reading mail never checks it. Each value is committed:
-/// the grace is committed authority.
+/// `coordination.messages.ack_grace_days`: 0 purges a body at the ack that
+/// ends it, as before 0.7.1; a value that isn't a whole number of days up to
+/// 3650 is refused before anything is acked or sent, and reading mail never
+/// checks it. Each value is committed: the grace is committed authority.
 #[test]
 fn the_ack_grace_is_configured_and_checked() {
     let (_dir, wa, wb) = two_worktrees();
@@ -2512,10 +2505,10 @@ fn shown_grace(dir: &Path) -> Value {
     shown["data"]["values"]["coordination"]["messages"]["ack_grace_days"].clone()
 }
 
-/// e2e 0.7.1 B3: the grace is the committed authority `config show`
-/// reports, never a working-tree file. With no graph checkout registered,
-/// that's the invoking checkout's `HEAD`, a linked worktree's included.
-/// An uncommitted value, valid or not, changes nothing.
+/// The grace is the committed authority `config show` reports, never a
+/// working-tree file. With no graph checkout registered, that's the invoking
+/// checkout's `HEAD`, a linked worktree's included. An uncommitted value,
+/// valid or not, changes nothing.
 #[test]
 fn ack_grace_reads_committed_authority() {
     let (_dir, wa, wb) = two_worktrees();
@@ -2590,7 +2583,7 @@ fn initialized(ref_mode: bool) -> (Scratch, PathBuf, PathBuf) {
     (dir, repo, wt)
 }
 
-/// e2e 0.7.1 B3: once a graph checkout is registered, its `HEAD` is the
+/// Once a graph checkout is registered, its `HEAD` is the
 /// authority for every worktree, whatever the invoking branch commits.
 #[test]
 fn ack_grace_reads_the_registered_graph_checkout() {
@@ -2619,9 +2612,9 @@ fn ack_grace_reads_the_registered_graph_checkout() {
     assert_eq!(acked["data"]["purged"], json!(["c2"]), "{acked}");
 }
 
-/// e2e 0.7.1 B3 in ref mode: the grace is the graph ref's, read from a
-/// linked worktree, and a stray checkout config is never consulted. The
-/// ref's config changes through git, as docs/git-graph.md shows.
+/// In ref mode the grace is the graph ref's, read from a linked worktree, and
+/// a stray checkout config is never consulted. The ref's config changes
+/// through git, as docs/git-graph.md shows.
 #[test]
 fn ack_grace_reads_the_graph_ref_in_ref_mode() {
     let (dir, repo, wt) = initialized(true);
@@ -2680,7 +2673,7 @@ fn bounded(worktree: &Path, args: &[&str], limit: std::time::Duration) -> Option
 
 /// A watch in ref mode holds no graph lock once it streams: after the
 /// graph ref moves, a `status` beside it refreshes the cache, and the
-/// stream announces the new tip (Terra #19918).
+/// stream announces the new tip.
 #[test]
 fn a_ref_mode_watch_leaves_the_graph_lock_free() {
     let (dir, repo, wt) = initialized(true);
@@ -2757,7 +2750,7 @@ fn a_ref_mode_watch_leaves_the_graph_lock_free() {
 
 /// In ref mode a running watch announces a deleted graph ref as `head`
 /// null and its recreation as the tip again, while `status` and a new
-/// watch refuse the missing ref (Terra #20480).
+/// watch refuse the missing ref.
 #[test]
 fn a_ref_mode_watch_announces_the_graph_ref_deleted_and_recreated() {
     let (dir, repo, wt) = initialized(true);
@@ -2860,9 +2853,8 @@ fn a_ref_mode_wait_leaves_the_graph_lock_free() {
         .spawn()
         .expect("wait");
     // The wait opens the store only once bound to the cache, so a store it
-    // holds open means it bound before the graph ref moves (review of
-    // 16af71e1): a bind after the move would refresh a stale cache and
-    // keep no lock, passing either way.
+    // holds open means it bound before the graph ref moves: a bind after the
+    // move would refresh a stale cache and keep no lock, passing either way.
     let store = repo.join(".git/mdkg/coord.sqlite");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !holds_open(wait.id(), &store) {
@@ -2900,16 +2892,15 @@ fn a_ref_mode_wait_leaves_the_graph_lock_free() {
     let waited: Value = serde_json::from_slice(&out.stdout).expect("wait envelope");
     assert_eq!(out.status.code(), Some(0), "{waited}");
     assert_eq!(ids(&waited), ["w1"], "{waited}");
-    // The wait marked what it showed, so the ack takes it (review of
-    // 16af71e1: marked through the unbound cache, it was refused with
-    // msg.not_shown).
+    // The wait marked what it showed, so the ack takes it (marked through
+    // the unbound cache, it was once refused with msg.not_shown).
     let acked = ok(&wt, "b", 3, &["msg", "ack", "w1"]);
     assert_eq!(acked["data"]["acked"][0]["messageId"], "w1", "{acked}");
 }
 
 /// Whether process `pid` holds `path` open: by `/proc/<pid>/fd` where
 /// there is one (Linux, no package needed), else by `lsof`, which macOS
-/// always has (review of dc523916).
+/// always has.
 fn holds_open(pid: u32, path: &Path) -> bool {
     let fds = PathBuf::from(format!("/proc/{pid}/fd"));
     if Path::new("/proc/self/fd").is_dir() {
@@ -2980,9 +2971,9 @@ fn judged(dir: &Path) -> (Value, i32) {
     (check["status"].clone(), code)
 }
 
-/// Review of 33ffbdae: doctor and validate judge the mail settings of the
-/// authority mail runs with: the registered graph checkout's HEAD over the
-/// invoking branch's, and the graph ref in ref mode.
+/// Doctor and validate judge the mail settings of the authority mail runs
+/// with: the registered graph checkout's HEAD over the invoking branch's, and
+/// the graph ref in ref mode.
 #[test]
 fn doctor_and_validate_judge_the_authority_mail_reads() {
     let (_dir, repo, wt) = initialized(false);
@@ -3010,9 +3001,9 @@ fn doctor_and_validate_judge_the_authority_mail_reads() {
     assert_ne!(code, 0);
 }
 
-/// Terra #15643/#15701 (orchestrator #15706): in ref mode a malformed or
-/// oversized committed agent definition blocks no claim, release or send,
-/// while a command that reads the whole authority still refuses it.
+/// In ref mode a malformed or oversized committed agent definition blocks no
+/// claim, release or send, while a command that reads the whole authority
+/// still refuses it.
 #[test]
 fn ref_mode_coordination_ignores_broken_agent_definitions() {
     for (what, body) in [
@@ -3046,9 +3037,9 @@ fn ref_mode_coordination_ignores_broken_agent_definitions() {
     }
 }
 
-/// Review of 7a523b05: the lease policy is the authority's, the
-/// registered graph checkout's HEAD over the invoking branch's, and a
-/// malformed committed policy is refused even with a valid working copy.
+/// The lease policy is the authority's, the registered graph checkout's HEAD
+/// over the invoking branch's, and a malformed committed policy is refused
+/// even with a valid working copy.
 #[test]
 fn claims_read_the_authoritys_lease_policy() {
     let (_dir, repo, wt) = initialized(false);
@@ -3071,7 +3062,7 @@ fn claims_read_the_authoritys_lease_policy() {
     assert_eq!(claimed["data"]["lease"]["mode"], "exclusive", "{claimed}");
     ok(&wt, "a", 4, &["release", "gen/"]);
     // Shared on the graph checkout: it applies, though the invoking
-    // branch now says exclusive (Terra #15633).
+    // branch now says exclusive.
     policy(
         &wt,
         json!({"paths": [{"glob": "gen/**", "mode": "exclusive"}]}),
@@ -3090,10 +3081,10 @@ fn claims_read_the_authoritys_lease_policy() {
     assert!(out.to_string().contains("coordination.leases"), "{out}");
 }
 
-/// A24's flags (friction items 56 and 54): `--supersedes` and `--slot`
-/// replace the sender's own unacked mail at the new message's recipients,
-/// so it leaves their inboxes; anyone else's message, an unknown id, a bad
-/// or reserved slot are refused with nothing sent.
+/// The supersession flags: `--supersedes` and `--slot` replace the sender's
+/// own unacked mail at the new message's recipients, so it leaves their
+/// inboxes; anyone else's message, an unknown id, a bad or reserved slot are
+/// refused with nothing sent.
 #[test]
 fn supersedes_and_slots_replace_the_senders_own_mail() {
     let (_dir, wa, wb) = two_worktrees();
@@ -3169,9 +3160,9 @@ fn supersedes_and_slots_replace_the_senders_own_mail() {
     assert_eq!(codes(&out), vec!["msg.unknown_context".to_string()]);
 }
 
-/// D2 and D5 (orchestrator, 2026-10-21): a human acks their own mail and
-/// only theirs; the hold comes from the config; only members add or remove
-/// others, and only the human removes a `human:*` member.
+/// A human acks their own mail and only theirs; the hold comes from the
+/// config; only members add or remove others, and only the human removes a
+/// `human:*` member.
 #[test]
 fn humans_ack_their_own_mail_and_rooms_guard_their_members() {
     let (_dir, wa, wb) = two_worktrees();
@@ -3283,9 +3274,8 @@ fn humans_ack_their_own_mail_and_rooms_guard_their_members() {
     assert_eq!(left["data"]["room"]["members"], json!(["a", "human:peer"]));
 }
 
-/// D4, refined (orchestrator, 2026-10-21): a direct reply to a room post
-/// starts its own conversation, and a room is read with `--room`, never as
-/// a positional `room:<name>`.
+/// A direct reply to a room post starts its own conversation, and a room is
+/// read with `--room`, never as a positional `room:<name>`.
 #[test]
 fn a_direct_reply_to_a_room_post_starts_its_own_thread() {
     let (_dir, wa, wb) = two_worktrees();
@@ -3444,8 +3434,8 @@ fn outcomes_are_short_and_limits_positive() {
     assert_eq!(inbox["data"]["more"], true);
     let thread = ok(&wb, "b", 6, &["msg", "thread", "n", "--limit", "1"]);
     assert_eq!(ids(&thread), vec!["n"]);
-    // A page is bounded (task-36, C3): a huge limit is refused, not
-    // overflowed, and the most a page holds reads the whole thread here.
+    // A page is bounded: a huge limit is refused, not overflowed, and the
+    // most a page holds reads the whole thread here.
     let (code, out) = run(
         &wb,
         "b",
@@ -3496,9 +3486,9 @@ fn outcomes_are_short_and_limits_positive() {
     assert_eq!(ids(&room), vec!["r1"]);
 }
 
-/// Review of 585b125: a member through a role counts for room authority;
-/// a send to only your own role explains itself; a human acks only mail
-/// delivered to them, under a lowercase name; the hold covers room posts.
+/// A member through a role counts for room authority; a send to only your own
+/// role explains itself; a human acks only mail delivered to them, under a
+/// lowercase name; the hold covers room posts.
 #[test]
 fn role_members_humans_and_holds_end_to_end() {
     let (_dir, wa, wb) = two_worktrees();
@@ -3600,9 +3590,9 @@ fn role_members_humans_and_holds_end_to_end() {
     assert_eq!(thread["data"]["messages"][0]["body"], "purged");
 }
 
-/// Review round 2 of 8fab682: a graph in a folder named like a turn, or a
-/// workspace aliased `run`, can't alias turns; a malformed `--new` target
-/// isn't told to claim itself again; a human's `--mailbox` is checked.
+/// A graph in a folder named like a turn, or a workspace aliased `run`, can't
+/// alias turns; a malformed `--new` target isn't told to claim itself again;
+/// a human's `--mailbox` is checked.
 #[test]
 fn nothing_aliases_a_turn() {
     let (_dir, wa, wb) = two_worktrees();
@@ -3736,8 +3726,8 @@ fn nothing_aliases_a_turn() {
     assert_eq!((code, codes(&out)), (1, vec!["msg.bad_id".to_string()]));
 }
 
-/// Review round 2 of 5343f57: a bad `--limit` is refused before the store
-/// is opened, so a fresh repository gets no store from it.
+/// A bad `--limit` is refused before the store is opened, so a fresh
+/// repository gets no store from it.
 #[test]
 fn a_bad_limit_never_opens_the_store() {
     let (dir, wa, _wb) = two_worktrees();
@@ -3755,8 +3745,7 @@ fn a_bad_limit_never_opens_the_store() {
     assert!(!dir.0.join("repo/.git/mdkg/coord.sqlite").exists());
 }
 
-/// Answers on round 1 of 585b125 and round 2's findings (orchestrator,
-/// 2026-10-21): a human reads their own mail and threads, leaves rooms as
+/// A human reads their own mail and threads, leaves rooms as
 /// themselves, and acks with the worktree's actor recorded; an agent's
 /// environment can't speak for a human; the two `room.not_member` hints;
 /// an import skips the roles its sender holds.
@@ -3905,9 +3894,8 @@ fn humans_read_leave_and_ack_with_a_via() {
     assert_eq!(imported["data"]["message"]["to"], json!(["c"]));
 }
 
-/// A turn isn't re-entrant (orchestrator, 2026-10-21): the same actor
-/// claiming it again, from any worktree, is refused; `renew` extends it.
-/// Roles stay re-entrant.
+/// A turn isn't re-entrant: the same actor claiming it again, from any
+/// worktree, is refused; `renew` extends it. Roles stay re-entrant.
 #[test]
 fn a_turn_is_never_claimed_twice() {
     let (_dir, wa, wb) = two_worktrees();
@@ -3966,8 +3954,8 @@ fn a_turn_is_never_claimed_twice() {
     assert_eq!(again["data"]["renewed"], true);
 }
 
-/// Review round 4 of 8fab682: `next` never offers a node in a folder named
-/// like a turn, and a subfolder graph is pointed at `./run:x` for a path.
+/// `next` never offers a node in a folder named like a turn, and a subfolder
+/// graph is pointed at `./run:x` for a path.
 #[test]
 fn next_skips_nodes_named_like_turns() {
     let (_dir, wa, _wb) = two_worktrees();
@@ -4035,9 +4023,9 @@ fn next_skips_nodes_named_like_turns() {
     assert_eq!(claimed["data"]["lease"]["scope"], "sub/run:x");
 }
 
-/// Round 3 of 585b125: a human reads only their own mailbox (another
-/// human's too is refused), every human command refuses an agent's or
-/// another human's $MDKG_ACTOR, an agent's ack records no `ackedVia`.
+/// A human reads only their own mailbox (another human's too is refused),
+/// every human command refuses an agent's or another human's $MDKG_ACTOR, an
+/// agent's ack records no `ackedVia`.
 #[test]
 fn humans_are_held_to_themselves() {
     let (_dir, wa, wb) = two_worktrees();
@@ -4115,9 +4103,8 @@ fn humans_are_held_to_themselves() {
     assert!(b.get("ackedVia").is_none(), "{b}");
 }
 
-/// Room paging (orchestrator, 2026-10-21, option (a)): `thread --room`
-/// pages with `--after <cursor>`, reports `cursor` and `more`, and
-/// `--tail N` gives the newest N, oldest first.
+/// Room paging: `thread --room` pages with `--after <cursor>`, reports
+/// `cursor` and `more`, and `--tail N` gives the newest N, oldest first.
 #[test]
 fn rooms_page_with_after_and_tail() {
     let (_dir, wa, wb) = two_worktrees();
@@ -4240,9 +4227,9 @@ fn rooms_page_with_after_and_tail() {
     );
 }
 
-/// Round 5 of 8fab682: a node named like a turn is refused before the store
-/// is opened, and a graph that itself sits in a `run:` folder isn't pointed
-/// at `./run:y`; `next` offers nothing there.
+/// A node named like a turn is refused before the store is opened, and a
+/// graph that itself sits in a `run:` folder isn't pointed at `./run:y`;
+/// `next` offers nothing there.
 #[test]
 fn turn_named_nodes_are_refused_before_the_store() {
     let (dir, wa, _wb) = two_worktrees();
@@ -4288,9 +4275,9 @@ fn turn_named_nodes_are_refused_before_the_store() {
     assert!(next["data"]["node"].is_null(), "{next}");
 }
 
-/// Round 4 of 585b125: a human's repeated leave gets a human's hint, an
-/// import can't name a human sender, and a human with $MDKG_ACTOR set is
-/// told how to run other commands.
+/// A human's repeated leave gets a human's hint, an import can't name a human
+/// sender, and a human with $MDKG_ACTOR set is told how to run other
+/// commands.
 #[test]
 fn human_wording() {
     let (dir, wa, _wb) = two_worktrees();
@@ -4355,10 +4342,10 @@ fn human_wording() {
     assert_eq!(out["diagnostics"][0]["hint"], base);
 }
 
-/// Read-parity's escalation (orchestrator, 2026-10-21): a worker adds a
-/// workspace at `role:reviewer` with a node in it. Claiming the node by id
-/// is refused, so it can't squat the role; and with the role held by the
-/// same actor, the claim neither succeeds nor renews the role.
+/// Read-parity's escalation: a worker adds a workspace at `role:reviewer`
+/// with a node in it. Claiming the node by id is refused, so it can't squat
+/// the role; and with the role held by the same actor, the claim neither
+/// succeeds nor renews the role.
 #[test]
 fn a_node_under_a_role_folder_never_squats_or_renews_the_role() {
     let (_dir, wa, wb) = two_worktrees();
@@ -4404,9 +4391,8 @@ fn a_node_under_a_role_folder_never_squats_or_renews_the_role() {
     }
 }
 
-/// Round 1 of 5a0ae4f: a hint's release command names exactly the lease it
-/// means, in a subfolder graph too: never a role through a path, never
-/// another folder.
+/// A hint's release command names exactly the lease it means, in a subfolder
+/// graph too: never a role through a path, never another folder.
 #[test]
 fn release_hints_name_the_right_lease() {
     let (_dir, wa, _wb) = two_worktrees();
@@ -4425,7 +4411,7 @@ fn release_hints_name_the_right_lease() {
     };
 
     ok(&sub, "w", 0, &["claim", "role:x"]);
-    // One folder down: no lease covers the whole graph (task-36).
+    // One folder down: no lease covers the whole graph.
     ok(&sub, "w", 0, &["claim", "--new", "./f/role:x/"]);
     let (code, out) = run(&sub, "w", 1, &["claim", "./f"]);
     assert_eq!(code, 5, "{out}");
@@ -4484,7 +4470,7 @@ fn a_file_named_like_a_lease_id_is_a_file() {
     assert_eq!(released["data"]["lease"]["id"], id.as_str());
 }
 
-/// Audit task-36: `msg thread --room --member` refuses a non-member before
+/// `msg thread --room --member` refuses a non-member before
 /// reading, the same way for a room that doesn't exist; a read without a
 /// limit gets a bounded page; ack ids are checked before the store and no
 /// refusal echoes one.
@@ -5267,8 +5253,8 @@ fn forward_resends_bodies_with_their_senders_and_then_acks_them() {
     assert_eq!(ids(&still), ["n1"], "{still}");
 }
 
-/// The wake hooks' filter (orchestrator #228): direct mail of any kind, and
-/// in a room only the kinds that ask something; room notes don't wake.
+/// The wake hooks' filter: direct mail of any kind, and in a room only the
+/// kinds that ask something; room notes don't wake.
 #[test]
 fn room_kind_filters_room_mail_and_leaves_direct_mail() {
     let (_dir, wa, wb) = two_worktrees();
@@ -5875,12 +5861,12 @@ fn live_turn(repo: &Path, cwd: &Path, actor: &str, launcher: u32) -> fs::File {
 }
 
 /// A person sends mail as themselves, unsigned, from outside agent turns,
-/// while no person is enforced in the coordinator (DECISION 39,
-/// 2026-11-04): only as a well-formed lowercase `human:` name, never with
-/// `$MDKG_ACTOR` naming someone else, never from inside a turn (the turn
-/// mark, or a live launcher among its ancestors; the same for Claude,
-/// Codex and OpenCode turns, since the check doesn't depend on the
-/// harness), and each send's record says it carried no proof.
+/// while no person is enforced in the coordinator: only as a well-formed
+/// lowercase `human:` name, never with `$MDKG_ACTOR` naming someone else,
+/// never from inside a turn (the turn mark, or a live launcher among its
+/// ancestors; the same for Claude, Codex and OpenCode turns, since the check
+/// doesn't depend on the harness), and each send's record says it carried no
+/// proof.
 #[test]
 fn a_person_sends_unsigned_mail_only_outside_agent_turns() {
     let (dir, wa, wb) = two_worktrees();
@@ -6008,8 +5994,7 @@ fn a_person_sends_unsigned_mail_only_outside_agent_turns() {
     drop(turn);
     // A turn some other process launched doesn't refuse, even working in
     // the worktree the send runs in: a person's mail isn't held up by an
-    // agent at work in the same checkout (Terra's review of 5bd42768,
-    // major 1).
+    // agent at work in the same checkout.
     let mut other = Command::new("sleep").arg("120").spawn().expect("sleep");
     let turn = live_turn(&repo, &wa, "lane-x", other.id());
     let (code, out) = with_env(Some("human:peer"), &[], &send("t3", "note"));
@@ -7963,4 +7948,33 @@ fn answered_takes_many_asks_and_answers_each_in_order() {
         assert_ne!(code, 0, "{bad:?}: {out}");
         assert_eq!(out["ok"], false, "{bad:?}: {out}");
     }
+}
+
+/// `msg ack` in text mode names a delivery its sender superseded as
+/// superseded, never as acked or as unread mail.
+#[test]
+fn text_ack_names_a_superseded_delivery() {
+    let (_dir, wa, wb) = two_worktrees();
+    let note = ["msg", "send", "--to", "b", "--kind", "note", "--text"];
+    ok(&wa, "a", 1, &[&note[..], &["old", "--id", "old"]].concat());
+    ok(&wb, "b", 2, &["msg", "inbox"]);
+    let replace = ["new", "--id", "new", "--supersedes", "old"];
+    ok(&wa, "a", 3, &[&note[..], &replace[..]].concat());
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(&wb)
+        .args(["--as", "b", "msg", "ack", "old"])
+        .env("MDKG_NOW_MS", "4")
+        .output()
+        .expect("run");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("old (note) for b: superseded by its sender (nothing to ack)"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("acked old") && !text.contains("never listed"),
+        "{text}"
+    );
 }

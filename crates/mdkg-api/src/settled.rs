@@ -1,6 +1,5 @@
-//! Settled reads (A29, "A done file that didn't settle reads as
-//! unsettled"): how `show`, `list` and every read derived from done count
-//! a node whose effective status is `done`.
+//! How read commands use settle records when a node's effective status
+//! is `done`.
 
 use std::path::Path;
 
@@ -32,18 +31,16 @@ impl std::fmt::Debug for Place<'_> {
     }
 }
 
-/// How a read reports a node whose effective status is `done` (A29, "A
-/// done file that didn't settle reads as unsettled"). A node without a
-/// ledger reads as in 0.7.0.
+/// How a read reports a node whose effective status is `done`.
+/// A node without a ledger retains its effective status.
 pub const UNSETTLED: &str = "done (unsettled)";
 /// Without the coordinator: a git-work file whose `status: done` comes
 /// with a `# Ledger` section, since only the store can say it settled.
 pub const UNKNOWN: &str = "done (unknown)";
 
-/// Settled reads (A29, "A done file that didn't settle reads as
-/// unsettled", with the orchestrator's call on #10251): for each node
-/// whose effective status is `done`, `None` when it reads as done (no
-/// ledger, or settled), else [`UNSETTLED`], or [`UNKNOWN`] when git
+/// Settled reads, where a done file that didn't settle reads as unsettled:
+/// for each node whose effective status is `done`, `None` when it reads as
+/// done (no ledger, or settled), else [`UNSETTLED`], or [`UNKNOWN`] when git
 /// can't answer.
 ///
 /// A revision is settled when a `ledger.settle` record has its revision
@@ -52,26 +49,25 @@ pub const UNKNOWN: &str = "done (unknown)";
 /// - fast: the record's `at` is in HEAD's history, where the settle's own
 ///   gate passed on that revision;
 /// - otherwise, at the commit where the done revision arrived (the newest
-///   in HEAD's first-parent history whose file says done with this
-///   revision while its first parent's doesn't; `status: done` is
-///   stripped from the revision, so a revision alone would arrive before
-///   the work did), the record's landings must be in its history, or its
-///   tree must hold the settled content of the walk's paths
-///   ([`record_landed`], GATELAND R5). So later commits elsewhere never
-///   unsettle a node, a squash carrying the work keeps it settled, and a
-///   cherry-pick onto a tree without the landed work unsettles it;
+///   in HEAD's first-parent history whose file says done with this revision
+///   while its first parent's doesn't; `status: done` is stripped from the
+///   revision, so a revision alone would arrive before the work did), the
+///   record's landings must be in its history, or its tree must hold the
+///   settled content of the walk's paths ([`record_landed`]). So later
+///   commits elsewhere never unsettle a node, a squash carrying the work
+///   keeps it settled, and a cherry-pick onto a tree without the landed work
+///   unsettles it;
 /// - a node done by the coordinator's mark alone (the file here isn't
 ///   done) is settled when a record settled the mark's changeset.
 ///
-/// Whether a record's `at` is in HEAD's history is read in process, a
-/// shallow clone as git reads it, with no bound. The first-parent history
-/// is read once per command, bounded at 10,000 commits.
-/// The arrival search's bound is shared: one path-limited log for every
-/// node the command reads lists at most 10,000 commits touching any of
-/// them, so with many nodes a node's arrival can fall past it sooner.
-/// Past the bound a revision that matches reads settled (a residual:
-/// reads aren't authority, and `done`'s gate re-checks content; Terra's
-/// #10508, 2). Results are cached per record and commit.
+/// Whether a record's `at` is in HEAD's history is read in process, a shallow
+/// clone as git reads it, with no bound. The first-parent history is read
+/// once per command, bounded at 10,000 commits. The arrival search's bound is
+/// shared: one path-limited log for every node the command reads lists at
+/// most 10,000 commits touching any of them, so with many nodes a node's
+/// arrival can fall past it sooner. Past the bound a revision that matches
+/// reads settled (a residual: reads aren't authority, and `done`'s gate
+/// re-checks content). Results are cached per record and commit.
 pub fn unsettled(
     place: &Place<'_>,
     reads: &entries::reads::LedgerReads,
@@ -301,16 +297,15 @@ fn record_range(record: &Value) -> Option<(&str, &str)> {
     Some((range.get("base")?.as_str()?, range.get("head")?.as_str()?))
 }
 
-/// Whether a settle record's reviewed work is in commit `at`'s history
-/// (GATELAND R5): every landing it recorded (`landings`, each landing's
-/// merge), or, for a record an earlier build wrote without them, its
-/// walk's final SHA. Otherwise (a squash or a rebase, which keeps no
-/// ancestry), whether `at`'s tree holds what the settle's commit held at
-/// every path its landings changed (each `diff(first, merge)`, so a file a
-/// landing's resolution added counts; for a record without landings, the
-/// walk's), apart from those a walk residual accepted (`waived`). Read
-/// in-process: a done revision cherry-picked onto a tree without the
-/// landed work reads unsettled.
+/// Whether a settle record's reviewed work is in commit `at`'s history: every
+/// landing it recorded (`landings`, each landing's merge), or, for a record
+/// an earlier build wrote without them, its walk's final SHA. Otherwise (a
+/// squash or a rebase, which keeps no ancestry), whether `at`'s tree holds
+/// what the settle's commit held at every path its landings changed (each
+/// `diff(first, merge)`, so a file a landing's resolution added counts; for a
+/// record without landings, the walk's), apart from those a walk residual
+/// accepted (`waived`). Read in-process: a done revision cherry-picked onto a
+/// tree without the landed work reads unsettled.
 fn record_landed(env: &GitEnv, record: &Value, at: &str) -> Result<bool, EntryError> {
     if record_ancestry(env, record, at)? {
         return Ok(true);

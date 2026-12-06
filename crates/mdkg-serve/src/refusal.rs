@@ -1,6 +1,6 @@
 //! A transport refusal: the code, why, and the response it becomes.
 //! Diagnostics name the failed step, never a key, a signature, a nonce or
-//! a body (the serve edd's Security section).
+//! a body.
 
 use std::borrow::Cow;
 
@@ -12,7 +12,7 @@ use crate::http::Response;
 
 /// The API error envelope's schema: a refusal over HTTP, its `data` an
 /// object with `reason`. The remote CLI maps it to its own command's
-/// envelope with the same code (orchestrator #7910, #8473, #8726).
+/// envelope with the same code.
 pub const ERROR_SCHEMA: &str = "mdkg.api.error.v1";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +22,7 @@ pub struct Refusal {
     /// `data.reason`: which rule refused, as a stable word. Always a
     /// `&'static str`, so no request's bytes can reach it: a check's
     /// run-time reason becomes its word in [`CHECK_REASONS`]
-    /// (`Refusal::new`; Claude #9460, #9545, Terra 4 #9569).
+    /// (`Refusal::new`).
     pub reason: &'static str,
     /// Other `data` members (`boot_id`, `server_time`).
     pub data: Map<String, Value>,
@@ -35,9 +35,9 @@ pub struct Refusal {
 
 impl Refusal {
     /// A fixed word is kept as it is. A reason a check returned at run
-    /// time (orchestrator #9401, Terra 6 #9359) is kept only as its own
-    /// word in the closed set [`CHECK_REASONS`]; anything else, which a
-    /// check might have read from the request, becomes `check_refused`.
+    /// time is kept only as its own word in the closed set
+    /// [`CHECK_REASONS`]; anything else, which a check might have read from
+    /// the request, becomes `check_refused`.
     pub fn new(code: Code, kind: ErrorKind, reason: impl Into<Cow<'static, str>>) -> Self {
         let reason = match reason.into() {
             Cow::Borrowed(r) => r,
@@ -93,9 +93,8 @@ impl Refusal {
     }
 
     /// The refusal as the API error envelope, [`ERROR_SCHEMA`], whose
-    /// `data` is an object holding `reason` (A12; orchestrator #8726 on
-    /// Terra 3 #8715: `mdkg.cli.v1`'s `data` is null), with its
-    /// status. The caller adds `Mdkg-Request-Id`, `Mdkg-Boot` and `Date`.
+    /// `data` is an object holding `reason`, with its status. The caller
+    /// adds `Mdkg-Request-Id`, `Mdkg-Boot` and `Date`.
     pub fn response(&self) -> Response {
         let d = Diagnostic::error(self.code, self.code.summary());
         let d = json!({
@@ -123,9 +122,8 @@ impl Refusal {
     }
 }
 
-/// The words a check may return at run time: S41's attestation reasons,
-/// Absent's and then Failed's, each a closed set (orchestrator #9489,
-/// #9634, #9830).
+/// The words a check may return at run time: the attestation reasons,
+/// Absent's and then Failed's, each a closed set.
 pub const CHECK_REASONS: &[&str] = &[
     "none",
     "self",
@@ -149,11 +147,10 @@ mod tests {
 
     #[test]
     fn an_invalid_msg_wait_after_is_the_api_envelope_with_the_local_code() {
-        // Orchestrator #8473 on Terra 2 #8457: over HTTP, remote msg wait's
-        // invalid `after` is the standard API refusal envelope, with the
-        // code the local CLI gives (`usage.invalid_arguments`), which the
-        // remote CLI maps to the local command's envelope (#7910, #8185,
-        // #8726).
+        // Over HTTP, remote msg wait's invalid `after` is the standard API
+        // refusal envelope, with the code the local CLI gives
+        // (`usage.invalid_arguments`), which the remote CLI maps to the
+        // local command's envelope.
         let resp = Refusal::new(Code::UsageInvalidArguments, ErrorKind::Usage, "after").response();
         assert_eq!(resp.status, 400);
         let body: Value = serde_json::from_slice(&resp.body).expect("json");
@@ -181,8 +178,8 @@ mod tests {
 
     #[test]
     fn the_two_attestation_codes_are_422_api_errors() {
-        // Orchestrator #9241, #9401: an Absent outcome without the
-        // acknowledgement, and a Failed one, over HTTP.
+        // An Absent outcome without the acknowledgement, and a Failed one,
+        // over HTTP.
         for (code, reason, name) in [
             (
                 Code::ApiMachineGradeRequired,
@@ -206,8 +203,8 @@ mod tests {
 
     #[test]
     fn a_reason_known_only_at_run_time_is_the_envelope_s() {
-        // Orchestrator #9401, Terra 6 #9359: an attestation's Absent or
-        // Failed reason comes from the check, not from a fixed word.
+        // An attestation's Absent or Failed reason comes from the check,
+        // not from a fixed word.
         let reason = ["unsupported", "format"].join("_");
         let r = Refusal::new(Code::ApiMachineGradeRequired, ErrorKind::Validation, reason);
         assert_eq!(r.reason, "unsupported_format");
@@ -216,8 +213,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&resp.body).expect("json");
         assert_eq!(body["data"]["reason"], "unsupported_format");
         // Anything but a word of the closed set is replaced, never
-        // echoed: a request's text that looks like a word included
-        // (Terra 4 #9569).
+        // echoed: a request's text that looks like a word included.
         for bad in [
             "CN=evil",
             "a b",
@@ -248,9 +244,9 @@ mod tests {
     /// `Code::X` followed, after a comma, by `ErrorKind::Y`, and each
     /// `Refusal::unauthenticated`, in the top-level `src/*.rs` files. Test
     /// modules aren't read. Its limit: a refusal built from variables (a
-    /// code mapped at run time, say from serve-store's typed
+    /// code mapped at run time, say from the store's typed
     /// `Refusal::code()`) isn't seen, so such a mapping must pin its own
-    /// statuses (Terra 2 #10791). None exists today.
+    /// statuses. None exists today.
     fn refusals_in_source() -> Vec<(String, String, String)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut out = Vec::new();
@@ -293,14 +289,13 @@ mod tests {
 
     #[test]
     fn every_code_serve_refuses_with_has_one_status() {
-        // #10657 item 2, #10686 item 2: the status comes from
-        // mdkg_ops::codes::http_status, from the code where A12 or the
-        // serve edd gives one and otherwise from the kind, so a code
-        // refused with two kinds could answer with two statuses. Every
-        // code this crate refuses with is registered (it is a `Code`) and
-        // has exactly one status here, pinned so a change is deliberate.
-        // `with_status` overrides (415 for a media type, 503 for a busy
-        // store) are per call and not counted.
+        // The status comes from mdkg_ops::codes::http_status, from the code
+        // where API v1 or the serve design gives one and otherwise from the
+        // kind, so a code refused with two kinds could answer with two
+        // statuses. Every code this crate refuses with is registered (it is
+        // a `Code`) and has exactly one status here, pinned so a change is
+        // deliberate. `with_status` overrides (415 for a media type, 503
+        // for a busy store) are per call and not counted.
         let pinned: &[(&str, u16)] = &[
             ("ApiActorNotAllowed", 409),
             ("ApiCheckFailed", 503),

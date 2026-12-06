@@ -1,6 +1,5 @@
 //! Folder syncs, so the entries made or removed in a folder survive a
-//! crash: the one home for them (KERNELFIRST P2HELPERS). `sync_all` is
-//! `F_FULLFSYNC` on macOS.
+//! crash: the one home for them. `sync_all` is `F_FULLFSYNC` on macOS.
 
 use std::fs::File;
 use std::io;

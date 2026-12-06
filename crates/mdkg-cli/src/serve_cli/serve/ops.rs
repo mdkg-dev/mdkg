@@ -1,10 +1,10 @@
-//! The CLI's operations over HTTP (dec-01a18dd9, step 4): a request is
-//! matched to its operation by the registry's route (`mdkg_ops::OPS`,
-//! through mdkg-serve's router), its arguments are the path values with
-//! the JSON body (a write) or the query (a read), and the operation runs
-//! in this process through the registry's dispatcher (`crate::dispatch`).
-//! The response is the envelope the CLI prints, with A12's status for its
-//! exit code, so the socket answers exactly what the CLI and MCP do.
+//! The CLI's operations over HTTP: a request is matched to its operation by
+//! the registry's route (`mdkg_ops::OPS`, through mdkg-serve's router), its
+//! arguments are the path values with the JSON body (a write) or the query (a
+//! read), and the operation runs in this process through the registry's
+//! dispatcher (`crate::dispatch`). The response is the envelope the CLI
+//! prints, with the HTTP status for its exit code, so the socket answers
+//! exactly what the CLI and MCP do.
 //!
 //! - **Refused before admission:** a route no operation has, a
 //!   host-class operation (the router), a stream other than
@@ -13,8 +13,8 @@
 //!   decision operations), a decision post, a ledger `decide` or
 //!   `residual`, a turn's or a role's lease; and every call once serve's
 //!   program was replaced ([`super::binary::Binary::check`]).
-//! - **A person's ledger writes and mail on loopback** (orchestrator
-//!   #12136, decision 1 (a), part three; DECISION 39, 2026-11-04): the
+//! - **A person's ledger writes and mail on loopback** (decision 1 (a),
+//!   part three; DECISION 39, 2026-11-04): the
 //!   kernel refuses a `human:*` actor's ops inside a turn, and loopback
 //!   can't see the caller's process, so serve passes that transport fact
 //!   with the call (`caller_unidentified`) and the kernel refuses a
@@ -23,8 +23,8 @@
 //!   turn's caller.
 //! - **A long poll** (`msg wait`) is a request whose call stops when its
 //!   client goes away, and as soon as the drain starts (after any turn
-//!   grace), answering `api.draining`; any other call runs to its end
-//!   unless the drain's 10 s cut closes its connection (B4).
+//!   grace), answering `api.draining`; any other call runs to its end unless
+//!   the drain's 10 s cut closes its connection.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -135,8 +135,8 @@ impl Ops {
         if op.handler.is_none() {
             return unsupported("this operation has no handler to serve it");
         }
-        // A long poll stops when its client goes or serve stops; any
-        // other call runs to its end (B4).
+        // A long poll stops when its client goes or serve stops; any other
+        // call runs to its end.
         let cancel = op.long_poll().map(|_| {
             req.cancel
                 .long_poll
@@ -203,8 +203,8 @@ impl Ops {
             }
         }
         let mut status = mdkg_ops::codes::http_status(Some(op), &report);
-        // A claim of a lease you already hold renews it: it creates
-        // nothing, so it's 200, not a create's 201 (A12).
+        // A claim of a lease you already hold renews it: it creates nothing,
+        // so it's 200, not a create's 201.
         if status == 201
             && report
                 .data
@@ -216,8 +216,8 @@ impl Ops {
         // A person's ledger write or mail from loopback, whose caller can't
         // be judged, is refused by the kernel (its one rule,
         // `unidentified_person_refusal`) and answered 403, as serve's turn
-        // check at ingress is. Every other refusal keeps its kind's status
-        // (A12), an agent's actor refusals 400 among them.
+        // check at ingress is. Every other refusal keeps its kind's status,
+        // an agent's actor refusals 400 among them.
         if unjudged
             && report.failure.is_some()
             && report
@@ -361,7 +361,7 @@ mod tests {
 
     use super::*;
 
-    const GRAPH: &str = "01a18dfe-04fb-71e2-9052-a7d796b38783";
+    const GRAPH: &str = "0192f3a4-0000-7000-8000-000000000c04";
 
     /// A request over the local socket, from a process the kernel named.
     const SOCKET: Peer = Peer::Unix { pid: Some(1) };
@@ -449,12 +449,12 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// MCPAUTH R1: on loopback, which can't see the caller's process, a
-    /// person's (any spelling of `human:`) ledger writes and mail are
-    /// refused, `api.actor_not_allowed`, by the kernel that runs them:
-    /// serve passes only the transport fact. Over the socket, and for an
-    /// agent, nothing is refused for it, and a person's read or plain
-    /// `done` on loopback isn't either.
+    /// On loopback, which can't see the caller's process, a person's (any
+    /// spelling of `human:`) ledger writes and mail are refused,
+    /// `api.actor_not_allowed`, by the kernel that runs them: serve passes
+    /// only the transport fact. Over the socket, and for an agent, nothing is
+    /// refused for it, and a person's read or plain `done` on loopback isn't
+    /// either.
     #[test]
     fn a_person_s_ledger_writes_and_mail_on_loopback_are_refused_by_the_kernel() {
         let root = crate::dispatch::tests::graph("serve-loopback-person");
@@ -530,13 +530,13 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// MCPAUTH R1: `review_finding`'s round check is the ledger's, on its
-    /// one op `review.finding`, so serve's `entries:finding` (the tool's
-    /// row) and an `entries:update` op apply it as the CLI and MCP do:
-    /// before any round, for a reviewer an open round doesn't name, and
-    /// for the named reviewer once its round has closed, it's refused with
-    /// `entry.not_allowed` (the op command fails the call) and adds
-    /// nothing; the named reviewer's finding during its round is recorded.
+    /// `review_finding`'s round check is the ledger's, on its one op
+    /// `review.finding`, so serve's `entries:finding` (the tool's row) and an
+    /// `entries:update` op apply it as the CLI and MCP do: before any round,
+    /// for a reviewer an open round doesn't name, and for the named reviewer
+    /// once its round has closed, it's refused with `entry.not_allowed` (the
+    /// op command fails the call) and adds nothing; the named reviewer's
+    /// finding during its round is recorded.
     #[test]
     fn a_review_finding_over_http_needs_an_open_round_naming_the_actor() {
         // Committed reviewers `rev` and `rev2` and a worker `wrk`, all
@@ -573,7 +573,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".mdkg/work")).unwrap();
         std::fs::write(
             root.join(".mdkg/work/task-one.md"),
-            "---\nid: task-01a1878e-3e6f-710b-9d01-68d002aed3e3\ntype: task\ntitle: One\nstatus: todo\n\
+            "---\nid: task-0192f3a4-0000-7000-8000-00000000c104\ntype: task\ntitle: One\nstatus: todo\n\
              created: 2026-11-23\nupdated: 2026-11-23\n---\nBody.\n",
         )
         .unwrap();
@@ -592,8 +592,8 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/lib.rs"), "// reviewed\n").unwrap();
         git(&["add", "src/lib.rs"]);
-        let node = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
-        // The task's commit: a round's range holds one (EMPTYRANGE).
+        let node = "task-0192f3a4-0000-7000-8000-00000000c104";
+        // The task's commit: a round's range holds one.
         crate::test_git::commit(&root, &["-qm", &format!("fix\n\nTask: {node}")]);
         let range = format!("{base}..{}", git(&["rev-parse", "HEAD"]));
         let binary = Arc::new(Binary::fixed(Path::new("/nonexistent/mdkg")));
@@ -688,13 +688,13 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// MCPAUTH F2: each `api.actor_not_allowed` keeps the status serve
-    /// answered before: 403 for a person's ledger write or mail on
-    /// loopback, which the kernel now refuses
+    /// Each `api.actor_not_allowed` keeps the status serve answered before:
+    /// 403 for a person's ledger write or mail on loopback, which the kernel
+    /// now refuses
     /// (`a_person_s_ledger_writes_and_mail_on_loopback_are_refused_by_the_kernel`),
     /// and its kind's for the kernel's other actor refusals, such as an
-    /// agent's read of mail waiting for another graph: 400, over the
-    /// socket and on loopback alike.
+    /// agent's read of mail waiting for another graph: 400, over the socket
+    /// and on loopback alike.
     #[test]
     fn an_agent_s_actor_refusal_keeps_its_status_on_each_path() {
         let root = crate::dispatch::tests::graph("serve-actor-status");

@@ -79,7 +79,7 @@ pub fn gather(
             format!("config is not valid JSON: {e}"),
         )
     })?;
-    // A 0.7.0 graph names itself in its config (lane 1, 2026-10-24).
+    // A 0.7.0 graph names itself in its config.
     if raw.get("graph_id").is_some() {
         return Err(GraphError::conflict(
             Code::MigrateAlreadyMigrated,
@@ -87,8 +87,8 @@ pub fn gather(
         )
         .with_hint("there's nothing to migrate; `migrate --status` shows the last migration"));
     }
-    // 0.6.0's identity format v2 (format 0.7, section 10.2): lane 1's
-    // reader checks every node's identity, and its UUIDs are kept.
+    // 0.6.0's identity format v2 (format 0.7, section 10.2): the 0.7.0 reader
+    // checks every node's identity, and its UUIDs are kept.
     let v2 = if identity_v2::is_identity_v2(root) {
         Some(identity_v2::read(root)?)
     } else {
@@ -98,12 +98,11 @@ pub fn gather(
         Some(_) => config::load_identity_v2(root)?,
         None => config::load(root)?,
     };
-    // The graph must be valid before it's migrated, by the whole
-    // validator: a graph that fails it now would fail after the swap. The
-    // validator refuses a v2 graph whole; lane 1's reader above checked
-    // its identity, and the 0.6.0 CLI's validate is the operator's check
-    // (orchestrator, Q2). The migrated graph is validated in place either
-    // way, before HEAD moves.
+    // The graph must be valid before it's migrated, by the whole validator: a
+    // graph that fails it now would fail after the swap. The validator
+    // refuses a v2 graph whole; the 0.7.0 reader above checked its identity,
+    // and the 0.6.0 CLI's validate is the operator's check. The migrated
+    // graph is validated in place either way, before HEAD moves.
     if v2.is_none()
         && let Some(d) = mdkg_graph::validate::validate(root, &cfg)?
             .errors
@@ -203,7 +202,19 @@ pub fn gather(
         .iter()
         .map(|m| format!("{}{}", repo.prefix, m.trim_start_matches("./")))
         .collect();
-    let tracked = gitops::tracked(&top, &[]).map_err(git_error)?;
+    let (tracked, undecodable) = gitops::tracked(&top).map_err(git_error)?;
+    // A graph path the migration can't name in text stops it; one outside
+    // the graph can't be an instruction file it reads.
+    if let Some(path) = undecodable
+        .iter()
+        .find(|p| mdkg_dirs.iter().any(|d| p.starts_with(&format!("{d}/"))))
+    {
+        return Err(GraphError::failure(
+            Code::MigrateUnsupported,
+            format!("the graph's path {path} isn't UTF-8, so the migration can't name it"),
+        )
+        .with_hint("rename it to a UTF-8 name, commit, and plan again"));
+    }
     let mut events = Vec::new();
     let mut outside = Vec::new();
     let mut examples = Vec::new();
@@ -231,7 +242,11 @@ pub fn gather(
             });
             continue;
         }
-        if !is_instruction(path, &mdkg_dirs, &mirrors) {
+        // An archive's files stay byte for byte, whatever they're named
+        // (a mirror folder inside one too).
+        if super::archives::in_archive(path, &mdkg_dirs)
+            || !is_instruction(path, &mdkg_dirs, &mirrors)
+        {
             continue;
         }
         // Only the graph's own repository part: a nested graph's prefix.
@@ -274,6 +289,9 @@ pub fn gather(
         .iter()
         .map(|(_, id, ws)| format!("{ws}:{id}"))
         .collect();
+    // 0.6's archive sidecars, which no node folder holds.
+    let sidecars = super::archives::sidecars(&top, &tracked, &dirs, &local, &nodes)?;
+    nodes.extend(sidecars);
     let folders: BTreeMap<String, String> = dirs
         .iter()
         .map(|(ws, d)| (ws.clone(), format!("{d}/")))
@@ -576,32 +594,4 @@ pub fn migrated_ids(dir: &Path, graph_id: &str) -> Option<ChildGraph> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instruction_files() {
-        let dirs = vec![".mdkg".to_string()];
-        let mirrors = vec![".claude/skills".to_string()];
-        for yes in [
-            "AGENTS.md",
-            "sub/CLAUDE.md",
-            ".mdkg/README.md",
-            ".mdkg/skills/x/SKILL.md",
-            ".claude/skills/x/SKILL.md",
-            "scripts/check.sh",
-        ] {
-            assert!(is_instruction(yes, &dirs, &mirrors), "{yes}");
-        }
-        for no in [
-            ".mdkg/work/task-1.md",
-            ".mdkg/core/rule-1.md",
-            ".mdkg/core/core.md",
-            "README.md",
-            "src/scripts/x.sh",
-            "scriptsx/y",
-        ] {
-            assert!(!is_instruction(no, &dirs, &mirrors), "{no}");
-        }
-    }
-}
+mod tests;

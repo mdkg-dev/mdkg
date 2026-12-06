@@ -3920,7 +3920,7 @@ fn a_head_on_main_skips_nothing() {
 
 /// A prose edit a target rule covers selects one test target of its
 /// package, not the package; `rust:` keeps naming the package for older
-/// consumers, beside the target plan (#11719).
+/// consumers, beside the target plan.
 #[test]
 fn a_prose_edit_selects_one_target_beside_its_package() {
     if !have("cargo") {
@@ -3946,7 +3946,7 @@ fn a_prose_edit_selects_one_target_beside_its_package() {
 
 /// The verified gate (`--targets`) skips main's paths only for an explicit
 /// `--main` naming a branch or remote-tracking ref: no ambient setting can
-/// shrink it (orchestrator, #12089).
+/// shrink it.
 #[test]
 fn under_targets_only_an_explicit_branch_main_skips() {
     if !have("cargo") {

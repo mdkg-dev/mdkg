@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "mdkg.api.check.v1",
-  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. The JSON document the configured `api.check` command reads on stdin before a write (A16). It answers with one envelope on stdout.",
+  "description": "Draft (mdkg API v1; see docs/api.md). May change until the release that first emits it. The JSON document the configured `api.check` command reads on stdin before a write. It answers with one envelope on stdout.",
   "x-mdkg-status": "draft",
   "type": "object",
   "properties": {

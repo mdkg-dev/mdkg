@@ -51,10 +51,8 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
              registered graph checkout), as git objects: commit them there, keep each running \
              agent's launcher spec in step with them, and retry",
         ),
-        // Refusals on the ledger's current state, never a misused command
-        // (Terra's #11125: verdict_unbacked and fix_absent among them now
-        // that their codes parse).
-        // How to go on (e2e UX): who may act, as the class table says.
+        // Refusals on the ledger's current state, never a misused command.
+        // How to go on: who may act, as the class table says.
         EntryError::NotAllowed { op, .. } => {
             GraphError::conflict(code, message).with_hint(class_refusal_hint(&op))
         }
@@ -82,31 +80,31 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
         | EntryError::VerdictUnbacked { .. }
         | EntryError::FixAbsent { .. }
         | EntryError::WalkLimit(_) => GraphError::conflict(code, message),
-        // How to go on (K6c): a fix made after the verdict, or a reviewer's
-        // verdict at the head reviewed.
+        // How to go on: a fix made after the verdict, or a reviewer's verdict
+        // at the head reviewed.
         EntryError::FixBeforeVerdict { .. } => GraphError::conflict(code, message).with_hint(
             "commit the fix after the head the requirement was judged unmet at, and attest that \
              commit; or have a reviewer record the verdict at the head reviewed"
                 .to_string(),
         ),
-        // How to go on (ENTRYREPOINT): a re-point never changes what was
-        // fixed, so a fix with other content is reviewed.
+        // How to go on: a re-point never changes what was fixed, so a fix
+        // with other content is reviewed.
         EntryError::RepointRefused(_) => GraphError::conflict(code, message).with_hint(
             "a re-point names one of the finding's fix commits (`entry show <node> <entry>` \
              lists them) and a commit with the same tree; a fix with other content is verified \
              by a reviewer at a head that holds it, or reopened and fixed again"
                 .to_string(),
         ),
-        // How to go on (ATTESTUNREC): a fix made after the last review, or
-        // a reviewer's finding.
+        // How to go on: a fix made after the last review, or a reviewer's
+        // finding.
         EntryError::FixBeforeReview { .. } => GraphError::conflict(code, message).with_hint(
             "attest only the commits made after the last closed review round's head; a finding \
              a review hasn't reported is a reviewer's to record"
                 .to_string(),
         ),
-        // How to override (K5, R3): a person, outside any turn, records
-        // one decision or issue naming the cap per extra round, or the
-        // node's coordinator records a person's ruling for them.
+        // How to override: a person, outside any turn, records one decision
+        // or issue naming the cap per extra round, or the node's coordinator
+        // records a person's ruling for them.
         EntryError::RoundCap { ref node, .. } => {
             GraphError::conflict(code, message).with_hint(format!(
                 "a round that only verifies the commits after the last closed round needs no \
@@ -126,7 +124,7 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
                  after its head> --verify`; `{BIN} entry list {node} --kind review` shows each \
                  round's range and state"
             )),
-        // How to go on (ROUNDNODE V4 F5): the full id the request gave.
+        // How to go on: the full id the request gave.
         EntryError::ShortHandle(_) => GraphError::usage(code, message).with_hint(format!(
             "give the full id from your review request (`<type>-<uuid>`, as `task-01a2...`), \
              never a prefix, qid, legacy id or title: `{BIN} entry list <full id> --kind review` \
@@ -138,8 +136,8 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
             );
             GraphError::conflict(code, message).with_hint(hint)
         }
-        // How to go on (REVIEWWITHDRAW): the round stays counted; a
-        // withdrawn one sends its reviewer to the round it went to.
+        // How to go on: the round stays counted; a withdrawn one sends its
+        // reviewer to the round it went to.
         EntryError::NotWithdrawable { .. } => GraphError::conflict(code, message).with_hint(
             "only a routing request's untaken round is withdrawn, by the review request that \
              opens its named reviewer's round over the same range; `entry list <node> --kind \
@@ -206,11 +204,12 @@ fn class_refusal_hint(op: &str) -> String {
          <their words>`"
     };
     format!(
-        "A27 rule 4: worker and reviewer classes come from committed agent definitions \
-         (`{BIN} agents status`). An actor coordinates another agent's node only when its \
-         live holder, or its most recent confirmed worker if no live lease remains, names \
-         the actor in `reports_to`; it never coordinates its own work. During a running \
-         turn, its coordinator authority applies only through its ledger block. {recovery}"
+        "Who may record this entry: worker and reviewer classes come from committed agent \
+         definitions (`{BIN} agents status`). An actor coordinates another agent's node \
+         only when its live holder, or its most recent confirmed worker if no live lease \
+         remains, names the actor in `reports_to`; it never coordinates its own work. During \
+         a running turn, its coordinator authority applies only through its ledger block. \
+         {recovery}"
     )
 }
 
@@ -228,6 +227,8 @@ pub fn bad_op_flag(field: &str) -> Option<Given> {
     Some(match field {
         "refs" => Given::Flag("ref"),
         "commits" => Given::Flag("commit"),
+        "paths" => Given::Flag("path"),
+        "confirm_fix_paths" => Given::Flag("confirm-fix-path"),
         "asked_of" => Given::Flag("asked-of"),
         "kind" => Given::Flag("kind"),
         "title" => Given::Flag("title"),

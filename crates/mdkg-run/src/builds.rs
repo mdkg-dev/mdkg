@@ -644,7 +644,7 @@ mod tests {
         let d = scratch();
         let bin = d.0.join("mdkg");
         executable(&bin);
-        let link = d.0.join("mdkg-next");
+        let link = d.0.join("mdkg-beta");
         symlink(&bin, &link).expect("link");
         let watch = BinaryWatch::new(&bin, &link).expect("watch");
         assert!(!watch.changed());

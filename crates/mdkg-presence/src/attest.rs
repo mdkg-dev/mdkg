@@ -1,6 +1,6 @@
 //! FIDO2 attestation at enrolment (WebAuthn section 8): whether a
 //! credential's hardware is vouched for by a root the approving person
-//! supplied (P2, decided 2026-10-29).
+//! supplied.
 //!
 //! What every FIDO2 enrolment must satisfy, whatever its attestation:
 //! - the authenticator data parses, and names this RP id;
@@ -20,11 +20,11 @@
 //! - any other format (fido-u2f, tpm, android-key, apple, ...) isn't
 //!   verified by this build: its statement isn't read, whatever it holds,
 //!   so neither its signature nor the challenge it was made for is
-//!   checked (#9152, on #9281).
+//!   checked.
 //!
 //! For `none` and unverified formats, nothing in the statement binds the
-//! credential to this enrolment; the four-field proof of possession does
-//! (#8051), and these keys are only ever machine-grade.
+//! credential to this enrolment; the four-field proof of possession does,
+//! and these keys are only ever machine-grade.
 //!
 //! An x5c's leaf must fit the packed attestation profile (section
 //! 8.2.1): X.509 v3, subject OU "Authenticator Attestation", basic
@@ -41,14 +41,14 @@
 //! An x5c chain that fails against roots the person did supply is refused:
 //! they asked for a verified key and didn't get one.
 //!
-//! Residual (#9777): chain Absent versus Failed classification follows
+//! Residual: chain Absent versus Failed classification follows
 //! webpki's first error; best effort for audit, with grade unaffected.
 //!
-//! Residual (#9916): statement fields the CTAP library drops are not
-//! checked; verification is over the normalized subset (`alg`, `sig` and
-//! `x5c` for packed; nothing for `none`). Any field received malformed is
-//! still Failed (malformed): the HID adapter passes on an `alg` it got for
-//! `none`, which is then refused (Terra #10099).
+//! Residual: statement fields the CTAP library drops are not checked;
+//! verification is over the normalized subset (`alg`, `sig` and `x5c` for
+//! packed; nothing for `none`). Any field received malformed is still
+//! Failed (malformed): the HID adapter passes on an `alg` it got for
+//! `none`, which is then refused.
 
 use std::fmt;
 use std::time::Duration;
@@ -130,8 +130,8 @@ impl std::error::Error for AttestError {}
 
 /// The roots an attestation may chain to, and the time to check them at.
 /// Its fields are private: [`Roots::none`] and [`Roots::from_der`] are the
-/// only ways to make one, so every anchor has passed the CA checks
-/// (Terra #8294), once, here.
+/// only ways to make one, so every anchor has passed the CA checks, once,
+/// here.
 #[derive(Debug)]
 pub struct Roots<'a> {
     anchors: Vec<TrustAnchor<'a>>,
@@ -181,7 +181,7 @@ pub fn rp_id_hash(rp_id: &str) -> [u8; 32] {
     Sha256::digest(rp_id.as_bytes()).into()
 }
 
-/// The checks that don't depend on the statement's format (#9346): the
+/// The checks that don't depend on the statement's format: the
 /// authenticator data parses, names `rp_id`, has UP (and UV under `uv`),
 /// and the statement names a format. Returns the parsed data.
 pub fn check_common(
@@ -206,7 +206,7 @@ pub fn check_common(
     Ok(data)
 }
 
-/// What a statement that verified proves (#9152).
+/// What a statement that verified proves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proof {
     /// A packed x5c chain to a supplied root.
@@ -219,18 +219,18 @@ pub enum Proof {
     /// A packed x5c, with no roots supplied to check it against.
     Unanchored,
     /// A format this build doesn't verify (fido-u2f, tpm, android-key,
-    /// apple, ...): a lack of proof, not a fault (#9152, on #9281).
+    /// apple, ...): a lack of proof, not a fault.
     UnsupportedFormat,
     /// A packed x5c statement, or its certificate chain, signed with an
-    /// algorithm this build doesn't verify (#9478, #9567): like an
-    /// unverified format, it proves nothing.
+    /// algorithm this build doesn't verify: like an unverified format, it
+    /// proves nothing.
     UnsupportedAlg,
 }
 
 /// Checks a FIDO2 credential made at enrolment; returns its parsed
 /// authenticator data and what its attestation proves. A statement in a
 /// format this build doesn't verify is [`Proof::UnsupportedFormat`]: an
-/// absence of proof, never mistaken for a verified one (#9152, on #9281).
+/// absence of proof, never mistaken for a verified one.
 pub fn verify(
     auth_data: &[u8],
     statement: &Statement,
@@ -259,7 +259,7 @@ pub fn verify(
                 "a packed statement has no algorithm",
             ))?;
             // Packed always carries its signature, even in an algorithm
-            // this build can't verify (Terra #10099).
+            // this build can't verify.
             if statement.sig.is_empty() {
                 return Err(AttestError::Malformed(
                     "a packed statement has no signature",
@@ -337,8 +337,7 @@ fn verify_x5c(
     // A statement algorithm this build can't verify skips only the
     // statement signature: every other check still runs, so evidence it
     // shows wrong is Failed, and only a statement that passes them all is
-    // Absent(UnsupportedAlg), before unanchored and backup (#9478, Claude
-    // #9612).
+    // Absent(UnsupportedAlg), before unanchored and backup.
     let sig_alg: Option<&dyn SignatureVerificationAlgorithm> = match alg {
         ALG_ES256 => Some(webpki::ring::ECDSA_P256_SHA256),
         ALG_EDDSA => Some(webpki::ring::ED25519),
@@ -367,9 +366,9 @@ fn verify_x5c(
     }
     // webpki ignores KeyUsage while it builds the chain, and doesn't say
     // which certificates it chose, so every intermediate the authenticator
-    // sent must be able to sign certificates (Terra #8294): a certificate
-    // check, so it runs with no roots too (Terra #10099). An intermediate
-    // that doesn't parse can't sign certificates either.
+    // sent must be able to sign certificates: a certificate check, so it
+    // runs with no roots too. An intermediate that doesn't parse can't sign
+    // certificates either.
     if !x5c[1..].iter().all(|c| x509::may_sign_certificates(c)) {
         return Err(AttestError::Untrusted);
     }
@@ -390,13 +389,13 @@ fn verify_x5c(
         None,
     );
     // A chain signed with an algorithm this build can't verify is a lack
-    // of proof, like an unverified statement algorithm (#9567); a chain
-    // that verifies and fails against the roots, or is malformed, is
-    // Untrusted. Which of the two a chain that doesn't verify gets
-    // follows webpki's first error (an unsupported intermediate can hide
-    // a bad link nearer the leaf; a cross-family issuer key reads as an
-    // unsupported algorithm): best effort for audit, with the grade
-    // unaffected, since both are machine-grade (#9777 residual).
+    // of proof, like an unverified statement algorithm; a chain that
+    // verifies and fails against the roots, or is malformed, is Untrusted.
+    // Which of the two a chain that doesn't verify gets follows webpki's
+    // first error (an unsupported intermediate can hide a bad link nearer
+    // the leaf; a cross-family issuer key reads as an unsupported
+    // algorithm): best effort for audit, with the grade unaffected, since
+    // both are machine-grade (a stated residual).
     #[allow(deprecated)]
     if let Err(
         webpki::Error::UnsupportedSignatureAlgorithm
@@ -609,10 +608,10 @@ mod tests {
         made.statement.x5c = vec![vec![0x30, 0x00]];
         assert!(
             matches!(proof(&made, &roots), Err(AttestError::Malformed(_))),
-            "an unverified algorithm still has its leaf parsed (Claude #9612)"
+            "an unverified algorithm still has its leaf parsed"
         );
         // A packed statement with no signature, in any algorithm, is
-        // malformed (Terra #10099).
+        // malformed.
         for alg in [-35, ALG_ES256] {
             let mut made = make_credential(RP, CHALLENGE, UP, Fmt::Packed);
             made.statement.alg = Some(alg);
@@ -751,8 +750,8 @@ mod tests {
     }
 
     /// A chain signed with an algorithm the chain check doesn't verify
-    /// (ECDSA with SHA-512) is Absent(UnsupportedAlg), not Untrusted
-    /// (#9567); the same leaf's statement signature still verifies.
+    /// (ECDSA with SHA-512) is Absent(UnsupportedAlg), not Untrusted;
+    /// the same leaf's statement signature still verifies.
     #[test]
     fn a_chain_in_an_unverified_algorithm_is_unsupported_alg() {
         let root = testutil::root();
@@ -760,7 +759,7 @@ mod tests {
         let made = make_credential(RP, CHALLENGE, UP, Fmt::PackedWith(testutil::LEAF_SHA512));
         assert_eq!(proof(&made, &roots), Ok(Proof::UnsupportedAlg));
         // Its statement signature over another enrolment still fails.
-        // Only the expected challenge changes (Terra #9777).
+        // Only the expected challenge changes.
         let other = verify(
             &made.auth_data,
             &made.statement,
@@ -775,7 +774,7 @@ mod tests {
     /// An unverified statement algorithm skips only the statement
     /// signature: the profile, leaf-is-a-root and chain checks still give
     /// Failed, and a sound statement is UnsupportedAlg with roots or
-    /// without (Claude #9612, Terra #9660, #9757).
+    /// without.
     #[test]
     fn an_unverified_statement_algorithm_still_runs_every_other_check() {
         use crate::x509::ProfileError;
@@ -797,8 +796,7 @@ mod tests {
         let other = testutil::other_root();
         let other = Roots::from_der(&other, testutil::now()).expect("roots");
         assert_eq!(proof(&sound, &other), Err(AttestError::Untrusted));
-        // A malformed intermediate is refused with no roots too (Terra
-        // #10099).
+        // A malformed intermediate is refused with no roots too.
         let mut bad_inter = es384(Fmt::Packed);
         bad_inter.statement.x5c.push(vec![0x30, 0x00]);
         assert_eq!(proof(&bad_inter, &none), Err(AttestError::Untrusted));

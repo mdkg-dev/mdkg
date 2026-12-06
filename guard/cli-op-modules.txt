@@ -2,128 +2,128 @@
 # Each qualified row pins one resolved implementation API in one product file.
 # Calls end in (); other references (types, constants and function values) are
 # counted separately. Imports only bind names. Lower the count or remove the
-# row when a site disappears. The initial counts are approved by dec-01a2382d-b8d0.
+# row when a site disappears. The initial counts were approved by a recorded decision.
 
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::GraphSync { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::Interface { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::Show { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::TermBell { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::TermBell::new() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::UpRequest { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/agents::up::up() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/builds::Kind::Launcher { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/hooks::ThreadState::Idle { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/hooks::ThreadState::Working { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/policy::Trigger::Later() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/policy::Trigger::Mail { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/policy::Trigger::Manual { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/receiver::Report { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/receiver::WakeStatus::Waiting { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Manual { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Paused() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Stopped { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Trouble() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Turn() { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Wake() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::registry::SyncOutcome::Failed { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::registry::SyncOutcome::Waited { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/supervise::registry::SyncWait { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/turn::limit::LoginStatus { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/agents.rs#launcher/turn::observe::SupervisorView { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/auth.rs#launcher/auth::KeySource::default() { count = 1, permanent = "Thin launcher adapter API (dec-01a2382d-b8d0)." } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#launcher/builds::live() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#launcher/fault::pending_all() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::HOOK_FILE_CAP { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::git_status() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::status() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::status_with_canonical() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/doctor/host.rs#session/state::run_dir() { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/graph/rows.rs#launcher/supervise::registry::TimedWake { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/graph/rows.rs#launcher/supervise::registry::TimedWake::new() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/git.rs#launcher/identity::capture_for_cwd() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/git.rs#launcher/identity::capture_with() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#git/discover::with_include_home() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::HookObservation { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::Thread::observed() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::ThreadState::Idle { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::ThreadState::Working { count = 2, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::bound_actor() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::record_thread() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::threads() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::turn_actor() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/profile::reviewer_shell_refusal() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/receiver::route::Observation { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/receiver::route::begin_observation() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#launcher/receiver::route::finish_observation() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/hook/mod.rs#session/projection::Projections::read() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/main.rs#launcher/receiver::guard::run() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/main.rs#session/caller::user_trusted_callers() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/main.rs#session/caller::vouch() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/main.rs#session/orchestration::authority() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/main.rs#session/orchestration::config_authority() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/main.rs#session/seam::live::gate() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/mcp.rs#launcher/builds::Kind::Mcp { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/mcp.rs#launcher/identity::Mapping::Definition { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/mcp.rs#launcher/identity::Mapping::Pattern { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/mcp.rs#launcher/identity::Mapping::Saved { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/mcp.rs#launcher/identity::mapped_actor() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/msg.rs#launcher/CliMail { count = 9, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/msg.rs#launcher/fault::Fault { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/run.rs#launcher/mail::ReceiptCallbacks { count = 1, permanent = "Thin launcher adapter API (dec-01a2382d-b8d0)." } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/run.rs#launcher/turn::TurnReport { count = 1, permanent = "Thin launcher adapter API (dec-01a2382d-b8d0)." } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/schema.rs#launcher/supervise::registry::COUNTS_SCHEMA { count = 2, permanent = "Thin launcher adapter API (dec-01a2382d-b8d0)." } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/schema.rs#launcher/supervise::registry::Counts { count = 1, permanent = "Thin launcher adapter API (dec-01a2382d-b8d0)." } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/git_hook.rs#git/history::ancestor_args() { count = 1, owner = "task-01a1fce8-e237-700e-8fd0-6f9d99d3243e", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/git_hook.rs#git/history::ancestor_status() { count = 1, owner = "task-01a1fce8-e237-700e-8fd0-6f9d99d3243e", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::Login::In { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::Login::Out { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::Login::Own { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::login_known() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::version() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/env::Environment::new() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/machine.rs#launcher/policy::Env::default() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::HeldByOther() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::None { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::Running() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::Stale() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::Unreadable { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::ServeState { count = 2, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::ServeState::find() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/builds::BinaryWatch { count = 2, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/builds::BinaryWatch::changed { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/builds::BinaryWatch::new() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/supervise::reload::binary_at_start() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::Limits { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::Limits::default() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::Limits::from_config() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::LimitsConfig { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/local.rs#git/fresh_reads() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/limits::Limits { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/listen::peer_pid() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/listen::peer_uid() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/state::own_uid() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/local.rs#session/approval::outside_turn() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/ops.rs#serve/router::Routed::Op { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/ops.rs#serve/router::Router { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/ops.rs#serve/router::Router::new() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/run.rs#serve/listen::finish_drain() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/run.rs#session/hooks::dir() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/boot::BootId::mint() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/boot::Clocks { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/boot::SystemClocks::new() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError::Held { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError::Io() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError::Switching { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::STATE_SCHEMA { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::ServeLock { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::ServeLock::acquire_after_switch() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::ServeState { count = 2, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::own_uid() { count = 1, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/token.rs#serve/random::bytes() { count = 2, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/serve_cli/serve/token.rs#serve/random::hex() { count = 2, owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b", expires = 2026-12-20 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/version.rs#launcher/builds::Held { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/version.rs#launcher/builds::Kind { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/version.rs#launcher/builds::publish() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
-crates/mdkg-cli/src/version.rs#session/state::run_dir() { count = 1, owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79", expires = 2026-12-31 } # dec-01a2382d-b8d0
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::GraphSync { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::Interface { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::Show { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::TermBell { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::TermBell::new() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::UpRequest { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/agents::up::up() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/builds::Kind::Launcher { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/hooks::ThreadState::Idle { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/hooks::ThreadState::Working { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/policy::Trigger::Later() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/policy::Trigger::Mail { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/policy::Trigger::Manual { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/receiver::Report { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/receiver::WakeStatus::Waiting { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Manual { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Paused() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Stopped { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Trouble() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Turn() { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::Event::Wake() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::registry::SyncOutcome::Failed { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::registry::SyncOutcome::Waited { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/supervise::registry::SyncWait { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/turn::limit::LoginStatus { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/agents.rs#launcher/turn::observe::SupervisorView { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/auth.rs#launcher/auth::KeySource::default() { count = 1, permanent = "Thin launcher adapter API." }
+crates/mdkg-cli/src/doctor/host.rs#launcher/builds::live() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/doctor/host.rs#launcher/fault::pending_all() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::HOOK_FILE_CAP { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::git_status() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::status() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/doctor/host.rs#launcher/install::hook_files::status_with_canonical() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/doctor/host.rs#session/state::run_dir() { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/graph/rows.rs#launcher/supervise::registry::TimedWake { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/graph/rows.rs#launcher/supervise::registry::TimedWake::new() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/git.rs#launcher/identity::capture_for_cwd() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/git.rs#launcher/identity::capture_with() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#git/discover::with_include_home() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::HookObservation { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::Thread::observed() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::ThreadState::Idle { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::ThreadState::Working { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::bound_actor() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::record_thread() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::threads() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/hooks::turn_actor() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/profile::reviewer_shell_refusal() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/receiver::route::Observation { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/receiver::route::begin_observation() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#launcher/receiver::route::finish_observation() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/hook/mod.rs#session/projection::Projections::read() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/main.rs#launcher/receiver::guard::run() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/main.rs#session/caller::user_trusted_callers() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/main.rs#session/caller::vouch() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/main.rs#session/orchestration::authority() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/main.rs#session/orchestration::config_authority() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/main.rs#session/seam::live::gate() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/mcp.rs#launcher/builds::Kind::Mcp { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/mcp.rs#launcher/identity::Mapping::Definition { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/mcp.rs#launcher/identity::Mapping::Pattern { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/mcp.rs#launcher/identity::Mapping::Saved { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/mcp.rs#launcher/identity::mapped_actor() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/msg.rs#launcher/CliMail { count = 9, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/msg.rs#launcher/fault::Fault { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/run.rs#launcher/mail::ReceiptCallbacks { count = 1, permanent = "Thin launcher adapter API." }
+crates/mdkg-cli/src/run.rs#launcher/turn::TurnReport { count = 1, permanent = "Thin launcher adapter API." }
+crates/mdkg-cli/src/schema.rs#launcher/supervise::registry::COUNTS_SCHEMA { count = 2, permanent = "Thin launcher adapter API." }
+crates/mdkg-cli/src/schema.rs#launcher/supervise::registry::Counts { count = 1, permanent = "Thin launcher adapter API." }
+crates/mdkg-cli/src/serve_cli/git_hook.rs#git/history::ancestor_args() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a007", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/git_hook.rs#git/history::ancestor_status() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a007", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::Login::In { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::Login::Out { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::Login::Own { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::login_known() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/auth::version() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/env::Environment::new() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/machine.rs#launcher/policy::Env::default() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::HeldByOther() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::None { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::Running() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::Stale() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::Found::Unreadable { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::ServeState { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve.rs#serve/state::ServeState::find() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/builds::BinaryWatch { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/builds::BinaryWatch::changed { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/builds::BinaryWatch::new() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/binary.rs#launcher/supervise::reload::binary_at_start() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::Limits { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::Limits::default() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::Limits::from_config() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/config.rs#serve/limits::LimitsConfig { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/local.rs#git/fresh_reads() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/limits::Limits { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/listen::peer_pid() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/listen::peer_uid() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/local.rs#serve/state::own_uid() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/local.rs#session/approval::outside_turn() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/ops.rs#serve/router::Routed::Op { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/ops.rs#serve/router::Router { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/ops.rs#serve/router::Router::new() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/run.rs#serve/listen::finish_drain() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/run.rs#session/hooks::dir() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/boot::BootId::mint() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/boot::Clocks { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/boot::SystemClocks::new() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError::Held { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError::Io() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::LockError::Switching { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::STATE_SCHEMA { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::ServeLock { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::ServeLock::acquire_after_switch() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::ServeState { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/start.rs#serve/state::own_uid() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/token.rs#serve/random::bytes() { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/serve_cli/serve/token.rs#serve/random::hex() { count = 2, owner = "task-0192f3a4-0000-7000-8000-00000000a012", expires = 2026-12-20 }
+crates/mdkg-cli/src/version.rs#launcher/builds::Held { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/version.rs#launcher/builds::Kind { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/version.rs#launcher/builds::publish() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }
+crates/mdkg-cli/src/version.rs#session/state::run_dir() { count = 1, owner = "task-0192f3a4-0000-7000-8000-00000000a004", expires = 2026-12-31 }

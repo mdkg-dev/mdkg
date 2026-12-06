@@ -161,11 +161,13 @@ values remain supported indefinitely.
 
 In ref mode, definition commands publish through the graph ref. In a fresh
 clone, `mdkg install --setup local|personal|professional` (with
-`--graph-remote <name>` for `professional`) adopts `refs/heads/mdkg-sync` or
-`refs/heads/mdkg-graph` when only one is found (local branches, plus branches
-fetched from the graph remote for `personal` and `professional`), and stops
-to ask for an explicit `mdkg.graph.ref` when both exist; a plain
-`mdkg install` keeps checkout mode. The launcher reads the graph ref's
+`--graph-remote <name>` for `professional`) adopts a local
+`refs/heads/mdkg-sync` first, otherwise the one graph branch found (local
+branches, plus branches fetched from the graph remote for `personal` and
+`professional`), and stops to ask for an explicit `mdkg.graph.ref` when a
+local `refs/heads/mdkg-graph` sits beside an `mdkg-sync`, or when both are
+only fetched; `mdkg graph migrate-ref` moves a legacy graph to
+`mdkg-sync`. A plain `mdkg install` keeps checkout mode. The launcher reads the graph ref's
 pinned authority without refreshing a graph checkout from main; see
 [Git and the graph ref](git-graph.md#installing-a-setup).
 

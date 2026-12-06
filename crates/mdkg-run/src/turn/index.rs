@@ -1,7 +1,7 @@
-//! An agent's turn index (API v1 A7): `<run dir>/<agent>/turns.jsonl`,
-//! internal. One start line per admitted turn attempt, written before its
-//! journal and its D6 admission, and one end line after its receipt and
-//! D6 completion:
+//! An agent's turn index: `<run dir>/<agent>/turns.jsonl`, internal. One
+//! start line per admitted turn attempt, written before its journal and its
+//! durable-progress admission, and one end line after its receipt and
+//! durable-progress completion:
 //!
 //! - start: `{line: "start", turn_id, number, files, started_at,
 //!   supervisor_id, host, pid, pid_started_at, pid_start_token}`, naming the launcher
@@ -308,7 +308,7 @@ pub fn launcher() -> (String, u32, Option<String>) {
     )
 }
 
-/// A turn's state, derived from its evidence (A7 step 4).
+/// A turn's state, derived from its evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Derived {
     /// `running`, `ended` or `interrupted`.
@@ -385,7 +385,7 @@ fn turn_running_with(
 /// different native start token proves the PID was reused. An unreadable identity leaves
 /// the turn running. If the lookup finds no process, `kill(pid, 0)` must
 /// confirm its absence. A host rename during the turn keeps its launcher
-/// alive: only the local pid and start time matter (Terra #18919).
+/// alive: only the local pid and start time matter.
 ///
 /// This is the one rule for whether a turn with no terminal evidence
 /// (receipt, end line, journal `turn.ended`) is still running, for every
@@ -413,10 +413,9 @@ fn launcher_alive_with(
     }
 }
 
-/// Derives the state of `entry` (A7 step 4), terminal evidence first:
-/// the receipt's outcome, then the end line's, then the journal's
-/// `turn.ended`; then a live launcher; then the journal's
-/// `harness.starting`; else not started.
+/// Derives the state of `entry`, terminal evidence first: the receipt's
+/// outcome, then the end line's, then the journal's `turn.ended`; then a
+/// live launcher; then the journal's `harness.starting`; else not started.
 pub fn derive(
     run_dir: &Path,
     agent: &str,
@@ -486,7 +485,7 @@ pub fn derive(
 }
 
 /// Appends the missing end line of every turn whose start line has none,
-/// with the outcome its evidence gives (A7 step 7). Only under the agent's
+/// with the outcome its evidence gives. Only under the agent's
 /// exclusive turn lease, before the new turn's start line. A start line of
 /// this launcher's own is closed whatever its record says: it holds the
 /// lease, so that turn is over. Another launcher's turn that still runs
@@ -834,9 +833,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// The one rule for readers (review of ade58853): with no terminal
-    /// evidence, a turn whose launcher lives is running, whatever its
-    /// supervisor record says, and only a launcher proven gone ends it.
+    /// The one rule for readers: with no terminal evidence, a turn whose
+    /// launcher lives is running, whatever its supervisor record says, and
+    /// only a launcher proven gone ends it.
     #[test]
     fn readers_end_a_turn_only_when_its_launcher_is_proven_gone() {
         let (_s, run) = scratch();
@@ -895,9 +894,8 @@ pub(crate) mod tests {
         assert!(!launcher_alive(&gone));
     }
 
-    /// The host name is `uname -n`'s, read on each call (review of
-    /// 0e53de0a): no `uname` binary to find, and no name kept from before a
-    /// rename.
+    /// The host name is `uname -n`'s, read on each call: no `uname` binary
+    /// to find, and no name kept from before a rename.
     #[test]
     fn this_host_is_uname_n_read_each_time() {
         let out = std::process::Command::new("uname")

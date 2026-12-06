@@ -44,7 +44,7 @@ impl Drop for Scratch {
     }
 }
 
-/// The spec vector V1's tree (docs/design/xcheck.md §6.1).
+/// The spec vector V1's tree.
 fn v1(top: &Path) -> Vec<(&'static str, bool)> {
     std::fs::create_dir_all(top.join("bin")).unwrap();
     std::fs::create_dir_all(top.join("src")).unwrap();
@@ -97,8 +97,8 @@ fn git(top: &Path, args: &[&str]) -> std::process::Output {
 }
 
 /// The commit is the one git writes for the same tree, identity, time and
-/// message, and git's fsck and status find nothing to report (root's D2
-/// (a) on task-01a21113-30d6). No git starts while it is written.
+/// message, and git's fsck and status find nothing to report. No git
+/// starts while it is written.
 #[test]
 fn a_fresh_commit_is_the_one_git_writes_and_git_accepts_it() {
     let scratch = Scratch::new("v1");
@@ -206,8 +206,8 @@ fn staging_out_of_order_or_empty_is_refused() {
 }
 
 /// Every name git's fsck refuses as `.git` in any form (`hasDotgit`), and
-/// names it accepts (review 1 F3), after git's `is_hfs_dotgit` and
-/// `is_ntfs_dotgit` rules.
+/// names it accepts, after git's `is_hfs_dotgit` and `is_ntfs_dotgit`
+/// rules.
 #[test]
 fn git_protected_names_are_the_ones_git_refuses() {
     for name in [
@@ -268,7 +268,7 @@ fn git_protected_names_are_the_ones_git_refuses() {
 }
 
 /// A failure after the claim takes back the `.git` it made, so a retry
-/// can claim it again (review 1 F6).
+/// can claim it again.
 #[test]
 fn a_failed_layout_leaves_no_git() {
     let scratch = Scratch::new("layout");
@@ -283,9 +283,9 @@ fn a_failed_layout_leaves_no_git() {
 }
 
 /// The index's 32-bit stat fields, from a real `fstat` on any platform
-/// (wave rc1-w4: Linux's `_nsec` fields are `u64`, macOS's `i64`). Times
-/// and sizes that don't fit are refused naming the file and field, before
-/// any blob is written; a 64-bit inode keeps git's low 32 bits.
+/// (Linux's `_nsec` fields are `u64`, macOS's `i64`). Times and sizes that
+/// don't fit are refused naming the file and field, before any blob is
+/// written; a 64-bit inode keeps git's low 32 bits.
 #[test]
 fn stat_fields_that_overflow_the_index_are_refused_not_cut() {
     let scratch = Scratch::new("stat");

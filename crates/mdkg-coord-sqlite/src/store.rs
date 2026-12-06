@@ -18,13 +18,26 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
+mod schema_v9;
 mod strict_read;
 use strict_read::{hold_wal, side_identity, strict_read_sides};
 
 use crate::git;
 use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 
-/// "8" since a named mail watch holds a lease (TWOM-U1K): one waiter per
+/// "9" since `session.boot` can atomically persist caller-validated boot
+/// dispositions in `session_boot_dispositions`, `queue` adds partial
+/// earliest-due indexes (`queue_items_due`, `queue_items_due_all`) for
+/// indexed due-time wakeups, and narrowed per-finding fix scopes
+/// (`fix_declared_paths`, `verified.watch_paths`, `narrowed_fix_scope`)
+/// require scope-aware `repoint`. A binary that predates it would ignore
+/// durable boot dispositions, run legacy `repoint` on narrowed findings,
+/// and lack the Schema "9" fence, so it must refuse the store. Opening an
+/// "8" store upgrades it in place, copying it first and adding
+/// `session_boot_dispositions` (plus the partial due indexes when
+/// `queue_items` exists); nothing it held changes, and its chain goes on.
+///
+/// "8" since a named mail watch holds a lease: one waiter per
 /// mailbox and watch, its deliveries recorded as attempts, and failed
 /// attempts counted toward parking a delivery outside every wait. A
 /// binary that predates it would wait without the lease, beside a holder,
@@ -33,19 +46,18 @@ use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 /// `watch_leases`, `watch_attempts`, `msg_failures` and `msg_parked`
 /// tables; nothing it held changes, and its chain goes on.
 ///
-/// "7" since a review round can be withdrawn (`review.withdraw`,
-/// REVIEWWITHDRAW): a `closed` round whose data holds `withdrawn` covers
-/// nothing, counts toward no cap and takes no reply. A binary that
-/// predates it reads such a round as reviewed range evidence and its
-/// writers would complete, import or relay over it, so it must refuse
-/// the store. Opening a "6" store upgrades it in place, copying it first;
-/// no table changes and nothing it held changes (no round is withdrawn
-/// yet, and rounds opened before it carry no `routing` mark), and its
-/// chain goes on. A second change that needs a schema fence before this
-/// one is released shares "7" (HOLDERFENCE's incarnation holder,
-/// FINDINGSIMPORT's import provenance on findings): a table change goes
-/// in the open's create-or-upgrade step (`finish_open`), a field in an
-/// entry's data needs none, and each adds its line here.
+/// "7" since a review round can be withdrawn (`review.withdraw`): a `closed`
+/// round whose data holds `withdrawn` covers nothing, counts toward no cap
+/// and takes no reply. A binary that predates it reads such a round as
+/// reviewed range evidence and its writers would complete, import or relay
+/// over it, so it must refuse the store. Opening a "6" store upgrades it in
+/// place, copying it first; no table changes and nothing it held changes (no
+/// round is withdrawn yet, and rounds opened before it carry no `routing`
+/// mark), and its chain goes on. A second change that needs a schema fence
+/// before this one is released shares "7" (a queue claim's incarnation, and
+/// the import provenance on findings): a table change goes in the open's
+/// create-or-upgrade step (`finish_open`), a field in an entry's data needs
+/// none, and each adds its line here.
 ///
 /// "6" since a lease may be held by a session (`session`, with no TTL):
 /// a binary that predates sessions would drop the holder from the state
@@ -62,12 +74,11 @@ use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 /// it in place, copying it first; no table changes, nothing it held
 /// changes, and its chain goes on.
 ///
-/// "4" since the flow tables (edd-01a1878e: message links to nodes,
-/// supersession and expiry, the ledger's entries): a binary that predates
-/// them would send, ack and finish work around the flow rules (a `done`
-/// skipping its node's gate), so it must refuse the store. Opening a "3"
-/// store upgrades it in place, copying it first and adding the tables;
-/// nothing it held changes, and its chain goes on.
+/// "4" since the flow tables: a binary that predates them would send, ack and
+/// finish work around the flow rules (a `done` skipping its node's gate), so
+/// it must refuse the store. Opening a "3" store upgrades it in place,
+/// copying it first and adding the tables; nothing it held changes, and its
+/// chain goes on.
 ///
 /// "3" since every write appends a record to the `log` chain:
 /// a binary that predates the log would change the state without a
@@ -80,14 +91,14 @@ use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 /// behind the journal's back. A lease or claim without a mode reads as
 /// exclusive. There is no way back: an older binary refuses an upgraded
 /// store.
-pub const SCHEMA_VERSION: &str = "8";
+pub const SCHEMA_VERSION: &str = "9";
 
 /// How long a lease lasts when the store is created with no other TTL: 2
 /// hours.
 pub const DEFAULT_TTL_MS: u64 = 2 * 60 * 60 * 1000;
 
 /// Versions this binary upgrades in place on open.
-const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7"];
+const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -189,7 +200,7 @@ pub enum StoreError {
     /// was read, so this conveys no assertion about coordinator contents.
     ReadIdleWal,
     /// The machine-local config beside the store routes its checkout to a
-    /// store on another machine (REACH1, [`crate::managed::store_routed`]):
+    /// store on another machine ([`crate::managed::store_routed`]):
     /// this one is never opened, created, copied or restored.
     Routed,
 }
@@ -257,7 +268,7 @@ impl fmt::Display for StoreError {
                 f,
                 "the coordinator store needs an upgrade from {from} to {to}; this read left it unchanged"
             ),
-            // Store errors name no command (#17360): one copied from here
+            // Store errors name no command: one copied from here
             // would act on the current folder's repository. The CLI's hint
             // says what to run and with which --root.
             StoreError::ReadRecoveryRequired(error) => write!(
@@ -318,16 +329,15 @@ impl From<serde_json::Error> for StoreError {
 
 /// Whether opening may upgrade an existing store's schema.
 ///
-/// The 10-22 incident: a branch build run once inside a live repository
-/// upgraded the store every worktree shares, after which the pinned build
-/// refused it. The store says who upgrades it, never where a binary sits
-/// (P2PARAMS): a store whose machine-local config marks it managed
-/// (`coordination.store.managed`, [`crate::managed`]) is upgraded only by
-/// an explicit [`Upgrade::Allow`] (its host's activation, or
-/// `--allow-store-upgrade`); any other store by any standalone process
-/// ([`Upgrade::Standalone`]). Creating a new store is not an upgrade. A
-/// process whose host set [`REFUSE_UPGRADE_ENV`] refuses whatever its
-/// flags ([`Upgrade::for_this_process`]).
+/// A branch build run once inside a live repository could upgrade the store
+/// every worktree shares, after which the pinned build refused it. The store
+/// says who upgrades it, never where a binary sits: a store whose
+/// machine-local config marks it managed (`coordination.store.managed`,
+/// [`crate::managed`]) is upgraded only by an explicit [`Upgrade::Allow`]
+/// (its host's activation, or `--allow-store-upgrade`); any other store by
+/// any standalone process ([`Upgrade::Standalone`]). Creating a new store is
+/// not an upgrade. A process whose host set [`REFUSE_UPGRADE_ENV`] refuses
+/// whatever its flags ([`Upgrade::for_this_process`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Upgrade {
     /// Upgrade an older store, copying it first.
@@ -566,7 +576,7 @@ impl Upgrade {
     /// ([`with_store_upgrade`], its graph's `OpenOptions`), else this
     /// process's ([`Upgrade::for_this_process`]). So a linked host's call
     /// that refuses never upgrades a store through any path it takes,
-    /// whatever the process would do (REPOOPENPOLICY).
+    /// whatever the process would do.
     pub fn in_force() -> Self {
         UPGRADE_IN_SCOPE
             .with(std::cell::Cell::get)
@@ -622,9 +632,9 @@ pub struct ChainOutcomes {
 }
 
 /// A check run inside a write transaction once every command in it has
-/// applied, before it commits, over the same connection: `done`'s settle
-/// (A29 step 4), which evaluates the gate and appends `ledger.settle`
-/// there. `Ok(false)` refuses: the transaction rolls back and nothing is
+/// run, before the transaction commits, over the same connection.
+/// Settlement uses this check to evaluate the gate and append
+/// `ledger.settle`. `Ok(false)` refuses: the transaction rolls back and nothing is
 /// recorded; an error rolls it back too.
 pub type BeforeCommit<'h> = &'h mut dyn FnMut(&Connection) -> Result<bool, StoreError>;
 
@@ -759,7 +769,7 @@ type TableColumns = std::collections::BTreeMap<String, (String, bool, i64)>;
 /// One column as the structure check compares it: its name, its type in
 /// upper case, whether it's NOT NULL, and its place in the primary key (0
 /// when it's in none), as `pragma_table_info` gives them.
-type Column = (&'static str, &'static str, bool, i64);
+pub(crate) type Column = (&'static str, &'static str, bool, i64);
 
 /// Each table the structure check knows, with its columns (by name) as this
 /// build creates them: the definitions in `SCHEMA`, the mail schema and the
@@ -946,6 +956,7 @@ fn reference_columns(table: &str) -> Option<&'static [Column]> {
         .iter()
         .find(|(name, _)| *name == table)
         .map(|(_, columns)| *columns)
+        .or_else(|| schema_v9::reference_columns(table))
 }
 
 /// Each table's columns, from the creation definitions run in memory:
@@ -957,6 +968,7 @@ fn build_reference_columns() -> Result<std::collections::BTreeMap<String, TableC
     reference.execute_batch(SCHEMA)?;
     reference.execute_batch(crate::mail::MAIL_SCHEMA)?;
     reference.execute_batch(crate::ledger::LEDGER_SCHEMA)?;
+    crate::session::create_schema_9(&reference)?;
     let tables: Vec<String> = reference
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
         .query_map([], |row| row.get(0))?
@@ -995,35 +1007,7 @@ pub(crate) fn check_coordinator_structure(
             ));
         }
     };
-    let mut tables = vec![
-        ("meta", true),
-        ("journal", true),
-        ("state", true),
-        ("events", true),
-    ];
-    tables.push(("log", matches!(schema, "3" | "4" | "5" | "6" | "7" | "8")));
-    tables.extend(
-        [
-            "msg_links",
-            "msg_meta",
-            "msg_deferred",
-            "entries",
-            "entry_events",
-        ]
-        .map(|table| (table, matches!(schema, "4" | "5" | "6" | "7" | "8"))),
-    );
-    tables.extend(
-        [
-            "msg_rooms",
-            "msg_members",
-            "msg_messages",
-            "msg_bodies",
-            "msg_deliveries",
-        ]
-        .map(|table| (table, mail > 0)),
-    );
-    tables.push(("msg_decisions", mail >= 5));
-    for (table, required_table) in tables {
+    for (table, required_table) in schema_v9::coordinator_tables(schema, mail) {
         let kind: Option<String> = conn
             .query_row(
                 "SELECT type FROM sqlite_master WHERE name=?1",
@@ -1089,6 +1073,7 @@ fn check_initializable(conn: &Connection) -> Result<(), StoreError> {
 /// The upgrade opening this store makes, as `(from, to)` labels: none for a
 /// new store, one at this build's versions, or one no build here reads.
 fn upgrade_of(conn: &Connection) -> Result<Option<(String, String)>, StoreError> {
+    check_initializable(conn)?;
     let Some(schema) = meta(conn, "schema")? else {
         return Ok(None);
     };
@@ -1133,7 +1118,6 @@ fn probe_upgrade(path: &Path) -> Result<Option<(String, String)>, StoreError> {
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
             true,
         )?;
-        check_initializable(&probe)?;
         upgrade_of(&probe)
     };
     match probe(OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(read_only_error) {
@@ -1214,7 +1198,6 @@ fn probe_recovered_copy(path: &Path) -> Result<Option<(String, String)>, StoreEr
         &copy.0,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    check_initializable(&probe)?;
     upgrade_of(&probe)
 }
 
@@ -1363,7 +1346,6 @@ pub fn check_on_open(path: &Path) -> Result<OpenCheck, StoreError> {
             true,
         )?;
         let tx = conn.unchecked_transaction()?;
-        check_initializable(&tx)?;
         let upgrade = upgrade_of(&tx)?;
         let Some(schema) = meta(&tx, "schema")? else {
             return Ok(nothing.clone());
@@ -1423,13 +1405,12 @@ fn backup_path(path: &Path, from: &str, to: &str) -> PathBuf {
     }
 }
 
-/// Opens a connection to a store, or a copy of one, that commits
-/// durably (orchestrator, 2026-10-25, from lane 1): `synchronous=FULL`, so
-/// a commit reported done survives power loss, not just a crash of the
-/// process (`NORMAL` in WAL mode can lose the last commits), and on macOS
-/// `fullfsync`, since a plain fsync there leaves data in the drive's
-/// cache. The coordinator writes rarely, so the cost is a few ms a
-/// command. Set on every connection, read-only ones included, so no path
+/// Opens a connection to a store, or a copy of one, that commits durably:
+/// `synchronous=FULL`, so a commit reported done survives power loss, not
+/// just a crash of the process (`NORMAL` in WAL mode can lose the last
+/// commits), and on macOS `fullfsync`, since a plain fsync there leaves data
+/// in the drive's cache. The coordinator writes rarely, so the cost is a few
+/// ms a command. Set on every connection, read-only ones included, so no path
 /// opens one with weaker settings.
 pub(crate) fn open_durable(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
     open_durable_wait(path, flags, BUSY_WAIT)
@@ -1521,20 +1502,19 @@ fn open_durable_wait(
     {
         between();
     }
-    // A strict read in a process that forbids every store write (the
-    // CLI's `--read-only`) opens the -shm read-only (`readonly_shm`):
-    // SQLite then never writes it, not even a read mark after another
-    // process's commit, and reads the WAL into its own memory where the
-    // -shm can't serve it (LINKEDTIPREAD review 1 F1). Nor does it make
-    // one: a side file the last writer's close deleted after the check
-    // above is refused as a missing one is, with nothing created.
+    // A strict read in a process that forbids every store write (the CLI's
+    // `--read-only`) opens the -shm read-only (`readonly_shm`): SQLite then
+    // never writes it, not even a read mark after another process's commit,
+    // and reads the WAL into its own memory where the -shm can't serve it.
+    // Nor does it make one: a side file the last writer's close deleted after
+    // the check above is refused as a missing one is, with nothing created.
     //
     // A scoped strict read ([`without_store_writes`]: a library host's
     // read-only graph) keeps SQLite's normal -shm open: SQLite maps one
     // -shm per file per process, so a read-only mapping would make the
     // host's own writable opens fail, and couldn't keep them from writing
     // it anyway. It may take a read mark in the existing -shm, and makes
-    // no new file (root's ruling on review 2 F6).
+    // no new file.
     let readonly_shm = sides.is_some() && process_forbids_store_writes();
     let opened = (|| {
         let conn = if readonly_shm {
@@ -1723,11 +1703,9 @@ fn plain_fsync_allowed() -> bool {
     PLAIN_FSYNC.with(std::cell::Cell::get)
 }
 
-/// Syncs a backup copy, or its folder, with the full barrier, refusing
-/// every failure: a copy an upgrade relies on is durable or the upgrade
-/// doesn't start (edd-01a1878e, Storage; Terra's reviews of
-/// e821ea6e..a1412008, finding 3, and of 070dc919..0bf4a12a, finding 6).
-/// Where the full barrier isn't offered (`F_FULLFSYNC` on an SMB mount
+/// Syncs a backup copy, or its folder, with the full barrier, refusing every
+/// failure: a copy an upgrade relies on is durable or the upgrade doesn't
+/// start. Where the full barrier isn't offered (`F_FULLFSYNC` on an SMB mount
 /// answers ENOTSUP; some file systems answer EINVAL) it refuses, unless
 /// [`PLAIN_FSYNC_ENV`] accepts a plain `fsync`. Returns whether it settled
 /// for the plain one.
@@ -1841,7 +1819,7 @@ fn injected(_step: &'static str) -> Result<(), StoreError> {
 }
 
 /// Makes the store's entry in its folder, and the folder's entry in its
-/// parent (the folder may be new: `open_between` creates it, Terra #16445),
+/// parent (the folder may be new: `open_between` creates it),
 /// durable. Returns whether a sync settled for a plain `fsync`.
 fn sync_store_entries(dir: &Path) -> Result<bool, StoreError> {
     let mut weak = sync_entry(dir, "store_folder_sync")?;
@@ -1851,11 +1829,11 @@ fn sync_store_entries(dir: &Path) -> Result<bool, StoreError> {
     Ok(weak)
 }
 
-/// Syncs one folder with the full barrier, as [`sync`] does: where the
-/// file system refuses it (an SMB mount's `F_FULLFSYNC`), only
-/// [`PLAIN_FSYNC_ENV`] settles for a plain `fsync`, and says so (Terra
-/// #16506). A test's injected failure replaces the sync's own result, so
-/// a caller that dropped the result would be caught.
+/// Syncs one folder with the full barrier, as [`sync`] does: where the file
+/// system refuses it (an SMB mount's `F_FULLFSYNC`), only [`PLAIN_FSYNC_ENV`]
+/// settles for a plain `fsync`, and says so. A test's injected failure
+/// replaces the sync's own result, so a caller that dropped the result would
+/// be caught.
 fn sync_entry(dir: &Path, step: &'static str) -> Result<bool, StoreError> {
     Ok(File::open(dir).and_then(|folder| sync(&folder, step))?)
 }
@@ -1909,8 +1887,7 @@ fn sync_folder(dir: &Path, step: &'static str) -> Result<bool, StoreError> {
 /// `meta.backup_generation` before it was published), with its
 /// inode, length and modification time, so a proof never vouches for
 /// another file under the same name, a replacement on a file system that
-/// reuses inodes included (Terra's code review #8466, with the
-/// orchestrator's call). Device numbers change across reboots/remounts and
+/// reuses inodes included. Device numbers change across reboots/remounts and
 /// are not durable identity. A proof goes whenever its copy does
 /// ([`remove_copy`]).
 fn proof_path(copy: &Path) -> PathBuf {
@@ -1966,8 +1943,7 @@ fn write_proof(copy: &Path, generation: &str) -> Result<(), StoreError> {
     let text = proof_of(copy, generation)?;
     let proof = proof_path(copy);
     // A proof left by an earlier copy of this name can't vouch for this
-    // one (another generation): it goes, so this copy isn't left weak
-    // (Opus's code review #8408).
+    // one (another generation): it goes, so this copy isn't left weak.
     if std::fs::symlink_metadata(&proof).is_ok() {
         std::fs::remove_file(&proof)?;
     }
@@ -2065,14 +2041,12 @@ fn back_up_noting(
             [of.to_string_lossy()],
         )?;
         // Born marked weak, and the copy itself never loses the mark: the
-        // marker is this copy's own (never one the source inherited from
-        // a weak restore; Opus's code review #6264, finding 1), and a copy
-        // reads as fully synced only beside the proof written once the
-        // final folder barrier held ([`copy_barrier`]). So a lost write, a
-        // reader listing it before that barrier, or a removal that a crash
-        // undoes, leaves a copy marked weak, never strong (Terra's code
-        // reviews #6874, finding 3, and #7598, finding 1, with the
-        // orchestrator's call).
+        // marker is this copy's own (never one the source inherited from a
+        // weak restore), and a copy reads as fully synced only beside the
+        // proof written once the final folder barrier held
+        // ([`copy_barrier`]). So a lost write, a reader listing it before
+        // that barrier, or a removal that a crash undoes, leaves a copy
+        // marked weak, never strong.
         copy.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('backup_barrier', 'fsync')",
             [],
@@ -2084,14 +2058,12 @@ fn back_up_noting(
         copy.close().map_err(|(_, e)| e)?;
         weak |= sync(&File::open(&partial)?, "copy_sync")?;
         // The folder's barrier, tried before the publish (which also makes
-        // the partial's own name durable; Terra's code review #6273,
-        // finding 1).
+        // the partial's own name durable).
         let dir = partial.parent().unwrap_or(Path::new("."));
         weak |= sync_folder(dir, "copy_folder_barrier")?;
         // Published under the first free name: a link fails rather than
         // replace a copy another process published there first. Nothing is
-        // written to the copy after this (Terra's code review #6874,
-        // findings 1 and 4).
+        // written to the copy after this.
         let target = loop {
             let target = backup_path(path, from, to);
             match std::fs::hard_link(&partial, &target) {
@@ -2104,8 +2076,7 @@ fn back_up_noting(
         // The copy's name, and the partial's removal, are durable only once
         // the folder is synced. A copy whose folder can't be synced isn't
         // one to rely on: its name is removed again, and should a crash
-        // undo that removal, the copy is still marked weak (Terra's code
-        // reviews #6874, findings 1 and 2, and #7598, finding 1).
+        // undo that removal, the copy is still marked weak.
         let synced =
             injected("copy_folder_sync").and_then(|()| sync_folder(dir, "copy_folder_published"));
         match synced {
@@ -2433,8 +2404,7 @@ fn restore_checked(
             // One transaction, but a failure while SQLite finishes it (a
             // failed sync after the journal is cleared) can leave the copy
             // landed: so the store as it was stays, and the error says so,
-            // and how far that copy can be trusted (Terra's code review
-            // #6273, finding 2).
+            // and how far that copy can be trusted.
             let weak = if previous_weak {
                 " (synced with a plain fsync only: a power loss can lose it, so take a \
                  snapshot of whichever store you keep, without MDKG_STORE_PLAIN_FSYNC, once \
@@ -2532,7 +2502,7 @@ fn schema_error(key: &str, version: &str, ours: &str) -> StoreError {
 }
 
 /// The coordinator state as `conn`'s transaction reads it: the lease
-/// state an entry op's class is judged on (A27 rule 4).
+/// state an entry op's class is judged on.
 pub(crate) fn coordinator_in(conn: &Connection) -> Result<Coordinator, StoreError> {
     Ok(load(conn, 0)?.1)
 }
@@ -2714,10 +2684,10 @@ impl Store {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         if path.try_exists()? {
-            // A store found published may follow a creation whose entry
-            // syncs failed: they are made durable again before any write is
-            // acknowledged (Terra #16575). Idempotent. Only a creation
-            // reports a weaker barrier: this open made nothing.
+            // A store found published may follow a creation whose entry syncs
+            // failed: they are made durable again before any write is
+            // acknowledged. Idempotent. Only a creation reports a weaker
+            // barrier: this open made nothing.
             sync_store_entries(dir)?;
             return Ok(false);
         }
@@ -2750,7 +2720,7 @@ impl Store {
             Self::finish_open(tx, path, ttl, false, &mut committing)?;
             conn.close().map_err(|(_, error)| error)?;
             // The full barrier, or with the override a plain fsync, which
-            // the open reports (Terra #16506).
+            // the open reports.
             let weak = sync(&File::open(&temporary)?, "creation_sync")?;
             match rustix::fs::renameat_with(
                 rustix::fs::CWD,
@@ -2817,7 +2787,7 @@ impl Store {
         may_write()?;
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             // Folders made here are the owner's only, as the store files
-            // are (e2e N4); an existing folder keeps its mode.
+            // are; an existing folder keeps its mode.
             let mut folder = std::fs::DirBuilder::new();
             folder.recursive(true);
             #[cfg(unix)]
@@ -2946,8 +2916,7 @@ impl Store {
                 // after it leaves the outcome unknown, whatever a readback
                 // shows (after a failed WAL sync a commit frame can be on
                 // disk while the live index still reads schema 3), so the
-                // copy stays (edd-01a1878e, Storage; Terra's fourth
-                // review, finding 9).
+                // copy stays.
                 if let Some(copy) = &backup
                     && upgrading.is_some()
                     && !committing
@@ -2969,7 +2938,6 @@ impl Store {
         weak_copy: bool,
         committing: &mut bool,
     ) -> Result<Ms, StoreError> {
-        check_initializable(&tx)?;
         tx.execute_batch(SCHEMA)?;
         injected("creation_schema")?;
         tx.execute_batch(crate::mail::MAIL_SCHEMA)?;
@@ -2978,14 +2946,10 @@ impl Store {
             params![crate::mail::MAIL_SCHEMA_VERSION],
         )?;
         crate::mail::upgrade(&tx)?;
-        // Schema 4's flow tables, for a new store and for one this open
-        // upgrades (after its copy).
-        // And schema 8's watch lease, attempt and park tables (TWOM-U1K).
-        crate::ledger::create(&tx).and_then(|()| crate::watch_cursor::create(&tx))?;
-        let mail: String =
-            tx.query_row("SELECT value FROM meta WHERE key = 'msg_schema'", [], |r| {
-                r.get(0)
-            })?;
+        // Schema 4's flow tables, Schema 8's watch tables, and
+        // Schema 9's boot-disposition table and queue earliest-due indexes.
+        schema_v9::create(&tx)?;
+        let mail = meta(&tx, "msg_schema")?.unwrap_or_default();
         if mail != crate::mail::MAIL_SCHEMA_VERSION {
             return Err(schema_error(
                 "msg_schema",
@@ -3042,9 +3006,9 @@ impl Store {
         // back as it was, yet the outcome counts as unknown).
         injected("commit_failed")?;
         // Test-only: a real COMMIT error, from a deferred foreign key that
-        // fails at COMMIT, with SQLite rolling the upgrade back. It does
-        // not simulate a failed WAL sync after a commit frame (Terra's
-        // code review #5973, r2 #8); `after_commit` stands in for that.
+        // fails at COMMIT, with SQLite rolling the upgrade back. It does not
+        // simulate a failed WAL sync after a commit frame; `after_commit`
+        // stands in for that.
         #[cfg(test)]
         if FAIL_AT.with(|f| f.get()) == Some("deferred_fk") {
             tx.execute_batch(
@@ -3075,7 +3039,7 @@ impl Store {
 
     /// Whether this open created the store with a plain `fsync` only, where
     /// the file system refused the full barrier and [`PLAIN_FSYNC_ENV`]
-    /// accepted the weaker guarantee (Terra #16506).
+    /// accepted the weaker guarantee.
     pub fn created_weak(&self) -> bool {
         self.created_weak
     }
@@ -3253,8 +3217,7 @@ impl Store {
     /// applying no command: commits what it wrote when it passes, and rolls
     /// it back when it refuses (`Ok(false)`) or fails. For `done`'s rerun
     /// on a node whose done file main already holds, which needs no mark
-    /// and no work state, only the settle (Terra's code review #10631,
-    /// finding 1).
+    /// and no work state, only the settle.
     pub fn check_alone(&mut self, check: BeforeCommit<'_>) -> Result<bool, StoreError> {
         let tx = self
             .conn
@@ -3775,7 +3738,7 @@ fn replay_on(conn: &Connection, ttl: Ms) -> Result<Coordinator, StoreError> {
 mod tests {
     use super::*;
 
-    /// P2PARAMS: this process's policy comes from what its host said
+    /// This process's policy comes from what its host said
     /// (`--allow-store-upgrade`, the switch), never from where its binary
     /// is: unflagged it's standalone, which the store's marker decides;
     /// flagged it's allowed; the host's switch holds either. Any value but
@@ -3786,8 +3749,8 @@ mod tests {
         assert_eq!(Upgrade::of(true, false), Upgrade::Allow);
         assert_eq!(Upgrade::of(false, true), Upgrade::Held);
         assert_eq!(Upgrade::of(true, true), Upgrade::Held);
-        // A test binary is a build-folder build: before P2PARAMS it
-        // refused; it's standalone now, as an installed one is.
+        // A test binary is a build-folder build: before the managed marker
+        // it refused; it's standalone now, as an installed one is.
         assert_eq!(Upgrade::for_this_process(), Upgrade::Standalone);
         let set = |v: &str| switch_set(Some(std::ffi::OsStr::new(v)));
         assert!(!switch_set(None));
@@ -3810,7 +3773,10 @@ mod tests {
     #[test]
     fn the_reference_columns_are_the_schema_s() {
         let built = build_reference_columns().expect("reference");
-        for (table, columns) in REFERENCE_COLUMNS {
+        for (table, columns) in REFERENCE_COLUMNS
+            .iter()
+            .chain(schema_v9::REFERENCE_COLUMNS.iter())
+        {
             let made: Vec<String> = built
                 .get(*table)
                 .unwrap_or_else(|| panic!("the schema makes no table {table}"))
@@ -3837,7 +3803,7 @@ mod tests {
             let folder = dir.join("mdkg");
             let path = folder.join("coord.sqlite");
             drop(Store::open_with(&path, 100, Upgrade::Allow).unwrap());
-            let graph = "01a185ac-560e-76e0-91af-2c49dfc29b81";
+            let graph = "0192f3a4-0000-7000-8000-000000000c01";
             let mut reader = crate::events::Reader::open(&path, graph, None).unwrap();
             let missing = dir.join("missing-target");
             let link = if parent { &folder } else { &path };
@@ -4148,7 +4114,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// e2e N4: the folders an open creates for the store (`.git/mdkg`)
+    /// The folders an open creates for the store (`.git/mdkg`)
     /// are 0700; an existing one keeps its mode.
     #[cfg(unix)]
     #[test]
@@ -4336,9 +4302,9 @@ mod tests {
         let held = Store::open(&path, 1000).unwrap();
         forbid_store_writes();
         // The writer's close folds its WAL in and deletes both side files,
-        // after the check found them: the read-only -shm (LINKEDTIPREAD
-        // review 1 F1) can't be made, so the read is refused as one that
-        // finds them missing, and nothing is created or changed.
+        // after the check found them: the read-only -shm can't be made, so
+        // the read is refused as one that finds them missing, and nothing is
+        // created or changed.
         let closed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (seen, at) = (closed.clone(), path.clone());
         BETWEEN_CHECK_AND_OPEN.with(|hook| {
@@ -4370,12 +4336,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// LINKEDTIPREAD review 2 F6: a host that reads a store under a
-    /// scoped write ban (a read-only graph's call) and writes it (a write
-    /// graph's call) in one process, on two threads, while another
-    /// process holds the store open so its side files stay. The scoped
-    /// read, opened first, keeps SQLite's normal -shm mapping, so the
-    /// writer still opens and writes, and the read isn't refused.
+    /// A host that reads a store under a scoped write ban (a read-only
+    /// graph's call) and writes it (a write graph's call) in one process, on
+    /// two threads, while another process holds the store open so its side
+    /// files stay. The scoped read, opened first, keeps SQLite's normal -shm
+    /// mapping, so the writer still opens and writes, and the read isn't
+    /// refused.
     #[test]
     fn a_scoped_strict_read_and_a_writer_share_one_process() {
         let dir =
@@ -4858,7 +4824,7 @@ mod tests {
         let committed = content(&source);
         std::fs::copy(&source, &crashed).unwrap();
         let mut events =
-            crate::events::Reader::open(&crashed, "01a185ac-560e-76e0-91af-2c49dfc29b81", None)
+            crate::events::Reader::open(&crashed, "0192f3a4-0000-7000-8000-000000000c01", None)
                 .unwrap();
         let writer = Connection::open(&source).unwrap();
         writer
@@ -4887,14 +4853,14 @@ mod tests {
             matches!(error, StoreError::ReadRecoveryRequired(_)),
             "{error}"
         );
-        // Store errors name no command; the CLI's hint does (#17360).
+        // Store errors name no command; the CLI's hint does.
         assert!(!error.to_string().contains("msg inbox"), "{error}");
         assert!(matches!(
             crate::events::head(&crashed).unwrap_err(),
             StoreError::ReadRecoveryRequired(_)
         ));
         for error in [
-            crate::events::Reader::open(&crashed, "01a185ac-560e-76e0-91af-2c49dfc29b81", None)
+            crate::events::Reader::open(&crashed, "0192f3a4-0000-7000-8000-000000000c01", None)
                 .unwrap_err(),
             events.poll(1).unwrap_err(),
         ] {
@@ -5080,11 +5046,11 @@ mod tests {
         out
     }
 
-    /// REPOOPENPOLICY: an in-process call's policy holds for every open on
-    /// its thread that names none ([`Store::open`], [`Store::open_for_repo`]),
-    /// whatever the process's is, nested calls included, and is restored
-    /// after, a panic included; another thread keeps the process's. An
-    /// older store under a refusing call's policy is untouched.
+    /// An in-process call's policy holds for every open on its thread that
+    /// names none ([`Store::open`], [`Store::open_for_repo`]), whatever the
+    /// process's is, nested calls included, and is restored after, a panic
+    /// included; another thread keeps the process's. An older store under a
+    /// refusing call's policy is untouched.
     #[test]
     fn a_call_s_upgrade_policy_holds_on_its_thread_and_is_restored_after() {
         let process = Upgrade::for_this_process();
@@ -5132,12 +5098,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// REFUSEUPGRADE review 1 F2: the refusal's cause is the policy the
-    /// caller passed, never inferred from the process. An explicit
-    /// [`Upgrade::Refuse`] is [`StoreError::UpgradeRefused`] and only
-    /// [`Upgrade::Held`] is [`StoreError::UpgradeHeld`], at the first check
-    /// and under the write lock (a restore swapping an older store in
-    /// between); neither changes the store.
+    /// The refusal's cause is the policy the caller passed, never inferred
+    /// from the process. An explicit [`Upgrade::Refuse`] is
+    /// [`StoreError::UpgradeRefused`] and only [`Upgrade::Held`] is
+    /// [`StoreError::UpgradeHeld`], at the first check and under the write
+    /// lock (a restore swapping an older store in between); neither changes
+    /// the store.
     #[test]
     fn only_a_held_policy_reports_the_switch_and_no_refusal_changes_the_store() {
         let dir = std::env::temp_dir().join(format!(
@@ -5190,9 +5156,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Review of 527ae8c: a restore that swaps an older store in after the
-    /// first check is caught under the write lock, and the refusal leaves
-    /// the restored store's content as the restore left it.
+    /// A restore that swaps an older store in after the first check is caught
+    /// under the write lock, and the refusal leaves the restored store's
+    /// content as the restore left it.
     #[test]
     fn a_restore_racing_the_open_is_refused_and_left_alone() {
         let dir = std::env::temp_dir().join(format!(
@@ -5380,9 +5346,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Review of 60cd287: while a refusing process has the store open, a
-    /// restore can't replace it, even when the store was in rollback mode
-    /// (an undone restore leaves it so).
+    /// While a refusing process has the store open, a restore can't replace
+    /// it, even when the store was in rollback mode (an undone restore leaves
+    /// it so).
     #[test]
     fn an_open_store_keeps_a_restore_out() {
         let dir = std::env::temp_dir().join(format!(
@@ -5409,9 +5375,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Review of 60cd287: one crash in rollback mode leaves a hot journal;
-    /// a refusing process rolls it back (the store's last committed state)
-    /// and opens a store at this schema.
+    /// One crash in rollback mode leaves a hot journal; a refusing process
+    /// rolls it back (the store's last committed state) and opens a store at
+    /// this schema.
     #[test]
     fn a_hot_journal_doesnt_lock_out_a_refusing_process() {
         let dir = std::env::temp_dir().join(format!(
@@ -5640,8 +5606,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Orchestrator, 2026-10-25 (lane 1, room #63): every store connection
-    /// commits durably, whatever the upgrade policy.
+    /// Every store connection commits durably, whatever the upgrade policy.
     #[test]
     fn store_connections_commit_durably() {
         let dir = std::env::temp_dir().join(format!(
@@ -5671,8 +5636,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Review of ba8f2a6: every refusal after the journal-mode switch puts
-    /// the store's mode back, or says it couldn't, and changes nothing.
+    /// Every refusal after the journal-mode switch puts the store's mode
+    /// back, or says it couldn't, and changes nothing.
     #[test]
     fn restore_refusals_put_the_journal_mode_back_or_say_so() {
         let dir = std::env::temp_dir().join(format!(
@@ -5729,8 +5694,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Review of 0b5cee0: every store connection waits the full 30 s for a
-    /// busy store (rusqlite's own default is 5 s), whatever it's opened as.
+    /// Every store connection waits the full 30 s for a busy store
+    /// (rusqlite's own default is 5 s), whatever it's opened as.
     #[test]
     fn every_store_connection_waits_thirty_seconds() {
         let dir = std::env::temp_dir().join(format!(
@@ -5799,7 +5764,7 @@ mod tests {
         conn.execute("UPDATE meta SET value = '3' WHERE key = 'schema'", [])
             .expect("schema 3");
         // Without the tables schema 4 adds, so a test sees a failed
-        // upgrade leave none behind (Terra's code review #6273, finding 4).
+        // upgrade leave none behind.
         conn.execute_batch(&schema_4_tables().iter().fold(String::new(), |mut sql, t| {
             sql.push_str(&format!("DROP TABLE {t};"));
             sql
@@ -5840,7 +5805,7 @@ mod tests {
         let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
             .expect("dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.to_string_lossy().contains(".pre-3+msg5-to-8+msg5"))
+            .filter(|p| p.to_string_lossy().contains(".pre-3+msg5-to-9+msg5"))
             .filter(|p| !p.to_string_lossy().ends_with(".synced"))
             .collect();
         out.sort();
@@ -5854,8 +5819,7 @@ mod tests {
 
     /// First creation on a file system with no full barrier (an SMB
     /// mount's F_FULLFSYNC): refused with the override named, nothing
-    /// published; with the override, created and reported weak, once
-    /// (Terra #16506).
+    /// published; with the override, created and reported weak, once.
     #[test]
     fn a_first_store_without_a_full_barrier_needs_the_override_and_says_so() {
         let dir = std::env::temp_dir().join(format!(
@@ -5906,9 +5870,9 @@ mod tests {
             panic!("an unsynced folder entry is an error")
         };
         assert!(error.to_string().contains("store_parent_sync"), "{error}");
-        // Terra #16575: the store is published now; a retry syncs the
-        // entries again before acknowledging anything, so it fails the same
-        // way while the sync does.
+        // The store is published now; a retry syncs the entries again before
+        // acknowledging anything, so it fails the same way while the sync
+        // does.
         assert!(path.exists(), "published before the failed sync");
         for step in ["store_parent_sync", "store_folder_sync"] {
             FAIL_AT.with(|f| f.set(Some(step)));
@@ -5957,8 +5921,7 @@ mod tests {
             FAIL_AT.with(|f| f.set(None));
             assert!(failed.is_err(), "{step}");
             assert_eq!(schema_at(&path), "3", "{step}: nothing upgraded");
-            // No copy is left at any step, published or partial (Opus's
-            // #6817, minor 2; Terra's #6874, finding 2).
+            // No copy is left at any step, published or partial.
             assert!(copies_beside(&path).is_empty(), "{step}: no copy left");
             drop(Store::open_with(&path, 1_000, Upgrade::Allow).expect("retry"));
             assert_eq!(schema_at(&path), SCHEMA_VERSION);
@@ -6016,7 +5979,7 @@ mod tests {
         assert_eq!(by_path(&full), None);
         // The full copy is still marked in itself: only its proof, written
         // once the final folder barrier held, lifts the mark, and a proof
-        // of another file doesn't (Terra's #7598, finding 1).
+        // of another file doesn't.
         let marked = Connection::open(&full).expect("conn");
         assert_eq!(
             meta(&marked, "backup_barrier").expect("meta").as_deref(),
@@ -6035,8 +5998,7 @@ mod tests {
             "the copy first took the full barrier"
         );
         // The weak copy's marker doesn't stay in the live store, and a
-        // full-barrier copy taken after it isn't labelled weak (Opus's code
-        // review #6264, finding 1; Terra's #6273, finding 3).
+        // full-barrier copy taken after it isn't labelled weak.
         let conn = Connection::open(&path).expect("conn");
         assert_eq!(meta(&conn, "backup_barrier").expect("meta"), None);
         drop(conn);
@@ -6045,8 +6007,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Terra's code review #6273, finding 1: a copy whose folder only a
-    /// plain fsync could sync, before its publish or after, is marked.
+    /// A copy whose folder only a plain fsync could sync, before its publish
+    /// or after, is marked.
     #[test]
     fn a_folder_that_settles_for_a_plain_fsync_marks_the_copy() {
         for step in ["copy_folder_barrier", "copy_folder_published"] {
@@ -6063,8 +6025,7 @@ mod tests {
             PLAIN_FSYNC.with(|f| f.set(false));
             FAIL_AT.with(|f| f.set(None));
             // Weak before the publish or after it: the copy keeps its own
-            // mark, with no proof beside it (Terra's #7598, finding 1,
-            // with the orchestrator's call).
+            // mark, with no proof beside it.
             let copy = copy.expect("snapshot");
             let listed = backups(&path).expect("backups");
             let found = listed.iter().find(|b| b.path == copy).expect("listed");
@@ -6074,8 +6035,8 @@ mod tests {
         }
     }
 
-    /// Terra's code review #6273, finding 2: a restore whose write fails
-    /// after a weak first copy says that copy is weak.
+    /// A restore whose write fails after a weak first copy says that copy is
+    /// weak.
     #[test]
     fn a_failed_restore_says_its_first_copy_is_weak() {
         let dir =
@@ -6114,7 +6075,7 @@ mod tests {
         assert_eq!(schema_at(&path), "3");
         assert!(copies_beside(&path).is_empty());
         // Its proof went with it, and the retry's copy, under the same
-        // name, reads fully synced (Opus's #8408; Terra's #8466).
+        // name, reads fully synced.
         let names = |p: &Path| -> Vec<String> {
             std::fs::read_dir(p.parent().expect("dir"))
                 .expect("dir")

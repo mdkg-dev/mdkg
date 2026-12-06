@@ -1,5 +1,5 @@
 //! Property: writing any valid frontmatter and parsing it back is lossless,
-//! including keys no template knows (edd-1 invariant 20).
+//! including keys no template knows.
 
 use mdkg_format::frontmatter::{self, Frontmatter, Value};
 use proptest::prelude::*;

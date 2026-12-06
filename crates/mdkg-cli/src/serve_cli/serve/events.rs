@@ -1,16 +1,15 @@
-//! `GET /v1/events` (API v1 A9, A10, A15): the event stream as SSE, each
-//! `data:` line the line `mdkg msg watch --json` prints, because both are
-//! the kernel's one stream (`mdkg_api::events::watch`, msg.watch's stream
-//! handler), opened in this process through the registry's dispatcher.
-//! So the two transports can't drift apart (dec-01a18dd9), and no child
-//! process runs.
+//! `GET /v1/events`: the event stream as SSE, each `data:` line the line
+//! `mdkg msg watch --json` prints, because both are the kernel's one stream
+//! (`mdkg_api::events::watch`, msg.watch's stream handler), opened in this
+//! process through the registry's dispatcher. So the two transports can't
+//! drift apart, and no child process runs.
 //!
 //! - **The query** is the request: `after` (a cursor, or `start`), `types`
 //!   (comma-separated), `channel` (repeatable), `mailbox`. Anything else,
 //!   or a repeated `after` or `mailbox`, is refused. `Last-Event-ID` is
 //!   never read: a client resumes with `after`.
 //! - **A refusal at the start** (a bad or reset cursor) is the envelope
-//!   `msg watch` gives, with its failure's status (A12).
+//!   `msg watch` gives, with its failure's status.
 //! - **The frames:** an event's SSE `id:` is its `cursor` when it's
 //!   durable, its `event:` its `type`. A failure after the start is a last
 //!   `mdkg.stream.error` frame.

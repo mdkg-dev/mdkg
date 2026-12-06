@@ -1,4 +1,4 @@
-//! The nonce cache (S7, R15, R109).
+//! The nonce cache.
 //!
 //! Each nonce is kept for at least 120 s of monotonic time after it was
 //! inserted, and at least until its signature's `created` plus 65 s on the
@@ -24,7 +24,7 @@ use std::io;
 
 use crate::boot::{BootId, Observed};
 
-/// The signature window (S7): `created` within 60 s of the wall clock.
+/// The signature window: `created` within 60 s of the wall clock.
 pub const WINDOW_S: i64 = 60;
 /// Monotonic retention after insertion.
 pub const MONO_RETENTION: Duration = Duration::from_secs(120);
@@ -83,15 +83,14 @@ impl NonceCache {
 
     /// Checks `nonce` for `key_id` and inserts it in one step. Call only
     /// after the signature verified, so an unsigned request can't fill the
-    /// cache, and before the body is read (S5).
+    /// cache, and before the body is read.
     ///
     /// `observe` (the boot id's [`crate::boot::Boot::observe`]) runs under
     /// the cache's lock, and the boot id and the window are checked again
     /// against that reading. A prune holds the same lock, so a request
     /// that verified slowly can't insert against a reading older than a
     /// prune that dropped its nonce: a nonce is pruned only once the wall
-    /// clock is past `created` + 65 s, where the window refuses it (Terra
-    /// 1 #6697).
+    /// clock is past `created` + 65 s, where the window refuses it.
     pub fn check_and_insert(
         &self,
         key_id: &str,
@@ -113,12 +112,12 @@ impl NonceCache {
     /// boot and window checks again against a second reading, and the
     /// insert. While the cache has room, of concurrent copies of one
     /// request only the first is charged and the rest are refused as
-    /// replays. A full cache charges before it refuses (#7651), and since
-    /// it inserts nothing, each copy sent to it is charged, then refused:
-    /// by the charge's own refusal when its rate is spent, otherwise as
-    /// full (Terra 7 #8463). A refusal after the charge keeps the charge, and a charge
-    /// that refuses inserts nothing (orchestrator #7118, Terra 3 #7115). `charge` must be quick
-    /// and take no lock that is held while this cache's is taken.
+    /// replays. A full cache charges before it refuses, and since it
+    /// inserts nothing, each copy sent to it is charged, then refused: by
+    /// the charge's own refusal when its rate is spent, otherwise as full.
+    /// A refusal after the charge keeps the charge, and a charge that
+    /// refuses inserts nothing. `charge` must be quick and take no lock
+    /// that is held while this cache's is taken.
     pub fn check_charge_insert<E>(
         &self,
         key_id: &str,
@@ -148,7 +147,7 @@ impl NonceCache {
         }
         // A full cache charges first, so repeated sends of a fresh
         // request are limited like any other before the scan and the
-        // refusal (orchestrator #7651, Terra 2 #7643).
+        // refusal.
         let full = kept.len() >= self.capacity && !kept.contains_key(&key);
         charge()?;
         if full {
@@ -159,7 +158,7 @@ impl NonceCache {
         }
         // The charge may have waited on its own lock: the boot and the
         // window are checked again, still under this one, before the
-        // insert (#7651).
+        // insert.
         let Ok(at) = observe() else {
             return Ok(Check::Unobserved);
         };
@@ -212,17 +211,16 @@ impl Default for NonceCache {
 mod tests {
     #[test]
     fn of_n_concurrent_copies_one_is_charged_whatever_the_interleaving() {
-        // Terra 2 #7643: the replay check, the charge and the insert are
-        // one critical section, so the outcome doesn't depend on how the
-        // threads interleave: exactly one copy is Fresh and charged.
+        // The replay check, the charge and the insert are one critical
+        // section, so the outcome doesn't depend on how the threads
+        // interleave: exactly one copy is Fresh and charged.
         let clocks = Arc::new(ManualClocks::at(T0));
         let boot = Arc::new(Boot::start(&*clocks).expect("boot"));
         let cache = Arc::new(NonceCache::default());
         let charged = Arc::new(AtomicUsize::new(0));
         let id = boot.current(&*clocks).expect("boot");
         // Every copy is released at once, and the first charge holds the
-        // section long enough for the rest to be waiting on it (Terra 4
-        // #8189).
+        // section long enough for the rest to be waiting on it.
         let start = Arc::new(std::sync::Barrier::new(16));
         let threads: Vec<_> = (0..16)
             .map(|_| {
@@ -261,7 +259,7 @@ mod tests {
 
     #[test]
     fn a_full_cache_charges_before_refusing_and_a_slow_charge_rechecks_the_clocks() {
-        // #7651: on a full cache the charge comes first, so a refusing
+        // On a full cache the charge comes first, so a refusing
         // charge limits repeated sends; and a charge that waited past the
         // window leaves the request refused for skew, not inserted.
         let clocks = Arc::new(ManualClocks::at(T0));
@@ -291,9 +289,9 @@ mod tests {
 
     #[test]
     fn a_boot_rotation_inside_the_charge_inserts_nothing() {
-        // Terra 4 #8189: a backward wall-clock step while the charge runs
-        // rotates the boot id; the second reading sees it, and the request
-        // is refused for the new boot with no nonce kept.
+        // A backward wall-clock step while the charge runs rotates the boot
+        // id; the second reading sees it, and the request is refused for
+        // the new boot with no nonce kept.
         let clocks = Arc::new(ManualClocks::at(T0));
         let boot = Boot::start(&*clocks).expect("boot");
         let id = boot.current(&*clocks).expect("boot");

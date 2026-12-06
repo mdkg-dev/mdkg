@@ -1,10 +1,10 @@
-//! REACH1 R10: a stand-in for a second machine, end to end. Two clones
-//! with separate git common dirs, so separate stores: the hub H, and the
-//! stand-in S, whose machine-local config routes it to H with the
-//! transport `mdkg --root H serve --stdio` (written by `machine join`).
-//! Every command S runs, and every MCP tool, runs on H's store; S's own
-//! store is never created. With the transport's failures (R4, R5), the
-//! far side's refusals (R3), the join's undo (R7) and the hooks (R8).
+//! A stand-in for a second machine, end to end. Two clones with separate git
+//! common dirs, so separate stores: the hub H, and the stand-in S, whose
+//! machine-local config routes it to H with the transport
+//! `mdkg --root H serve --stdio` (written by `machine join`). Every command S
+//! runs, and every MCP tool, runs on H's store; S's own store is never
+//! created. With the transport's failures (R4, R5), the far side's refusals
+//! (R3), the join's undo (R7) and the hooks (R8).
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -775,7 +775,7 @@ fn a_routed_checkout_never_touches_its_own_store() {
             "{args:?}"
         );
     }
-    // Review 2 F1: a machine-local config that no longer reads as config:
+    // A machine-local config that no longer reads as config:
     // still refused, and the store still untouched, read-only reads too.
     fs::write(s.join(".git/mdkg/config.local.json"), "{ not JSON").expect("broken config");
     for args in [
@@ -829,7 +829,7 @@ fn a_routed_read_only_read_writes_nothing_on_the_hub() {
         ],
     );
     // A read-only request opens the store for itself first, so the WAL
-    // it finds missing may be left there empty (REACHHOOKS F2): no content.
+    // it finds missing may be left there empty: no content.
     let bytes = || {
         let wal = store(&hub).with_file_name("coord.sqlite-wal");
         (
@@ -1085,7 +1085,7 @@ fn the_far_side_answers_by_id_and_refuses_people_and_host_operations() {
 
 /// R7: a join whose `status` check fails keeps nothing; R8: a routed
 /// checkout's stop rules say `remote.hook_unsupported` and allow, an
-/// unbound edit is refused (REACHHOOKS R3), and no hook opens a store.
+/// unbound edit is refused, and no hook opens a store.
 #[test]
 fn a_failed_join_keeps_nothing_and_routed_hooks_allow_with_a_notice() {
     let (f, graph) = Fixture::new();
@@ -1125,7 +1125,7 @@ fn a_failed_join_keeps_nothing_and_routed_hooks_allow_with_a_notice() {
         !String::from_utf8_lossy(&out.stdout).contains("block"),
         "{out:?}"
     );
-    // REACHHOOKS R3: an unbound Codex session's edit is refused, as on any
+    // An unbound Codex session's edit is refused, as on any
     // checkout: the owner checks its lease, so the actor must be sure.
     fs::write(s.join("notes.txt"), "a\n").expect("a file");
     let edit = json!({"session_id": "019a1111-1111-7111-8111-111111111111", "cwd": s,
@@ -1140,12 +1140,12 @@ fn a_failed_join_keeps_nothing_and_routed_hooks_allow_with_a_notice() {
     assert!(!store(&s).exists(), "the hooks opened no store");
 }
 
-/// REACHHOOKS R1, R2: a routed checkout's hooks ask the hub. The session
-/// start names the stand-in's mail on H, marking nothing shown there (its
-/// ack is still refused); an edit is placed in S and refused until S's
-/// actor holds its lease on H, and git's folder is refused without asking;
-/// git's pre-commit refuses an agent's staged file H shows no lease on,
-/// and passes it once leased. S's store is never made.
+/// A routed checkout's hooks ask the hub. The session start names the
+/// stand-in's mail on H, marking nothing shown there (its ack is still
+/// refused); an edit is placed in S and refused until S's actor holds its
+/// lease on H, and git's folder is refused without asking; git's pre-commit
+/// refuses an agent's staged file H shows no lease on, and passes it once
+/// leased. S's store is never made.
 #[test]
 fn a_routed_checkout_s_hooks_ask_the_hub_for_mail_and_leases() {
     let (f, graph) = Fixture::new();
@@ -1253,11 +1253,11 @@ fn a_routed_checkout_s_hooks_ask_the_hub_for_mail_and_leases() {
     assert!(!store(&s).exists(), "the hooks opened no store");
 }
 
-/// REACHHOOKS R3: a hub that doesn't answer within the rule's deadline (a
-/// transport that hangs, or one that can't start), or a machine-local
-/// config that can't be read (REACH1 review 2 F1: it may route here): the
-/// session start says the mail is unavailable, an edit is refused, and
-/// each hook ends well before the hanging transport would.
+/// A hub that doesn't answer within the rule's deadline (a transport that
+/// hangs, or one that can't start), or a machine-local config that can't be
+/// read (it may route here): the session start says the mail is unavailable,
+/// an edit is refused, and each hook ends well before the hanging transport
+/// would.
 #[test]
 fn a_routed_hook_that_can_t_reach_the_hub_says_so_and_refuses_edits() {
     const MISSING_TRANSPORT: &str = "/nonexistent/mdkg";
@@ -1330,8 +1330,8 @@ fn claude_write(dir: &Path, path: &Path) -> Value {
         "tool_name": "Write", "tool_input": {"file_path": path, "content": "b\n"}})
 }
 
-/// REACHHOOKS review 1 F2: a hook's reads create no store on a hub that
-/// has none, and change none on a hub that has one.
+/// A hook's reads create no store on a hub that has none, and change none on
+/// a hub that has one.
 #[test]
 fn a_routed_hook_s_reads_neither_create_nor_change_the_hub_s_store() {
     let (f, graph) = Fixture::new();
@@ -1342,7 +1342,7 @@ fn a_routed_hook_s_reads_neither_create_nor_change_the_hub_s_store() {
     let started = json!({"hook_event_name": "SessionStart", "session_id": "s-1", "cwd": s, "source": "startup"});
     let out = f.hook(&s, "standin-worker", "claude", "SessionStart", &started);
     assert!(out.status.success(), "{out:?}");
-    // Review 2 F2: no store yet is no mail, not unavailable mail.
+    // No store yet is no mail, not unavailable mail.
     assert!(
         String::from_utf8_lossy(&out.stdout).trim().is_empty(),
         "{out:?}"
@@ -1437,10 +1437,9 @@ fn a_routed_session_notice_reports_crash_recovery_and_leaves_the_journal() {
     );
 }
 
-/// REACHHOOKS review 1 F1: the owner checks the lease on the routed
-/// checkout's own branch, never its own: a lease taken on `main` doesn't
-/// let the stand-in edit once it works on `feature`, with lease scope
-/// `branch`.
+/// The owner checks the lease on the routed checkout's own branch, never its
+/// own: a lease taken on `main` doesn't let the stand-in edit once it works
+/// on `feature`, with lease scope `branch`.
 #[test]
 fn a_routed_lease_check_asks_for_the_stand_in_s_branch() {
     let (f, graph) = Fixture::new();
@@ -1468,9 +1467,9 @@ fn a_routed_lease_check_asks_for_the_stand_in_s_branch() {
 const SLOW_ANSWERS: &str =
     "\"$0\" \"$@\" | while IFS= read -r answer; do sleep 2; printf '%s\\n' \"$answer\"; done";
 
-/// REACHHOOKS review 1 F3: one budget for the hook, however many paths it
-/// asks about: three leased staged files whose answers take two seconds
-/// each don't fit a five-second rule, so the agent's commit is refused.
+/// One budget for the hook, however many paths it asks about: three leased
+/// staged files whose answers take two seconds each don't fit a five-second
+/// rule, so the agent's commit is refused.
 #[test]
 fn a_routed_pre_commit_has_one_budget_for_every_staged_path() {
     let (f, graph) = Fixture::new();
@@ -1505,9 +1504,8 @@ fn a_routed_pre_commit_has_one_budget_for_every_staged_path() {
     );
 }
 
-/// REACHHOOKS review 1 F4: a graph nested in its repository is routed by
-/// the graph's own root, which pre-commit finds from `--root`, not the
-/// repository's top.
+/// A graph nested in its repository is routed by the graph's own root, which
+/// pre-commit finds from `--root`, not the repository's top.
 #[test]
 fn a_nested_graph_s_pre_commit_asks_the_hub_by_the_graph_s_root() {
     let (f, _) = Fixture::new();
@@ -1568,11 +1566,11 @@ fn a_nested_graph_s_pre_commit_asks_the_hub_by_the_graph_s_root() {
     assert!(!store(&s).exists(), "no local store");
 }
 
-/// TWOM-U1K R5 (with R1, R2, N1): the watch lease holds across separate
-/// `serve --stdio` processes on the hub. While one far side's named wait
-/// waits, another's wait on the same mailbox and watch, with another
-/// filter, is refused busy; the first wakes for its thread's mail only,
-/// with an attempt token the other process acks under.
+/// The watch lease holds across separate `serve --stdio` processes on the
+/// hub. While one far side's named wait waits, another's wait on the same
+/// mailbox and watch, with another filter, is refused busy; the first wakes
+/// for its thread's mail only, with an attempt token the other process acks
+/// under.
 #[test]
 fn separate_stdio_far_sides_share_one_watch_lease() {
     let (f, graph) = Fixture::new();
@@ -1612,7 +1610,7 @@ fn separate_stdio_far_sides_share_one_watch_lease() {
                     "msg.watch_busy" => break 'armed waiting,
                     "msg.wait_timeout" => {
                         // B's process keeps the lease it timed out with
-                        // (U1K2) until it completes the watch.
+                        // until it completes the watch.
                         let done = ask_b(line(
                             "b2",
                             "msg.wait",
@@ -1663,11 +1661,10 @@ fn separate_stdio_far_sides_share_one_watch_lease() {
     far_a.wait().ok();
 }
 
-/// TWOM-U1K F6, A5: a `serve --stdio` connection closed while its named
-/// wait waits (the near side gone, its process still running the wait)
-/// cancels that wait, which releases its lease: a replacement on another
-/// connection isn't busy, and the closed side answers `api.draining` and
-/// exits.
+/// A `serve --stdio` connection closed while its named wait waits (the near
+/// side gone, its process still running the wait) cancels that wait, which
+/// releases its lease: a replacement on another connection isn't busy, and
+/// the closed side answers `api.draining` and exits.
 #[test]
 fn a_closed_stdio_connection_releases_its_waits_lease() {
     let (f, graph) = Fixture::new();
@@ -1744,12 +1741,12 @@ fn a_closed_stdio_connection_releases_its_waits_lease() {
     assert!(far_b.wait().expect("far side B").success());
 }
 
-/// TWOM-U1K2 R1-R4, N2: between two arms of a named watch, the lease
-/// stays with the live `serve --stdio` process that ran them: another
-/// process trying in that gap is busy, whether the arm ended with a page
-/// or a timeout, and the holder's next arm resumes it. Its completion
-/// (`done`) frees it at once; after one, its next arm starts afresh; and
-/// once its process is gone, the next waiter takes it at once.
+/// Between two arms of a named watch, the lease stays with the live
+/// `serve --stdio` process that ran them: another process trying in that
+/// gap is busy, whether the arm ended with a page or a timeout, and the
+/// holder's next arm resumes it. Its completion (`done`) frees it at once;
+/// after one, its next arm starts afresh; and once its process is gone, the
+/// next waiter takes it at once.
 #[test]
 fn a_live_stdio_holder_keeps_its_watch_between_arms_until_done() {
     let (f, graph) = Fixture::new();
@@ -1795,8 +1792,8 @@ fn a_live_stdio_holder_keeps_its_watch_between_arms_until_done() {
     assert_eq!(b5["envelope"]["ok"], true, "{b5}");
     let a5 = ask_a(line("a5", arm.clone()));
     assert_eq!(a5["envelope"]["ok"], true, "{a5}");
-    // A's process has exited but isn't reaped yet (review 1 F1): B takes
-    // its kept lease at once all the same.
+    // A's process has exited but isn't reaped yet: B takes its kept lease at
+    // once all the same.
     drop(ask_a);
     let pid = far_a.id();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1888,14 +1885,13 @@ fn store_locks(pid: u32, clone: &Path) -> Vec<String> {
         .collect()
 }
 
-/// REACHHOOKS review 2 F5: a far side keeps no store connection across
-/// requests. A held one's shared lock on the store is dropped by the next
-/// read-only request's strict header read, a plain open and close of the
-/// file (IDLEDEFECTS defect 1), after which a writer can close the store
-/// last and delete the side files under it, losing the far side's next
-/// write. Between requests the far side holds no lock on the store's files
-/// at all, and with another process closing the store last, and a second
-/// far side holding it with new side files and writing, every write is
+/// A far side keeps no store connection across requests. A held one's shared
+/// lock on the store is dropped by the next read-only request's strict header
+/// read, a plain open and close of the file, after which a writer can close
+/// the store last and delete the side files under it, losing the far side's
+/// next write. Between requests the far side holds no lock on the store's
+/// files at all, and with another process closing the store last, and a
+/// second far side holding it with new side files and writing, every write is
 /// kept. (With this machine's SQLite the held `-shm` lock kept the side
 /// files, so the loss itself didn't reproduce; the dropped lock did.)
 #[test]
@@ -2058,7 +2054,7 @@ fn peer_status_join_mail_and_disk_recovery() {
     assert_eq!(envelope["ok"], true, "{status}");
     let data = &envelope["data"];
     assert_eq!(data["peer"]["name"], "mac");
-    assert_eq!(data["schema_version"], "8");
+    assert_eq!(data["schema_version"], "9");
     assert!(
         data["features"]
             .as_array()
@@ -2131,7 +2127,7 @@ fn peer_status_join_mail_and_disk_recovery() {
     assert!(!near.join(".git/mdkg/config.local.json").exists());
     let (joined, _) = join(&["--peer", "mac", "--transport", MDKG]);
     assert_eq!(joined["data"]["peer"]["actor"], "lane-a", "{joined}");
-    assert_eq!(joined["data"]["hub_schema_version"], "8");
+    assert_eq!(joined["data"]["hub_schema_version"], "9");
     enroll(&f, &graph, 0);
     let (mut far, mut ask) = stdio_at(&hub, Some(&f.0), &["--peer", "mac"]);
     for _ in 0..2 {
@@ -2346,13 +2342,13 @@ sed "s/REQUEST_ID/$id/" "$0""#;
             &[],
         )
     };
-    let status = json!({"schema_version":"8","features":["peer_v1","watch_lease_v1","disk_full_v1"],"build_commit":"unknown","peer":{"name":"mac","actor":"lane-a","graph_id":graph,"mailbox":"lane-a","verbs":["coordination.status"]}});
+    let status = json!({"schema_version":"9","features":["peer_v1","watch_lease_v1","disk_full_v1"],"build_commit":"unknown","peer":{"name":"mac","actor":"lane-a","graph_id":graph,"mailbox":"lane-a","verbs":["coordination.status"]}});
     for (path, bad) in [
         ("/peer", Value::Null),
         ("/peer/name", json!("other")),
         ("/peer/actor", json!("other")),
         ("/peer/graph_id", json!("other")),
-        ("/schema_version", json!("9")),
+        ("/schema_version", json!("10")),
         ("/features", json!(["peer_v1"])),
     ] {
         let mut data = status.clone();

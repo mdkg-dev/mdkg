@@ -18,10 +18,10 @@
 //!   or running the shell's `command` builtin (BSD's finds it as
 //!   `/usr/bin/command`, GNU's can't).
 //!
-//! The files are those under [`ROOTS`] with a [`SUFFIXES`] extension,
-//! read in process by walking the folders ([`sources`]); symbolic links
-//! aren't read. It replaces check.sh's inline scan (XCHECK-C, row 20);
-//! its self-test cases are this module's tests.
+//! The files are those under [`ROOTS`] with a [`SUFFIXES`] extension, read in
+//! process by walking the folders ([`sources`]); symbolic links aren't read.
+//! It replaces check.sh's inline scan; its self-test cases are this module's
+//! tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -746,7 +746,7 @@ mod tests {
     fn a_listed_file_is_exempt_from_the_identity_rule_until_it_needs_no_row() {
         let dir = repo(concat!(
             "crates/a/tests/commit.rs { permanent = \"a helper elsewhere sets user.*\" }\n",
-            "crates/a/tests/gone.rs { owner = \"task-01a1f4db-e2e0-7588-9d70-44285c2ec959\", expires = 2999-01-01 }\n",
+            "crates/a/tests/gone.rs { owner = \"task-0192f3a4-0000-7000-8000-00000000c120\", expires = 2999-01-01 }\n",
         ));
         fs::write(
             dir.join("crates/a/tests/commit.rs"),

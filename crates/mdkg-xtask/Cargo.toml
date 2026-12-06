@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-xtask"
-version = "0.7.6"
+version = "0.7.7"
 description = "This repository's check runner (`cargo run -p mdkg-xtask -- check`): the gates a change passes before it merges. Development tooling, never published or shipped"
 edition.workspace = true
 license.workspace = true
@@ -41,6 +41,12 @@ toml_edit.workspace = true
 # `cargo` child, so it has its own main (no libtest).
 [[test]]
 name = "ci_env"
+harness = false
+
+# The release gate's rejection proofs launch a copy of this test program as
+# the fake candidate `mdkg`, so it has its own main (no libtest) too.
+[[test]]
+name = "release_gate_proofs"
 harness = false
 
 [lints]
