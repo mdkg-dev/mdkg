@@ -529,8 +529,8 @@ fn a_setup_dry_run_writes_nothing() {
 }
 
 /// A clone of a ref-mode repository: install adopts the remote-tracking
-/// graph ref `git clone` made, fetching nothing, and pins no destination
-/// (G23). The origin has no main branch at all.
+/// graph ref `git clone` made, fetching nothing, and pins no destination.
+/// The origin has no main branch at all.
 #[test]
 fn personal_setup_adopts_a_cloned_graph_ref() {
     let s = Scratch::new();
@@ -5407,5 +5407,584 @@ fn ref_mode_status_keeps_hand_edits_when_an_ignore_file_cant_be_read() {
             .iter()
             .any(|edit| edit["source"] == "checkout" && edit["at"] == ".mdkg/visible.md"),
         "{status}"
+    );
+}
+
+/// Ref-mode `doctor --strict` reads Claude and Codex canonical hook fragments
+/// from the graph tip (passing with exit 0 when present and matching, failing
+/// with exit 2 when missing on the ref), and compares enabled skill mirrors
+/// against the graph tip (failing with exit 2 on mirror drift).
+#[test]
+fn ref_mode_doctor_strict_checks_claude_codex_hooks_and_skill_mirrors() {
+    let s = Scratch::new();
+    s.ref_mode("main");
+
+    let bin = s.0.join("bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mdkg"), bin.join("mdkg")).expect("symlink");
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH"),
+    )))
+    .expect("PATH");
+
+    let strict_doctor = || -> (i32, Value) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        s.isolated(&mut cmd)
+            .env("PATH", &path)
+            .current_dir(s.repo())
+            .args(["doctor", "--strict", "--json"]);
+        let out = cmd.output().expect("doctor");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+        (out.status.code().unwrap_or(-1), v)
+    };
+
+    // Enable Claude + Codex hooks and both skill mirrors in ref mode.
+    let (code, v) = s.mdkg(&[
+        "install",
+        "--enable",
+        "hooks:claude,hooks:codex,skills:.agents/skills,skills:.claude/skills",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !s.repo().join(".mdkg").exists(),
+        "checkout stays in ref mode"
+    );
+
+    let (code, doc) = strict_doctor();
+    assert_eq!(code, 0, "doctor --strict must pass in ref mode: {doc}");
+    assert_eq!(check_of(&doc, "hooks")["status"], "ok", "{doc}");
+    assert_eq!(check_of(&doc, "mirrors")["status"], "ok", "{doc}");
+
+    // Negative M2: removing a canonical hook from the graph ref fails doctor --strict.
+    let drop_from_ref = |rel: &str| {
+        let tip = s.git(&["rev-parse", GRAPH]);
+        let idx = s.0.join("drop.index");
+        let run_git = |args: &[&str]| {
+            let out = s
+                .isolated(Command::new("git").arg("-C").arg(s.repo()).args(args))
+                .env("GIT_INDEX_FILE", &idx)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run_git(&["read-tree", &tip]);
+        run_git(&["update-index", "--force-remove", rel]);
+        let tree = run_git(&["write-tree"]);
+        let commit = run_git(&["commit-tree", &tree, "-p", &tip, "-m", "drop hook"]);
+        run_git(&["update-ref", GRAPH, &commit, &tip]);
+        fs::remove_file(&idx).ok();
+    };
+
+    for canonical in [
+        ".mdkg/hooks/claude/settings.json",
+        ".mdkg/hooks/codex/hooks.json",
+    ] {
+        drop_from_ref(canonical);
+        let (code, doc) = strict_doctor();
+        assert_eq!(
+            code, 2,
+            "missing {canonical} must fail strict doctor: {doc}"
+        );
+        let hooks = check_of(&doc, "hooks");
+        assert_eq!(hooks["status"], "warning", "{doc}");
+        assert!(
+            hooks["summary"]
+                .as_str()
+                .is_some_and(|t| t.contains(canonical)),
+            "{doc}"
+        );
+        // Re-running install republishes the missing canonical hook.
+        let (code, v) = s.mdkg(&["install", "--json"]);
+        assert_eq!(code, 0, "{v}");
+        let (code, doc) = strict_doctor();
+        assert_eq!(code, 0, "after install restore: {doc}");
+    }
+
+    // Negative Minor 1: mutating a skill mirror in ref mode fails doctor --strict.
+    let mirror = s.repo().join(".claude/skills/mdkg-workflow/SKILL.md");
+    let mut perms = fs::metadata(&mirror).expect("meta").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(&mirror, perms).expect("writable");
+    let mut text = fs::read_to_string(&mirror).expect("read mirror");
+    text.push_str("\n# drifted\n");
+    fs::write(&mirror, text).expect("mutate mirror");
+
+    let (code, doc) = strict_doctor();
+    assert_eq!(
+        code, 2,
+        "drifted skill mirror must fail strict doctor: {doc}"
+    );
+    assert_eq!(check_of(&doc, "mirrors")["status"], "warning", "{doc}");
+
+    // Repairing via `mdkg install` restores exit 0.
+    let (code, v) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, doc) = strict_doctor();
+    assert_eq!(code, 0, "repaired skill mirror passes strict doctor: {doc}");
+}
+
+/// Converting a checkout-mode graph via `install --setup` replaces an
+/// unchanged stock `.mdkg/README.md` with the ref-mode guide (including
+/// professional setup's local-only integration guidance), flags customized
+/// guides for review, and also updates the README when an existing checkout
+/// graph branch (`mdkg-sync`) is converted.
+#[test]
+fn ref_mode_install_setup_conversion_updates_stock_readme_and_flags_custom_readme() {
+    for setup in ["local", "personal", "professional"] {
+        let s = Scratch::new();
+        s.checkout_graph("main");
+        let mut args = vec!["install", "--setup", setup, "--json"];
+        if setup == "personal" {
+            let remote = s.0.join("origin.git");
+            common::test_git::init_with(&remote, "main", &["--bare"]);
+            s.git(&["remote", "add", "origin", remote.to_str().expect("url")]);
+        } else if setup == "professional" {
+            let remote = s.0.join("private.git");
+            common::test_git::init_with(&remote, "main", &["--bare"]);
+            s.git(&["remote", "add", "private", remote.to_str().expect("url")]);
+            args = vec![
+                "install",
+                "--setup",
+                "professional",
+                "--graph-remote",
+                "private",
+                "--json",
+            ];
+        }
+        let (code, v) = s.mdkg(&args);
+        assert_eq!(code, 0, "{setup}: {v}");
+        let guide = s.git(&["show", &format!("{GRAPH}:.mdkg/README.md")]);
+        assert!(!guide.contains("mdkg skills sync\n"), "{setup}: {guide}");
+        assert!(
+            !guide.contains("--root .worktrees/graph"),
+            "{setup}: {guide}"
+        );
+        assert!(
+            guide.contains(".claude/settings.local.json"),
+            "{setup}: {guide}"
+        );
+        assert!(!guide.contains(".claude/settings.json"), "{setup}: {guide}");
+        assert!(
+            guide.contains(
+                "Worktree creation adds `/.worktrees/` to the common `.git/info/exclude`"
+            ),
+            "{setup}: {guide}"
+        );
+        if setup == "professional" {
+            assert!(
+                guide.contains("projected files stay local"),
+                "{setup}: {guide}"
+            );
+            assert!(
+                !guide.contains("review and commit shared integration files"),
+                "{setup}: {guide}"
+            );
+            assert!(
+                !guide.contains("Commit shared integrations"),
+                "{setup}: {guide}"
+            );
+        } else {
+            assert!(
+                guide.contains("stay local and ignored via\n`.git/info/exclude`"),
+                "{setup}: {guide}"
+            );
+        }
+    }
+
+    // Conversion when `.worktrees/graph` on `mdkg-sync` already exists keeps
+    // the branch tip intact and flags its checkout-mode README for review.
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    let (code, v) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let kept_tip = s.git(&["rev-parse", GRAPH]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(s.git(&["rev-parse", GRAPH]), kept_tip);
+    assert!(
+        notes(&v).contains("still holds the checkout-mode guide"),
+        "kept checkout branch with stock README must be flagged: {v}"
+    );
+    let (code, v) = s.mdkg(&["install", "--checkout-mode", "--json"]);
+    assert_eq!(code, 0, "{v}");
+
+    // Customized `.mdkg/README.md` is preserved and flagged for review.
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    let custom = "# Our custom team graph guide\n\nKeep this note.\n";
+    fs::write(s.repo().join(".mdkg/README.md"), custom).expect("custom readme");
+    s.git(&["add", ".mdkg/README.md"]);
+    s.git(&["commit", "-qm", "customize graph readme"]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        format!(
+            "{}\n",
+            s.git(&["show", &format!("{GRAPH}:.mdkg/README.md")])
+        ),
+        custom
+    );
+    assert!(
+        notes(&v).contains(".mdkg/README.md was customized"),
+        "must flag customized guide for review: {v}"
+    );
+
+    // Upgrade (M4): an unchanged checkout guide from prior release 0.7.7
+    // (naming `.claude/settings.json`) is recognized as stock, replaced with
+    // the ref-mode guide on conversion, and treated as matching HEAD on rerun.
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    let current = fs::read_to_string(s.repo().join(".mdkg/README.md")).expect("readme");
+    let v077 = current.replacen(
+        "structured-edit lease checks in `.claude/settings.local.json`.",
+        "structured-edit lease checks in `.claude/settings.json`.",
+        1,
+    );
+    assert_ne!(v077, current, "fixture must differ from 0.7.8 README");
+    fs::write(s.repo().join(".mdkg/README.md"), &v077).expect("write 0.7.7 readme");
+    s.git(&["add", ".mdkg/README.md"]);
+    s.git(&["commit", "-qm", "0.7.7 stock readme"]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let guide = s.git(&["show", &format!("{GRAPH}:.mdkg/README.md")]);
+    assert!(
+        guide.contains(".claude/settings.local.json")
+            && !guide.contains("mdkg skills sync\n")
+            && !guide.contains("--root .worktrees/graph"),
+        "0.7.7 stock README must be replaced with ref-mode guide: {guide}"
+    );
+    assert!(
+        !notes(&v).contains(".mdkg/README.md was customized"),
+        "0.7.7 stock README must not be misclassified as customized: {v}"
+    );
+    // Simulate an interrupted conversion (graph ref already created, ref-mode
+    // keys unset) and verify move_keeps_graph accepts the replaced README.
+    s.git(&["config", "--unset", "mdkg.graph.ref"]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "interrupted conversion rerun must succeed: {v}");
+}
+
+/// Ref-mode `doctor --strict` never blocks on a FIFO or follows a symlink at
+/// Claude/Codex hook targets (M5), and surfaces professional-mode informational
+/// mirror notes without increasing strict warning counts (Minor 1).
+#[cfg(unix)]
+#[test]
+fn ref_mode_doctor_refuses_hook_fifo_symlink_and_surfaces_info_mirror_notes() {
+    let s = Scratch::new();
+    let remote = s.0.join("private.git");
+    common::test_git::init_with(&remote, "main", &["--bare"]);
+    s.code("main");
+    s.git(&["remote", "add", "private", remote.to_str().expect("url")]);
+    let (code, v) = s.mdkg(&[
+        "install",
+        "--setup",
+        "professional",
+        "--graph-remote",
+        "private",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = s.mdkg(&["init", "--work", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = s.mdkg(&[
+        "install",
+        "--enable",
+        "hooks:claude,hooks:codex,skills:.agents/skills,skills:.claude/skills",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{v}");
+
+    let bin = s.0.join("bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mdkg"), bin.join("mdkg")).expect("symlink");
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH"),
+    )))
+    .expect("PATH");
+
+    let run_doctor = |args: &[&str]| -> (i32, Value) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        s.isolated(&mut cmd)
+            .env("PATH", &path)
+            .current_dir(s.repo())
+            .args(args);
+        let out = cmd.output().expect("doctor");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+        (out.status.code().unwrap_or(-1), v)
+    };
+
+    // Minor 1: a tracked skill mirror file in professional mode is left alone
+    // and emits an informational note that doctor surfaces while keeping the
+    // `mirrors` check `ok` (not increasing warning count).
+    let tracked_mirror = s.repo().join(".agents/skills/mdkg-workflow/SKILL.md");
+    fs::remove_file(&tracked_mirror).expect("rm read-only mirror");
+    fs::write(
+        &tracked_mirror,
+        "---\nname: mdkg-workflow\ndescription: \"Team tracked copy\"\n---\n",
+    )
+    .expect("write");
+    s.git(&["add", "-f", ".agents/skills/mdkg-workflow/SKILL.md"]);
+    s.git(&["commit", "-qm", "track skill mirror file"]);
+    let (code, doc) = run_doctor(&["doctor", "--json"]);
+    assert_eq!(code, 0, "{doc}");
+    let mirrors = doc["data"]["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["name"] == "mirrors")
+        .expect("mirrors check");
+    assert_eq!(mirrors["status"], "ok", "{mirrors}");
+    let summary = mirrors["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("note") && summary.contains("skill.mirror_drift"),
+        "informational mirror note should surface in summary: {mirrors}"
+    );
+    // Only graph.remote is unapproved; mirrors itself adds zero warnings.
+    assert_eq!(doc["data"]["warnings"], 1, "{doc}");
+
+    // M5: FIFO at .claude/settings.local.json and symlink to /dev/zero at
+    // .codex/hooks.json must fail doctor --strict cleanly without hanging.
+    let claude_target = s.repo().join(".claude/settings.local.json");
+    let codex_target = s.repo().join(".codex/hooks.json");
+    fs::remove_file(&claude_target).expect("rm claude");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&claude_target)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    fs::remove_file(&codex_target).expect("rm codex");
+    std::os::unix::fs::symlink("/dev/zero", &codex_target).expect("symlink");
+
+    let (code, doc) = run_doctor(&["doctor", "--strict", "--json"]);
+    assert_eq!(code, 2, "FIFO and symlink hook targets must warn: {doc}");
+    let hooks = doc["data"]["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["name"] == "hooks")
+        .expect("hooks check");
+    assert_eq!(hooks["status"], "warning", "{hooks}");
+    let summary = hooks["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains(".claude/settings.local.json must be a readable plain file")
+            && summary.contains(".codex/hooks.json must be a readable plain file"),
+        "both unsafe targets must be reported cleanly: {hooks}"
+    );
+
+    // m2: when professional mirrors produce BOTH a warning (drifted untracked
+    // mirror in `.claude/skills`) and an informational note (tracked mirror
+    // left alone in `.agents/skills`), doctor reports status `warning` and
+    // includes both counts in its summary.
+    let claude_mirror = s.repo().join(".claude/skills/mdkg-workflow/SKILL.md");
+    fs::remove_file(&claude_mirror).expect("rm claude mirror");
+    let (code, doc) = run_doctor(&["doctor", "--json"]);
+    assert_eq!(code, 0, "{doc}");
+    let mirrors = doc["data"]["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["name"] == "mirrors")
+        .expect("mirrors check");
+    assert_eq!(mirrors["status"], "warning", "{mirrors}");
+    let m_summary = mirrors["summary"].as_str().unwrap_or_default();
+    assert!(
+        m_summary.contains("problem") && m_summary.contains("note"),
+        "summary must report both warnings and informational notes: {mirrors}"
+    );
+
+    // M1: FIFO and symlink at `.mdkg-managed.json` never block doctor or
+    // follow symlinks.
+    let managed_path = s.repo().join(".agents/skills/.mdkg-managed.json");
+    fs::remove_file(&managed_path).expect("rm managed");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&managed_path)
+            .status()
+            .expect("mkfifo managed")
+            .success()
+    );
+    let (code, doc) = run_doctor(&["doctor", "--json"]);
+    assert_eq!(code, 0, "doctor must not hang on managed FIFO: {doc}");
+    let mirrors = doc["data"]["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["name"] == "mirrors")
+        .expect("mirrors check");
+    assert_eq!(mirrors["status"], "warning", "{mirrors}");
+    fs::remove_file(&managed_path).expect("rm fifo");
+    std::os::unix::fs::symlink("/dev/zero", &managed_path).expect("symlink managed");
+    let (code, doc) = run_doctor(&["doctor", "--json"]);
+    assert_eq!(code, 0, "doctor must not follow managed symlink: {doc}");
+    let mirrors = doc["data"]["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["name"] == "mirrors")
+        .expect("mirrors check");
+    assert_eq!(mirrors["status"], "warning", "{mirrors}");
+}
+
+/// Adopting a fetched graph ref preserves the adopted commit untouched and
+/// emits a clear setup-mismatch notice when the adopted `.mdkg/README.md` is a
+/// stock ref guide for a different setup (M8).
+#[test]
+fn adopting_remote_graph_ref_notes_setup_readme_mismatch_without_mutating_commit() {
+    let s = Scratch::new();
+    let remote = s.0.join("origin.git");
+    common::test_git::init_with(&remote, "main", &["--bare"]);
+    // Seed a graph ref on the remote with the local/personal ref-mode README.
+    s.code("main");
+    s.git(&["remote", "add", "origin", remote.to_str().expect("url")]);
+    let (code, v) = s.mdkg(&["install", "--setup", "personal", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = s.mdkg(&["init", "--work", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let pushed_tip = s.git(&["rev-parse", GRAPH]);
+    s.git(&["push", "origin", "main", GRAPH]);
+
+    // Second clone adopts the remote ref into professional setup.
+    let clone_dir = s.0.join("clone");
+    let out = Command::new("git")
+        .args([
+            "clone",
+            remote.to_str().expect("url"),
+            clone_dir.to_str().expect("clone"),
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("git clone");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let git_clone = |args: &[&str]| {
+        let out = s
+            .isolated(Command::new("git").arg("-C").arg(&clone_dir).args(args))
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git_clone(&[
+        "fetch",
+        "origin",
+        &format!("{GRAPH}:refs/remotes/origin/mdkg-sync"),
+    ]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let out = s
+        .isolated(&mut cmd)
+        .current_dir(&clone_dir)
+        .args([
+            "install",
+            "--setup",
+            "professional",
+            "--graph-remote",
+            "origin",
+            "--json",
+        ])
+        .output()
+        .expect("mdkg install");
+    let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(out.status.code().unwrap_or(-1), 0, "{v}");
+    assert_eq!(
+        git_clone(&["rev-parse", GRAPH]),
+        pushed_tip,
+        "adoption must preserve the adopted commit untouched"
+    );
+    assert!(
+        notes(&v).contains("holds the local/personal ref-mode guide"),
+        "adoption must note the setup guidance mismatch: {v}"
+    );
+}
+
+/// Ref-mode `skills add` emits `skill.mirror_drift` only when at least one
+/// skill mirror projection is enabled.
+#[test]
+fn ref_mode_skills_add_warns_of_mirror_drift_only_when_mirrors_enabled() {
+    let s = Scratch::new();
+    s.code("main");
+    s.git(&["config", "mdkg.graph.ref", GRAPH]);
+    let (code, init) = s.mdkg(&["init", "--work", "local", "--graph-only", "--json"]);
+    assert_eq!(code, 0, "{init}");
+
+    // Zero mirrors enabled -> no mirror drift warning.
+    let (code, add) = s.mdkg(&["skills", "add", "mdkg-workflow", "--json"]);
+    assert_eq!(code, 0, "{add}");
+    assert_eq!(add["data"]["action"], "created", "{add}");
+    assert!(
+        !codes(&add).contains(&"skill.mirror_drift".to_string()),
+        "no mirrors enabled, so no mirror drift warning: {add}"
+    );
+
+    // Enable a skill mirror, modify the skill on the ref, then replace it -> warns.
+    let (code, v) = s.mdkg(&["install", "--enable", "skills:.agents/skills", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let idx = s.0.join("edit-skill.index");
+    let run_git = |args: &[&str], input: Option<&[u8]>| {
+        use std::io::Write as _;
+        let mut cmd = Command::new("git");
+        s.isolated(cmd.arg("-C").arg(s.repo()).args(args))
+            .env("GIT_INDEX_FILE", &idx)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().expect("git");
+        if let Some(bytes) = input {
+            child
+                .stdin
+                .as_mut()
+                .expect("stdin")
+                .write_all(bytes)
+                .expect("write");
+        }
+        let out = child.wait_with_output().expect("wait");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let blob = run_git(
+        &["hash-object", "-w", "--stdin"],
+        Some(b"---\nname: mdkg-workflow\ndescription: \"Old\"\n---\n"),
+    );
+    run_git(&["read-tree", &tip], None);
+    run_git(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},.mdkg/skills/mdkg-workflow/SKILL.md"),
+        ],
+        None,
+    );
+    let tree = run_git(&["write-tree"], None);
+    let commit = run_git(&["commit-tree", &tree, "-p", &tip, "-m", "old skill"], None);
+    run_git(&["update-ref", GRAPH, &commit, &tip], None);
+    fs::remove_file(&idx).ok();
+
+    let (code, replaced) = s.mdkg(&["skills", "add", "mdkg-workflow", "--replace", "--json"]);
+    assert_eq!(code, 0, "{replaced}");
+    assert_eq!(replaced["data"]["action"], "replaced", "{replaced}");
+    assert!(
+        codes(&replaced).contains(&"skill.mirror_drift".to_string()),
+        "enabled mirror needs refreshing: {replaced}"
     );
 }

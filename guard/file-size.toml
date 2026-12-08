@@ -30,13 +30,6 @@ owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
 expires = 2027-01-31
 
 [[oversized]]
-file = "crates/mdkg-api/src/setup.rs"
-lines = 1982
-reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-0192f3a4-0000-7000-8000-00000000a00a"
-expires = 2027-01-31
-
-[[oversized]]
 file = "crates/mdkg-api/src/migrate/plan.rs"
 lines = 1724
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."

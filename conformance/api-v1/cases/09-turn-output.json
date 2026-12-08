@@ -19,9 +19,9 @@
       "expect": [
         {"type": "native"},
         {"type": "text", "data": {"text": "Reading."}},
-        {"type": "tool.started", "data": {"class": "read", "name": "Read", "call_id": "t1", "summary": "/w/src/lib.rs"}},
+        {"type": "tool.started", "data": {"class": "read", "name": "Read", "call_id": "t1", "summary": ""}},
         {"type": "tool.ended", "data": {"class": "read", "name": "Read", "call_id": "t1", "ok": true}},
-        {"type": "tool.started", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "summary": "/w/src/lib.rs"}},
+        {"type": "tool.started", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "summary": ""}},
         {"type": "tool.ended", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "ok": false}},
         {"type": "status", "data": {"text": "a harness notice"}},
         {"type": "native"},
@@ -46,7 +46,7 @@
         {"type": "status", "data": {"text": "sandbox: read-only"}},
         {"type": "status", "data": {"text": "session id: cs"}},
         {"type": "status", "data": {"text": "--------"}},
-        {"type": "status", "data": {"text": "exec bash -lc 'cargo test'"}},
+        {"type": "status", "data": {"text": "exec"}},
         {"type": "usage", "data": {"input_tokens": null, "output_tokens": null, "cache_read_tokens": null, "cache_creation_tokens": null, "total_tokens": 1234, "cost_usd": null, "session_cost_usd": null, "session_total_tokens": 1234, "session_id": "cs", "breakdown": {"input_tokens": "unreported", "output_tokens": "unreported", "cache_read_tokens": "unreported", "cache_creation_tokens": "unreported", "total_tokens": "reported", "cost_usd": "unreported", "session_cost_usd": "unreported", "session_total_tokens": "reported", "session_id": "reported"}, "limit": null, "limit_reason": "Codex runs without --json, and its text output reports no limit reading"}}
       ]
     },
@@ -61,7 +61,7 @@
       ],
       "expect": [
         {"type": "native"},
-        {"type": "tool.started", "data": {"class": "read", "name": "grep", "call_id": "c1", "summary": "fn main"}},
+        {"type": "tool.started", "data": {"class": "read", "name": "grep", "call_id": "c1", "summary": ""}},
         {"type": "tool.ended", "data": {"class": "read", "name": "grep", "call_id": "c1", "ok": true}},
         {"type": "text", "data": {"text": "found it"}},
         {"type": "usage", "data": {"input_tokens": 10, "output_tokens": 20, "cache_read_tokens": 30, "cache_creation_tokens": null, "total_tokens": null, "cost_usd": 0.5, "session_cost_usd": null, "session_total_tokens": null, "session_id": "ses", "breakdown": {"input_tokens": "reported", "output_tokens": "reported", "cache_read_tokens": "reported", "cache_creation_tokens": "unknown", "total_tokens": "unreported", "cost_usd": "reported", "session_cost_usd": "unreported", "session_total_tokens": "unreported", "session_id": "reported"}, "limit": null, "limit_reason": "OpenCode's output reports no limit reading"}},

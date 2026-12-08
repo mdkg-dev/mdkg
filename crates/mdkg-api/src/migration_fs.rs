@@ -8,16 +8,48 @@ use mdkg_format::Digest;
 
 /// Writes `bytes` to `path` atomically: a temporary file beside it, synced,
 /// then renamed over it, then the folder synced. A file that existed keeps
-/// its permissions (an executable script stays executable).
+/// its permissions (an executable script stays executable); a new file gets
+/// the process umask default.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, false)
+}
+
+/// [`write_atomic`] for private state or export artifacts (mode `0o600` on
+/// Unix when creating a new file).
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, true)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(io::Error::other(format!(
+            "refusing to write through symbolic link {}",
+            path.display()
+        )));
+    }
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let tmp = dir.join(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        mdkg_format::Uuid7::now()
+    ));
+    let mut created = false;
     let result = (|| {
-        let mut f = File::create(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        created = true;
         f.write_all(bytes)?;
         if let Ok(meta) = fs::symlink_metadata(path)
             && meta.is_file()
@@ -30,7 +62,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         mdkg_format::fs::sync_dir(dir).ok();
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && created {
         fs::remove_file(&tmp).ok();
     }
     result

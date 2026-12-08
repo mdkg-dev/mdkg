@@ -135,6 +135,16 @@ jobs:
       - name: "Install musl-tools (Linux musl)"
         if: "runner.os == 'Linux' && contains(join(matrix.targets, ','), 'musl')"
         run: "sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools"
+      - name: "Configure compiler path remapping"
+        shell: bash
+        run: |
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          SYSROOT_DIR="$(rustc --print sysroot)"
+          REMAP_RUST="--remap-path-prefix=${HOME}=/build --remap-path-prefix=${PWD}=/workspace --remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup --remap-path-prefix=${SYSROOT_DIR}=/rustup"
+          REMAP_C="-ffile-prefix-map=${HOME}=/build -ffile-prefix-map=${PWD}=/workspace -ffile-prefix-map=${CARGO_HOME_DIR}=/cargo -ffile-prefix-map=${RUSTUP_HOME_DIR}=/rustup -ffile-prefix-map=${SYSROOT_DIR}=/rustup"
+          echo "RUSTFLAGS=${RUSTFLAGS:+${RUSTFLAGS} }${REMAP_RUST}" >> "$GITHUB_ENV"
+          echo "CFLAGS=${CFLAGS:+${CFLAGS} }${REMAP_C}" >> "$GITHUB_ENV"
       - name: Install dist
         run: cargo install cargo-dist --version 0.32.0 --locked
       # Get the dist-manifest

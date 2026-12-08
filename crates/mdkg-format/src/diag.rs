@@ -46,6 +46,7 @@ codes! {
     ApiCursorReset => "api.cursor_reset", "The cursor's store history was restored, replaced, or rolled back.";
     ApiCursorForeign => "api.cursor_foreign", "The cursor names another coordinator store.";
     ApiCursorExpired => "api.cursor_expired", "The records after the cursor were pruned.";
+    ApiIdleWalUnsupported => "api.idle_wal_unsupported", "idle_wal=wait needs a process that forbids every store write (the CLI's --read-only), a Unix host and a known-local filesystem. This interface can't hold that guarantee, so nothing was read.";
     UsageEmptyQuery => "usage.empty_query", "A search query is empty.";
     UsageBadLimit => "usage.bad_limit", "A limit (any --limit or --tail) isn't a positive integer.";
     UsageUnsupportedType => "usage.unsupported_type", "A real node type that this command doesn't handle.";
@@ -226,6 +227,7 @@ codes! {
     MsgIdReused => "msg.id_reused", "The message id is taken by a different message.";
     MsgNoRecipients => "msg.no_recipients", "The message has no recipients besides its sender, its writer and the roles they hold.";
     MsgRecipientUnknown => "msg.recipient_unknown", "A recipient is no agent defined in the committed graph, no role held now, no actor holding a lease or a turn now, and no sender this store has seen: likely a typo or another graph's name. A warning by default; with `coordination.messages.unknown_recipient` set to `refuse`, nothing was stored.";
+    RecipientFlagShaped => "recipient.flag_shaped", "A recipient begins with `-`, which looks like a CLI flag rather than a mailbox name; nothing was sent.";
     MsgUnknownMessage => "msg.unknown_message", "No message has this id.";
     MsgUnknownContext => "msg.unknown_context", "No message or context has this id, or a send names a conversation, or replies to a message, the sender isn't part of.";
     MsgNotHolder => "msg.not_holder", "None of your mailboxes received the message.";

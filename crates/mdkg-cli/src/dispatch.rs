@@ -140,8 +140,45 @@ pub(crate) fn skips_binding(command: &Command) -> bool {
             | Command::Version { .. }
             | Command::Schema { .. }
             | Command::Refs(_)
-            | Command::Graph(crate::graph::GraphCommand::MigrateRef { .. })
+            | Command::Graph(
+                crate::graph::GraphCommand::MigrateRef { .. }
+                    | crate::graph::GraphCommand::Conflicts { .. },
+            )
     ) || skips_graph_cache_preparation(command)
+}
+
+/// Commands whose graph binding in ref mode must write nothing: no pending
+/// intent replay, no cache refresh, and no lock file created.
+pub(crate) fn non_writing_graph_bind(command: &Command) -> bool {
+    match command {
+        Command::Config(c) => !c.writes_graph(),
+        Command::Context(c) => !c.writes(),
+        Command::Work(work::WorkCommand::Localize(a)) => a.dry_run,
+        Command::Graph(crate::graph::GraphCommand::Remote(
+            crate::graph::sync::RemoteCommand::Approve { dry_run: true, .. },
+        )) => true,
+        Command::Skills(
+            skills::SkillsCommand::Sync { dry_run: true, .. }
+            | skills::SkillsCommand::List(_)
+            | skills::SkillsCommand::Show { .. }
+            | skills::SkillsCommand::Validate { .. },
+        ) => true,
+        Command::Batch { dry: true, .. }
+        | Command::Format { write: false, .. }
+        | Command::Validate { .. } => true,
+        Command::Msg(msg::MsgCommand::Inbox(a)) => a.no_mark,
+        Command::Msg(msg::MsgCommand::Wait(a)) => a.no_mark && a.watch.is_none(),
+        Command::Msg(msg::MsgCommand::Thread(a)) => a.no_mark,
+        Command::Msg(
+            msg::MsgCommand::Pending(_)
+            | msg::MsgCommand::Answered(_)
+            | msg::MsgCommand::Digest(_)
+            | msg::MsgCommand::Decisions { .. }
+            | msg::MsgCommand::Health(_)
+            | msg::MsgCommand::Stats(_),
+        ) => true,
+        _ => false,
+    }
 }
 
 /// Commands that can mutate graph files.
@@ -152,6 +189,10 @@ pub(crate) fn writes_graph(command: &Command) -> bool {
     match command {
         Command::Config(c) => return c.writes_graph(),
         Command::Context(c) => return c.writes(),
+        Command::Work(work::WorkCommand::Localize(a)) => return !a.dry_run,
+        Command::Install(a) => return !a.dry_run,
+        Command::Init(a) => return !a.dry_run,
+        Command::Agents(agents::AgentsCommand::Up(a)) => return !a.dry_run,
         _ => {}
     }
     matches!(
@@ -166,31 +207,82 @@ pub(crate) fn writes_graph(command: &Command) -> bool {
             | Command::Format { write: true, .. }
             | Command::Retype { .. }
             | Command::Sync { .. }
-            | Command::Install { .. }
-            | Command::Init(_)
-            | Command::Work(work::WorkCommand::Localize(_))
             | Command::Anchor { .. }
             | Command::Node(coord::node_edit::NodeCommand::Save { .. })
             | Command::Agents(
                 agents::AgentsCommand::Add(_)
                     | agents::AgentsCommand::Edit(_)
                     | agents::AgentsCommand::Rm { .. }
-                    | agents::AgentsCommand::Up(_)
             )
             | Command::Skills(
-                skills::SkillsCommand::Add { .. } | skills::SkillsCommand::Sync { .. }
+                skills::SkillsCommand::Add { .. }
+                    | skills::SkillsCommand::Sync { dry_run: false, .. }
             )
     )
 }
 
+/// Preview commands that should inspect a registered graph checkout for
+/// damage without creating `graph-worktree.lock` or recovering crashed
+/// writer journals.
+pub(crate) fn inspects_graph_checkout(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Install(a) if a.dry_run
+    ) || matches!(
+        command,
+        Command::Init(a) if a.dry_run
+    ) || matches!(
+        command,
+        Command::Agents(agents::AgentsCommand::Up(a)) if a.dry_run
+    ) || matches!(
+        command,
+        Command::Work(work::WorkCommand::Localize(a)) if a.dry_run
+    ) || matches!(
+        command,
+        Command::Skills(skills::SkillsCommand::Sync { dry_run: true, .. })
+    )
+}
+
+/// Runs the checkout write gate for writing commands or non-mutating
+/// inspection for previews, returning any blocking error (with `init` layout
+/// hint attached when applicable) and emitting pending-recovery notices.
+pub(crate) fn check_graph_write_gate(
+    command: &Command,
+    root: &std::path::Path,
+    git_config: Option<&[std::path::PathBuf]>,
+    gate: mdkg_api::graph_repair::WriteGate,
+) -> Result<(), mdkg_api::GraphError> {
+    let res = if writes_graph(command) {
+        mdkg_api::graph_repair::require_writable_gate(root, git_config, gate)
+    } else if inspects_graph_checkout(command) {
+        mdkg_api::graph_repair::inspect_writable(root, git_config).map(|warning| {
+            if let Some(w) = warning {
+                crate::output::notice(mdkg_format::Diagnostic::warning(
+                    mdkg_format::Code::GraphCheckoutDirty,
+                    w,
+                ));
+            }
+        })
+    } else {
+        Ok(())
+    };
+    res.map_err(|e| match command {
+        Command::Init(a) => mdkg_api::init::layout_hint(root, &a.request(), e),
+        _ => e,
+    })
+}
+
 /// The commands `--read-only` runs: reads whose store open is read-only
 /// (`status`, `agents status`, `holds --actor`, `main contains`, `main
-/// receipt`, the mail reads that mark nothing under it, and the graph
-/// reads `show`, `list`, `search` and `goal next`, which keep no derived
-/// index under it).
+/// receipt`, `session turns`, `session events`, the mail reads that mark
+/// nothing under it, and the graph reads `show`, `list`, `search` and
+/// `goal next`, which keep no derived index under it).
 pub(crate) fn read_only_allowed(command: &Command) -> bool {
     if skips_graph_cache_preparation(command) {
         return true;
+    }
+    if let Command::Msg(msg::MsgCommand::Watch(watch)) = command {
+        return watch.read_only_eligible();
     }
     matches!(
         command,
@@ -205,6 +297,10 @@ pub(crate) fn read_only_allowed(command: &Command) -> bool {
             | Command::Main(code_main::MainCommand::Contains { .. })
             | Command::Main(code_main::MainCommand::Receipt { .. })
             | Command::Agents(agents::AgentsCommand::Status { .. })
+            | Command::Session(
+                crate::session::SessionCommand::Turns { .. }
+                    | crate::session::SessionCommand::Events { .. }
+            )
             | Command::Holds {
                 holder: Some(_),
                 ..
@@ -635,6 +731,7 @@ where
     E: 'static,
     R: 'static,
 {
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let on = On {
         root: global.root,
         actor: global.actor,
@@ -644,18 +741,29 @@ where
         idempotency_key: None,
         traceparent: mdkg_api::op::process_traceparent(),
         leases: Default::default(),
-        cancel: None,
+        cancel: Some(std::sync::Arc::clone(&cancel)),
         now_ms: None,
         caller_unidentified: false,
     };
     let actor = Some((global.actor_named, global.actor_override));
-    let (mut sub, notes) = match req.map_err(output::Report::failed) {
-        Ok(req) => match open_stream(op, req, on, actor) {
-            Ok(opened) => opened,
-            Err(report) => return printer.refused(report),
-        },
-        Err(report) => return printer.refused(report),
+    let opening = crate::signals::cancel_while_opening(&cancel);
+    let opened = match req.map_err(output::Report::failed) {
+        Ok(req) => open_stream(op, req, on, actor),
+        Err(report) => Err(report),
     };
+    let (mut sub, notes) = match opened {
+        Ok(opened) => opened,
+        Err(report) => {
+            let code = printer.refused(report);
+            drop(opening);
+            return code;
+        }
+    };
+    // Register steady-state stream signal handlers BEFORE dropping the
+    // pre-open guard so SIGINT/SIGTERM are never swallowed in the gap
+    // (including while printing startup notes).
+    crate::signals::stop_subscription(&sub.signal_stop());
+    drop(opening);
     // In ref mode the command was bound to the graph cache, whose shared
     // lock would otherwise last as long as the stream and keep every graph
     // write (and a `status` that refreshes the cache) waiting. A stream
@@ -667,9 +775,6 @@ where
     {
         return closed(&error);
     }
-    // SIGINT and SIGTERM stop it as its stopper does: they set its flag
-    // and ring its waiter's socket.
-    crate::signals::stop_subscription(&sub.signal_stop());
     let code = follow(&mut sub, printer);
     write_test_counts();
     code
@@ -701,7 +806,7 @@ where
             on.actor.as_deref(),
         )));
     }
-    let (call, _bound) = on_call(op, on, actor).map_err(output::Report::failed)?;
+    let (call, _bound, _) = on_call(op, on, actor, false).map_err(output::Report::failed)?;
     let mut sub = call.stream_as(op.name, req).map_err(|r| output::Report {
         data: r.data,
         diagnostics: r.diagnostics,
@@ -952,21 +1057,28 @@ fn open_graph(
     op: &OpSpec,
     on: &On<'_>,
     inputs: &mdkg_api::CallInputs,
-) -> Result<(Graph, Option<FilesLock>), GraphError> {
+    non_writing: bool,
+) -> Result<(Graph, Option<FilesLock>, Vec<mdkg_api::Diagnostic>), GraphError> {
     if let Some(mode) = cli_binding(on) {
         let graph = kernel().open_for(&mode.checkout, on.options, op, inputs)?;
         graph.bind_files(mode.root())?;
-        return Ok((graph, None));
+        return Ok((graph, None, Vec::new()));
     }
     let graph = kernel().open_for(on.root, on.options, op, inputs)?;
     let mut notices = Vec::new();
     let bound = if op.graph_files {
-        graph.bind_call_files(inputs, on.transport, &mut notices)
+        if non_writing {
+            graph.bind_call_files_non_writing(inputs, on.transport, &mut notices)
+        } else {
+            graph.bind_call_files(inputs, on.transport, &mut notices)
+        }
     } else {
         Ok(None)
     };
-    notices.into_iter().for_each(crate::output::notice);
-    Ok((graph, bound?))
+    if on.transport == Transport::Cli {
+        notices.drain(..).for_each(crate::output::notice);
+    }
+    Ok((graph, bound?, notices))
 }
 
 /// The binding the CLI made before it dispatched (`main`), when `on` names
@@ -1017,8 +1129,21 @@ pub(crate) fn call_with(
         };
         return crate::remote::forward(route, op, body, &how);
     }
-    let ran = on_call(op, on, actor_metadata)
-        .map(|(call, _bound)| call.run(op.name, &Request { op: op.name, body }));
+    if let Err(e) =
+        mdkg_api::mail::sending::preflight_recipients(op.name, &body, on.actor.as_deref())
+    {
+        return output::Report::failed(e);
+    }
+    let non_writing = mdkg_api::kernel::request_is_non_writing(op.name, &body);
+    let ran = on_call(op, on, actor_metadata, non_writing).map(|(call, _bound, bind_notices)| {
+        let mut r = call.run(op.name, &Request { op: op.name, body });
+        for n in bind_notices {
+            if !r.diagnostics.contains(&n) {
+                r.diagnostics.push(n);
+            }
+        }
+        r
+    });
     match ran {
         Ok(r) => output::Report {
             data: r.data,
@@ -1069,7 +1194,11 @@ where
         return typed(op, report);
     }
     let actor = Some((global.actor_named, global.actor_override));
-    let ran = on_call(op, cli_on(global), actor).map(|(call, _)| call.run_as(op.name, req));
+    let non_writing = body_of(&req)
+        .ok()
+        .is_some_and(|b| mdkg_api::kernel::request_is_non_writing(op.name, &b));
+    let ran = on_call(op, cli_on(global), actor, non_writing)
+        .map(|(call, _bound, _)| call.run_as(op.name, req));
     ran.map_or_else(output::Report::failed, output::Report::from)
 }
 
@@ -1089,8 +1218,15 @@ fn on_call(
     op: &OpSpec,
     on: On<'_>,
     actor_metadata: Option<(bool, bool)>,
-) -> Result<(mdkg_api::Call, Option<FilesLock>), GraphError> {
-    on_call_with_inputs(op, on, actor_metadata, mdkg_api::CallInputs::default())
+    non_writing: bool,
+) -> Result<(mdkg_api::Call, Option<FilesLock>, Vec<mdkg_api::Diagnostic>), GraphError> {
+    on_call_with_inputs(
+        op,
+        on,
+        actor_metadata,
+        mdkg_api::CallInputs::default(),
+        non_writing,
+    )
 }
 
 fn on_call_with_inputs(
@@ -1098,7 +1234,8 @@ fn on_call_with_inputs(
     on: On<'_>,
     actor_metadata: Option<(bool, bool)>,
     mut inputs: mdkg_api::CallInputs,
-) -> Result<(mdkg_api::Call, Option<FilesLock>), GraphError> {
+    non_writing: bool,
+) -> Result<(mdkg_api::Call, Option<FilesLock>, Vec<mdkg_api::Diagnostic>), GraphError> {
     inputs.leases = on.leases;
     inputs.cancel = on.cancel.clone();
     inputs.caller_unidentified = on.caller_unidentified;
@@ -1159,7 +1296,7 @@ fn on_call_with_inputs(
     }
     match op.scope {
         Scope::Graph => {
-            let (graph, bound) = open_graph(op, &on, &inputs)?;
+            let (graph, bound, bind_notices) = open_graph(op, &on, &inputs, non_writing)?;
             // Built right after the open: the call takes the open's store
             // check instead of checking the store again.
             inputs.after_open = true;
@@ -1172,7 +1309,7 @@ fn on_call_with_inputs(
                     inputs,
                 )?
                 .with_traceparent(traceparent);
-            Ok((call, bound))
+            Ok((call, bound, bind_notices))
         }
         Scope::Folder => {
             let folder = kernel().at(on.root, on.options)?;
@@ -1185,7 +1322,7 @@ fn on_call_with_inputs(
                     inputs,
                 )?
                 .with_traceparent(traceparent);
-            Ok((call, None))
+            Ok((call, None, Vec::new()))
         }
     }
 }
@@ -1212,10 +1349,25 @@ pub(crate) fn answer_peer(
     inputs: mdkg_api::CallInputs,
     warning: Option<mdkg_format::Diagnostic>,
 ) -> Answer {
-    let mut report: output::Report<Value> = match on_call_with_inputs(op, on, None, inputs) {
-        Ok((call, _lock)) => call.run(op.name, &Request { op: op.name, body }).into(),
-        Err(e) => output::Report::failed(e),
-    };
+    let actor = on.actor.as_deref().or(inputs.peer_mailbox.as_deref());
+    let non_writing = mdkg_api::kernel::request_is_non_writing(op.name, &body);
+    let mut report: output::Report<Value> =
+        match mdkg_api::mail::sending::preflight_recipients(op.name, &body, actor) {
+            Err(e) => output::Report::failed(e),
+            Ok(()) => match on_call_with_inputs(op, on, None, inputs, non_writing) {
+                Ok((call, _lock, bind_notices)) => {
+                    let mut r: output::Report<Value> =
+                        call.run(op.name, &Request { op: op.name, body }).into();
+                    for n in bind_notices {
+                        if !r.diagnostics.contains(&n) {
+                            r.diagnostics.push(n);
+                        }
+                    }
+                    r
+                }
+                Err(e) => output::Report::failed(e),
+            },
+        };
     report.diagnostics.extend(warning);
     answer_report(op, report)
 }
@@ -2421,5 +2573,138 @@ pub(crate) mod tests {
         };
         assert_eq!(run(&ops[0], &m, refused), ErrorKind::Usage.exit_code());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Production HTTP `dispatch::answer` must classify `node.batch` with
+    /// `dry: ""`, `dry: "   "`, `dry: "1"`, `dry: "true"`, `node.format` with
+    /// `write: false`, and `msg.inbox` with `no_mark: "true"` as non-writing
+    /// BEFORE binding graph files so pending write intents are never replayed.
+    #[test]
+    fn http_dispatch_batch_dry_empty_and_text_flags_never_replay_pending_intents() {
+        use crate::coord::graph_git::tests::Clone;
+        let clone = Clone::new();
+        let common = mdkg_git::common_dir(&clone.dir).unwrap();
+        let graph_ref = mdkg_api::agents::graph_ref(&clone.dir)
+            .unwrap()
+            .expect("ref mode")
+            .name;
+        let on = || On {
+            root: &clone.dir,
+            actor: Some("lane-a".into()),
+            caller: Caller::this_process(),
+            options: OpenOptions::default(),
+            transport: Transport::Http,
+            idempotency_key: None,
+            cancel: None,
+            now_ms: None,
+            leases: Default::default(),
+            caller_unidentified: false,
+            traceparent: None,
+        };
+        // Seed a real pending intent by blocking the graph ref's lock file
+        // while `node.batch` (writing) records its intent & fails publication.
+        let ref_lock = common.join(format!("{graph_ref}.lock"));
+        std::fs::create_dir_all(ref_lock.parent().unwrap()).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&ref_lock)
+            .unwrap();
+        let blocked = answer(
+            op("node.batch"),
+            json!({
+                "dry": false,
+                "data": {"nodes": [{"key": "P1", "type": "dec", "title": "Pending intent"}]}
+            }),
+            on(),
+        );
+        std::fs::remove_file(&ref_lock).unwrap();
+        assert_ne!(blocked.failure, None, "blocked write must fail");
+        assert_eq!(
+            mdkg_graph::intent::pending_count_read_only(&common).unwrap(),
+            1,
+            "must have 1 pending intent after blocked publish"
+        );
+        let tip_before = mdkg_git::rev_verify(&clone.dir, &graph_ref)
+            .unwrap()
+            .expect("graph ref tip");
+        let cases = [
+            (
+                "node.batch",
+                json!({
+                    "dry": "",
+                    "data": {"nodes": [{"key": "H0", "type": "dec", "title": "HTTP empty dry"}]}
+                }),
+            ),
+            (
+                "node.batch",
+                json!({
+                    "dry": "   ",
+                    "data": {"nodes": [{"key": "H1", "type": "dec", "title": "HTTP space dry"}]}
+                }),
+            ),
+            (
+                "node.batch",
+                json!({
+                    "dry": "1",
+                    "data": {"nodes": [{"key": "H2", "type": "dec", "title": "HTTP 1 dry"}]}
+                }),
+            ),
+            (
+                "node.batch",
+                json!({
+                    "dry": "true",
+                    "data": {"nodes": [{"key": "H3", "type": "dec", "title": "HTTP true dry"}]}
+                }),
+            ),
+            ("node.format", json!({"write": false})),
+            ("msg.inbox", json!({"no_mark": "true"})),
+        ];
+        for (name, body) in cases {
+            let ans = answer(op(name), body, on());
+            assert_eq!(
+                ans.failure, None,
+                "HTTP {name} failed: {:?}",
+                ans.diagnostics
+            );
+            assert_eq!(ans.envelope["ok"], true, "HTTP {name}: {}", ans.envelope);
+            let tip_after = mdkg_git::rev_verify(&clone.dir, &graph_ref)
+                .unwrap()
+                .expect("graph ref tip");
+            assert_eq!(tip_after, tip_before, "HTTP {name} advanced graph ref");
+            assert_eq!(
+                mdkg_graph::intent::pending_count_read_only(&common).unwrap(),
+                1,
+                "HTTP {name} replayed pending intent"
+            );
+        }
+        // Invalid conditional flag (`dry: "TRUE"`) must be rejected by decoding
+        // without replaying the pending intent or advancing the graph ref.
+        let invalid = answer(
+            op("node.batch"),
+            json!({
+                "dry": "TRUE",
+                "data": {"nodes": [{"key": "H4", "type": "dec", "title": "HTTP invalid dry"}]}
+            }),
+            on(),
+        );
+        assert_eq!(
+            invalid.failure,
+            Some(mdkg_api::ErrorKind::Usage),
+            "invalid dry flag must fail with usage: {:?}",
+            invalid.diagnostics
+        );
+        assert_eq!(
+            mdkg_git::rev_verify(&clone.dir, &graph_ref)
+                .unwrap()
+                .expect("graph ref tip"),
+            tip_before,
+            "invalid dry flag must not advance graph ref"
+        );
+        assert_eq!(
+            mdkg_graph::intent::pending_count_read_only(&common).unwrap(),
+            1,
+            "invalid dry flag must not replay pending intent"
+        );
     }
 }

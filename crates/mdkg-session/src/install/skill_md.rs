@@ -40,6 +40,9 @@
 //! `accepted` one; the section is a heading's text. A marker that doesn't
 //! resolve stays as written, and `skills validate` reports it.
 
+#[path = "skill_md_yaml.rs"]
+pub mod yaml;
+
 use std::path::{Path, PathBuf};
 
 use mdkg_format::frontmatter::Lexical;
@@ -61,6 +64,8 @@ fn delimiter(line: &str) -> bool {
 
 /// The frontmatter lines of `text`, each with its line break, and where
 /// the closing `---` line starts: `None` when the file has no frontmatter.
+/// Indented `---` lines inside a literal or folded YAML block scalar never
+/// terminate the frontmatter early.
 fn header(text: &str) -> Option<(Vec<&str>, usize)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
@@ -69,9 +74,40 @@ fn header(text: &str) -> Option<(Vec<&str>, usize)> {
     }
     let mut at = first.len();
     let mut out = Vec::new();
+    let mut in_block_scalar = false;
+    let mut block_indent: Option<usize> = None;
     for line in lines {
+        let body = line.trim_end_matches(['\r', '\n']);
+        if in_block_scalar {
+            if body.trim_matches([' ', '\t']).is_empty() {
+                at += line.len();
+                out.push(line);
+                continue;
+            }
+            if body.starts_with(' ') {
+                let spaces = body.bytes().take_while(|&b| b == b' ').count();
+                if block_indent.is_some_and(|ind| spaces < ind) && body[spaces..].starts_with('#') {
+                    in_block_scalar = false;
+                    block_indent = None;
+                } else {
+                    block_indent.get_or_insert(spaces);
+                    at += line.len();
+                    out.push(line);
+                    continue;
+                }
+            } else {
+                in_block_scalar = false;
+                block_indent = None;
+            }
+        }
         if delimiter(line) {
             return Some((out, at));
+        }
+        if let Some((_, value, _)) = split(line)
+            && let Some(explicit_indent) = yaml::block_scalar_indent(value)
+        {
+            in_block_scalar = true;
+            block_indent = explicit_indent;
         }
         at += line.len();
         out.push(line);
@@ -79,12 +115,115 @@ fn header(text: &str) -> Option<(Vec<&str>, usize)> {
     None
 }
 
-/// A frontmatter line's key, value and line break.
+/// Exclusive end index of the frontmatter field starting at `lines[start]`
+/// (including any continuation lines of a block scalar, column-0 or indented
+/// block sequence, or indented block mapping owned by that key).
+fn field_end(lines: &[&str], start: usize) -> usize {
+    let Some((_, value, _)) = split(lines[start]) else {
+        return start + 1;
+    };
+    if let Some(explicit_indent) = yaml::block_scalar_indent(value) {
+        let mut end = start + 1;
+        let mut indent = explicit_indent;
+        while end < lines.len() {
+            let body = lines[end].trim_end_matches(['\r', '\n']);
+            if body.trim_matches([' ', '\t']).is_empty() {
+                end += 1;
+                continue;
+            }
+            if !body.starts_with(' ') {
+                break;
+            }
+            let spaces = body.bytes().take_while(|&b| b == b' ').count();
+            if indent.is_some_and(|ind| spaces < ind) && body[spaces..].starts_with('#') {
+                break;
+            }
+            indent.get_or_insert(spaces);
+            end += 1;
+        }
+        return end;
+    }
+    if yaml::strip_line_comment(value).is_empty() {
+        // Mirror `consume_block_sequence`: probe past blank/comment lines for
+        // a block sequence (including column-0 `- item` lists) and consume all
+        // items at that sequence indent plus any intervening blank/comment
+        // lines, leaving trailing blank/comment lines before the next key alone.
+        let mut probe = start + 1;
+        while probe < lines.len() {
+            let body = lines[probe].trim_end_matches(['\r', '\n']);
+            let t = body.trim_matches([' ', '\t']);
+            if t.is_empty() || t.starts_with('#') {
+                probe += 1;
+            } else {
+                break;
+            }
+        }
+        if let Some((seq_indent, _)) = lines
+            .get(probe)
+            .and_then(|l| yaml::block_seq_item(l.trim_end_matches(['\r', '\n'])))
+        {
+            let mut cur = probe;
+            let mut last_content = start + 1;
+            while cur < lines.len() {
+                let body = lines[cur].trim_end_matches(['\r', '\n']);
+                let t = body.trim_matches([' ', '\t']);
+                if t.is_empty() || t.starts_with('#') {
+                    cur += 1;
+                    continue;
+                }
+                match yaml::block_seq_item(body) {
+                    Some((indent, _)) if indent == seq_indent => {
+                        cur += 1;
+                        last_content = cur;
+                    }
+                    _ => break,
+                }
+            }
+            return last_content;
+        }
+        // Otherwise consume indented block mapping/continuation lines, keeping
+        // `#` comments and blanks between indented lines with the field while
+        // leaving trailing comments/blanks before the next key untouched.
+        let mut end = start + 1;
+        let mut last_content = start + 1;
+        while end < lines.len() {
+            let body = lines[end].trim_end_matches(['\r', '\n']);
+            let t = body.trim_matches([' ', '\t']);
+            if t.is_empty() || t.starts_with('#') {
+                end += 1;
+                continue;
+            }
+            if !body.starts_with([' ', '\t']) {
+                break;
+            }
+            end += 1;
+            last_content = end;
+        }
+        return last_content;
+    }
+    start + 1
+}
+
+/// A top-level frontmatter line's key, value and line break. Indented lines
+/// (such as block scalar content or mistyped top-level keys) and lines without
+/// YAML whitespace after `:` are left untouched so `canonical` never rewrites
+/// or masks them.
 fn split(line: &str) -> Option<(&str, &str, &str)> {
     let body = line.trim_end_matches(['\r', '\n']);
+    if body.starts_with([' ', '\t']) {
+        return None;
+    }
     let eol = &line[body.len()..];
     let colon = body.find(':')?;
-    Some((body[..colon].trim(), body[colon + 1..].trim(), eol))
+    let after = &body[colon + 1..];
+    if !after.is_empty() && !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some((
+        body[..colon].trim_end_matches([' ', '\t']),
+        after.trim(),
+        eol,
+    ))
 }
 
 /// A hyphenated Agent Skills key: lowercase words joined by `-`, never an
@@ -102,7 +241,7 @@ fn hyphenated(key: &str) -> bool {
 
 /// What a hyphenated key and its value read as.
 fn translate(key: &str, value: &str) -> (String, String) {
-    match (key, value) {
+    match (key, decoded_value(value).as_str()) {
         ("disable-model-invocation", "true") => ("invocation".into(), "explicit".into()),
         ("disable-model-invocation", "false") => ("invocation".into(), "auto".into()),
         _ => (format!("x-claude.{}", key.replace('-', "_")), value.into()),
@@ -140,8 +279,10 @@ pub fn canonical(text: &str) -> (String, Vec<Translated>) {
     let mut out = String::with_capacity(text.len());
     let first = text.split_inclusive('\n').next().unwrap_or_default();
     out.push_str(first);
-    for line in &lines {
-        match split(line) {
+    let mut i = 0;
+    while i < lines.len() {
+        let end = field_end(&lines, i);
+        match split(lines[i]) {
             Some((key, value, eol)) if hyphenated(key) => {
                 let (mut to, mut read) = translate(key, value);
                 if to == "invocation" && keys.contains("invocation") {
@@ -150,7 +291,14 @@ pub fn canonical(text: &str) -> (String, Vec<Translated>) {
                 }
                 let dropped = !keys.insert(to.clone());
                 if !dropped {
-                    out.push_str(&format!("{to}: {read}{eol}"));
+                    if read.is_empty() {
+                        out.push_str(&format!("{to}:{eol}"));
+                    } else {
+                        out.push_str(&format!("{to}: {read}{eol}"));
+                    }
+                    for cont in &lines[i + 1..end] {
+                        out.push_str(cont);
+                    }
                 }
                 renamed.push(Translated {
                     from: key.to_string(),
@@ -158,8 +306,13 @@ pub fn canonical(text: &str) -> (String, Vec<Translated>) {
                     dropped,
                 });
             }
-            _ => out.push_str(line),
+            _ => {
+                for l in &lines[i..end] {
+                    out.push_str(l);
+                }
+            }
         }
+        i = end;
     }
     let rest = first.len() + lines.iter().map(|l| l.len()).sum::<usize>();
     out.push_str(&text[rest..]);
@@ -196,6 +349,31 @@ fn bare(value: &str) -> &str {
     value
 }
 
+/// Decodes a YAML frontmatter scalar (stripping inline comments and quotes),
+/// falling back to stripping one pair of outer quotes if the scalar isn't
+/// valid YAML.
+fn decoded_value(value: &str) -> String {
+    yaml::decode_scalar(value).unwrap_or_else(|_| bare(value).to_string())
+}
+
+/// Decoded scalar value of `key` from parsed frontmatter when available (which
+/// also handles multi-line folded/literal block scalars), falling back to
+/// decoding the raw single-line value.
+fn resolved_field_value(
+    parsed: Option<&yaml::ParsedSkill>,
+    raw: Option<&str>,
+    key: &str,
+) -> Option<String> {
+    if let Some(v) = parsed.and_then(|p| p.get(key)) {
+        match v {
+            yaml::SkillValue::String(s) => return Some(s.clone()),
+            yaml::SkillValue::Bool(b) => return Some(b.to_string()),
+            _ => {}
+        }
+    }
+    raw.map(decoded_value)
+}
+
 /// What one frontmatter line becomes in a mirror.
 enum Line {
     /// Not projected: kept as written.
@@ -211,8 +389,9 @@ enum Line {
 /// repeats a key the mirror already has: a key kept as written comes
 /// first, then the first projected key in file order. `invocation:
 /// explicit` always wins over Claude's own key, and either one saying
-/// explicit makes Claude's mirror explicit.
-fn plan(lines: &[&str], harnesses: &[Harness]) -> Vec<Line> {
+/// explicit makes Claude's mirror explicit. Multi-line block scalars and
+/// block sequences inherit their owning key's projection decision as a whole.
+fn plan(lines: &[&str], parsed: Option<&yaml::ParsedSkill>, harnesses: &[Harness]) -> Vec<Line> {
     let has = |h: Harness| harnesses.contains(&h);
     let fields: Vec<Option<(&str, &str, &str)>> = lines.iter().map(|l| split(l)).collect();
     let value_of = |want: &str| {
@@ -222,9 +401,10 @@ fn plan(lines: &[&str], harnesses: &[Harness]) -> Vec<Line> {
             .find(|(k, _, _)| *k == want)
             .map(|(_, v, _)| *v)
     };
-    let invocation = value_of("invocation").map(bare);
-    let claude_own = value_of(CLAUDE_INVOCATION).map(bare);
-    let explicit = invocation == Some("explicit") || claude_own == Some("true");
+    let invocation = resolved_field_value(parsed, value_of("invocation"), "invocation");
+    let claude_own = resolved_field_value(parsed, value_of(CLAUDE_INVOCATION), CLAUDE_INVOCATION);
+    let explicit =
+        invocation.as_deref() == Some("explicit") || claude_own.as_deref() == Some("true");
     let kept: std::collections::HashSet<&str> = fields
         .iter()
         .flatten()
@@ -233,9 +413,12 @@ fn plan(lines: &[&str], harnesses: &[Harness]) -> Vec<Line> {
         .collect();
     let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(lines.len());
-    for field in &fields {
-        let Some((key, value, _)) = *field else {
+    let mut i = 0;
+    while i < lines.len() {
+        let end = field_end(lines, i);
+        let Some((key, value, _)) = fields[i] else {
             out.push(Line::Keep);
+            i += 1;
             continue;
         };
         if key == "invocation" || key == CLAUDE_INVOCATION {
@@ -243,34 +426,55 @@ fn plan(lines: &[&str], harnesses: &[Harness]) -> Vec<Line> {
             // Claude's mirror: true when either says explicit, Claude's own
             // value when there's no `invocation`, else none (auto).
             let to = "disable-model-invocation";
-            let value = if explicit {
+            let projected = if explicit {
                 Some("true")
             } else if invocation.is_none() {
                 Some(value)
             } else {
                 None
             };
-            match value {
+            let keep_cont = matches!(
+                projected,
+                Some(v) if !explicit && yaml::is_block_scalar_header(v) && has(Harness::Claude)
+            );
+            match projected {
                 Some(v) if has(Harness::Claude) && written.insert(to.to_string()) => {
                     out.push(Line::Write(to.into(), v.into()));
+                    for _ in i + 1..end {
+                        out.push(if keep_cont { Line::Keep } else { Line::Drop });
+                    }
                 }
-                _ => out.push(Line::Drop),
+                _ => {
+                    for _ in i..end {
+                        out.push(Line::Drop);
+                    }
+                }
             }
+            i = end;
             continue;
         }
         let Some((h, f)) = HARNESS_KEYS
             .iter()
             .find_map(|(h, p)| key.strip_prefix(p).map(|f| (*h, f)))
         else {
-            out.push(Line::Keep);
+            for _ in i..end {
+                out.push(Line::Keep);
+            }
+            i = end;
             continue;
         };
         let to = f.replace('_', "-");
         if has(h) && !f.contains('.') && !kept.contains(to.as_str()) && written.insert(to.clone()) {
             out.push(Line::Write(to, value.into()));
+            for _ in i + 1..end {
+                out.push(Line::Keep);
+            }
         } else {
-            out.push(Line::Drop);
+            for _ in i..end {
+                out.push(Line::Drop);
+            }
         }
+        i = end;
     }
     out
 }
@@ -286,18 +490,23 @@ pub fn project(bytes: &[u8], harnesses: &[Harness]) -> Vec<u8> {
     let Some((lines, close)) = header(&text) else {
         return bytes.to_vec();
     };
+    let parsed = yaml::parse_frontmatter(&text).ok();
     let mut changed = false;
     let first = text.split_inclusive('\n').next().unwrap_or_default();
     let mut out = String::with_capacity(text.len());
     out.push_str(first);
-    for (line, what) in lines.iter().zip(plan(&lines, harnesses)) {
+    for (line, what) in lines.iter().zip(plan(&lines, parsed.as_ref(), harnesses)) {
         match what {
             Line::Keep => out.push_str(line),
             Line::Drop => changed = true,
             Line::Write(key, value) => {
                 changed = true;
                 let eol = split(line).map_or("\n", |(_, _, eol)| eol);
-                out.push_str(&format!("{key}: {value}{eol}"));
+                if value.is_empty() {
+                    out.push_str(&format!("{key}:{eol}"));
+                } else {
+                    out.push_str(&format!("{key}: {value}{eol}"));
+                }
             }
         }
     }
@@ -323,18 +532,27 @@ pub fn conflicts(text: &str, mirrors: &[Vec<Harness>]) -> Vec<String> {
         .filter_map(|l| split(l))
         .map(|(k, v, _)| (k, v))
         .collect();
+    let parsed = yaml::parse_frontmatter(&text).ok();
     let mut out = Vec::new();
     let value_of = |want: &str| fields.iter().find(|(k, _)| *k == want).map(|(_, v)| *v);
-    if let Some(own) = value_of(CLAUDE_INVOCATION)
-        && !matches!(bare(own), "true" | "false")
+    let inv_decoded = resolved_field_value(parsed.as_ref(), value_of("invocation"), "invocation");
+    let own_decoded = resolved_field_value(
+        parsed.as_ref(),
+        value_of(CLAUDE_INVOCATION),
+        CLAUDE_INVOCATION,
+    );
+    if let Some(own) = own_decoded.as_deref()
+        && !matches!(own, "true" | "false")
     {
         out.push(format!("`{CLAUDE_INVOCATION}` must be true or false"));
     }
-    if let (Some(inv), Some(own)) = (value_of("invocation"), value_of(CLAUDE_INVOCATION))
-        && (bare(inv) == "explicit") != (bare(own) == "true")
+    if let (Some(inv), Some(own)) = (inv_decoded.as_deref(), own_decoded.as_deref())
+        && (inv == "explicit") != (own == "true")
     {
         out.push(format!(
-            "`invocation: {inv}` and `{CLAUDE_INVOCATION}: {own}` disagree"
+            "`invocation: {}` and `{CLAUDE_INVOCATION}: {}` disagree",
+            value_of("invocation").unwrap_or(inv),
+            value_of(CLAUDE_INVOCATION).unwrap_or(own)
         ));
     }
     for harnesses in mirrors {
@@ -391,12 +609,12 @@ pub fn declared_scripts(bytes: &[u8]) -> Vec<String> {
         return Vec::new();
     };
     let (text, _) = canonical(text);
-    let Ok(parsed) = mdkg_format::frontmatter::parse(&text, "SKILL.md") else {
+    let Ok(parsed) = yaml::parse_frontmatter_lenient(&text) else {
         return Vec::new();
     };
-    let items = match parsed.frontmatter.get("scripts") {
-        Some(mdkg_format::Value::List(items)) => items.clone(),
-        _ => Vec::new(),
+    let items = match parsed.get("scripts") {
+        Some(yaml::SkillValue::List(items)) => items,
+        _ => return Vec::new(),
     };
     items
         .iter()
@@ -1195,5 +1413,286 @@ mod tests {
         let (text, renamed) = canonical(padded);
         assert_eq!(renamed.len(), 1, "{renamed:?}");
         assert!(mdkg_format::frontmatter::parse(&text, "SKILL.md").is_ok());
+    }
+
+    #[test]
+    fn declared_scripts_decodes_quoted_commas_and_escapes() {
+        let skill = "---\nname: s\ndescription: d\nscripts: [\"scripts/tool,one.sh\", \"scripts/it\\\"s.sh\"]\n---\nbody\n";
+        let declared = declared_scripts(skill.as_bytes());
+        assert_eq!(declared, vec!["scripts/tool,one.sh", "scripts/it\"s.sh"]);
+        assert_eq!(
+            mirrored_mode(
+                Some(0o755),
+                Path::new("scripts/tool,one.sh"),
+                &declared,
+                Origin::Other
+            ),
+            Some(0o755)
+        );
+        assert_eq!(
+            mirrored_mode(
+                Some(0o755),
+                Path::new("scripts/it\"s.sh"),
+                &declared,
+                Origin::Other
+            ),
+            Some(0o755)
+        );
+        assert_eq!(
+            mirrored_mode(
+                Some(0o755),
+                Path::new("scripts/other.sh"),
+                &declared,
+                Origin::Other
+            ),
+            Some(0o644)
+        );
+    }
+
+    #[test]
+    fn invocation_with_inline_comment_projects_and_checks_conflicts() {
+        let skill = concat!(
+            "---\n",
+            "name: s\n",
+            "description: d\n",
+            "invocation: explicit # manual only\n",
+            "---\n",
+            "body\n",
+        );
+        assert_eq!(
+            claude(skill),
+            "---\nname: s\ndescription: d\ndisable-model-invocation: true\n---\nbody\n"
+        );
+        let codex = String::from_utf8(project(skill.as_bytes(), &[Harness::Codex])).expect("utf8");
+        assert_eq!(codex, "---\nname: s\ndescription: d\n---\nbody\n");
+        let agreeing = concat!(
+            "---\n",
+            "name: s\n",
+            "description: d\n",
+            "invocation: explicit # manual only\n",
+            "x-claude.disable_model_invocation: true # matches\n",
+            "---\n",
+        );
+        assert!(conflicts(agreeing, &[vec![Harness::Claude]]).is_empty());
+        let disagreeing = concat!(
+            "---\n",
+            "name: s\n",
+            "description: d\n",
+            "invocation: explicit # manual only\n",
+            "x-claude.disable_model_invocation: false # mismatch\n",
+            "---\n",
+        );
+        assert_eq!(conflicts(disagreeing, &[vec![Harness::Claude]]).len(), 1);
+    }
+
+    #[test]
+    fn multiline_harness_block_scalar_and_indented_dashes_project_cleanly() {
+        let skill = concat!(
+            "---\n",
+            "name: s\n",
+            "description: |\n",
+            "  ---\n",
+            "  still description\n",
+            "x-claude.notes: |\n",
+            "  claude line 1\n",
+            "  ---\n",
+            "  claude line 2\n",
+            "x-claude.allowed_tools: Read\n",
+            "---\n",
+            "body\n",
+        );
+        let codex = String::from_utf8(project(skill.as_bytes(), &[Harness::Codex])).expect("utf8");
+        assert_eq!(
+            codex,
+            concat!(
+                "---\n",
+                "name: s\n",
+                "description: |\n",
+                "  ---\n",
+                "  still description\n",
+                "---\n",
+                "body\n",
+            )
+        );
+        assert_eq!(
+            claude(skill),
+            concat!(
+                "---\n",
+                "name: s\n",
+                "description: |\n",
+                "  ---\n",
+                "  still description\n",
+                "notes: |\n",
+                "  claude line 1\n",
+                "  ---\n",
+                "  claude line 2\n",
+                "allowed-tools: Read\n",
+                "---\n",
+                "body\n",
+            )
+        );
+    }
+
+    #[test]
+    fn yaml_flow_map_validation_non_string_scalars_and_valid_yaml_edge_cases() {
+        // M4: malformed flow mappings and invalid escapes rejected.
+        for bad in [
+            "---\nname: s\ndescription: d\nx-ex.opt: {limit: 3,,}\n---\n",
+            "---\nname: s\ndescription: d\nx-ex.opt: {,limit: 3}\n---\n",
+            "---\nname: s\ndescription: d\nx-ex.opt: {label: \"bad\\q\"}\n---\n",
+        ] {
+            assert!(yaml::parse_frontmatter(bad).is_err(), "must fail: {bad}");
+        }
+        let ok_map =
+            "---\nname: s\ndescription: d\nx-ex.opt: {limit: 3, nested: [\"a\", \"b\"],}\n---\n";
+        assert!(yaml::parse_frontmatter(ok_map).is_ok());
+
+        // M5: unquoted non-string YAML scalars are not String; quoted ones are.
+        let non_strings = concat!(
+            "---\n",
+            "name: 42\n",
+            "description: null\n",
+            "version: 3.14\n",
+            "x-ex.tilde: ~\n",
+            "x-ex.flag: true\n",
+            "x-ex.qnum: \"42\"\n",
+            "x-ex.qnull: \"null\"\n",
+            "x-ex.semver: 0.7.8\n",
+            "---\n",
+        );
+        let parsed = yaml::parse_frontmatter(non_strings).expect("valid yaml");
+        assert!(matches!(
+            parsed.get("name"),
+            Some(yaml::SkillValue::Number(_))
+        ));
+        assert!(matches!(
+            parsed.get("description"),
+            Some(yaml::SkillValue::Null)
+        ));
+        assert!(matches!(
+            parsed.get("version"),
+            Some(yaml::SkillValue::Number(_))
+        ));
+        assert!(matches!(
+            parsed.get("x-ex.tilde"),
+            Some(yaml::SkillValue::Null)
+        ));
+        assert!(matches!(
+            parsed.get("x-ex.flag"),
+            Some(yaml::SkillValue::Bool(true))
+        ));
+        assert_eq!(parsed.get("x-ex.qnum").and_then(|v| v.as_str()), Some("42"));
+        assert_eq!(
+            parsed.get("x-ex.qnull").and_then(|v| v.as_str()),
+            Some("null")
+        );
+        assert_eq!(
+            parsed.get("x-ex.semver").and_then(|v| v.as_str()),
+            Some("0.7.8")
+        );
+
+        // M6a: block scalar followed by less-indented `# comment` line.
+        let with_comment = concat!(
+            "---\n",
+            "name: s\n",
+            "description: >-\n",
+            "    First line\n",
+            "    second line\n",
+            "  # less-indented comment ends block scalar\n",
+            "tags: [don't, skip]\n",
+            "scripts: [scripts/tool.sh,]\n",
+            "---\n",
+            "body\n",
+        );
+        let parsed = yaml::parse_frontmatter(with_comment).expect("valid YAML edge cases");
+        assert_eq!(
+            parsed.get("description").and_then(|v| v.as_str()),
+            Some("First line second line")
+        );
+        // M6b: apostrophe inside unquoted flow-list scalar.
+        assert_eq!(
+            parsed.get("tags").and_then(|v| v.as_list()),
+            Some(&["don't".to_string(), "skip".to_string()][..])
+        );
+        // M6c: trailing comma in flow list and declared_scripts.
+        assert_eq!(
+            parsed.get("scripts").and_then(|v| v.as_list()),
+            Some(&["scripts/tool.sh".to_string()][..])
+        );
+        assert_eq!(
+            declared_scripts(with_comment.as_bytes()),
+            vec!["scripts/tool.sh"]
+        );
+
+        // m1: MAX_FRONTMATTER_LIST_ITEMS enforced on quoted flow-list items too.
+        let over = mdkg_format::frontmatter::MAX_FRONTMATTER_LIST_ITEMS + 1;
+        let quoted_items = vec!["\"a\""; over].join(", ");
+        let raw_list = format!("[{quoted_items}]");
+        assert!(yaml::parse_flow_list(&raw_list).is_err());
+    }
+
+    #[test]
+    fn column_zero_and_commented_block_lists_and_explicit_indent_scalars_project_cleanly() {
+        // M2: column-0 block list under a Claude-only key and `#` comments inside
+        // an indented block list are dropped as a whole in Codex/OpenCode mirrors.
+        let skill = concat!(
+            "---\n",
+            "name: s\n",
+            "description: d\n",
+            "x-claude.allowed_tools:\n",
+            "- Read\n",
+            "- Edit\n",
+            "x-claude.extra_list:\n",
+            "  - One\n",
+            "  # comment inside list\n",
+            "  - Two\n",
+            "# top-level comment kept\n",
+            "x-claude.prompt: |2\n",
+            "    indented body\n",
+            " # 1-space comment ends |2 block scalar\n",
+            "tags: [\"mdkg\"]\n",
+            "---\n",
+            "body\n",
+        );
+        let codex = String::from_utf8(project(skill.as_bytes(), &[Harness::Codex])).expect("utf8");
+        assert_eq!(
+            codex,
+            concat!(
+                "---\n",
+                "name: s\n",
+                "description: d\n",
+                "# top-level comment kept\n",
+                " # 1-space comment ends |2 block scalar\n",
+                "tags: [\"mdkg\"]\n",
+                "---\n",
+                "body\n",
+            )
+        );
+        assert!(
+            yaml::parse_frontmatter(&codex).is_ok(),
+            "projected codex mirror must remain valid YAML: {codex}"
+        );
+        assert_eq!(
+            claude(skill),
+            concat!(
+                "---\n",
+                "name: s\n",
+                "description: d\n",
+                "allowed-tools:\n",
+                "- Read\n",
+                "- Edit\n",
+                "extra-list:\n",
+                "  - One\n",
+                "  # comment inside list\n",
+                "  - Two\n",
+                "# top-level comment kept\n",
+                "prompt: |2\n",
+                "    indented body\n",
+                " # 1-space comment ends |2 block scalar\n",
+                "tags: [\"mdkg\"]\n",
+                "---\n",
+                "body\n",
+            )
+        );
     }
 }

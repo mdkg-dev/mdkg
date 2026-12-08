@@ -26,27 +26,68 @@ pub const LEGACY_CLAUDE_TARGET: &str = ".claude/settings.json";
 /// The most read when inspecting an existing hook file without changing it.
 pub const HOOK_FILE_CAP: u64 = 1 << 20;
 
-/// `path`'s text when it's a plain file of at most [`HOOK_FILE_CAP`]: what
-/// install only looks at to tell whether a hook is installed is read no
-/// further, since the repository could make it a link to a device, a FIFO
-/// or a huge file.
-fn read_capped(path: &Path) -> Option<String> {
+/// Outcome of reading a hook file relative to a repository root without
+/// following symlinks, blocking on FIFOs/devices, or exceeding [`HOOK_FILE_CAP`].
+enum ReadCapped {
+    Missing,
+    Text(String),
+    Rejected,
+}
+
+impl ReadCapped {
+    fn into_text(self) -> Option<String> {
+        match self {
+            Self::Text(t) => Some(t),
+            Self::Missing | Self::Rejected => None,
+        }
+    }
+}
+
+/// Reads `rel` under `root` as a regular UTF-8 file of at most [`HOOK_FILE_CAP`]
+/// bytes without following symlinks on any path component or blocking on FIFOs
+/// or special files.
+fn read_capped_under(root: &Path, rel: &str) -> ReadCapped {
+    use mdkg_session::install::at::{Links, Tree, open_file};
     use std::io::Read as _;
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= HOOK_FILE_CAP) {
-        return None;
+
+    let rel_path = Path::new(rel);
+    let parent = rel_path.parent().unwrap_or_else(|| Path::new(""));
+    let Some(name) = rel_path.file_name() else {
+        return ReadCapped::Rejected;
+    };
+    let Ok(tree) = Tree::open(root) else {
+        return ReadCapped::Rejected;
+    };
+    let folder = match tree.folder(parent, false, Links::Never) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReadCapped::Missing,
+        Err(_) => return ReadCapped::Rejected,
+    };
+    let file = match open_file(&folder.fd, name) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReadCapped::Missing,
+        Err(_) => return ReadCapped::Rejected,
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= HOOK_FILE_CAP)
+    {
+        return ReadCapped::Rejected;
     }
     let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(HOOK_FILE_CAP + 1).read_to_string(&mut text))
-        .ok()?;
-    (text.len() as u64 <= HOOK_FILE_CAP).then_some(text)
+    match file.take(HOOK_FILE_CAP + 1).read_to_string(&mut text) {
+        Ok(_) if text.len() as u64 <= HOOK_FILE_CAP => ReadCapped::Text(text),
+        _ => ReadCapped::Rejected,
+    }
 }
 
 /// The entries of `h`'s canonical fragment in `source`'s graph, read as
-/// [`read_capped`] reads.
+/// [`read_capped_under`] reads.
 fn canonical_entries(source: &Path, h: Harness) -> Vec<Value> {
-    let path = source.join(layout(h).canonical);
-    read_capped(&path)
+    let l = layout(h);
+    let path = source.join(l.canonical);
+    read_capped_under(source, l.canonical)
+        .into_text()
         .and_then(|t| fragment(source, &path, &t).ok())
         .map(|m| {
             m.values()
@@ -95,7 +136,8 @@ fn commands(entry: &Value) -> impl Iterator<Item = &str> {
 /// entry ([`holds_mdkg_hooks`], with `source`'s canonical entries). It's
 /// only read: install never writes the shared file.
 pub fn legacy_claude_hooks(source: &Path, root: &Path) -> bool {
-    read_capped(&root.join(LEGACY_CLAUDE_TARGET))
+    read_capped_under(root, LEGACY_CLAUDE_TARGET)
+        .into_text()
         .is_some_and(|t| holds_mdkg_hooks(&t, &canonical_entries(source, Harness::Claude)))
 }
 
@@ -136,7 +178,7 @@ pub fn missing_canonical(source: &Path, bin: &str, h: Harness) -> Option<(String
         return Some((l.canonical.to_string(), shipped(h, bin)));
     }
     (h == Harness::OpenCode)
-        .then(|| read_capped(&path))
+        .then(|| read_capped_under(source, l.canonical).into_text())
         .flatten()
         .and_then(|text| crate::hooks::opencode_plugin_upgrade(&text))
         .map(|text| (l.canonical.to_string(), text))
@@ -321,11 +363,7 @@ pub(super) fn removals(source: &Path, root: &Path, h: Harness) -> Result<Vec<Pla
 /// differs.
 pub fn status(root: &Path, h: Harness) -> Option<String> {
     let l = layout(h);
-    let canonical = if h == Harness::OpenCode {
-        read_capped(&root.join(l.canonical))
-    } else {
-        std::fs::read_to_string(root.join(l.canonical)).ok()
-    };
+    let canonical = read_capped_under(root, l.canonical).into_text();
     status_with_canonical(root, h, canonical.as_deref())
 }
 
@@ -359,19 +397,26 @@ pub fn status_with_canonical(root: &Path, h: Harness, canonical: Option<&str>) -
         }
     }
     let target = root.join(l.target);
-    let current = if h == Harness::OpenCode {
-        read_capped(&target)
-    } else {
-        std::fs::read_to_string(&target).ok()
+    let current = match read_capped_under(root, l.target) {
+        ReadCapped::Text(text) => Some(text),
+        ReadCapped::Missing => None,
+        ReadCapped::Rejected => {
+            return Some(if h == Harness::OpenCode {
+                format!(
+                    "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes; replace a link or special file with a plain copy of {} before running `{} install`",
+                    l.target,
+                    l.canonical,
+                    mdkg_format::program::BIN
+                )
+            } else {
+                format!(
+                    "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes; replace a link or special file with a plain file before running `{} install`",
+                    l.target,
+                    mdkg_format::program::BIN
+                )
+            });
+        }
     };
-    if h == Harness::OpenCode && current.is_none() {
-        return Some(format!(
-            "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes; replace a link or special file with a plain copy of {} before running `{} install`",
-            l.target,
-            l.canonical,
-            mdkg_format::program::BIN
-        ));
-    }
     let synced = if l.merged {
         let Ok(ours) = fragment(root, &canonical_path, canonical) else {
             return Some(format!("{} isn't a hooks fragment", l.canonical));
@@ -638,7 +683,8 @@ pub fn git_hook_script(name: &str, bin: &str, previous: &str) -> String {
   exit 1"#,
                 r#"  echo "mdkg's $name hook couldn't make a temporary file for git's input in ${TMPDIR:-/tmp}, so it can't check this $name; stopping. Fix TMPDIR, or a person can run git with --no-verify" >&2
   exit 1"#,
-                r#"if [ "$status" -ne 0 ]; then
+                r#"if [ "$status" -eq 1 ]; then exit 1; fi
+if [ "$status" -ne 0 ]; then
   echo "mdkg's $name hook failed (exit $status), so nothing checked this $name; stopping. Run \`$bin doctor\`, or a person can run git with --no-verify" >&2
   exit 1
 fi"#,
@@ -669,7 +715,6 @@ if ! cat > "$input"; then
 fi
 "$bin" hooks run --harness git --native "$name" -- "$@" < "$input"
 status=$?
-if [ "$status" -eq 1 ]; then exit 1; fi
 {failed}
 if [ -x "$prev/$name" ]; then "$prev/$name" "$@" < "$input"; exit $?; fi
 exit 0
@@ -1198,6 +1243,53 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn claude_and_codex_status_refuse_non_plain_and_oversized_targets_without_blocking() {
+        for h in [Harness::Claude, Harness::Codex] {
+            let f = CodexFixture::new();
+            let root = f.root();
+            let l = layout(h);
+            let canonical_text = shipped(h, "mdkg");
+            let target = root.join(l.target);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+            // Oversized file.
+            std::fs::write(&target, vec![b' '; HOOK_FILE_CAP as usize + 1]).unwrap();
+            let w = status_with_canonical(&root, h, Some(&canonical_text)).unwrap();
+            assert!(w.contains("readable plain file"), "{h:?}: {w}");
+
+            // FIFO must not block.
+            std::fs::remove_file(&target).unwrap();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&target)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let w = status_with_canonical(&root, h, Some(&canonical_text)).unwrap();
+            assert!(w.contains("readable plain file"), "{h:?}: {w}");
+
+            // Symlink at target must not be followed.
+            std::fs::remove_file(&target).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", &target).unwrap();
+            let w = status_with_canonical(&root, h, Some(&canonical_text)).unwrap();
+            assert!(w.contains("readable plain file"), "{h:?}: {w}");
+
+            // Symlinked parent directory must not be followed.
+            std::fs::remove_file(&target).unwrap();
+            let parent = target.parent().unwrap();
+            std::fs::remove_dir_all(parent).unwrap();
+            let elsewhere = f.0.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::fs::write(elsewhere.join(target.file_name().unwrap()), &canonical_text).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, parent).unwrap();
+            let w = status_with_canonical(&root, h, Some(&canonical_text)).unwrap();
+            assert!(w.contains("readable plain file"), "{h:?}: {w}");
+        }
+    }
+
     #[test]
     fn pending_canonical_checks_refuse_hard_linked_targets_for_each_harness() {
         use std::fs;
@@ -1538,5 +1630,72 @@ mod tests {
             .expect("o")
             .clone();
         assert!(merge(root, &path, odd, &ours).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_commit_hook_chains_to_previous_hook_when_mdkg_exits_1() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = CodexFixture::new();
+        let dir = fixture.root();
+        let prev = dir.join("prev");
+        std::fs::create_dir_all(&prev).expect("mkdir");
+        let fake_bin = dir.join("fake-mdkg");
+        std::fs::write(&fake_bin, "#!/bin/sh\nexit 1\n").expect("write fake bin");
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let post_marker = dir.join("post-ran");
+        let prev_post = prev.join("post-commit");
+        std::fs::write(
+            &prev_post,
+            format!("#!/bin/sh\necho ok > {}\n", post_marker.display()),
+        )
+        .expect("write prev post-commit");
+        std::fs::set_permissions(&prev_post, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+
+        let pre_marker = dir.join("pre-ran");
+        let prev_pre = prev.join("pre-commit");
+        std::fs::write(
+            &prev_pre,
+            format!("#!/bin/sh\necho ok > {}\n", pre_marker.display()),
+        )
+        .expect("write prev pre-commit");
+        std::fs::set_permissions(&prev_pre, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let run_hook = |name: &str| {
+            let script = git_hook_script(
+                name,
+                fake_bin.to_str().expect("bin"),
+                prev.to_str().expect("prev"),
+            );
+            let path = dir.join(name);
+            std::fs::write(&path, script).expect("write hook");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            std::process::Command::new(&path)
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("run hook")
+        };
+
+        let post = run_hook("post-commit");
+        assert!(post.status.success(), "{post:?}");
+        assert!(
+            post_marker.is_file(),
+            "post-commit must chain to previous hook on mdkg exit 1"
+        );
+        assert!(
+            String::from_utf8_lossy(&post.stderr).contains("going on"),
+            "{post:?}"
+        );
+
+        let pre = run_hook("pre-commit");
+        assert_eq!(pre.status.code(), Some(1), "{pre:?}");
+        assert!(
+            !pre_marker.is_file(),
+            "blocking pre-commit must stop on mdkg exit 1"
+        );
     }
 }

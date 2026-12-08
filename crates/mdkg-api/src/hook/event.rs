@@ -165,7 +165,7 @@ pub struct Actor {
 pub enum ActorKind {
     /// Any agent session: an `agents up` worker or an interactive one.
     Agent,
-    /// A reviewer turn, which loads no project hooks (SEC7).
+    /// A reviewer turn, which loads no project hooks.
     Reviewer,
     /// An agent whose definition says it orchestrates.
     Orchestrator,

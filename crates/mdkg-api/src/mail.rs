@@ -5,8 +5,8 @@ use std::hash::{BuildHasher, RandomState};
 
 use mdkg_coord::Status;
 use mdkg_coord_sqlite::ledger::{ExpiryPolicy, NodeLink, SendFlow};
-use mdkg_coord_sqlite::mail::{self, DecisionGrant, Delivery, Message, Room, Shown};
-use mdkg_coord_sqlite::{Store, mail_list, wake};
+use mdkg_coord_sqlite::mail::{self, DecisionGrant, Message, Room, Shown};
+use mdkg_coord_sqlite::{Store, mail_list};
 use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::{ErrorKind, GraphError, config};
@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::actor::{
-    GRAPH_HINT, GRAPH_PREFIX, check_actor, check_mailbox, has_person_prefix, has_prefix, is_name,
-    names_another_graph,
+    GRAPH_HINT, GRAPH_PREFIX, check_actor, check_mailbox, check_not_flag_shaped, has_person_prefix,
+    has_prefix, is_name, names_another_graph,
 };
 use crate::credentials::looks_secret;
 use crate::git_env::SendRound;
@@ -37,24 +37,28 @@ pub use acking::FailedRecord;
 pub mod actor;
 pub mod channels;
 mod decision;
+mod delivery;
 pub mod forwarding;
 pub mod health;
 pub mod importing;
 pub mod launcher;
 pub mod leasewait;
+pub mod overdue;
 pub mod reads;
 pub mod relay;
 pub mod role;
 pub mod sending;
 mod watching;
 
+pub use delivery::{DeliveryRecord, DeliveryState, delivery_record};
 pub use reads::{InboxData, pending_data as pending};
+pub use sending::{read_input, read_text_input};
 pub(crate) use watching::arm_duration;
 pub use watching::{
     DEFAULT_PARK_AFTER_FAILURES, Watch, check_signal_name, check_watch_name, park_after_failures,
     release_session_watches, watch_after, watch_selection,
 };
-use watching::{Lease, arm_watch, reopen};
+use watching::{Lease, run_wait};
 
 /// Bodies over this many bytes (as stored) are refused.
 pub const MAX_BODY: u64 = 64 * 1024;
@@ -195,35 +199,6 @@ pub enum BodyState {
     Withheld,
 }
 
-/// A delivery's state (schema only).
-#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryState {
-    Delivered,
-    Acked,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DeliveryRecord {
-    pub mailbox: String,
-    #[schemars(with = "DeliveryState")]
-    pub state: String,
-    /// Who acked. `human:*` isn't authenticated (`--as` is a name, not a
-    /// login): never read it as an approval.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acked_by: Option<String>,
-    /// For a human's ack, the folder name of the worktree the command ran
-    /// against (`--root`). Not authenticated either.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acked_via: Option<String>,
-    /// RFC 3339 UTC.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acked_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<String>,
-}
-
 /// A message, shaped like an A2A v1.0 Message.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -297,23 +272,16 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<relay::Relayed>")]
     pub relayed: Option<Value>,
+    /// Age in seconds at read time when an unacked `handoff` or `question`
+    /// delivery to the reader exceeds `mail.unacked_alert_secs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overdue_age_secs: Option<u64>,
 }
 
 /// No stored body is empty (its parts serialize to at least `[]`), so a
 /// size of zero is only the metadata view's.
 pub fn is_zero(n: &u64) -> bool {
     *n == 0
-}
-
-pub fn delivery_record(d: &Delivery) -> DeliveryRecord {
-    DeliveryRecord {
-        mailbox: d.mailbox.clone(),
-        state: d.state.clone(),
-        acked_by: d.acked_by.clone(),
-        acked_via: d.acked_via.clone(),
-        acked_at: d.acked_ms.map(rfc3339),
-        outcome: d.outcome.clone(),
-    }
 }
 
 /// A body's parts as one string, for [`MessageRecord::text`].
@@ -365,6 +333,7 @@ pub fn message_record(m: &Message) -> MessageRecord {
         nodes: Vec::new(),
         supersedes: Vec::new(),
         relayed: relay::relayed(m),
+        overdue_age_secs: None,
     }
 }
 
@@ -742,6 +711,13 @@ pub fn mail_error(e: MailError) -> GraphError {
         ),
         MailError::NoRecipients => GraphError::usage(Code::MsgNoRecipients, message)
             .with_hint("a send skips its sender, its writer and the roles they hold"),
+        MailError::FlagShapedRecipient => GraphError::usage(
+            Code::RecipientFlagShaped,
+            "a recipient or channel member begins with `-`: it looks like a flag, not a mailbox",
+        )
+        .with_hint(format!(
+            "pass a valid mailbox name to `--to`, or remove a legacy dashed member with `{BIN} channel leave <channel> --member <name>`; nothing was sent"
+        )),
         MailError::Integrity(_) => GraphError::failure(Code::StoreIntegrity, message).with_hint(
             "a row under a fault's id isn't that fault: back up the store and report it; nothing was sent",
         ),
@@ -983,6 +959,7 @@ pub fn scope_names_another_graph(scope: &str) -> bool {
 /// acks and `channel leave` check only [`check_mailbox`], so mail a store
 /// already holds for such a name stays readable.
 pub fn check_new_mailbox(m: &str) -> Result<(), GraphError> {
+    check_not_flag_shaped(m)?;
     check_mailbox(m)?;
     if names_another_graph(m) || scope_names_another_graph(m) {
         return Err(usage(
@@ -1004,7 +981,10 @@ pub fn check_new_mailbox(m: &str) -> Result<(), GraphError> {
 pub fn foreign_address(m: &str) -> Option<(&str, &str)> {
     let (graph, actor) = m.strip_prefix(GRAPH_PREFIX)?.split_once('/')?;
     let graph_id = mdkg_format::Uuid::parse(graph).is_ok() && graph == graph.to_ascii_lowercase();
-    (graph_id && check_new_mailbox(actor).is_ok()).then_some((graph, actor))
+    let actor_ok = check_mailbox(actor).is_ok()
+        && !names_another_graph(actor)
+        && !scope_names_another_graph(actor);
+    (graph_id && actor_ok).then_some((graph, actor))
 }
 
 /// A recipient of new mail: a mailbox here ([`check_new_mailbox`]), or an
@@ -1013,7 +993,7 @@ pub fn check_recipient(m: &str, own_graph: Option<&str>) -> Result<(), GraphErro
     if !names_another_graph(m) {
         return check_new_mailbox(m);
     }
-    let Some((graph, _)) = foreign_address(m) else {
+    let Some((graph, actor)) = foreign_address(m) else {
         return Err(
             usage(Code::MsgBadId, "that isn't an address in another graph").with_hint(
                 "another graph's actor is `graph:<graph_id>/<actor>`: lowercase `graph:`, the \
@@ -1021,6 +1001,7 @@ pub fn check_recipient(m: &str, own_graph: Option<&str>) -> Result<(), GraphErro
             ),
         );
     };
+    check_not_flag_shaped(actor)?;
     if own_graph == Some(graph) {
         return Err(usage(Code::MsgBadId, "that address names this graph")
             .with_hint("send to the actor here by its own name"));
@@ -1572,9 +1553,7 @@ pub fn inbox_data(
         messages,
         cursor: inbox.cursor,
         more: inbox.more,
-        lease_requests: Vec::new(),
-        attempt: None,
-        armed_for_secs: None,
+        ..InboxData::default()
     })
 }
 
@@ -1645,14 +1624,9 @@ pub fn mark_shown(
         .mark_shown(listed, &q.mailboxes, q.now_ms)
         .map_err(mail_error)?;
     Ok(InboxData {
-        event_cursor: None,
         mailboxes: q.mailboxes.clone(),
-        messages: Vec::new(),
         cursor: q.after.unwrap_or(0),
-        more: false,
-        lease_requests: Vec::new(),
-        attempt: None,
-        armed_for_secs: None,
+        ..InboxData::default()
     })
 }
 
@@ -1930,22 +1904,6 @@ pub fn unacked(store: &Store, actor: &str, now: u64) -> Result<Vec<(String, u64)
     store.unacked(&own).map_err(mail_error)
 }
 
-pub fn read_input(path: &std::path::Path, flag: &str) -> Result<String, GraphError> {
-    let io = |e: std::io::Error| {
-        GraphError::failure(
-            Code::IoReadFailed,
-            format!("can't read the {flag} file: {e}"),
-        )
-    };
-    if path == std::path::Path::new("-") {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(io)?;
-        Ok(s)
-    } else {
-        std::fs::read_to_string(path).map_err(io)
-    }
-}
-
 /// An imported output's parts: JSON becomes a data part, anything else
 /// a text part.
 pub fn imported_parts(text: &str) -> Value {
@@ -2117,11 +2075,8 @@ pub fn thread(
         event_cursor: Some(event_cursor),
         context_id,
         messages: messages
-            .iter()
-            .map(|m| MessageRecord {
-                text: m.parts.as_ref().map(body_text),
-                ..message_record(m)
-            })
+            .into_iter()
+            .map(reads::thread_message_record)
             .collect(),
         cursor,
         more,
@@ -2334,9 +2289,10 @@ pub fn wait<'a>(
         cancel,
     };
     let notes = std::cell::RefCell::new(notes);
+    let mut final_drain_used = false;
     let mut store = match store.into() {
         Some(store) => store,
-        None => wait.readable(&notes, query.after.is_some())?,
+        None => wait.readable(&notes, &mut final_drain_used, query.after.is_some())?,
     };
     let mut lease = match (watch, mailbox) {
         (Some(name), Some(watched)) => Some(Lease {
@@ -2348,131 +2304,24 @@ pub fn wait<'a>(
         }),
         _ => None,
     };
-    // The arm and look loop, on `store`, which a reopen replaces.
-    let waited = {
-        let store = &mut store;
-        let lease = &mut lease;
-        (move || -> Result<InboxData, GraphError> {
-            // A cursor the caller passed counts the messages of the store it came
-            // from; a watch's kept one is read again from a store opened anew.
-            let given_after = query.after.is_some();
-            let mut query = query.clone();
-            if let (Some(name), Some(watched), Some(lease)) = (watch, mailbox, lease.as_mut()) {
-                query.after = Some(arm_watch(
-                    store, actor, watched, senders, &query, name, lease, timeout, clock,
-                )?);
-            }
-            // The restore generation the store was opened at.
-            let mut generation = store.restore_generation().map_err(store_error)?;
-            // One pure look per wake, the same look a supervisor's idle wait makes:
-            // file identity, restore generation, the data-version gate, and a
-            // read-only peek with this wait's whole selection, in a connection of
-            // its own that takes no write lock. A wake reaches every waiter at
-            // once, so only a waiter whose look found mail reads through this
-            // command's own store, which may purge and mark shown.
-            let mut look = mdkg_coord_sqlite::look::Look::new(path);
-            // Whether the look's store is known to be this command's: the look
-            // notices a replacement after its first open, not one before it.
-            let mut bound = false;
-            // The wait looks only at mail delivered to one mailbox (the one it
-            // reads, or the actor's own; a delivery to a role rings its holders'),
-            // so it arms for that one: other mailboxes' mail doesn't wake it.
-            loop {
-                let waited = wait.until(&notes, || {
-                    // Role holdings and the clock are read afresh on every look, so
-                    // a role taken while waiting counts for mail newer than the
-                    // cursor. A cursor covers the mailboxes it was issued for:
-                    // after taking a role, run `inbox` without `--after` to see its
-                    // backlog.
-                    let mut q = InboxQuery {
-                        now_ms: clock(),
-                        ..query.clone()
-                    };
-                    let selection = mdkg_coord_sqlite::look::LookQuery {
-                        actor,
-                        mailbox,
-                        senders,
-                        query: &q,
-                    };
-                    let seen = match look.look(&selection, clock()).map_err(look_error) {
-                        Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 => {
-                            watching::note_idle(e, &mut notes.borrow_mut());
-                            return Ok(None);
-                        }
-                        seen => seen?,
-                    };
-                    // A store replaced, removed or restored under the wait: open it
-                    // again (its data version would never move).
-                    if matches!(seen, mdkg_coord_sqlite::look::Seen::Reset) {
-                        return Ok(Some(None));
-                    }
-                    // This command's own handle may be the replaced one even when
-                    // the look's, opened later, isn't: checked at the first look,
-                    // and before reading mail through it.
-                    let mail = matches!(seen, mdkg_coord_sqlite::look::Seen::Mail(_));
-                    if (mail || !bound)
-                        && (!store.is_current_file().map_err(store_error)?
-                            || store.restore_generation().map_err(store_error)? != generation)
-                    {
-                        return Ok(Some(None));
-                    }
-                    bound = true;
-                    watching::check_arm(store, lease.as_ref())?;
-                    if !mail {
-                        return Ok(None);
-                    }
-                    let (inbox, mailboxes) = store
-                        .inbox_from_for_actor(&q, senders, actor, mailbox, clock)
-                        .map_err(mail_error)?;
-                    q.mailboxes = mailboxes;
-                    if inbox.messages.is_empty() {
-                        return Ok(None);
-                    }
-                    inbox_data(store, &q, &inbox).map(|data| Some(Some(data)))
-                })?;
-                match waited {
-                    wake::Waited::Found(Some(data)) => return Ok(data),
-                    // A cursor counts messages of the store it came from.
-                    wake::Waited::Found(None) | wake::Waited::Stale if given_after => {
-                        return Err(watching::cursor_reset());
-                    }
-                    wake::Waited::Found(None) | wake::Waited::Stale => {
-                        bound = false;
-                        let opened = reopen(top, ttl_ms, pure, grace, &mut notes.borrow_mut());
-                        *store = match opened {
-                            Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 => {
-                                watching::note_idle(e, &mut notes.borrow_mut());
-                                wait.readable(&notes, false)?
-                            }
-                            opened => opened?,
-                        };
-                        generation = store.restore_generation().map_err(store_error)?;
-                        if let (Some(name), Some(watched), Some(lease)) =
-                            (watch, mailbox, lease.as_mut())
-                        {
-                            let resumed = InboxQuery {
-                                after: None,
-                                ..query.clone()
-                            };
-                            query.after = Some(arm_watch(
-                                store, actor, watched, senders, &resumed, name, lease, timeout,
-                                clock,
-                            )?);
-                        }
-                    }
-                    wake::Waited::Stopped
-                        if cancel
-                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) =>
-                    {
-                        return Err(watching::drained());
-                    }
-                    wake::Waited::Deadline | wake::Waited::Stopped => {
-                        return Err(watching::timed_out(timeout, watch.is_some()));
-                    }
-                }
-            }
-        })()
-    };
+    // The arm, strict-read seed, look and reopen loop, on `store`.
+    let waited = run_wait(
+        &mut store,
+        &mut lease,
+        &wait,
+        top,
+        ttl_ms,
+        pure,
+        grace,
+        actor,
+        mailbox,
+        senders,
+        query,
+        watch,
+        &notes,
+        &mut final_drain_used,
+        clock,
+    );
     watching::finish(store, lease, waited, timeout, cancel, clock)
 }
 

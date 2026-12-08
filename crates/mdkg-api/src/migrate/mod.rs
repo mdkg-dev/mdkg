@@ -25,12 +25,13 @@ mod plan;
 mod records;
 mod restore;
 mod rewrite;
+mod verify;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::migration_fs::{partial_of, write_atomic};
+use crate::migration_fs::{partial_of, write_atomic_private};
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::GraphError;
 use schemars::JsonSchema;
@@ -87,6 +88,8 @@ pub(crate) struct PlanRequest {
     #[serde(default, rename = "force", deserialize_with = "crate::op::flag")]
     _force: bool,
     work_history: Option<plan::History>,
+    #[serde(default)]
+    plan_out: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -126,9 +129,15 @@ pub(crate) struct StatusRequest {
 }
 
 pub(crate) fn plan_op(call: &Call, req: &PlanRequest) -> Report<MigrateData> {
-    in_checkout(call, |_| {
+    in_checkout_read_only(call, |_| {
         if !req.restore_history {
-            return dry_run(call, req.work_history);
+            return dry_run(call, req.work_history, req.plan_out.as_deref());
+        }
+        if req.plan_out.is_some() {
+            return Err(GraphError::usage(
+                Code::UsageInvalidArguments,
+                "restore-history conflicts with plan-out",
+            ));
         }
         require_restore_options(req.work_history, req.rewrite_refs)?;
         restore::plan_restore(call).map(|(_, p)| {
@@ -173,7 +182,7 @@ pub(crate) fn rollback_op(call: &Call, req: &RollbackRequest) -> Report<MigrateD
 }
 
 pub(crate) fn status_op(call: &Call, _: &StatusRequest) -> Report<MigrateData> {
-    in_checkout(call, |_| status(call))
+    in_checkout_read_only(call, |_| status(call))
 }
 
 fn require_restore_options(
@@ -195,6 +204,26 @@ fn in_checkout(
 ) -> Report<MigrateData> {
     let mut notices = Vec::new();
     let result = checkout::prepare(call).and_then(|_writer| run(&mut notices));
+    let mut report = result.unwrap_or_else(crate::op::failed);
+    for notice in notices {
+        if !report.diagnostics.contains(&notice) {
+            report.diagnostics.push(notice);
+        }
+    }
+    report
+}
+
+fn in_checkout_read_only(
+    call: &Call,
+    run: impl FnOnce(&mut Vec<Diagnostic>) -> Result<Report<MigrateData>, GraphError>,
+) -> Report<MigrateData> {
+    let mut notices = Vec::new();
+    let result = checkout::prepare_read_only(call).and_then(|pending| {
+        if let Some(msg) = pending {
+            notices.push(Diagnostic::warning(Code::GraphCheckoutDirty, msg));
+        }
+        run(&mut notices)
+    });
     let mut report = result.unwrap_or_else(crate::op::failed);
     for notice in notices {
         if !report.diagnostics.contains(&notice) {
@@ -300,7 +329,63 @@ struct StoredPlan {
     contents: BTreeMap<String, String>,
 }
 
-fn store_plan(path: &Path, p: &Plan, hash: &str) -> Result<(), GraphError> {
+/// Summary-only view of a stored `plan.json`: ignores `contents` completely
+/// so non-JSON-number overflows (e.g. `1e400`) or damaged content tables never
+/// prevent `--rollback` or `--status` from loading the hashed plan summary.
+#[derive(Debug, Deserialize)]
+struct StoredPlanOnly {
+    hash: String,
+    plan: Plan,
+}
+
+/// Separate best-effort view of `contents` in `plan.json` for body integrity
+/// diagnostics during `--status` and `--apply` resume.
+#[derive(Debug, Deserialize)]
+struct StoredPlanContents {
+    #[serde(default)]
+    contents: Option<serde_json::Value>,
+}
+
+/// Sorts plan outputs and records destination `validate` warnings for active
+/// task bodies that lack 0.7 required sections.
+pub(super) fn finalize_plan_outputs(
+    files: &mut [FileChange],
+    patch: &mut [FileChange],
+    warnings: &mut Vec<PlanWarning>,
+) {
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    patch.sort_by(|a, b| a.path.cmp(&b.path));
+    for file in files.iter() {
+        if file.action != Action::Write || !file.path.ends_with(".md") {
+            continue;
+        }
+        let Some(content) = file.content.as_deref() else {
+            continue;
+        };
+        let findings = mdkg_graph::validate::task_body_diagnostics(content, &file.path);
+        if findings.is_empty() {
+            continue;
+        }
+        let details: Vec<&str> = findings.iter().map(|d| d.message.as_str()).collect();
+        warnings.push(PlanWarning {
+            code: "migrate.task_validation".into(),
+            path: Some(file.path.clone()),
+            message: format!(
+                "{}: destination `validate` will report {} error(s) ({}); add `# Requirements` \
+                 (`- R1: ... shall ...`), `# Out of scope`, and `# Done when`, move the task to \
+                 `backlog` or `done`, or after applying emit a baseline with \
+                 `validate --emit-baseline <COMMIT>`, review and commit it, then run \
+                 `validate --legacy`",
+                file.path,
+                findings.len(),
+                details.join("; ")
+            ),
+        });
+    }
+    warnings.sort();
+}
+
+fn encode_stored_plan(p: &Plan, hash: &str) -> Vec<u8> {
     let contents = p
         .files
         .iter()
@@ -312,8 +397,12 @@ fn store_plan(path: &Path, p: &Plan, hash: &str) -> Result<(), GraphError> {
         plan: p.clone(),
         contents,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap_or_default();
-    write_atomic(path, &bytes)
+    serde_json::to_vec(&stored).unwrap_or_default()
+}
+
+fn store_plan(path: &Path, p: &Plan, hash: &str) -> Result<(), GraphError> {
+    let bytes = encode_stored_plan(p, hash);
+    write_atomic_private(path, &bytes)
         .map_err(|e| GraphError::failure(Code::IoWriteFailed, format!("writing the plan: {e}")))
 }
 
@@ -338,20 +427,127 @@ fn resumable(p: &Plan) -> Result<(), GraphError> {
     }
 }
 
-fn load_plan(path: &Path, hash: &str) -> Result<Plan, GraphError> {
+/// Loads a stored plan, validating its stored and recomputed summary hashes
+/// (`stored.hash == hash` and `plan.hash() == hash`) and recording any
+/// missing, malformed, unexpected, or corrupt forward write bodies without
+/// failing. Used by `--rollback` (which recovers from summary, journal, and
+/// backups) and `--status` (which reports body damage as warnings).
+fn load_plan_summary(path: &Path, hash: &str) -> Result<(Plan, Vec<String>), GraphError> {
     let bad = |why: String| {
         GraphError::failure(
             Code::MigrateStepFailed,
             format!("the stored plan {} {why}", path.display()),
         )
     };
-    let bytes = fs::read(path).map_err(|e| bad(format!("can't be read: {e}")))?;
-    let stored: StoredPlan =
+    let bytes =
+        verify::read_regular_no_follow(path).map_err(|e| bad(format!("can't be read: {e}")))?;
+    let stored: StoredPlanOnly =
         serde_json::from_slice(&bytes).map_err(|e| bad(format!("can't be read: {e}")))?;
-    let mut p = stored.plan;
-    for f in p.files.iter_mut().chain(p.patch.iter_mut()) {
-        f.content = stored.contents.get(&f.path).cloned();
+    if stored.hash != hash {
+        return Err(bad("doesn't match its hash".into()));
     }
+    let mut p = stored.plan;
+    if p.hash() != hash {
+        return Err(bad("doesn't match its hash".into()));
+    }
+    let mut body_issues = Vec::new();
+    let has_writes = p
+        .files
+        .iter()
+        .chain(&p.patch)
+        .any(|f| f.action == Action::Write);
+    let contents_map = match serde_json::from_slice::<StoredPlanContents>(&bytes) {
+        Ok(StoredPlanContents {
+            contents: Some(serde_json::Value::Object(map)),
+        }) => Some(map),
+        Ok(StoredPlanContents { contents: None }) => {
+            if has_writes {
+                body_issues.push("missing stored contents table".into());
+            }
+            None
+        }
+        Ok(StoredPlanContents { contents: Some(_) }) => {
+            if has_writes {
+                body_issues.push("stored contents table is not a JSON object".into());
+            }
+            None
+        }
+        Err(e) => {
+            body_issues.push(format!("stored contents table could not be parsed: {e}"));
+            None
+        }
+    };
+    let mut expected_keys = std::collections::BTreeSet::new();
+    for f in p.files.iter_mut().chain(p.patch.iter_mut()) {
+        let entry = contents_map.as_ref().and_then(|map| map.get(&f.path));
+        match f.action {
+            Action::Write => {
+                expected_keys.insert(f.path.clone());
+                match entry {
+                    Some(serde_json::Value::String(text)) => match f.after.as_deref() {
+                        None => {
+                            f.content = None;
+                            body_issues.push(format!("missing recorded digest for {}", f.path));
+                        }
+                        Some(expected) => {
+                            let actual = mdkg_format::Digest::of_bytes(text.as_bytes()).to_string();
+                            if actual != expected {
+                                f.content = None;
+                                body_issues.push(format!(
+                                    "stored content for {} doesn't match its recorded digest",
+                                    f.path
+                                ));
+                            } else {
+                                f.content = Some(text.clone());
+                            }
+                        }
+                    },
+                    Some(_) => {
+                        f.content = None;
+                        body_issues.push(format!("stored content for {} is not a string", f.path));
+                    }
+                    None => {
+                        f.content = None;
+                        if contents_map.is_some() {
+                            body_issues.push(format!("missing stored content for {}", f.path));
+                        }
+                    }
+                }
+            }
+            Action::Delete => {
+                f.content = None;
+                if f.after.is_some() {
+                    body_issues.push(format!("unexpected after digest for deleted {}", f.path));
+                }
+                if entry.is_some() {
+                    body_issues.push(format!("unexpected content for deleted {}", f.path));
+                }
+            }
+        }
+    }
+    if let Some(map) = &contents_map
+        && let Some(extra) = map.keys().find(|k| !expected_keys.contains(*k))
+    {
+        body_issues.push(format!("unexpected extra content for {extra}"));
+    }
+    Ok((p, body_issues))
+}
+
+/// Loads a stored plan for `--apply` resume or `Stage::Done` reapply,
+/// requiring every forward write body to be present, match its recorded
+/// `after` digest, carry no delete or extra payloads, and re-hash to `hash`.
+fn load_plan_for_apply(path: &Path, hash: &str) -> Result<Plan, GraphError> {
+    let bad = |why: String| {
+        GraphError::failure(
+            Code::MigrateStepFailed,
+            format!("the stored plan {} {why}", path.display()),
+        )
+    };
+    let (p, body_issues) = load_plan_summary(path, hash)?;
+    if let Some(issue) = body_issues.first() {
+        return Err(bad(format!("has {issue}")));
+    }
+    p.verify_contents().map_err(&bad)?;
     if p.hash() != hash {
         return Err(bad("doesn't match its hash".into()));
     }
@@ -431,7 +627,9 @@ fn data(
             w
         },
         plan_file: file("plan.json"),
-        patch_file: file("rewrite-refs.patch"),
+        patch_file: (!p.patch.is_empty())
+            .then(|| file("rewrite-refs.patch"))
+            .flatten(),
         backups: journal.map(|j| Backups {
             tag: j.tag.clone(),
             store_snapshot: j.snapshot.as_ref().map(|s| s.display().to_string()),
@@ -570,23 +768,433 @@ fn source_for(
     Ok((repo, source))
 }
 
-fn dry_run(call: &Call, history: Option<plan::History>) -> Result<Report<MigrateData>, GraphError> {
+fn dry_run(
+    call: &Call,
+    history: Option<plan::History>,
+    plan_out: Option<&Path>,
+) -> Result<Report<MigrateData>, GraphError> {
     let root = call.folder();
     let (repo, source) = source_for(call, history)?;
     let folders = graph_folders(&repo, root)?;
     let p = plan::plan(&source).map_err(plan_error)?;
     check_inside(&p, &folders)?;
     let hash = p.hash();
-    let folder = apply::folder_root(&repo)?.join(apply::short(&hash));
-    fs::create_dir_all(&folder).map_err(|e| {
+    if let Some(folder) = plan_out {
+        let export_dir = export_plan_out(&repo, &p, &hash, folder)?;
+        return Ok(Report::ok(data(
+            &p,
+            &hash,
+            "planned",
+            Some(&export_dir),
+            None,
+        )));
+    }
+    Ok(Report::ok(data(&p, &hash, "planned", None, None)))
+}
+
+/// Splits `abs_parent` into its longest existing canonical ancestor and the
+/// missing trailing normal path components without touching the filesystem.
+fn split_existing_parent(
+    abs_parent: &Path,
+    folder: &Path,
+) -> Result<(PathBuf, Vec<std::ffi::OsString>), GraphError> {
+    let mut tail = Vec::new();
+    let mut cur = abs_parent;
+    loop {
+        match fs::canonicalize(cur) {
+            Ok(base) => {
+                tail.reverse();
+                return Ok((base, tail));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(last) = cur.components().next_back() else {
+                    return Err(GraphError::failure(
+                        Code::IoWriteFailed,
+                        format!("resolving {}: {e}", abs_parent.display()),
+                    ));
+                };
+                match last {
+                    std::path::Component::Normal(seg) => tail.push(seg.to_os_string()),
+                    std::path::Component::CurDir => {}
+                    _ => {
+                        return Err(GraphError::usage(
+                            Code::UsageInvalidArguments,
+                            format!(
+                                "--plan-out {} cannot traverse '..' through non-existent parents",
+                                folder.display()
+                            ),
+                        ));
+                    }
+                }
+                let Some(parent) = cur.parent() else {
+                    return Err(GraphError::failure(
+                        Code::IoWriteFailed,
+                        format!("resolving {}: {e}", abs_parent.display()),
+                    ));
+                };
+                cur = parent;
+            }
+            Err(e) => {
+                return Err(GraphError::failure(
+                    Code::IoWriteFailed,
+                    format!("resolving {}: {e}", abs_parent.display()),
+                ));
+            }
+        }
+    }
+}
+
+/// Walks from `/` through every component of `abs_parent` via `openat` with
+/// `O_NOFOLLOW | O_DIRECTORY` (creating missing tail components with `mkdirat`)
+/// and verifies at every step that neither the parent chain nor the target lies
+/// inside the repository checkout.
+fn open_export_parent_fd(
+    repo: &Repo,
+    abs_parent: &Path,
+    leaf: &std::ffi::OsStr,
+    folder: &Path,
+) -> Result<(rustix::fd::OwnedFd, PathBuf), GraphError> {
+    use rustix::fs::{Mode, OFlags};
+
+    let outside_err = || {
+        GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!(
+                "--plan-out {} must lie outside the repository checkout",
+                folder.display()
+            ),
+        )
+    };
+    let symlink_err = || {
+        GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!("--plan-out refuses symbolic link {}", folder.display()),
+        )
+    };
+    let repo_top = fs::canonicalize(&repo.top).ok();
+    let repo_top_id = rustix::fs::stat(&repo.top)
+        .ok()
+        .map(|s| (s.st_dev, s.st_ino));
+    let (canon_base, missing_tail) = split_existing_parent(abs_parent, folder)?;
+    let mut planned = canon_base.clone();
+    for seg in &missing_tail {
+        planned.push(seg);
+    }
+    let target = planned.join(leaf);
+    if let Some(top) = &repo_top
+        && (planned == *top
+            || planned.starts_with(top)
+            || target == *top
+            || target.starts_with(top))
+    {
+        return Err(outside_err());
+    }
+    let check_not_repo = |fd: &rustix::fd::OwnedFd| -> Result<(), GraphError> {
+        let Some(top_id) = repo_top_id else {
+            return Ok(());
+        };
+        let stat = rustix::fs::fstat(fd).map_err(|e| {
+            GraphError::failure(
+                Code::IoWriteFailed,
+                format!("checking {}: {e}", folder.display()),
+            )
+        })?;
+        if (stat.st_dev, stat.st_ino) == top_id {
+            return Err(outside_err());
+        }
+        Ok(())
+    };
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let walk_from_root = || -> Result<rustix::fd::OwnedFd, rustix::io::Errno> {
+        let mut fd = rustix::fs::open(
+            "/",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        for comp in canon_base.components() {
+            let std::path::Component::Normal(seg) = comp else {
+                continue;
+            };
+            fd = rustix::fs::openat(&fd, seg, dir_flags, Mode::empty())?;
+            if let Some(top_id) = repo_top_id {
+                let stat = rustix::fs::fstat(&fd)?;
+                if (stat.st_dev, stat.st_ino) == top_id {
+                    return Err(rustix::io::Errno::XDEV);
+                }
+            }
+        }
+        Ok(fd)
+    };
+    let mut cur_fd = match walk_from_root() {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP) => return Err(symlink_err()),
+        Err(rustix::io::Errno::XDEV) => return Err(outside_err()),
+        // Restricted sandboxes (e.g. macOS Seatbelt) may deny opening `/` or
+        // system parent directories like `/private/var/folders` while still
+        // permitting opening the canonical existing base directly.
+        Err(rustix::io::Errno::PERM | rustix::io::Errno::ACCESS) => {
+            let fd = rustix::fs::open(&canon_base, dir_flags, Mode::empty()).map_err(|e| {
+                if e == rustix::io::Errno::LOOP {
+                    symlink_err()
+                } else {
+                    GraphError::failure(
+                        Code::IoWriteFailed,
+                        format!("opening {}: {e}", canon_base.display()),
+                    )
+                }
+            })?;
+            check_not_repo(&fd)?;
+            fd
+        }
+        Err(e) => {
+            return Err(GraphError::failure(
+                Code::IoWriteFailed,
+                format!("opening {}: {e}", canon_base.display()),
+            ));
+        }
+    };
+    check_not_repo(&cur_fd)?;
+    for seg in &missing_tail {
+        cur_fd = match rustix::fs::openat(&cur_fd, seg, dir_flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => {
+                match rustix::fs::mkdirat(&cur_fd, seg, Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => {
+                        return Err(GraphError::failure(
+                            Code::IoWriteFailed,
+                            format!("creating {}: {e}", planned.display()),
+                        ));
+                    }
+                }
+                rustix::fs::openat(&cur_fd, seg, dir_flags, Mode::empty()).map_err(|e| {
+                    if e == rustix::io::Errno::LOOP {
+                        symlink_err()
+                    } else {
+                        GraphError::failure(
+                            Code::IoWriteFailed,
+                            format!("opening {}: {e}", planned.display()),
+                        )
+                    }
+                })?
+            }
+            Err(rustix::io::Errno::LOOP) => return Err(symlink_err()),
+            Err(e) => {
+                return Err(GraphError::failure(
+                    Code::IoWriteFailed,
+                    format!("opening {}: {e}", planned.display()),
+                ));
+            }
+        };
+        check_not_repo(&cur_fd)?;
+    }
+    Ok((cur_fd, target))
+}
+
+/// Atomically exports `plan.json` and any `rewrite-refs.patch` into `folder`:
+/// verifies outside-checkout containment before creating any parent directory,
+/// walks and holds the parent open by file descriptor (`O_NOFOLLOW`), stages
+/// both artifacts via descriptor-relative syscalls (`mkdirat`/`openat`/`unlinkat`),
+/// and publishes them atomically with `renameat`.
+fn export_plan_out(
+    repo: &Repo,
+    p: &Plan,
+    hash: &str,
+    folder: &Path,
+) -> Result<PathBuf, GraphError> {
+    use rustix::fs::{AtFlags, FileType};
+
+    let reject_symlink = |p: &Path| {
+        GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!("--plan-out refuses symbolic link {}", p.display()),
+        )
+    };
+    let abs = if folder.is_absolute() {
+        folder.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| {
+                GraphError::failure(
+                    Code::IoReadFailed,
+                    format!("resolving current directory: {e}"),
+                )
+            })?
+            .join(folder)
+    };
+    let Some(leaf) = abs.file_name().map(std::ffi::OsStr::to_os_string) else {
+        return Err(GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!("--plan-out {} must name a directory leaf", folder.display()),
+        ));
+    };
+    let Some(parent) = abs.parent() else {
+        return Err(GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!(
+                "--plan-out {} must have a parent directory",
+                folder.display()
+            ),
+        ));
+    };
+    if let Ok(meta) = fs::symlink_metadata(&abs)
+        && meta.file_type().is_symlink()
+    {
+        return Err(reject_symlink(folder));
+    }
+    let repo_top_id = rustix::fs::stat(&repo.top)
+        .ok()
+        .map(|s| (s.st_dev, s.st_ino));
+    let (parent_fd, target) = open_export_parent_fd(repo, parent, &leaf, folder)?;
+    match rustix::fs::statat(&parent_fd, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            if repo_top_id == Some((stat.st_dev, stat.st_ino)) {
+                return Err(GraphError::usage(
+                    Code::UsageInvalidArguments,
+                    format!(
+                        "--plan-out {} must lie outside the repository checkout",
+                        folder.display()
+                    ),
+                ));
+            }
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            if kind == FileType::Symlink {
+                return Err(reject_symlink(folder));
+            }
+            if kind != FileType::Directory {
+                return Err(GraphError::usage(
+                    Code::UsageInvalidArguments,
+                    format!("--plan-out {} is not a directory", folder.display()),
+                ));
+            }
+        }
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(e) => {
+            return Err(GraphError::failure(
+                Code::IoWriteFailed,
+                format!("checking {}: {e}", target.display()),
+            ));
+        }
+    }
+    publish_plan_out_stage(&parent_fd, &leaf, &target, folder, repo, p, hash)?;
+    Ok(target)
+}
+
+fn publish_plan_out_stage(
+    parent_fd: &rustix::fd::OwnedFd,
+    leaf: &std::ffi::OsStr,
+    target: &Path,
+    folder: &Path,
+    repo: &Repo,
+    p: &Plan,
+    hash: &str,
+) -> Result<(), GraphError> {
+    use rustix::fd::OwnedFd;
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    use std::io::Write as _;
+
+    let reject_not_empty = || {
+        GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!(
+                "--plan-out {} must be a fresh or empty directory",
+                folder.display()
+            ),
+        )
+        .with_hint(
+            "pass a new empty directory outside the checkout so plan.json and \
+             rewrite-refs.patch are never mixed across runs",
+        )
+    };
+    let stage_name = format!(
+        ".mdkg-plan-out-stage-{}-{}",
+        std::process::id(),
+        mdkg_format::Uuid7::now()
+    );
+    rustix::fs::mkdirat(parent_fd, &stage_name, Mode::from_raw_mode(0o700)).map_err(|e| {
         GraphError::failure(
             Code::IoWriteFailed,
-            format!("creating {}: {e}", folder.display()),
+            format!("creating staging dir {stage_name}: {e}"),
         )
     })?;
-    store_plan(&folder.join("plan.json"), &p, &hash)?;
-    write_patch(&repo, &p, &folder)?;
-    Ok(Report::ok(data(&p, &hash, "planned", Some(&folder), None)))
+    let stage_fd = rustix::fs::openat(
+        parent_fd,
+        &stage_name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| {
+        let _ = rustix::fs::unlinkat(parent_fd, &stage_name, AtFlags::REMOVEDIR);
+        GraphError::failure(
+            Code::IoWriteFailed,
+            format!("opening staging dir {stage_name}: {e}"),
+        )
+    })?;
+    struct StageGuard<'a> {
+        parent_fd: &'a OwnedFd,
+        stage_fd: OwnedFd,
+        stage_name: String,
+        files: Vec<&'static str>,
+        published: bool,
+    }
+    impl Drop for StageGuard<'_> {
+        fn drop(&mut self) {
+            if !self.published {
+                for name in &self.files {
+                    let _ = rustix::fs::unlinkat(&self.stage_fd, *name, AtFlags::empty());
+                }
+                let _ = rustix::fs::unlinkat(self.parent_fd, &self.stage_name, AtFlags::REMOVEDIR);
+            }
+        }
+    }
+    let mut guard = StageGuard {
+        parent_fd,
+        stage_fd,
+        stage_name,
+        files: Vec::new(),
+        published: false,
+    };
+    let write_staged = |guard: &mut StageGuard<'_>,
+                        name: &'static str,
+                        bytes: &[u8]|
+     -> Result<(), GraphError> {
+        let fd = rustix::fs::openat(
+            &guard.stage_fd,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|e| GraphError::failure(Code::IoWriteFailed, format!("creating {name}: {e}")))?;
+        guard.files.push(name);
+        let mut file = fs::File::from(fd);
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| GraphError::failure(Code::IoWriteFailed, format!("writing {name}: {e}")))
+    };
+    let plan_bytes = encode_stored_plan(p, hash);
+    write_staged(&mut guard, "plan.json", &plan_bytes)?;
+    if let Some(patch_bytes) = build_patch_bytes(repo, p)? {
+        write_staged(&mut guard, "rewrite-refs.patch", &patch_bytes)?;
+    }
+    let _ = rustix::fs::fsync(&guard.stage_fd);
+    // Atomic descriptor-relative publish: claims `leaf` inside `parent_fd`
+    // only if absent or still empty; fails with ENOTEMPTY / EEXIST / ENOTDIR
+    // if a concurrent exporter populated it or swapped it for a symlink/file.
+    rustix::fs::renameat(guard.parent_fd, &guard.stage_name, guard.parent_fd, leaf).map_err(
+        |e| {
+            if matches!(e, rustix::io::Errno::NOTEMPTY | rustix::io::Errno::EXIST) {
+                reject_not_empty()
+            } else {
+                GraphError::failure(
+                    Code::IoWriteFailed,
+                    format!("publishing --plan-out {}: {e}", target.display()),
+                )
+            }
+        },
+    )?;
+    guard.published = true;
+    let _ = rustix::fs::fsync(parent_fd);
+    Ok(())
 }
 
 fn plan_error(e: plan::PlanError) -> GraphError {
@@ -608,18 +1216,54 @@ fn check_inside(p: &Plan, folders: &[(String, PathBuf)]) -> Result<(), GraphErro
     Ok(())
 }
 
-/// Writes the `--rewrite-refs` patch as one unified diff.
-fn write_patch(repo: &Repo, p: &Plan, folder: &Path) -> Result<(), GraphError> {
+/// Builds the `--rewrite-refs` patch as one unified diff, verifying each
+/// source file still matches the plan's recorded `before` digest.
+fn build_patch_bytes(repo: &Repo, p: &Plan) -> Result<Option<Vec<u8>>, GraphError> {
     if p.patch.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let mut text = String::new();
     for f in &p.patch {
-        let old = fs::read(repo.top.join(&f.path)).unwrap_or_default();
-        let new = f.content.as_deref().unwrap_or_default();
+        let old = fs::read(repo.top.join(&f.path)).map_err(|e| {
+            GraphError::failure(
+                Code::IoReadFailed,
+                format!("reading {} for rewrite-refs patch: {e}", f.path),
+            )
+        })?;
+        if f.before.is_empty() {
+            return Err(GraphError::failure(
+                Code::MigrateStepFailed,
+                format!("plan is missing recorded preimage digest for {}", f.path),
+            ));
+        }
+        let actual_before = mdkg_format::Digest::of_bytes(&old).to_string();
+        if actual_before != f.before {
+            return Err(GraphError::conflict(
+                Code::MigratePlanMismatch,
+                format!(
+                    "{} changed since planning (expected {}, got {actual_before})",
+                    f.path, f.before
+                ),
+            ));
+        }
+        let Some(new) = f.content.as_deref() else {
+            return Err(GraphError::failure(
+                Code::MigrateStepFailed,
+                format!("plan is missing stored content for {}", f.path),
+            ));
+        };
         text.push_str(&gitops::diff(&repo.top, &f.path, &old, new.as_bytes()).map_err(git_error)?);
     }
-    write_atomic(&folder.join("rewrite-refs.patch"), text.as_bytes())
+    Ok(Some(text.into_bytes()))
+}
+
+/// Writes the `--rewrite-refs` patch as one unified diff, verifying each
+/// source file still matches the plan's recorded `before` digest.
+fn write_patch(repo: &Repo, p: &Plan, folder: &Path) -> Result<(), GraphError> {
+    let Some(bytes) = build_patch_bytes(repo, p)? else {
+        return Ok(());
+    };
+    write_atomic_private(&folder.join("rewrite-refs.patch"), &bytes)
         .map_err(|e| GraphError::failure(Code::IoWriteFailed, format!("writing the patch: {e}")))
 }
 
@@ -637,13 +1281,13 @@ fn apply_plan(
     let root = call.folder();
     let repo = open_repo(call, root)?;
     let root_dir = apply::folder_root(&repo)?;
+    verify::verify_migration_root(&repo.top, &root_dir)?;
     let _lock = apply::lock(&root_dir)?;
-    let folder = root_dir.join(apply::short(hash));
     let journal = Journal::load(&root_dir)?;
     let unfinished = journal
         .as_ref()
         .filter(|j| !matches!(j.stage, Stage::Done | Stage::RolledBack));
-    let (p, mut journal) = match unfinished {
+    let (p, mut journal, folder) = match unfinished {
         // A rollback that stopped finishes as a rollback, never as an apply.
         Some(j) if j.stage == Stage::RollingBack => {
             return Err(GraphError::conflict(
@@ -673,16 +1317,21 @@ fn apply_plan(
                     "finish the migration with the same --rewrite-refs choice it started with",
                 ));
             }
-            let p = load_plan(&folder.join("plan.json"), hash)?;
+            let folder = verify::verify_journal_folder(&repo.top, &root_dir, j)?;
+            let p = load_plan_for_apply(&folder.join("plan.json"), hash)?;
             resumable(&p)?;
-            (p, j.clone())
+            (p, j.clone(), folder)
         }
         None => {
             if let Some(j) = &journal
                 && j.stage == Stage::Done
                 && j.plan == hash
             {
-                let p = load_plan(&folder.join("plan.json"), hash)?;
+                let folder = verify::verify_journal_folder(&repo.top, &root_dir, j)?;
+                let p = load_plan_for_apply(&folder.join("plan.json"), hash)?;
+                let store = store_path(&repo)?;
+                verify::verify_journal_paths(&repo.top, &root_dir, &store, &p, j)?;
+                verify::verify_journal_commit(&repo.top, &p, j)?;
                 return Ok(Report::ok(data(&p, hash, "done", Some(&folder), Some(j))));
             }
             let (_, source) = source_for(call, history)?;
@@ -738,6 +1387,7 @@ fn apply_plan(
                     e
                 })?;
             }
+            let folder = verify::verify_migration_dir(&repo.top, &root_dir, &now)?;
             fs::create_dir_all(&folder).map_err(|e| {
                 GraphError::failure(
                     Code::IoWriteFailed,
@@ -774,21 +1424,23 @@ fn apply_plan(
                 kept: Vec::new(),
                 stage: Stage::Started,
             };
-            // An earlier attempt's copies (rolled back since) are of older
-            // folders: this attempt takes its own.
+            // Verify every derived staging and backup path before clearing
+            // stale folders from an earlier rolled-back attempt.
             let mut stale = Vec::new();
             for (i, f) in j.folders().iter().enumerate() {
+                let (_, staging_root) = verify::verify_staging_path(&repo.top, &now, f)?;
                 stale.push(j.copy_of(i));
                 stale.push(partial_of(&j.copy_of(i)));
-                stale.push(
-                    f.staging
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_default(),
-                );
+                stale.push(staging_root);
             }
             for stale in stale {
-                if fs::symlink_metadata(&stale).is_ok() {
+                if let Ok(meta) = fs::symlink_metadata(&stale) {
+                    if meta.file_type().is_symlink() {
+                        return Err(GraphError::failure(
+                            Code::MigrateStepFailed,
+                            format!("refusing to remove symbolic link {}", stale.display()),
+                        ));
+                    }
                     fs::remove_dir_all(&stale).map_err(|e| {
                         GraphError::failure(
                             Code::IoWriteFailed,
@@ -801,7 +1453,7 @@ fn apply_plan(
             write_patch(&repo, &p, &folder)?;
             j.stage = Stage::Started;
             j.save(&root_dir)?;
-            (p, j)
+            (p, j, folder)
         }
     };
     let store = store_path(&repo)?;
@@ -841,6 +1493,7 @@ fn rollback(
 ) -> Result<Report<MigrateData>, GraphError> {
     let repo = open_repo(call, call.folder())?;
     let root_dir = apply::folder_root(&repo)?;
+    verify::verify_migration_root(&repo.top, &root_dir)?;
     let _lock = apply::lock(&root_dir)?;
     let Some(mut journal) = Journal::load(&root_dir)? else {
         return Err(GraphError::not_found(
@@ -848,7 +1501,8 @@ fn rollback(
             "this worktree has no migration to roll back",
         ));
     };
-    let p = load_plan(&journal.folder.join("plan.json"), &journal.plan)?;
+    let folder = verify::verify_journal_folder(&repo.top, &root_dir, &journal)?;
+    let (p, _) = load_plan_summary(&folder.join("plan.json"), &journal.plan)?;
     let store = store_path(&repo)?;
     let mut sink = StoreImport {
         call,
@@ -875,7 +1529,7 @@ fn rollback(
         &p,
         &hash,
         journal.stage.as_str(),
-        Some(&journal.folder),
+        Some(&folder),
         Some(&journal),
     )))
 }
@@ -883,6 +1537,7 @@ fn rollback(
 fn status(call: &Call) -> Result<Report<MigrateData>, GraphError> {
     let repo = open_repo(call, call.folder())?;
     let root_dir = apply::folder_root(&repo)?;
+    verify::verify_migration_root(&repo.top, &root_dir)?;
     let Some(journal) = Journal::load(&root_dir)? else {
         return Err(GraphError::not_found(
             Code::MigrateNotMigrated,
@@ -890,14 +1545,27 @@ fn status(call: &Call) -> Result<Report<MigrateData>, GraphError> {
         )
         .with_hint("start with `migrate --dry-run`"));
     };
-    let p = load_plan(&journal.folder.join("plan.json"), &journal.plan)?;
+    let folder = verify::verify_journal_folder(&repo.top, &root_dir, &journal)?;
+    let (p, body_issues) = load_plan_summary(&folder.join("plan.json"), &journal.plan)?;
     let mut report = Report::ok(data(
         &p,
         &journal.plan,
         journal.stage.as_str(),
-        Some(&journal.folder),
+        Some(&folder),
         Some(&journal),
     ));
+    for issue in body_issues {
+        report.diagnostics.push(
+            Diagnostic::warning(
+                Code::MigrateStepFailed,
+                format!("stored plan body damage: {issue}"),
+            )
+            .with_hint(
+                "resume with `migrate --apply` will refuse damaged bodies; undo with \
+                 `migrate --rollback` if needed",
+            ),
+        );
+    }
     if !matches!(journal.stage, Stage::Done | Stage::RolledBack) {
         report.diagnostics.push(
             Diagnostic::warning(
@@ -944,5 +1612,96 @@ mod tests {
             "{:?}",
             e.diagnostic.hint
         );
+    }
+
+    #[test]
+    fn load_plan_verifies_restored_payload_digests_and_rejects_tamper_missing_or_extra() {
+        let dir = std::env::temp_dir().join(format!(
+            "mdkg-migrate-load-plan-{}",
+            mdkg_format::Uuid7::now()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let plan_path = dir.join("plan.json");
+
+        let mut src = plan::tests::source(vec![
+            plan::tests::task(1, "", ""),
+            plan::NodeFile {
+                path: ".mdkg/work/chk-1-c.md".into(),
+                content: "---\nid: chk-1\ntype: checkpoint\ntitle: Checkpoint 1\nstatus: done\nscope: [task-1]\ncreated: 2026-10-24\nupdated: 2026-10-24\n---\nDone.\n".into(),
+                ws: "root".into(),
+            },
+        ]);
+        src.history = plan::History::Store;
+        let p = plan::plan(&src).expect("plan");
+        let hash = p.hash();
+        store_plan(&plan_path, &p, &hash).expect("store");
+
+        // Valid round-trip loads and restores every write's payload.
+        let loaded = load_plan_for_apply(&plan_path, &hash).expect("valid plan loads");
+        assert_eq!(loaded.hash(), hash);
+        assert!(loaded.verify_contents().is_ok());
+
+        let write_path = p
+            .files
+            .iter()
+            .find(|f| f.action == Action::Write)
+            .expect("a write")
+            .path
+            .clone();
+        let delete_path = p
+            .files
+            .iter()
+            .find(|f| f.action == Action::Delete)
+            .expect("a delete")
+            .path
+            .clone();
+        let raw_valid = fs::read(&plan_path).unwrap();
+
+        // 1. Tampered payload bytes with untouched recorded `after` digest -> fails closed.
+        let mut tampered: StoredPlan = serde_json::from_slice(&raw_valid).unwrap();
+        tampered
+            .contents
+            .insert(write_path.clone(), "TAMPERED PAYLOAD\n".into());
+        fs::write(&plan_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        let err = load_plan_for_apply(&plan_path, &hash).expect_err("tampered payload must fail");
+        assert_eq!(err.diagnostic.code, Code::MigrateStepFailed);
+
+        // 2. Missing payload for a write -> fails closed (never falls back to empty bytes).
+        let mut missing: StoredPlan = serde_json::from_slice(&raw_valid).unwrap();
+        missing.contents.remove(&write_path);
+        fs::write(&plan_path, serde_json::to_vec(&missing).unwrap()).unwrap();
+        let err = load_plan_for_apply(&plan_path, &hash).expect_err("missing payload must fail");
+        assert_eq!(err.diagnostic.code, Code::MigrateStepFailed);
+
+        // 3. Extra unreferenced payload key -> fails closed.
+        let mut extra: StoredPlan = serde_json::from_slice(&raw_valid).unwrap();
+        extra
+            .contents
+            .insert(".mdkg/work/extra-injected.md".into(), "extra\n".into());
+        fs::write(&plan_path, serde_json::to_vec(&extra).unwrap()).unwrap();
+        let err = load_plan_for_apply(&plan_path, &hash).expect_err("extra payload must fail");
+        assert_eq!(err.diagnostic.code, Code::MigrateStepFailed);
+
+        // 4. Unexpected payload for a deleted file -> fails closed.
+        let mut deleted_payload: StoredPlan = serde_json::from_slice(&raw_valid).unwrap();
+        deleted_payload
+            .contents
+            .insert(delete_path, "should not exist\n".into());
+        fs::write(&plan_path, serde_json::to_vec(&deleted_payload).unwrap()).unwrap();
+        let err = load_plan_for_apply(&plan_path, &hash).expect_err("payload for delete must fail");
+        assert_eq!(err.diagnostic.code, Code::MigrateStepFailed);
+
+        // 5. Mutating in-memory payload bytes changes Plan::hash() and fails verify_contents().
+        let mut mutated = loaded;
+        let target = mutated
+            .files
+            .iter_mut()
+            .find(|f| f.path == write_path)
+            .unwrap();
+        target.content = Some("MUTATED IN MEMORY\n".into());
+        assert_ne!(mutated.hash(), hash);
+        assert!(mutated.verify_contents().is_err());
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

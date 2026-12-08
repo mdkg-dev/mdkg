@@ -125,7 +125,7 @@
         },
         "needs_recovery": {
           "type": "boolean",
-          "description": "True while D6 still holds an interrupted turn: run `agents resume`."
+          "description": "True while the supervisor's durable progress state still holds an interrupted turn: run `agents resume`."
         },
         "start_head": {
           "type": [

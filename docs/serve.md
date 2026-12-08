@@ -1,4 +1,4 @@
-# `mdkg serve`: the local API (0.7.7)
+# `mdkg serve`: the local API (0.7.8)
 
 `mdkg serve` exposes mdkg operations and server-sent events over HTTP/1.1
 for programs on the same machine. It listens on a Unix socket and can
@@ -18,7 +18,7 @@ envelope once it listens (the socket, the graph, its `capabilities`),
 then JSON log lines on stderr.
 
 - **Ref mode serves the checkout top's graph.** With `mdkg.graph.ref` set,
-  serve reads the checkout top's graph from the ref. In 0.7.7, `--root`
+  serve reads the checkout top's graph from the ref. In 0.7.8, `--root`
   naming a nested graph is refused with `api.unsupported`. Serve uses the
   checkout top when `--root` is omitted. If serve can't determine the
   checkout top, it refuses with `api.unsupported`, or `io.git_failed`
@@ -280,15 +280,15 @@ The machine-local file can only tighten: `listen` from it is ignored, and
 a limit applies only where it's lower. `drain_grace_s` is 0 to 3600; 0
 still gives requests under way their 10 s.
 
-## Not yet shipped in 0.7.7
+## Not yet shipped in 0.7.8
 
 - TCP beyond loopback, TLS, signed requests, machine enrolment, person
   keys for signed requests, and the remote CLI (`mdkg remote`, `mdkg person`).
-  In 0.7.7, `mdkg machine show` reports harness sign-in status and
+  In 0.7.8, `mdkg machine show` reports harness sign-in status and
   `mdkg machine join` routes a checkout to an owning store over a
   configured command transport (checking hub attestation when `--peer`
   names an already-enrolled peer), while machine enrolment commands
   remain unbuilt and refuse with `api.unsupported`.
 - A request table for idempotency keys on every write.
 - HTTP turn output streams (`/v1/agents/{name}/turns/{turn_id}/output`).
-  In 0.7.7, the CLI command is `mdkg agents logs`.
+  In 0.7.8, the CLI command is `mdkg agents logs`.

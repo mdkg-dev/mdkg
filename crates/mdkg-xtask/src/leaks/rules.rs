@@ -65,7 +65,7 @@ impl Rule {
     /// folds case) where the rule matches. Every occurrence is tried,
     /// overlapping ones too: one the word edges reject doesn't hide the
     /// next.
-    fn spans(&self, hay: &str) -> Vec<(usize, usize)> {
+    pub(crate) fn spans(&self, hay: &str) -> Vec<(usize, usize)> {
         let needle = self.needle();
         let bytes = hay.as_bytes();
         let word = |b: u8| b.is_ascii_alphanumeric();

@@ -1089,6 +1089,29 @@ impl Mail for CliMail {
         let (_, data) = self.call(agent, &args)?;
         Self::inbox_from(data)
     }
+    fn preview_inbox_after(
+        &mut self,
+        agent: &str,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Inbox, RunError> {
+        let limit = limit.to_string();
+        let after = after.map(|n| n.to_string());
+        let mut args = vec![
+            "msg",
+            "inbox",
+            "--no-mark",
+            "--no-reminders",
+            "--limit",
+            &limit,
+        ];
+        match &after {
+            Some(a) => args.extend(["--after", a]),
+            None => args.push("--lease-requests"),
+        }
+        let (_, data) = self.call(agent, &args)?;
+        Self::inbox_from(data)
+    }
     fn mark_digest_shown(&mut self, agent: &str, messages: &[Message]) -> Result<(), RunError> {
         for chunk in messages.chunks(100) {
             let flags: Vec<String> = chunk

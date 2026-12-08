@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod peer;
+mod transport;
 
 /// The line protocol's version: both sides of a link must speak the same one.
 pub const PROTOCOL: u32 = 1;
@@ -83,16 +84,25 @@ pub struct Route {
 
 impl Route {
     /// The far side's whole argv: the transport, then `--root <root>
-    /// serve --stdio`.
+    /// serve --stdio` (and `--peer <name>` when enrolled). For SSH
+    /// transports, every appended remote argument is POSIX single-quoted so
+    /// the remote login shell passes it literally.
     pub fn argv(&self) -> Vec<String> {
         let mut argv = self.reach.transport.clone();
-        argv.extend(
-            ["--root", &self.reach.root, "serve", "--stdio"]
-                .iter()
-                .map(|s| (*s).to_owned()),
-        );
+        let mut remote = vec![
+            "--root".to_owned(),
+            self.reach.root.clone(),
+            "serve".to_owned(),
+            "--stdio".to_owned(),
+        ];
         if let Some(name) = &self.reach.peer {
-            argv.extend(["--peer".to_owned(), name.clone()]);
+            remote.push("--peer".to_owned());
+            remote.push(name.clone());
+        }
+        if transport::is_ssh_transport(&self.reach.transport) {
+            argv.extend(remote.into_iter().map(|arg| transport::quote_ssh_arg(&arg)));
+        } else {
+            argv.extend(remote);
         }
         argv
     }
@@ -177,10 +187,8 @@ pub fn route(root: &Path) -> Result<Option<Route>, GraphError> {
     };
     let reach: Reach = serde_json::from_value(entry.clone())
         .map_err(|e| invalid(format!("`reach.{graph_id}` isn't a reach entry: {e}")))?;
-    if reach.transport.is_empty() || reach.transport[0].trim().is_empty() {
-        return Err(invalid(format!(
-            "`reach.{graph_id}.transport` must name a program"
-        )));
+    if let Err(why) = transport::validate_route_inputs(&reach.transport, &reach.root) {
+        return Err(invalid(format!("`reach.{graph_id}`: {why}")));
     }
     if let Some(name) = &reach.peer {
         peer::check_peer_name(name)?;
@@ -284,11 +292,8 @@ fn joined(call: &crate::Call, req: &JoinRequest) -> Result<JoinData, Box<Report<
             format!("this checkout's graph is {own}, not {}", req.graph_id),
         )));
     }
-    if req.transport.first().is_none_or(|p| p.trim().is_empty()) {
-        return Err(refuse(GraphError::usage(
-            Code::UsageInvalidArguments,
-            "the transport must name a program",
-        )));
+    if let Err(why) = transport::validate_route_inputs(&req.transport, &req.host_root) {
+        return Err(refuse(GraphError::usage(Code::UsageInvalidArguments, why)));
     }
     if req
         .transport
@@ -761,6 +766,14 @@ impl Link {
     /// Starts the route's transport: its argv, which only the machine-local
     /// config gives. A program that can't start is `remote.unreachable`.
     pub fn open(route: &Route) -> Result<Link, GraphError> {
+        if let Err(why) =
+            transport::validate_route_inputs(&route.reach.transport, &route.reach.root)
+        {
+            return Err(GraphError::usage(Code::UsageInvalidArguments, why));
+        }
+        if let Some(name) = &route.reach.peer {
+            peer::check_peer_name(name)?;
+        }
         let argv = route.argv();
         let mut command = Command::new(&argv[0]);
         command

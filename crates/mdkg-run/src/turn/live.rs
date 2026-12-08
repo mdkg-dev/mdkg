@@ -35,8 +35,6 @@ use mdkg_session::journal;
 
 /// The longest text an event carries; the rest is cut, marked.
 const MAX_TEXT: usize = 64 * 1024;
-/// The longest tool summary.
-const MAX_SUMMARY: usize = 200;
 /// The longest session id, model or effort name a usage event keeps.
 const MAX_ID: usize = 200;
 /// How often the tailer looks at the turn's files.
@@ -90,27 +88,180 @@ fn cut(text: &str, max: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-/// A tool call's one-line summary: its command, path or pattern.
-fn summary(input: Option<&Value>) -> String {
-    let Some(input) = input else {
-        return String::new();
-    };
-    for key in [
-        "command",
-        "file_path",
-        "filePath",
-        "path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-    ] {
-        if let Some(text) = input.get(key).and_then(Value::as_str) {
-            let line = text.lines().next().unwrap_or_default();
-            return cut(line, MAX_SUMMARY);
+/// Safe structural metadata kept for native/unrecognized harness events so
+/// raw tool inputs, command arguments, or secret-bearing payloads are never
+/// persisted into durable journals.
+fn native_metadata(event: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = event.as_object() {
+        for key in [
+            "type",
+            "subtype",
+            "id",
+            "name",
+            "tool",
+            "call_id",
+            "callID",
+            "tool_use_id",
+            "session_id",
+            "sessionID",
+            "model",
+            "status",
+        ] {
+            if let Some(val) = obj.get(key).and_then(Value::as_str) {
+                out.insert(key.into(), Value::String(cut(val, MAX_ID)));
+            }
+        }
+        if let Some(part) = obj.get("part").and_then(Value::as_object) {
+            let mut p = serde_json::Map::new();
+            for key in ["type", "id", "tool", "callID", "status"] {
+                if let Some(val) = part.get(key).and_then(Value::as_str) {
+                    p.insert(key.into(), Value::String(cut(val, MAX_ID)));
+                }
+            }
+            if let Some(status) = part
+                .get("state")
+                .and_then(|s| s.get("status"))
+                .and_then(Value::as_str)
+            {
+                p.insert("status".into(), Value::String(cut(status, MAX_ID)));
+            }
+            if !p.is_empty() {
+                out.insert("part".into(), Value::Object(p));
+            }
         }
     }
-    String::new()
+    Value::Object(out)
+}
+
+/// Fixed status text emitted when a structured JSON stream (Claude or OpenCode)
+/// yields an unfinished or malformed line, so raw partial tool-call arguments
+/// are never persisted into durable journals.
+const MALFORMED_STRUCTURED_OUTPUT: &str = "malformed structured output";
+
+/// Safe allowlisted metadata kept for Claude `rate_limit_event` native records.
+fn rate_limit_native(event: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("type".into(), Value::String("rate_limit_event".into()));
+    if let Some(info) = event.get("rate_limit_info").and_then(Value::as_object) {
+        let mut clean = serde_json::Map::new();
+        for key in [
+            "status",
+            "rateLimitType",
+            "overageStatus",
+            "overageDisabledReason",
+        ] {
+            if let Some(val) = info.get(key).and_then(Value::as_str) {
+                clean.insert(key.into(), Value::String(cut(val, MAX_ID)));
+            }
+        }
+        for key in ["resetsAt", "overageResetsAt", "utilization"] {
+            if let Some(val) = info.get(key).filter(|v| v.is_number()) {
+                clean.insert(key.into(), val.clone());
+            }
+        }
+        if let Some(val) = info.get("isUsingOverage").and_then(Value::as_bool) {
+            clean.insert("isUsingOverage".into(), Value::Bool(val));
+        }
+        if let Some(unified) = info.get("unifiedWindows").and_then(Value::as_object) {
+            let mut windows = serde_json::Map::new();
+            for (name, w) in unified {
+                if let Some(w_obj) = w.as_object() {
+                    let mut cw = serde_json::Map::new();
+                    if let Some(u) = w_obj.get("utilization").filter(|v| v.is_number()) {
+                        cw.insert("utilization".into(), u.clone());
+                    }
+                    if let Some(r) = w_obj.get("resetsAt").filter(|v| v.is_number()) {
+                        cw.insert("resetsAt".into(), r.clone());
+                    }
+                    if let Some(s) = w_obj.get("status").and_then(Value::as_str) {
+                        cw.insert("status".into(), Value::String(cut(s, MAX_ID)));
+                    }
+                    if !cw.is_empty() {
+                        windows.insert(cut(name, MAX_ID), Value::Object(cw));
+                    }
+                }
+            }
+            if !windows.is_empty() {
+                clean.insert("unifiedWindows".into(), Value::Object(windows));
+            }
+        }
+        if !clean.is_empty() {
+            out.insert("rate_limit_info".into(), Value::Object(clean));
+        }
+    }
+    if let Some(session_id) = event.get("session_id").and_then(Value::as_str) {
+        out.insert("session_id".into(), Value::String(cut(session_id, MAX_ID)));
+    }
+    Value::Object(out)
+}
+
+fn has_duration_suffix(rest: &str) -> bool {
+    let rest = rest.trim_end_matches(':').trim();
+    !rest.is_empty()
+        && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        && (rest.ends_with("ms") || rest.ends_with('s') || rest.ends_with('m'))
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'm' | b's' | b'h' | b' '))
+}
+
+/// Whether a Codex stderr line is an exec completion echo (`<cmd> succeeded in
+/// <dur>:` or `<cmd> exited <code > in <dur>:`), regardless of shell path prefix.
+fn is_codex_exec_completion(trimmed: &str) -> bool {
+    if let Some((_, rest)) = trimmed.rsplit_once(" succeeded in ")
+        && has_duration_suffix(rest)
+    {
+        return true;
+    }
+    if let Some((_, rest)) = trimmed.rsplit_once(" exited ")
+        && let Some((code, dur)) = rest.split_once(" in ")
+        && !code.is_empty()
+        && code
+            .trim_start_matches('-')
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        && has_duration_suffix(dur)
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns the canonical static label when a Codex stderr line is a known
+/// structural section marker.
+fn codex_section_marker(trimmed: &str) -> Option<&'static str> {
+    match trimmed {
+        "thinking" => Some("thinking"),
+        "codex" => Some("codex"),
+        "user" => Some("user"),
+        "mcp" => Some("mcp"),
+        "file update" => Some("file update"),
+        "apply_patch" => Some("apply_patch"),
+        "error" => Some("error"),
+        _ => None,
+    }
+}
+
+/// Whether a Codex stderr line after the header echoes a raw shell command.
+fn is_codex_shell_echo(trimmed: &str) -> bool {
+    [
+        "bash -lc ",
+        "bash -c ",
+        "/bin/bash -lc ",
+        "/bin/bash -c ",
+        "sh -c ",
+        "sh -lc ",
+        "/bin/sh -c ",
+        "/bin/sh -lc ",
+        "zsh -lc ",
+        "zsh -c ",
+        "/bin/zsh -lc ",
+        "/bin/zsh -c ",
+    ]
+    .iter()
+    .any(|prefix| trimmed.starts_with(prefix))
+        || is_codex_exec_completion(trimmed)
 }
 
 /// A part summed over OpenCode's steps: none before the first step,
@@ -138,6 +289,15 @@ pub struct Parser {
     tools: BTreeMap<String, (&'static str, String)>,
     /// Codex printed `tokens used`; its count is next.
     codex_tokens: bool,
+    /// Permanent per-turn latch set once Codex enters an `exec` block:
+    /// command output shares stderr and can forge dividers or headings, so
+    /// raw lines stay suppressed for the rest of the turn.
+    codex_in_exec: bool,
+    /// Latest candidate total from a `tokens used` + integer pair on Codex
+    /// stderr; cleared on any subsequent non-empty stderr line and emitted
+    /// only at stream end (`finish`), matching `parse.rs`'s final-footer
+    /// invariant.
+    codex_pending_tokens: Option<u64>,
     /// OpenCode's usage so far, summed over its steps: none before its
     /// first step, `Some(None)` once a step left the part out (the sum
     /// is then incomplete, so unknown).
@@ -173,6 +333,8 @@ impl Parser {
             harness: seed.harness,
             tools: BTreeMap::new(),
             codex_tokens: false,
+            codex_in_exec: false,
+            codex_pending_tokens: None,
             input: None,
             output: None,
             cache_read: None,
@@ -186,9 +348,66 @@ impl Parser {
         }
     }
 
+    /// Replays a finished turn's `.stdout` and `.stderr` files through a
+    /// seeded parser, flushing `finish()` at EOF, and returns its last usage
+    /// event together with the model and effort named by the output.
+    pub fn replay_files(
+        seed: super::usage::Seed,
+        stem: &Path,
+    ) -> (Option<Value>, super::usage::Ran) {
+        let mut parser = Self::seeded(seed);
+        let mut last = None;
+        for (stream, ext) in [(Stream::Stdout, "stdout"), (Stream::Stderr, "stderr")] {
+            let text = std::fs::read(stem.with_extension(ext)).unwrap_or_default();
+            for line in String::from_utf8_lossy(&text).lines() {
+                for (kind, data) in parser.line(stream, line) {
+                    if kind == "usage" {
+                        last = Some(data);
+                    }
+                }
+            }
+        }
+        for (kind, data) in parser.finish() {
+            if kind == "usage" {
+                last = Some(data);
+            }
+        }
+        let ran = parser.ran().clone();
+        (last, ran)
+    }
+
     /// The model and effort the harness's output named so far.
     pub fn ran(&self) -> &super::usage::Ran {
         &self.ran
+    }
+
+    /// Flushes deferred end-of-stream events (such as Codex's final
+    /// `tokens used` footer) once the harness streams reach EOF.
+    pub fn finish(&mut self) -> Vec<Out> {
+        let mut out = Vec::new();
+        if self.harness == Harness::Codex
+            && let Some(total) = self.codex_pending_tokens.take()
+        {
+            out.push(self.codex_usage(total));
+        }
+        out
+    }
+
+    fn codex_usage(&mut self, total: u64) -> Out {
+        use super::usage::{REPORTED, set};
+        // The count is the session's running total: the turn's is
+        // its share.
+        let mut data = super::usage::blank(Harness::Codex);
+        let session = self.session.clone();
+        let (turn, why) = self
+            .seed
+            .share(session.as_deref(), Some(total), |p| p.session_total_tokens);
+        set(&mut data, "total_tokens", json!(turn), why);
+        set(&mut data, "session_total_tokens", json!(total), REPORTED);
+        if let Some(session) = session {
+            set(&mut data, "session_id", json!(session), REPORTED);
+        }
+        self.usage(data)
     }
 
     /// A usage event: `data` with the limit reading, its totals the start
@@ -235,7 +454,7 @@ impl Parser {
 
     fn claude(&mut self, line: &str) -> Vec<Out> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
-            return vec![("status", json!({"text": cut(line, MAX_TEXT)}))];
+            return vec![("status", json!({"text": MALFORMED_STRUCTURED_OUTPUT}))];
         };
         let content = v
             .pointer("/message/content")
@@ -266,20 +485,22 @@ impl Parser {
                             if let Some(id) = id {
                                 self.tools.insert(id.into(), (class, name.clone()));
                             }
+                            // Never persist raw tool argument substrings into durable journals:
+                            // emit tool metadata only while keeping the schema's `summary` key.
                             out.push((
                                 "tool.started",
                                 json!({"class": class, "name": name, "call_id": id,
-                                    "summary": summary(block.get("input"))}),
+                                    "summary": ""}),
                             ));
                         }
-                        _ => out.push(self.native(block.clone())),
+                        _ => out.push(self.native(native_metadata(block))),
                     }
                 }
             }
             Some("user") => {
                 for block in &content {
                     if block.get("type").and_then(Value::as_str) != Some("tool_result") {
-                        out.push(self.native(block.clone()));
+                        out.push(self.native(native_metadata(block)));
                         continue;
                     }
                     let id = block
@@ -340,7 +561,7 @@ impl Parser {
                 if let Some(r) = super::limit::claude_event(&v) {
                     self.limit = Some(r);
                 }
-                out.push(self.native(v));
+                out.push(self.native(rate_limit_native(&v)));
             }
             Some("system") => {
                 // Still a native event; its init names the model.
@@ -349,41 +570,47 @@ impl Parser {
                 {
                     self.ran.model = Some(cut(model, MAX_ID));
                 }
-                out.push(self.native(v));
+                out.push(self.native(native_metadata(&v)));
             }
-            _ => out.push(self.native(v)),
+            _ => out.push(self.native(native_metadata(&v))),
         }
         out
     }
 
     fn codex(&mut self, line: &str) -> Vec<Out> {
         let trimmed = line.trim();
+        // Any subsequent non-empty stderr line invalidates an earlier
+        // `tokens used` candidate so forged mid-exec footers cannot poison
+        // usage or advance the session seed before stream EOF.
+        self.codex_pending_tokens = None;
         if self.codex_tokens {
             self.codex_tokens = false;
             if let Ok(total) = trimmed.replace(',', "").parse::<u64>() {
-                use super::usage::{REPORTED, set};
-                // The count is the session's running total: the turn's is
-                // its share.
-                let mut data = super::usage::blank(Harness::Codex);
-                let session = self.session.clone();
-                let (turn, why) = self
-                    .seed
-                    .share(session.as_deref(), Some(total), |p| p.session_total_tokens);
-                set(&mut data, "total_tokens", json!(turn), why);
-                set(&mut data, "session_total_tokens", json!(total), REPORTED);
-                if let Some(session) = session {
-                    set(&mut data, "session_id", json!(session), REPORTED);
-                }
-                return vec![self.usage(data)];
+                self.codex_pending_tokens = Some(total);
+                return Vec::new();
             }
         }
         if trimmed == "tokens used" {
             self.codex_tokens = true;
             return Vec::new();
         }
+        // Once an exec block starts, command stdout/stderr shares the same
+        // stderr stream and can forge dividers (`--------`), section headings,
+        // or `tokens used`. Keep raw-line suppression active for the rest of
+        // the turn and emit only fixed structural markers (plus parsed integer
+        // usage counts above).
+        if self.codex_in_exec {
+            if trimmed == "exec" || trimmed.starts_with("exec ") || trimmed.starts_with("exec\t") {
+                return vec![("status", json!({"text": "exec"}))];
+            }
+            if let Some(marker) = codex_section_marker(trimmed) {
+                return vec![("status", json!({"text": marker}))];
+            }
+            return Vec::new();
+        }
         // Its header, between the first two rules, names the session, the
         // model and the effort.
-        if line.starts_with("--------") {
+        if line.starts_with("--------") && self.codex_rules < 2 {
             self.codex_rules = self.codex_rules.saturating_add(1);
         } else if self.codex_rules == 1
             && let Some((key, value)) = line.split_once(':')
@@ -395,13 +622,20 @@ impl Parser {
                 "reasoning effort" => self.ran.effort = value,
                 _ => {}
             }
+        } else if trimmed == "exec"
+            || trimmed.starts_with("exec ")
+            || trimmed.starts_with("exec\t")
+            || (self.codex_rules >= 2 && is_codex_shell_echo(trimmed))
+        {
+            self.codex_in_exec = true;
+            return vec![("status", json!({"text": "exec"}))];
         }
         vec![("status", json!({"text": cut(line, MAX_TEXT)}))]
     }
 
     fn opencode(&mut self, line: &str) -> Vec<Out> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
-            return vec![("status", json!({"text": cut(line, MAX_TEXT)}))];
+            return vec![("status", json!({"text": MALFORMED_STRUCTURED_OUTPUT}))];
         };
         let part = v.get("part");
         if let Some(session) = v.get("sessionID").and_then(Value::as_str) {
@@ -434,10 +668,12 @@ impl Parser {
                 let call_id = Some(id.as_str()).filter(|id| !id.is_empty());
                 if !self.tools.contains_key(&id) {
                     self.tools.insert(id.clone(), (class, name.clone()));
+                    // Never persist raw tool argument substrings into durable journals:
+                    // emit tool metadata only while keeping the schema's `summary` key.
                     out.push((
                         "tool.started",
                         json!({"class": class, "name": name, "call_id": call_id,
-                            "summary": summary(state.and_then(|s| s.get("input")))}),
+                            "summary": ""}),
                     ));
                 }
                 if matches!(status, "completed" | "error") {
@@ -507,7 +743,7 @@ impl Parser {
                     .unwrap_or("OpenCode reported an error");
                 out.push(("error", json!({"text": cut(text, MAX_TEXT)})));
             }
-            _ => out.push(self.native(v)),
+            _ => out.push(self.native(native_metadata(&v))),
         }
         out
     }
@@ -530,6 +766,15 @@ impl Sink {
             return;
         }
         if let Err(e) = crate::seam::output(&mut self.writer, self.parser.line(stream, line)) {
+            self.failed = Some(e);
+        }
+    }
+
+    pub fn finish(&mut self) {
+        if self.failed.is_some() {
+            return;
+        }
+        if let Err(e) = crate::seam::output(&mut self.writer, self.parser.finish()) {
             self.failed = Some(e);
         }
     }
@@ -603,6 +848,7 @@ impl Tailer {
                     f.read(&mut sink, end);
                 }
                 if end {
+                    sink.finish();
                     return sink;
                 }
                 std::thread::sleep(POLL);
@@ -625,7 +871,9 @@ mod tests {
 
     fn replay(harness: Harness, lines: &[(Stream, &str)]) -> Vec<Out> {
         let mut p = Parser::new(harness);
-        lines.iter().flat_map(|(s, l)| p.line(*s, l)).collect()
+        let mut out: Vec<Out> = lines.iter().flat_map(|(s, l)| p.line(*s, l)).collect();
+        out.extend(p.finish());
+        out
     }
 
     fn kinds(events: &[Out]) -> Vec<&str> {
@@ -680,7 +928,7 @@ mod tests {
         assert_eq!(out[1].1, json!({"text": "Looking."}));
         assert_eq!(
             out[2].1,
-            json!({"class": "shell", "name": "Bash", "call_id": "t1", "summary": "cargo test -p mdkg"})
+            json!({"class": "shell", "name": "Bash", "call_id": "t1", "summary": ""})
         );
         assert_eq!(
             out[3].1,
@@ -835,6 +1083,7 @@ mod tests {
         ] {
             out.extend(p.line(Stream::Stderr, line));
         }
+        out.extend(p.finish());
         assert_eq!(p.ran().model.as_deref(), Some("gpt-model-y"));
         assert_eq!(p.ran().effort.as_deref(), Some("high"));
         let usage = &out.last().expect("usage").1;
@@ -899,6 +1148,7 @@ mod tests {
         ] {
             out.extend(p.line(stream, line));
         }
+        out.extend(p.finish());
         assert_eq!(p.ran().model.as_deref(), Some("gpt-model-y"));
         let usage: Vec<_> = out.iter().filter(|(k, _)| *k == "usage").collect();
         assert_eq!(usage.len(), 1, "{out:?}");
@@ -936,6 +1186,7 @@ mod tests {
             kinds(&out),
             ["status", "status", "status", "status", "usage"]
         );
+        assert_eq!(out[3].1, json!({"text": "exec"}));
         assert_eq!(out[4].1["total_tokens"], 7382);
         assert_eq!(out[4].1["session_total_tokens"], 7382);
         assert_eq!(out[4].1["session_id"], "abc");
@@ -995,7 +1246,7 @@ mod tests {
         );
         assert_eq!(
             out[1].1,
-            json!({"class": "shell", "name": "bash", "call_id": "c1", "summary": "ls"})
+            json!({"class": "shell", "name": "bash", "call_id": "c1", "summary": ""})
         );
         assert_eq!(
             out[4].1,
@@ -1241,5 +1492,368 @@ mod tests {
             ]
         );
         assert_eq!(events[3].data["text"], "two");
+    }
+
+    #[test]
+    fn tool_started_never_persists_raw_tool_arguments_or_secrets_in_journal() {
+        let secrets = [
+            concat!("Bearer s", "k-live-secret-token-98765"),
+            "X-Amz-Signature=deadbeefcafebabe0123456789",
+            concat!(
+                "https://user",
+                ":supersecretpass",
+                "@api.example.invalid/v1?api_key=ak_live_xyz"
+            ),
+            "SECRET_PATTERN_42",
+        ];
+        let claude_lines = [
+            (
+                Stream::Stdout,
+                concat!(
+                    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                    r#"k-live-secret-token-98765' https://api.example.invalid"}}]}}"#
+                ),
+            ),
+            (
+                Stream::Stdout,
+                concat!(
+                    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"WebFetch","input":{"url":"https://user"#,
+                    r#":supersecretpass"#,
+                    r#"@api.example.invalid/v1?api_key=ak_live_xyz&X-Amz-Signature=deadbeefcafebabe0123456789"}}]}}"#
+                ),
+            ),
+            (
+                Stream::Stdout,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Grep","input":{"pattern":"SECRET_PATTERN_42"}}]}}"#,
+            ),
+        ];
+        let opencode_lines = [
+            (
+                Stream::Stdout,
+                concat!(
+                    r#"{"type":"tool_use","sessionID":"ses","part":{"type":"tool","callID":"c1","tool":"bash","state":{"status":"completed","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                    r#"k-live-secret-token-98765' https://api.example.invalid"}}}}"#
+                ),
+            ),
+            (
+                Stream::Stdout,
+                concat!(
+                    r#"{"type":"tool","sessionID":"ses","part":{"type":"tool","callID":"c2","tool":"webfetch","state":{"status":"completed","input":{"url":"https://user"#,
+                    r#":supersecretpass"#,
+                    r#"@api.example.invalid/v1?api_key=ak_live_xyz&X-Amz-Signature=deadbeefcafebabe0123456789"}}}}"#
+                ),
+            ),
+            (
+                Stream::Stdout,
+                r#"{"type":"tool_use","sessionID":"ses","part":{"type":"tool","callID":"c3","tool":"grep","state":{"status":"completed","input":{"pattern":"SECRET_PATTERN_42"}}}}"#,
+            ),
+        ];
+
+        let scratch = crate::supervise::Scratch::new("turn-live-no-secret-args");
+        let run = scratch.run_dir();
+        for (harness, lines) in [
+            (Harness::Claude, claude_lines.as_slice()),
+            (Harness::OpenCode, opencode_lines.as_slice()),
+        ] {
+            let id = uuid::Uuid::now_v7().to_string();
+            let writer = journal::Writer::create(&run, "a", &id, 1).unwrap();
+            let mut sink = Sink {
+                writer,
+                parser: Parser::new(harness),
+                failed: None,
+            };
+            for (stream, line) in lines {
+                sink.feed(*stream, line);
+            }
+            assert!(sink.failed.is_none(), "{harness:?}");
+            sink.writer.ended("replied").unwrap();
+
+            let events = journal::read(&run, "a", &id).unwrap().unwrap();
+            let started: Vec<_> = events.iter().filter(|e| e.kind == "tool.started").collect();
+            assert_eq!(started.len(), 3, "{harness:?}");
+            for event in &started {
+                assert_eq!(event.data["summary"], "", "{harness:?}: {event:?}");
+            }
+            let raw = std::fs::read_to_string(journal::path(&run, "a", &id)).unwrap();
+            for secret in secrets {
+                assert!(
+                    !raw.contains(secret),
+                    "{harness:?} leaked {secret:?} into durable journal: {raw}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codex_exec_and_unrecognized_native_fallbacks_never_persist_raw_args_or_secrets() {
+        let secrets = [
+            concat!("Bearer s", "k-codex-exec-secret-111"),
+            "X-Amz-Signature=feedface12345678",
+            concat!("s", "k-claude-fallback-secret-222"),
+            concat!("s", "k-opencode-fallback-secret-333"),
+        ];
+        let scratch = crate::supervise::Scratch::new("turn-live-codex-and-fallback");
+        let run = scratch.run_dir();
+
+        // 1. Codex single-line `exec ...`, multiline `exec\n...\n...`, and non-listed shell completion echo.
+        let codex_id = uuid::Uuid::now_v7().to_string();
+        let mut codex_sink = Sink {
+            writer: journal::Writer::create(&run, "cx", &codex_id, 1).unwrap(),
+            parser: Parser::new(Harness::Codex),
+            failed: None,
+        };
+        for line in [
+            "--------",
+            "session id: cs",
+            "--------",
+            concat!(
+                "exec bash -lc 'curl -H \"Authorization: Bearer s",
+                "k-codex-exec-secret-111\" https://api.example.invalid'"
+            ),
+            "exec",
+            "/opt/homebrew/bin/fish -c '",
+            concat!(
+                "  curl -H \"Authorization: Bearer s",
+                "k-codex-exec-secret-111\" \\"
+            ),
+            "  https://bucket.example.invalid?X-Amz-Signature=feedface12345678",
+            "' in /work",
+            concat!(
+                "/opt/homebrew/bin/fish -c 'curl -H \"Authorization: Bearer s",
+                "k-codex-exec-secret-111\"' succeeded in 15ms:"
+            ),
+            concat!("STDOUT_SECRET_LINE=Bearer s", "k-codex-exec-secret-111"),
+            concat!("GH_TOK", "EN=X-Amz-Signature=feedface12345678"),
+            "thinking",
+            "python3 -c 'import urllib; # X-Amz-Signature=feedface12345678' exited 1 in 2.4s:",
+            concat!("STDERR_SECRET_AFTER_EXIT=s", "k-claude-fallback-secret-222"),
+            "tokens used",
+            "42",
+        ] {
+            codex_sink.feed(Stream::Stderr, line);
+        }
+        assert!(codex_sink.failed.is_none());
+        codex_sink.writer.ended("replied").unwrap();
+        let codex_raw = std::fs::read_to_string(journal::path(&run, "cx", &codex_id)).unwrap();
+        for secret in secrets {
+            assert!(
+                !codex_raw.contains(secret),
+                "codex leaked {secret:?} into journal: {codex_raw}"
+            );
+        }
+        let codex_events = journal::read(&run, "cx", &codex_id).unwrap().unwrap();
+        assert!(
+            codex_events
+                .iter()
+                .any(|e| e.kind == "status" && e.data["text"] == "exec"),
+            "{codex_events:?}"
+        );
+        assert!(
+            codex_events
+                .iter()
+                .any(|e| e.kind == "status" && e.data["text"] == "thinking"),
+            "{codex_events:?}"
+        );
+
+        // 2. Unrecognized Claude tool-bearing events, extra keys on rate_limit_event, and truncated JSON.
+        let claude_id = uuid::Uuid::now_v7().to_string();
+        let mut claude_sink = Sink {
+            writer: journal::Writer::create(&run, "cl", &claude_id, 1).unwrap(),
+            parser: Parser::new(Harness::Claude),
+            failed: None,
+        };
+        for line in [
+            concat!(
+                r#"{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"stu_1","name":"web_fetch","input":{"url":"https://api.example.invalid?tok"#,
+                r#"en=s"#,
+                r#"k-claude-fallback-secret-222"}}]}}"#
+            ),
+            concat!(
+                r#"{"type":"user","message":{"content":[{"type":"mcp_tool_result","tool_use_id":"stu_1","content":"Authorization: Bearer s"#,
+                r#"k-codex-exec-secret-111"}]}}"#
+            ),
+            concat!(
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"command\":\"echo s"#,
+                r#"k-claude-fallback-secret-222\"}"}}}"#
+            ),
+            concat!(
+                r#"{"type":"rate_limit_event","session_id":"s-1","rate_limit_info":{"status":"rejected","resetsAt":1795149983,"rateLimitType":"seven_day","leaked_debug":"s"#,
+                r#"k-claude-fallback-secret-222"}}"#
+            ),
+            concat!(
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t_cut","name":"Bash","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                r#"k-codex-exec-secret-111'"#
+            ),
+        ] {
+            claude_sink.feed(Stream::Stdout, line);
+        }
+        assert!(claude_sink.failed.is_none());
+        claude_sink.writer.ended("replied").unwrap();
+        let claude_raw = std::fs::read_to_string(journal::path(&run, "cl", &claude_id)).unwrap();
+        for secret in secrets {
+            assert!(
+                !claude_raw.contains(secret),
+                "claude fallback leaked {secret:?} into journal: {claude_raw}"
+            );
+        }
+        let claude_events = journal::read(&run, "cl", &claude_id).unwrap().unwrap();
+        let rl = claude_events
+            .iter()
+            .find(|e| e.kind == "native" && e.data["event"]["type"] == "rate_limit_event")
+            .expect("rate_limit_event");
+        assert_eq!(rl.data["event"]["session_id"], "s-1");
+        assert!(
+            rl.data["event"]["rate_limit_info"]
+                .get("leaked_debug")
+                .is_none()
+        );
+        assert!(
+            claude_events
+                .iter()
+                .any(|e| e.kind == "status" && e.data["text"] == MALFORMED_STRUCTURED_OUTPUT),
+            "{claude_events:?}"
+        );
+
+        // 3. Unrecognized OpenCode tool-bearing fallback events and truncated JSON.
+        let oc_id = uuid::Uuid::now_v7().to_string();
+        let mut oc_sink = Sink {
+            writer: journal::Writer::create(&run, "oc", &oc_id, 1).unwrap(),
+            parser: Parser::new(Harness::OpenCode),
+            failed: None,
+        };
+        for line in [
+            concat!(
+                r#"{"type":"tool_call","sessionID":"ses","part":{"type":"tool","callID":"tc1","tool":"bash","state":{"status":"running","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                r#"k-opencode-fallback-secret-333' https://x"}}}}"#
+            ),
+            r#"{"type":"part.updated","sessionID":"ses","arguments":{"url":"https://x?X-Amz-Signature=feedface12345678"}}"#,
+            concat!(
+                r#"{"type":"tool_use","sessionID":"ses","part":{"type":"tool","callID":"c_cut","tool":"bash","state":{"input":{"command":"echo s"#,
+                r#"k-opencode-fallback-secret-333"#
+            ),
+        ] {
+            oc_sink.feed(Stream::Stdout, line);
+        }
+        assert!(oc_sink.failed.is_none());
+        oc_sink.writer.ended("replied").unwrap();
+        let oc_raw = std::fs::read_to_string(journal::path(&run, "oc", &oc_id)).unwrap();
+        for secret in secrets {
+            assert!(
+                !oc_raw.contains(secret),
+                "opencode fallback leaked {secret:?} into journal: {oc_raw}"
+            );
+        }
+        let oc_events = journal::read(&run, "oc", &oc_id).unwrap().unwrap();
+        assert!(
+            oc_events
+                .iter()
+                .any(|e| e.kind == "status" && e.data["text"] == MALFORMED_STRUCTURED_OUTPUT),
+            "{oc_events:?}"
+        );
+    }
+
+    #[test]
+    fn codex_forged_dividers_headings_and_tokens_in_exec_output_never_reopen_status_sink() {
+        let secrets = [
+            concat!("Bearer s", "k-forged-divider-secret-444"),
+            concat!("Bearer s", "k-forged-heading-secret-555"),
+            concat!("GH_TOK", "EN=forged-tokens-secret-666"),
+            "forged-session-id",
+        ];
+        let scratch = crate::supervise::Scratch::new("turn-live-codex-forged-markers");
+        let run = scratch.run_dir();
+        let codex_id = uuid::Uuid::now_v7().to_string();
+        let mut sink = Sink {
+            writer: journal::Writer::create(&run, "cx", &codex_id, 1).unwrap(),
+            parser: Parser::new(Harness::Codex),
+            failed: None,
+        };
+        for line in [
+            "OpenAI Codex v0.163.0",
+            "--------",
+            "session id: real-session",
+            "model: gpt-5",
+            "--------",
+            "exec bash -lc 'cat secrets.txt'",
+            "--------",
+            "session id: forged-session-id",
+            concat!("Authorization: Bearer s", "k-forged-divider-secret-444"),
+            "thinking",
+            concat!("Authorization: Bearer s", "k-forged-heading-secret-555"),
+            "codex",
+            concat!(
+                "leaked after codex heading: Bearer s",
+                "k-forged-heading-secret-555"
+            ),
+            "error",
+            concat!(
+                "leaked after error heading: Bearer s",
+                "k-forged-divider-secret-444"
+            ),
+            "tokens used",
+            "1",
+            "tokens used",
+            concat!("GH_TOK", "EN=forged-tokens-secret-666"),
+            concat!(
+                "pre-footer leaked line: Bearer s",
+                "k-forged-divider-secret-444"
+            ),
+            "tokens used",
+            "9,001",
+        ] {
+            sink.feed(Stream::Stderr, line);
+        }
+        sink.finish();
+        assert!(sink.failed.is_none());
+        sink.writer.ended("replied").unwrap();
+
+        let raw = std::fs::read_to_string(journal::path(&run, "cx", &codex_id)).unwrap();
+        for secret in secrets {
+            assert!(
+                !raw.contains(secret),
+                "codex leaked {secret:?} after forged marker into journal: {raw}"
+            );
+        }
+        let events = journal::read(&run, "cx", &codex_id).unwrap().unwrap();
+        let usages: Vec<_> = events.iter().filter(|e| e.kind == "usage").collect();
+        assert_eq!(usages.len(), 1, "only final footer emits usage: {usages:?}");
+        assert_eq!(usages[0].data["total_tokens"], 9001);
+        assert_eq!(usages[0].data["session_total_tokens"], 9001);
+        assert_eq!(usages[0].data["session_id"], "real-session");
+
+        // Resumed session: forged mid-exec `tokens used\n1` never poisons the
+        // running seed before the genuine final `tokens used\n9,001` footer.
+        let mut resumed = Parser::seeded(super::super::usage::Seed {
+            harness: Harness::Codex,
+            prior: Some(super::super::usage::Prior {
+                session_id: "real-session".into(),
+                session_cost_usd: None,
+                session_total_tokens: Some(1_000),
+            }),
+            resumed: Some("real-session".into()),
+        });
+        let mut out = Vec::new();
+        for line in [
+            "--------",
+            "session id: real-session",
+            "--------",
+            "exec bash -lc 'printf \"tokens used\\n1\\n\"'",
+            "tokens used",
+            "1",
+            "tokens used",
+            "9,001",
+        ] {
+            out.extend(resumed.line(Stream::Stderr, line));
+        }
+        assert!(
+            out.iter().all(|(k, _)| *k != "usage"),
+            "no usage emitted before stream EOF: {out:?}"
+        );
+        out.extend(resumed.finish());
+        let resumed_usages: Vec<_> = out.iter().filter(|(k, _)| *k == "usage").collect();
+        assert_eq!(resumed_usages.len(), 1, "{resumed_usages:?}");
+        assert_eq!(resumed_usages[0].1["total_tokens"], 8_001);
+        assert_eq!(resumed_usages[0].1["session_total_tokens"], 9_001);
+        assert_eq!(resumed_usages[0].1["breakdown"]["total_tokens"], "derived");
     }
 }

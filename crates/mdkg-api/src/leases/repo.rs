@@ -6,7 +6,7 @@ use super::graph::{self as graph_git, GraphGit, RefMode, git};
 use crate::place::{Place, RefPaths, STORE_SCOPE_PREFIX, is_store_scope};
 use crate::store::{dangling, git_error, store_error};
 use crate::view::is_role_or_turn;
-use mdkg_coord::{Command, Mode, Scope, Status};
+use mdkg_coord::{Mode, Scope};
 use mdkg_coord_sqlite::Store;
 use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic, Severity};
@@ -1555,21 +1555,7 @@ impl Repo {
     }
 }
 
-/// Expires `store`'s leases past their deadline ([`Repo::expire_due`]),
-/// which needs no repository: what a role or a turn needs before a claim.
-pub fn expire_due(store: &mut Store, now: u64) -> Result<(), GraphError> {
-    let due = store
-        .coordinator()
-        .map_err(store_error)?
-        .leases()
-        .any(|l| l.confirmed && l.status == Status::Active && now >= l.deadline);
-    if due {
-        store
-            .execute(&Command::ExpireDue { now })
-            .map_err(store_error)?;
-    }
-    Ok(())
-}
+pub use super::expire::expire_due;
 
 /// `coordination.leases` in the committed config `config show` reports,
 /// never a working-tree file; the default policy while the checkout

@@ -682,7 +682,7 @@ pub fn wait_for_mailbox<T, E>(
     check: impl FnMut() -> Result<Option<T>, E>,
 ) -> Result<Waited<T>, E> {
     let waiter = Waiter::arm_for(store, mailbox).with_safety_poll(safety_poll);
-    wait_armed(waiter, deadline.into(), stop, false, note, check)
+    wait_armed(waiter, deadline.into(), stop, false, None, note, check)
 }
 
 /// [`wait_for_mailbox`] for a caller whose every stop rings: whatever makes
@@ -704,13 +704,14 @@ pub fn wait_for_mailbox_rung<T, E>(
         .wait_for_rung(deadline, Some(stop), note, check)
 }
 
-/// The wait both share: `rung` asks `stop` after each wake rather than
-/// every 200 ms, while the waiter has a doorbell.
+/// The wait both share: `rung` asks `stop` after each wake rather than every 200 ms.
+/// With `final_drain_used`, at most one deadline ring drain runs across reopens.
 fn wait_armed<T, E>(
     mut waiter: Waiter,
     deadline: Option<Instant>,
     stop: Option<&dyn Fn() -> bool>,
     rung: bool,
+    mut final_drain_used: Option<&mut bool>,
     note: &mut dyn FnMut(&Note),
     mut check: impl FnMut() -> Result<Option<T>, E>,
 ) -> Result<Waited<T>, E> {
@@ -736,6 +737,16 @@ fn wait_armed<T, E>(
             return Ok(Waited::Found(found));
         }
         if deadline.is_some_and(|end| Instant::now() >= end) {
+            if let Some(used) = final_drain_used.as_deref_mut()
+                && !*used
+            {
+                *used = true;
+                match waiter.drain_at_deadline() {
+                    Woke::Rung => continue,
+                    Woke::Stale => return Ok(Waited::Stale),
+                    Woke::Deadline | Woke::Safety | Woke::Stopped => return Ok(Waited::Deadline),
+                }
+            }
             return Ok(Waited::Deadline);
         }
         // The private pipe works across any bell replacement. A named
@@ -746,7 +757,7 @@ fn wait_armed<T, E>(
                     .as_ref()
                     .is_some_and(|bell| bell.path() == waiter.bell_path());
         let asked = if stop_rings { None } else { stop };
-        match waiter.wait(deadline, asked) {
+        match waiter.wait_bounded(deadline, asked, final_drain_used.as_deref_mut()) {
             Woke::Rung | Woke::Safety | Woke::Deadline => {}
             Woke::Stopped => return Ok(Waited::Stopped),
             Woke::Stale => return Ok(Waited::Stale),
@@ -781,6 +792,9 @@ pub struct Waiter {
     /// A polling waiter's gap to its next look: it backs off while it
     /// finds nothing ([`backed_off`]).
     gap: Duration,
+    /// Optional explicit backoff ceiling for internal non-mailbox waiters
+    /// (independent of `MDKG_WAIT_POLL_MS` / `MDKG_WAIT_POLL_MAX_MS`).
+    max_gap: Option<Duration>,
     /// Receive errors in a row.
     failures: u32,
     /// The deadline the latest wait was for, and when the first wait for
@@ -971,6 +985,7 @@ impl Waiter {
             deaf_why: None,
             broken: false,
             gap: fallback_poll(),
+            max_gap: None,
             toward: None,
             failures: 0,
             next_safety: None,
@@ -994,6 +1009,14 @@ impl Waiter {
     /// it writes describe the process's mail waits, not itself.
     pub fn uncounted(mut self) -> Self {
         self.counted = false;
+        self
+    }
+
+    /// Sets explicit initial and maximum fallback poll intervals for an
+    /// internal polling waiter, independent of mailbox polling settings.
+    pub(crate) fn with_poll_bounds(mut self, first: Duration, max: Duration) -> Self {
+        self.gap = first;
+        self.max_gap = Some(max.max(first));
         self
     }
 
@@ -1035,7 +1058,43 @@ impl Waiter {
         note: &mut dyn FnMut(&Note),
         check: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Waited<T>, E> {
-        wait_armed(self, deadline.into(), stop, true, note, check)
+        wait_armed(self, deadline.into(), stop, true, None, note, check)
+    }
+
+    /// Like [`Waiter::wait_for_rung`], with a shared one-shot deadline drain budget.
+    pub fn wait_for_rung_bounded<T, E>(
+        self,
+        deadline: impl Into<Option<Instant>>,
+        stop: Option<&dyn Fn() -> bool>,
+        final_drain_used: Option<&mut bool>,
+        note: &mut dyn FnMut(&Note),
+        check: impl FnMut() -> Result<Option<T>, E>,
+    ) -> Result<Waited<T>, E> {
+        wait_armed(
+            self,
+            deadline.into(),
+            stop,
+            true,
+            final_drain_used,
+            note,
+            check,
+        )
+    }
+
+    /// Non-blockingly drains a queued ring at deadline using normal wake accounting.
+    fn drain_at_deadline(&mut self) -> Woke {
+        let drained = matches!(&self.bell, Ok(bell) if !self.broken && bell.drain());
+        if !drained {
+            return Woke::Deadline;
+        }
+        self.after_safety = false;
+        self.next_safety = None;
+        self.report(Woke::Rung, self.period());
+        if self.replaced_at_ring() {
+            Woke::Stale
+        } else {
+            Woke::Rung
+        }
     }
 
     /// Whether this waiter polls instead of waiting on the doorbell.
@@ -1074,7 +1133,15 @@ impl Waiter {
         until: impl Into<Option<Instant>>,
         stop: Option<&dyn Fn() -> bool>,
     ) -> Woke {
-        let until = until.into();
+        self.wait_bounded(until.into(), stop, None)
+    }
+
+    fn wait_bounded(
+        &mut self,
+        until: Option<Instant>,
+        stop: Option<&dyn Fn() -> bool>,
+        final_drain_used: Option<&mut bool>,
+    ) -> Woke {
         let polled = self.polls();
         if self.toward.map(|(to, _)| to) != until {
             self.toward = until.map(|to| (to, Instant::now()));
@@ -1083,7 +1150,7 @@ impl Waiter {
         // What the latest wait is, from when it starts: a wait with no
         // timer may block for as long as nothing happens.
         self.note_latest(period);
-        let mut woke = self.block_until(until, stop);
+        let mut woke = self.block_until(until, stop, final_drain_used);
         if matches!(woke, Woke::Rung | Woke::Safety | Woke::Stale) {
             // The caller looks now: the safety poll counts from here.
             self.next_safety = None;
@@ -1091,7 +1158,10 @@ impl Waiter {
         if polled && woke == Woke::Safety {
             // Unless this look finds something ([`Waiter::found`]), the
             // next comes later.
-            self.gap = backed_off(self.gap);
+            self.gap = match self.max_gap {
+                Some(max) => self.gap.saturating_mul(2).min(max),
+                None => backed_off(self.gap),
+            };
         }
         self.report(woke, period);
         if woke == Woke::Rung && self.replaced_at_ring() {
@@ -1166,7 +1236,12 @@ impl Waiter {
         }
     }
 
-    fn block_until(&mut self, until: Option<Instant>, stop: Option<&dyn Fn() -> bool>) -> Woke {
+    fn block_until(
+        &mut self,
+        until: Option<Instant>,
+        stop: Option<&dyn Fn() -> bool>,
+        mut final_drain_used: Option<&mut bool>,
+    ) -> Woke {
         self.after_safety = false;
         // Counted from the last look, not from this call: a caller whose
         // own deadlines come sooner (a heartbeat) still gets its safety poll.
@@ -1184,6 +1259,19 @@ impl Waiter {
                 return Woke::Stopped;
             }
             let now = Instant::now();
+            // Bounded waits check caller expiry before safety() and charge `used` first.
+            if let Some(used) = final_drain_used.as_deref_mut()
+                && until.is_some_and(|until| now >= until)
+            {
+                if !std::mem::replace(used, true)
+                    && let Ok(bell) = &self.bell
+                    && !self.broken
+                    && bell.drain()
+                {
+                    return Woke::Rung;
+                }
+                return Woke::Deadline;
+            }
             // The safety poll and a queued ring come before the caller's
             // deadline. A caller whose deadline is always already past by the
             // time it waits again (a git read slower than its interval, on a
@@ -1678,6 +1766,14 @@ pub fn ring_mailboxes<S: AsRef<str>>(
         .map(|m| m.as_ref().to_owned())
         .collect();
     ring_to(store, &Rung::Mailboxes(boxes))
+}
+
+/// Rings the watchers of the store at `store` only, never a mail waiter,
+/// and isn't counted as a commit in [`stats`]: a writable connection's
+/// close that left the store idle (K8 N2), so a watch whose look met the
+/// closer's lock looks again. Never fails and never blocks, as [`ring`].
+pub fn ring_watchers_closed(store: &Path) -> usize {
+    send_rings(store, &Rung::Mailboxes(BTreeSet::new()))
 }
 
 /// Rings the waiters of the store at `store` that `rung` names; how many.
@@ -3319,6 +3415,228 @@ mod tests {
         assert!(!is_socket_name("w0123456789abcdeg"));
         assert!(!is_socket_name("notes"));
         assert_ne!(fresh_name(), fresh_name());
+    }
+
+    #[test]
+    fn deadline_drain_recovers_queued_ring_and_clears_after_safety() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"").unwrap();
+        let mut waiter = Waiter::arm_for(&path, Some("box"));
+        waiter.after_safety = true;
+        let mut used = false;
+        let mut notes = Vec::new();
+        let mut checks = 0usize;
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let got: Result<Waited<&str>, ()> = waiter.wait_for_rung_bounded(
+            deadline,
+            None,
+            Some(&mut used),
+            &mut |n| notes.push(n.clone()),
+            || {
+                checks += 1;
+                if checks == 1 {
+                    // Simulate E1 committing & ringing while check crosses deadline.
+                    ring_mailboxes(&path, ["box"]);
+                    std::thread::sleep(Duration::from_millis(30));
+                    Ok(None)
+                } else {
+                    Ok(Some("E1"))
+                }
+            },
+        );
+        assert_eq!(got, Ok(Waited::Found("E1")));
+        assert!(used, "one-shot budget should be consumed");
+        assert_eq!(checks, 2, "initial check + single bounded final check");
+        assert!(
+            !notes.iter().any(|n| matches!(n, Note::Missed)),
+            "real drained ring must clear after_safety: {notes:?}"
+        );
+    }
+
+    #[test]
+    fn deadline_drain_budget_is_not_replenished_across_reopens() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"v1").unwrap();
+        let waiter = Waiter::arm_for(&path, Some("box"));
+        let mut used = false;
+        let mut checks = 0usize;
+        let past = Instant::now() - Duration::from_millis(1);
+        let first = waiter.wait_for_rung_bounded::<(), ()>(
+            past,
+            None,
+            Some(&mut used),
+            &mut |_| {},
+            || {
+                checks += 1;
+                // Atomically replace store and ring before returning empty past deadline.
+                let tmp = path.with_extension("tmp");
+                std::fs::write(&tmp, b"v2").unwrap();
+                std::fs::rename(&tmp, &path).unwrap();
+                ring_mailboxes(&path, ["box"]);
+                Ok(None)
+            },
+        );
+        assert_eq!(first, Ok(Waited::Stale));
+        assert!(used);
+        assert_eq!(checks, 1);
+
+        // Reopened waiter inherits `used == true`: even with another queued ring
+        // past deadline, it must not drain or run a second check.
+        let reopened = Waiter::arm_for(&path, Some("box"));
+        let mut reopened_checks = 0usize;
+        let second = reopened.wait_for_rung_bounded::<(), ()>(
+            past,
+            None,
+            Some(&mut used),
+            &mut |_| {},
+            || {
+                reopened_checks += 1;
+                ring_mailboxes(&path, ["box"]);
+                Ok(None)
+            },
+        );
+        assert_eq!(second, Ok(Waited::Deadline));
+        assert_eq!(reopened_checks, 1);
+    }
+
+    #[test]
+    fn zero_timeout_none_budget_is_single_probe() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"").unwrap();
+        let waiter = Waiter::arm_for(&path, Some("box"));
+        let mut checks = 0usize;
+        let past = Instant::now() - Duration::from_millis(1);
+        let got = waiter.wait_for_rung_bounded::<(), ()>(past, None, None, &mut |_| {}, || {
+            checks += 1;
+            ring_mailboxes(&path, ["box"]);
+            Ok(None)
+        });
+        assert_eq!(got, Ok(Waited::Deadline));
+        assert_eq!(checks, 1, "--timeout 0 must stay a pure single probe");
+    }
+
+    #[test]
+    fn shared_deadline_budget_charges_both_block_until_and_wait_armed() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"").unwrap();
+        let mut waiter = Waiter::arm_for(&path, Some("box"));
+        let mut used = false;
+        let past = Instant::now() - Duration::from_millis(1);
+        ring_mailboxes(&path, ["box"]);
+        // First deadline drain happens inside block_until and consumes `used`.
+        assert_eq!(
+            waiter.wait_bounded(Some(past), None, Some(&mut used)),
+            Woke::Rung
+        );
+        assert!(used, "block_until expiry drain must consume shared budget");
+
+        // A second expiry drain in block_until with the same budget must not drain.
+        ring_mailboxes(&path, ["box"]);
+        assert_eq!(
+            waiter.wait_bounded(Some(past), None, Some(&mut used)),
+            Woke::Deadline
+        );
+
+        // And wait_armed with the same consumed budget must not drain either.
+        let mut checks = 0usize;
+        let got = waiter.wait_for_rung_bounded::<(), ()>(
+            past,
+            None,
+            Some(&mut used),
+            &mut |_| {},
+            || {
+                checks += 1;
+                ring_mailboxes(&path, ["box"]);
+                Ok(None)
+            },
+        );
+        assert_eq!(got, Ok(Waited::Deadline));
+        assert_eq!(checks, 1);
+    }
+
+    #[test]
+    fn deadline_replacement_ring_counts_as_rung_not_safety_poll() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"v1").unwrap();
+        let mut waiter = Waiter::arm_for(&path, Some("box"));
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, b"v2").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        ring_mailboxes(&path, ["box"]);
+        let before = health();
+        let woke = waiter.drain_at_deadline();
+        let after = health();
+        assert_eq!(woke, Woke::Stale);
+        assert!(
+            after.rings > before.rings,
+            "expected rings increment: before={before:?} after={after:?}"
+        );
+        assert_eq!(
+            after.safety_polls, before.safety_polls,
+            "drained replacement ring must not count as safety_poll"
+        );
+    }
+
+    #[test]
+    fn empty_first_expiry_drain_consumes_budget_and_blocks_second_drain() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"").unwrap();
+        let mut waiter = Waiter::arm_for(&path, Some("box"));
+        let mut used = false;
+        let past = Instant::now() - Duration::from_millis(1);
+        // Empty expiry drain in block_until must still consume `used`.
+        assert_eq!(
+            waiter.wait_bounded(Some(past), None, Some(&mut used)),
+            Woke::Deadline
+        );
+        assert!(used, "empty expiry drain must consume shared budget");
+        // Subsequent recheck that rings past deadline must NOT drain again.
+        let mut checks = 0usize;
+        let got = waiter.wait_for_rung_bounded::<(), ()>(
+            past,
+            None,
+            Some(&mut used),
+            &mut |_| {},
+            || {
+                checks += 1;
+                ring_mailboxes(&path, ["box"]);
+                Ok(None)
+            },
+        );
+        assert_eq!(got, Ok(Waited::Deadline));
+        assert_eq!(checks, 1);
+    }
+
+    #[test]
+    fn coincident_expired_safety_and_deadline_respects_one_shot_budget() {
+        let d = Dir::new();
+        let path = d.store();
+        std::fs::write(&path, b"").unwrap();
+        let past = Instant::now() - Duration::from_millis(5);
+        let mut waiter =
+            Waiter::arm_for(&path, Some("box")).with_safety_poll(Some(Duration::from_millis(1)));
+        waiter.next_safety = Some(past);
+        let mut used = false;
+        ring_mailboxes(&path, ["box"]);
+        // First call handles expired caller deadline before safety() and consumes `used`.
+        assert_eq!(
+            waiter.wait_bounded(Some(past), None, Some(&mut used)),
+            Woke::Rung
+        );
+        assert!(used);
+        // Second call with coincident expired safety + caller deadline must not bypass `used`.
+        waiter.next_safety = Some(past);
+        ring_mailboxes(&path, ["box"]);
+        assert_eq!(
+            waiter.wait_bounded(Some(past), None, Some(&mut used)),
+            Woke::Deadline
+        );
     }
 
     const SHORT_SAFETY: Duration = Duration::from_millis(50);

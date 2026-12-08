@@ -1,6 +1,6 @@
 //! The exec sites of a kind that finds execs ([`Kind::exec`](super::Kind)):
-//! the calls named in [`EXEC_CALLS`], and std's `CommandExt::exec`
-//! (KEXECSCAN, docs/design/kexecscan.md). The names are exec-specific, so
+//! the calls named in [`EXEC_CALLS`], and std's `CommandExt::exec`.
+//! The names are exec-specific, so
 //! a reference is read by its name, not by the module it's reached
 //! through, the way `Command::new` is matched by its own text:
 //! - a table name counts after any `::` (`libc::execve`,

@@ -1042,5 +1042,549 @@ fn a_folder_claim_refuses_a_staged_case_only_rename() {
     );
 }
 
+fn k6_repo() -> Fixture {
+    let root =
+        std::env::temp_dir().join(format!("mdkg-api-k6-events-{}", mdkg_format::Uuid7::now()));
+    std::fs::create_dir_all(root.join(".mdkg")).expect("graph folder");
+    std::fs::create_dir_all(root.join("src")).expect("src folder");
+    let root = std::fs::canonicalize(root).expect("fixture path");
+    std::fs::write(
+        root.join(".mdkg/config.json"),
+        serde_json::to_vec_pretty(&json!({
+            "schema_version": 3,
+            "format_version": "0.7",
+            "graph_id": "0192f3a4-0000-7000-8000-000000000606"
+        }))
+        .expect("serialize config"),
+    )
+    .expect("graph config");
+    for name in ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"] {
+        std::fs::write(root.join("src").join(name), format!("// {name}\n")).expect("src file");
+    }
+    std::fs::write(root.join("top.rs"), "// top.rs\n").expect("top file");
+    test_git::init(&root, "main");
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ],
+    );
+    Fixture(root)
+}
+
+fn read_all_events(store_path: &Path) -> Vec<mdkg_coord_sqlite::events::Event> {
+    let mut reader = mdkg_coord_sqlite::events::Reader::open(
+        store_path,
+        "0192f3a4-0000-7000-8000-000000000606",
+        Some("start"),
+    )
+    .expect("event reader");
+    let mut out = Vec::new();
+    loop {
+        let page = reader.poll(64).expect("poll events");
+        out.extend(page.events);
+        if !page.more {
+            return out;
+        }
+    }
+}
+
+fn k6_call(
+    kernel: &Kernel,
+    root: &Path,
+    actor: &str,
+    now_ms: u64,
+    ttl_ms: u64,
+    session: Option<&str>,
+) -> Call {
+    let mut inputs = CallInputs::default();
+    inputs.clock = Some(mdkg_ops::Clock {
+        now_ms,
+        lease_ttl_ms: ttl_ms,
+    });
+    if let Some(s) = session {
+        inputs.env.session = Some(s.to_owned());
+    }
+    let graph = kernel
+        .open_with(root, OpenOptions::default(), &inputs)
+        .expect("open graph");
+    graph
+        .call_via_with(
+            mdkg_api::Caller {
+                actor: Some(actor.to_owned()),
+                ..mdkg_api::Caller::this_process()
+            },
+            None,
+            Transport::Library,
+            None,
+            inputs,
+        )
+        .expect("call")
+}
+
+#[test]
+fn per_grant_lease_events_for_multi_claim_renew_release_expire_and_readonly_status() {
+    let fx = k6_repo();
+    let store_path = fx.0.join(".git/mdkg/coord.sqlite");
+    let kernel = Kernel::new(Options::default());
+
+    // Multi-grant claim (N = 2).
+    let claim = k6_call(&kernel, &fx.0, "lane-a", 100, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "src/a.rs", "more": ["src/b.rs"]}),
+        },
+    );
+    assert_eq!(claim.failure, None, "{:?}", claim.diagnostics);
+    let events = read_all_events(&store_path);
+    let claimed: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "mdkg.lease.claimed")
+        .collect();
+    assert_eq!(claimed.len(), 2, "{claimed:?}");
+    let claimed_scopes: Vec<_> = claimed
+        .iter()
+        .map(|e| {
+            assert_eq!(e.data["lease"]["owner"], "lane-a");
+            assert_eq!(e.data["lease"]["status"], "active");
+            let id = e.data["lease"]["id"].as_str().expect("lease id");
+            assert!(e.subjects.contains(&format!("/v1/leases/{id}")));
+            assert!(e.subjects.contains(&"/v1/agents/lane-a".to_owned()));
+            e.data["lease"]["scope"]
+                .as_str()
+                .expect("claimed scope")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(claimed_scopes, vec!["src/a.rs", "src/b.rs"]);
+
+    // Modify both files so renew extends both path leases (N = 2).
+    std::fs::write(fx.0.join("src/a.rs"), "// dirty a\n").expect("dirty a");
+    std::fs::write(fx.0.join("src/b.rs"), "// dirty b\n").expect("dirty b");
+    let renew = k6_call(&kernel, &fx.0, "lane-a", 500, 1000, None).run(
+        "lease.renew",
+        &Request {
+            op: "lease.renew",
+            body: json!({}),
+        },
+    );
+    assert_eq!(renew.failure, None, "{:?}", renew.diagnostics);
+    let events = read_all_events(&store_path);
+    let renewed: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "mdkg.lease.renewed")
+        .collect();
+    assert_eq!(renewed.len(), 2, "{renewed:?}");
+    for e in &renewed {
+        assert_eq!(e.data["lease"]["owner"], "lane-a");
+        assert_eq!(e.data["lease"]["status"], "active");
+        assert_eq!(e.data["lease"]["deadline_ms"], 1500);
+    }
+
+    // Multi-grant release (N = 2).
+    let release = k6_call(&kernel, &fx.0, "lane-a", 600, 1000, None).run(
+        "lease.release",
+        &Request {
+            op: "lease.release",
+            body: json!({"target": "src/a.rs", "more": ["src/b.rs"]}),
+        },
+    );
+    assert_eq!(release.failure, None, "{:?}", release.diagnostics);
+    let events = read_all_events(&store_path);
+    let released: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "mdkg.lease.released")
+        .collect();
+    assert_eq!(released.len(), 2, "{released:?}");
+    let released_scopes: Vec<_> = released
+        .iter()
+        .map(|e| {
+            assert_eq!(e.data["lease"]["owner"], "lane-a");
+            assert_eq!(e.data["lease"]["status"], "released");
+            e.data["lease"]["scope"]
+                .as_str()
+                .expect("released scope")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(released_scopes, vec!["src/a.rs", "src/b.rs"]);
+
+    // Negative 4: repeated release emits 0 duplicate released events or new log records.
+    let before_repeat_release = events.len();
+    let repeat_release = k6_call(&kernel, &fx.0, "lane-a", 650, 1000, None).run(
+        "lease.release",
+        &Request {
+            op: "lease.release",
+            body: json!({"target": "src/a.rs", "more": ["src/b.rs"]}),
+        },
+    );
+    assert_eq!(
+        repeat_release.failure, None,
+        "{:?}",
+        repeat_release.diagnostics
+    );
+    assert_eq!(read_all_events(&store_path).len(), before_repeat_release);
+
+    // Claim 2 leases that will expire (c.rs, d.rs at t=1000 -> deadline 2000),
+    // 1 unexpired lease (e.rs at t=1500 -> deadline 2500),
+    // and 1 session-held lease (a.rs held by session "run-1").
+    let c_and_d = k6_call(&kernel, &fx.0, "lane-a", 1000, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "src/c.rs", "more": ["src/d.rs"]}),
+        },
+    );
+    assert_eq!(c_and_d.failure, None, "{:?}", c_and_d.diagnostics);
+    let unexpired = k6_call(&kernel, &fx.0, "lane-b", 1500, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "src/e.rs"}),
+        },
+    );
+    assert_eq!(unexpired.failure, None, "{:?}", unexpired.diagnostics);
+    let mut store = mdkg_coord_sqlite::Store::open(&store_path, 1000).expect("open store");
+    let held_id = match store
+        .execute(&mdkg_coord::Command::Claim {
+            owner: "lane-c".into(),
+            scope: mdkg_coord::Scope::new("src/a.rs"),
+            mode: mdkg_coord::Mode::Exclusive,
+            now: 1000,
+            request: None,
+            node: None,
+            branch: None,
+        })
+        .expect("claim held")
+    {
+        mdkg_coord::Outcome::Lease { lease } => lease,
+        other => panic!("expected lease, got {other:?}"),
+    };
+    store
+        .execute(&mdkg_coord::Command::Hold {
+            owner: "lane-c".into(),
+            lease: held_id.clone(),
+            session: "run-1".into(),
+        })
+        .expect("hold lease");
+    drop(store);
+
+    // Read-only `status` past deadline emits 0 expired events and 0 log writes.
+    let before_status = read_all_events(&store_path).len();
+    let status = k6_call(&kernel, &fx.0, "lane-a", 2100, 1000, None).run(
+        "coordination.status",
+        &Request {
+            op: "coordination.status",
+            body: json!({}),
+        },
+    );
+    assert_eq!(status.failure, None, "{:?}", status.diagnostics);
+    let after_status = read_all_events(&store_path);
+    assert_eq!(after_status.len(), before_status);
+    assert_eq!(
+        after_status
+            .iter()
+            .filter(|e| e.kind == "mdkg.lease.expired")
+            .count(),
+        0
+    );
+
+    // Multi-grant expiry via `repo::expire_due`: emits 2 per-grant expired events
+    // in deterministic BTreeMap lease-id order; unexpired and session-held emit 0.
+    let mut store = mdkg_coord_sqlite::Store::open(&store_path, 1000).expect("open store");
+    mdkg_api::leases::repo::expire_due(&mut store, 2100).expect("expire_due");
+    let after_expire = read_all_events(&store_path);
+    let expired: Vec<_> = after_expire
+        .iter()
+        .filter(|e| e.kind == "mdkg.lease.expired")
+        .collect();
+    assert_eq!(expired.len(), 2, "{expired:?}");
+    let expired_ids: Vec<String> = expired
+        .iter()
+        .map(|e| {
+            assert!(e.data.get("lease").is_none(), "{e:?}");
+            let leases = e.data["leases"]
+                .as_array()
+                .expect("per-grant leases singleton");
+            assert_eq!(leases.len(), 1, "{e:?}");
+            assert_eq!(leases[0]["owner"], "lane-a");
+            assert_eq!(leases[0]["status"], "expired");
+            let id = leases[0]["id"]
+                .as_str()
+                .expect("expired lease id")
+                .to_owned();
+            assert!(e.subjects.contains(&format!("/v1/leases/{id}")));
+            assert!(e.subjects.contains(&"/v1/agents/lane-a".to_owned()));
+            id
+        })
+        .collect();
+    let mut sorted_ids = expired_ids.clone();
+    sorted_ids.sort();
+    assert_eq!(
+        expired_ids, sorted_ids,
+        "deterministic BTreeMap lease-id order"
+    );
+    let expired_scopes: Vec<_> = expired
+        .iter()
+        .map(|e| {
+            e.data["leases"][0]["scope"]
+                .as_str()
+                .expect("expired scope")
+        })
+        .collect();
+    assert_eq!(expired_scopes, vec!["src/c.rs", "src/d.rs"]);
+
+    // Negative 6: unexpired and session-held leases remain active and un-expired.
+    let state = store.coordinator().expect("coordinator");
+    assert_eq!(
+        state.lease(&held_id).expect("held lease").status,
+        mdkg_coord::Status::Active
+    );
+    assert!(
+        state
+            .leases()
+            .any(|l| l.scope.as_str() == "src/e.rs" && l.status == mdkg_coord::Status::Active)
+    );
+
+    // Negative 5a: repeated expire_due emits 0 additional events or journal entries.
+    mdkg_api::leases::repo::expire_due(&mut store, 2100).expect("second expire_due");
+    assert_eq!(read_all_events(&store_path).len(), after_expire.len());
+}
+
+#[test]
+fn negative_claim_many_rollback_and_raced_expire_due_emit_no_duplicates_or_error_records() {
+    let fx = k6_repo();
+    let store_path = fx.0.join(".git/mdkg/coord.sqlite");
+    let kernel = Kernel::new(Options::default());
+    let store_counts = |path: &Path| -> (i64, i64) {
+        let conn = rusqlite::Connection::open(path).expect("sqlite");
+        let j: i64 = conn
+            .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .expect("journal count");
+        let l: i64 = conn
+            .query_row("SELECT count(*) FROM log", [], |r| r.get(0))
+            .expect("log count");
+        (j, l)
+    };
+
+    // lane-b holds src/b.rs; lane-a holds src/a.rs.
+    let hold_b = k6_call(&kernel, &fx.0, "lane-b", 100, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "src/b.rs"}),
+        },
+    );
+    assert_eq!(hold_b.failure, None, "{:?}", hold_b.diagnostics);
+    let hold_a = k6_call(&kernel, &fx.0, "lane-a", 100, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "src/a.rs"}),
+        },
+    );
+    assert_eq!(hold_a.failure, None, "{:?}", hold_a.diagnostics);
+
+    // Negative 1a (preflight refusal on another actor's lease): emits 0 claimed events and 0 writes.
+    let (j_before, l_before) = store_counts(&store_path);
+    let preflight_refused = k6_call(&kernel, &fx.0, "lane-a", 110, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "top.rs", "more": ["src/b.rs"]}),
+        },
+    );
+    assert!(
+        preflight_refused.failure.is_some(),
+        "claim_many must be refused"
+    );
+    assert_eq!(store_counts(&store_path), (j_before, l_before));
+
+    // Negative 1b (true mid-transaction claim_many rollback): target 1 (`top.rs`) is free
+    // and staged inside the IMMEDIATE transaction, then target 2 (`src/`) fails the
+    // same-owner nested-scope check against lane-a's existing `src/a.rs` lease, rolling
+    // back the entire transaction with zero journal/log delta and zero claimed events.
+    let (j_before, l_before) = store_counts(&store_path);
+    let claimed_before = read_all_events(&store_path)
+        .iter()
+        .filter(|e| e.kind == "mdkg.lease.claimed")
+        .count();
+    let mid_tx_rollback = k6_call(&kernel, &fx.0, "lane-a", 115, 1000, None).run(
+        "lease.claim",
+        &Request {
+            op: "lease.claim",
+            body: json!({"target": "top.rs", "more": ["src/"]}),
+        },
+    );
+    assert!(
+        mid_tx_rollback.failure.is_some(),
+        "mid-tx same-owner nested overlap must roll back"
+    );
+    assert_eq!(
+        store_counts(&store_path),
+        (j_before, l_before),
+        "rolled-back mid-tx claim_many leaves journal and log heads unchanged"
+    );
+    assert_eq!(
+        read_all_events(&store_path)
+            .iter()
+            .filter(|e| e.kind == "mdkg.lease.claimed")
+            .count(),
+        claimed_before
+    );
+
+    // Negative 5b (raced expire_due with BOTH stores opened before the lock/race):
+    let mut store1 = mdkg_coord_sqlite::Store::open(&store_path, 1000).expect("store1");
+    let mut store2 = mdkg_coord_sqlite::Store::open(&store_path, 1000).expect("store2");
+    let claim_at = |owner: &str, scope: &str| mdkg_coord::Command::Claim {
+        owner: owner.into(),
+        scope: mdkg_coord::Scope::new(scope),
+        mode: mdkg_coord::Mode::Exclusive,
+        now: 100,
+        request: None,
+        node: None,
+        branch: None,
+    };
+    let l1 = match store1
+        .execute(&claim_at("lane-a", "src/c.rs"))
+        .expect("claim c")
+    {
+        mdkg_coord::Outcome::Lease { lease } => lease,
+        other => panic!("{other:?}"),
+    };
+    let l2 = match store1
+        .execute(&claim_at("lane-a", "src/d.rs"))
+        .expect("claim d")
+    {
+        mdkg_coord::Outcome::Lease { lease } => lease,
+        other => panic!("{other:?}"),
+    };
+    let due_ids: Vec<mdkg_coord::LeaseId> = store1
+        .coordinator()
+        .expect("coordinator")
+        .leases()
+        .filter(|l| l.confirmed && l.status == mdkg_coord::Status::Active)
+        .map(|l| l.id.clone())
+        .collect();
+    assert_eq!(due_ids.len(), 4);
+    assert!(due_ids.contains(&l1) && due_ids.contains(&l2));
+
+    let (j_before, l_before) = store_counts(&store_path);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let racer = std::thread::spawn(move || {
+        locked_rx.recv().expect("wait for write lock");
+        mdkg_api::leases::repo::expire_due(&mut store2, 5000)
+    });
+
+    let mut rest = due_ids[1..].iter().cloned();
+    let chain = store1
+        .execute_with_chain(
+            |_| {
+                locked_tx.send(()).expect("signal locked");
+                // Both stores are already open; give racer time to finish its
+                // unlocked WAL read (seeing due leases) and block on BEGIN IMMEDIATE.
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                Ok(mdkg_coord::Command::Expire {
+                    lease: due_ids[0].clone(),
+                    now: 5000,
+                })
+            },
+            |_, _| {
+                rest.next()
+                    .map(|lease| mdkg_coord::Command::Expire { lease, now: 5000 })
+            },
+            None,
+        )
+        .expect("winner chain");
+    assert!(chain.recorded);
+    racer
+        .join()
+        .expect("racer thread")
+        .expect("losing racer returns Ok(())");
+
+    let (j_after, l_after) = store_counts(&store_path);
+    assert_eq!(j_after - j_before, 4, "exact total journal delta");
+    assert_eq!(l_after - l_before, 4, "exact total log delta");
+    let events = read_all_events(&store_path);
+    let expired: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "mdkg.lease.expired")
+        .collect();
+    assert_eq!(expired.len(), 4, "{expired:?}");
+    assert!(
+        events
+            .iter()
+            .all(|e| e.data.get("refused") != Some(&json!(true))),
+        "zero losing-racer error records: {events:?}"
+    );
+    let conn = rusqlite::Connection::open(&store_path).expect("sqlite");
+    let expire_journal_rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM journal WHERE seq > ?1 AND json_extract(command, '$.op') = 'expire'",
+            [j_before],
+            |r| r.get(0),
+        )
+        .expect("journal count");
+    assert_eq!(expire_journal_rows, 4);
+
+    // Negative 5c (multi-thread barrier race with all 4 stores opened beforehand):
+    let fx2 = k6_repo();
+    let store_path2 = fx2.0.join(".git/mdkg/coord.sqlite");
+    let mut setup = mdkg_coord_sqlite::Store::open(&store_path2, 1000).expect("setup store");
+    for scope in ["src/a.rs", "src/b.rs", "src/c.rs"] {
+        setup
+            .execute(&claim_at("lane-a", scope))
+            .expect("setup claim");
+    }
+    drop(setup);
+    let (j2_before, l2_before) = store_counts(&store_path2);
+    let stores: Vec<_> = (0..4)
+        .map(|_| mdkg_coord_sqlite::Store::open(&store_path2, 1000).expect("worker store"))
+        .collect();
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let handles: Vec<_> = stores
+        .into_iter()
+        .map(|mut s| {
+            let b = barrier.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                mdkg_api::leases::repo::expire_due(&mut s, 5000)
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().expect("thread").expect("expire_due ok");
+    }
+    let (j2_after, l2_after) = store_counts(&store_path2);
+    assert_eq!(j2_after - j2_before, 3, "exact total journal delta");
+    assert_eq!(l2_after - l2_before, 3, "exact total log delta");
+    let race_events = read_all_events(&store_path2);
+    assert_eq!(
+        race_events
+            .iter()
+            .filter(|e| e.kind == "mdkg.lease.expired")
+            .count(),
+        3
+    );
+    assert!(
+        race_events
+            .iter()
+            .all(|e| e.data.get("refused") != Some(&json!(true))),
+        "zero error records from concurrent racers: {race_events:?}"
+    );
+}
+
 #[path = "../../mdkg-git/tests/support/git.rs"]
 mod test_git;

@@ -1,6 +1,6 @@
-//! A turn attempt's output journal (API v1 A11):
+//! A turn attempt's output journal:
 //! `<run dir>/<agent>/journals/<turn_id>.events.jsonl`, mode 0600,
-//! internal. One per indexed attempt, created exclusively before its D6
+//! internal. One per indexed attempt, created exclusively before its turn
 //! admission holding `turn.started`; `harness.starting` just before the
 //! spawn; the turn's output events as the launcher reads them; and
 //! `turn.ended`. Each event is a `mdkg.api.turn_output.v1` with the next

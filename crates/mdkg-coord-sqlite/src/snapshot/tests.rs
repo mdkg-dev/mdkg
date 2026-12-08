@@ -872,3 +872,19 @@ fn unchanged_refusal(image: &Path, expected: Refusal) {
     assert_eq!(fs::read(image).unwrap(), bytes);
     assert_eq!(listing(directory), files);
 }
+
+#[test]
+fn nested_source_gate_blocking_does_not_deadlock_on_a_b_a() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let res = with_source_gate_blocking(&a.source, |_| {
+        with_source_gate_blocking(&b.source, |_| {
+            let nested = with_source_gate_blocking(&a.source, |_| Ok::<(), std::io::Error>(()));
+            let err =
+                nested.expect_err("A -> B -> A must return WouldBlock instead of deadlocking");
+            assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+            Ok::<(), std::io::Error>(())
+        })
+    });
+    assert!(res.is_ok(), "{res:?}");
+}

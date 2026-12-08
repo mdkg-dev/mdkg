@@ -611,7 +611,7 @@ fn remote_configured_auto_pins_remote_ref_without_remote_mutation() {
 
     let remote_refs_before = git(&bare, &["for-each-ref"]);
 
-    // --dry-run explicitly shows the planned Q7A pin and manual steps without mutating.
+    // --dry-run explicitly shows the planned pin and manual steps without mutating.
     let dry = migrate_ref_in(
         &env.repo,
         &MigrateRefRequest {
@@ -911,7 +911,7 @@ fn df_ref_namespace_conflicts_fail_before_journaling() {
 
 #[test]
 fn remote_steps_order_approve_before_sync_and_validate_target_against_remote_head() {
-    // F10: G23 ordering + reject custom --to matching refs/remotes/<r>/HEAD.
+    // Approve-before-sync ordering + reject custom --to matching refs/remotes/<r>/HEAD.
     let env = setup_ref_mode("remote-f10");
     let bare = env.dir.join("remote.git");
     fs::create_dir_all(&bare).expect("mkdir bare");

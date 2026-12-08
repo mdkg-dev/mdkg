@@ -120,17 +120,128 @@ fn file_gate(metadata: &Metadata) -> Arc<RwLock<()>> {
 }
 
 pub(crate) fn with_source_gate<T>(path: &Path, read: impl FnOnce() -> T) -> io::Result<T> {
-    let gate = file_gate(&fs::metadata(path)?);
-    let _probe = gate.try_read().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "a coordinator snapshot holds the file",
-        )
-    })?;
+    let metadata = fs::metadata(path)?;
+    // This thread holds the gate exclusively for this file (K8 N1): the
+    // probe runs inside that hold, and taking the gate again would refuse.
+    // If `path` moved to another inode while this thread holds the gate on
+    // the old one, fail instead of probing an unlocked replacement.
+    if let Some(held) = HELD.with(std::cell::Cell::get) {
+        if held == identity(&metadata) {
+            return Ok(read());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "coordinator file moved under the held gate",
+        ));
+    }
+    let gate = file_gate(&metadata);
+    let _probe = gate.try_read().map_err(|_| busy_gate())?;
     Ok(read())
 }
 
+fn busy_gate() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "a coordinator snapshot holds the file",
+    )
+}
+
+thread_local! {
+    /// The file whose gate this thread holds exclusively
+    /// ([`with_source_gate_held`]).
+    static HELD: std::cell::Cell<Option<Identity>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `look` holding the gate of the file at `path` exclusively, marked
+/// as held on this thread, so a strict open inside it runs its probe under
+/// this hold instead of refusing itself (K8 N1). Passes the locked file's
+/// `(dev, ino)` so the look can verify its opened handle matches the gated
+/// inode. Excludes captures and every other probe of the file in
+/// this process, whose raw descriptor's close would drop the look's POSIX
+/// lock. `WouldBlock` while one holds it.
+pub(crate) fn with_source_gate_held<T>(
+    path: &Path,
+    look: impl FnOnce(Identity) -> T,
+) -> io::Result<T> {
+    struct Mark(Option<Identity>);
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            HELD.with(|held| held.set(self.0));
+        }
+    }
+    let metadata = fs::metadata(path)?;
+    let id = identity(&metadata);
+    let gate = file_gate(&metadata);
+    let _held = gate.try_write().map_err(|_| busy_gate())?;
+    let _mark = Mark(HELD.with(|held| held.replace(Some(id))));
+    Ok(look(id))
+}
+
+/// Blocking counterpart to [`with_source_gate_held`] for concurrent
+/// non-writing cold-store probes: serializes threads on the in-process
+/// `RwLock` without polling or sleeping, while failing fast on same-thread
+/// re-entry so it cannot self-deadlock.
+pub(crate) fn with_source_gate_blocking<T>(
+    path: &Path,
+    look: impl FnOnce(Identity) -> T,
+) -> io::Result<T> {
+    struct Mark(Option<Identity>);
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            HELD.with(|held| held.set(self.0));
+        }
+    }
+    let metadata = fs::metadata(path)?;
+    let id = identity(&metadata);
+    let prev = HELD.with(|held| held.get());
+    if prev == Some(id) {
+        return Err(busy_gate());
+    }
+    let gate = file_gate(&metadata);
+    // Avoid A -> B -> A / lock-order deadlocks when a callback nests a second
+    // probe on another store by using a nonblocking acquisition whenever this
+    // thread already holds any source gate.
+    let _held = if prev.is_some() {
+        gate.try_write().map_err(|_| busy_gate())?
+    } else {
+        gate.write().unwrap_or_else(|e| e.into_inner())
+    };
+    let _mark = Mark(HELD.with(|held| held.replace(Some(id))));
+    Ok(look(id))
+}
+
+/// Whether the store at `path` (or its nearest existing ancestor when
+/// absent) is on a known-local filesystem, whose POSIX locks SQLite's
+/// locking relies on (as capture checks its source). Preserves non-ENOENT
+/// path errors instead of hiding them behind an unsupported-filesystem
+/// refusal (K8 F3).
+pub(crate) fn known_local_fs(path: &Path) -> io::Result<bool> {
+    match rustix::fs::statfs(path) {
+        Ok(stat) => return Ok(local_filesystem(&stat)),
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(err) => return Err(io::Error::from(err)),
+    }
+    for ancestor in path.ancestors().skip(1) {
+        let dir = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match rustix::fs::statfs(dir) {
+            Ok(stat) => return Ok(local_filesystem(&stat)),
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(err) => return Err(io::Error::from(err)),
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn read_header(path: &Path, bytes: &mut [u8]) -> io::Result<()> {
+    // A raw descriptor's close drops every POSIX lock on the file: never
+    // inside a look that holds one ([`with_source_gate_held`]).
+    if HELD.with(std::cell::Cell::get).is_some() {
+        return Err(busy_gate());
+    }
     with_source_gate(path, || File::open(path)?.read_exact(bytes))?
 }
 

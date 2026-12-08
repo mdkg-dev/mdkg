@@ -33,6 +33,24 @@ pub fn require_writable(root: &Path, config_files: Option<&[PathBuf]>) -> Result
     crate::leases::repo::require_writable(&repo.top, ref_mode(&repo.top, config_files))
 }
 
+/// Inspection-only counterpart to [`require_writable`] for previews and
+/// dry-run commands: reports whether a registered graph checkout is frozen
+/// without creating `graph-worktree.lock` or recovering a crashed writer's
+/// journal. Returns `Ok(Some(warning))` when an interrupted writer journal is
+/// recoverable and left intact for the next writing command.
+pub fn inspect_writable(
+    root: &Path,
+    config_files: Option<&[PathBuf]>,
+) -> Result<Option<String>, GraphError> {
+    let Some(repo) = checkout_topology(root, config_files)? else {
+        return Ok(None);
+    };
+    if ref_mode(&repo.top, config_files) {
+        return Ok(None);
+    }
+    worktree::inspect_graph_writable(&repo.top).map_err(RunError::into_graph_error)
+}
+
 /// Write-gate mode selected by the CLI before parsing config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteGate {
@@ -267,6 +285,27 @@ pub(crate) fn lock_for_migration(
         return Ok(None);
     }
     worktree::lock_graph_writer_unless_held(&repo.top).map_err(RunError::into_graph_error)
+}
+
+/// Inspection-only migration preflight for `--dry-run`, history-restore
+/// preview, and `--status`: verifies checkout cleanliness and refuses graph
+/// views without creating `graph-worktree.lock` or recovering writer journals.
+pub(crate) fn inspect_for_migration(
+    root: &Path,
+    config_files: Option<&[PathBuf]>,
+) -> Result<Option<String>, GraphError> {
+    let Some(repo) = checkout_topology(root, config_files)? else {
+        return Ok(None);
+    };
+    let mode = ref_mode_probe(&repo.top, config_files);
+    let ref_mode = matches!(mode, RefProbe::Ref(_));
+    let pending = if !ref_mode {
+        worktree::inspect_graph_writable(&repo.top).map_err(RunError::into_graph_error)?
+    } else {
+        None
+    };
+    refuse_view(&repo.top, mode)?;
+    Ok(pending)
 }
 
 /// Ref mode: `migrate` writes and commits the checkout it runs in, so it

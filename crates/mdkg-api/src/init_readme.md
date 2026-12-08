@@ -46,7 +46,7 @@ and writes its managed files; select the rows for your harnesses. Run
 | `mdkg install --enable mcp:opencode` | The local mdkg MCP server in `opencode.json`. |
 | `mdkg install --enable skills:.agents/skills` | Native skill mirrors under `.agents/skills`. |
 | `mdkg install --enable skills:.claude/skills` | Claude's native skill mirrors under `.claude/skills`. |
-| `mdkg install --enable hooks:claude` | Mail context, stop audit and structured-edit lease checks in `.claude/settings.json`. |
+| `mdkg install --enable hooks:claude` | Mail context, stop audit and structured-edit lease checks in `.claude/settings.local.json`. |
 | `mdkg install --enable hooks:codex` | Mail context, stop audit and structured-edit lease checks in `.codex/hooks.json`. |
 | `mdkg install --enable hooks:opencode` | Mail context, completion wake and structured-edit lease checks in `.opencode/plugins/mdkg/server.ts`. |
 | `mdkg install --enable hooks:git` | git's own pre-commit and pre-push run mdkg's rules (protected branches, staged files without a lease), through `core.hooksPath`; the hooks it named before keep running. It changes every commit in the checkout. |

@@ -30,6 +30,29 @@ pub fn head(dir: &Path) -> io::Result<String> {
     line(run(dir, &["rev-parse", "--verify", "HEAD^{commit}"], None)?)
 }
 
+/// Whether the repository honors Unix executable file mode bits
+/// (`core.fileMode`, defaulting to `true` when unset). Read in-process from
+/// the repository's own config without spawning `git`.
+pub fn file_mode(dir: &Path) -> io::Result<bool> {
+    let common = git::common_dir(dir)?;
+    let entries = mdkg_git::config::own_entries(&common)?;
+    let last = entries
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "core.filemode")
+        .map(|(_, v)| v.as_deref());
+    Ok(match last {
+        None | Some(None) => true,
+        Some(Some(raw)) => !matches!(
+            String::from_utf8_lossy(raw)
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "false" | "no" | "off" | "0" | ""
+        ),
+    })
+}
+
 /// Whether the worktree has any change git can see: staged, unstaged or
 /// untracked. Ignored files don't count, nor do submodules at other
 /// commits: the migration never touches either.
@@ -137,6 +160,81 @@ pub fn ls_tree(dir: &Path, commit: &str) -> io::Result<BTreeMap<String, Entry>> 
         None,
     )?;
     parse_ls_tree(&out)
+}
+
+/// Returns true iff `oid` is a canonical full lowercase hex Git object ID
+/// (40 hex digits for SHA-1 or 64 hex digits for SHA-256), never a ref name.
+pub fn is_full_hex_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
+        && oid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Every entry (blobs, symlinks, gitlinks, and trees including empty
+/// subtrees) of `commit`'s tree, keyed by exact raw path bytes, rejecting
+/// duplicate path entries.
+pub fn ls_tree_raw(dir: &Path, commit: &str) -> io::Result<BTreeMap<Vec<u8>, Entry>> {
+    let out = run(
+        dir,
+        &["ls-tree", "-r", "-t", "-z", "--full-tree", commit],
+        None,
+    )?;
+    parse_ls_tree_raw(&out)
+}
+
+fn parse_ls_tree_raw(out: &[u8]) -> io::Result<BTreeMap<Vec<u8>, Entry>> {
+    let mut entries = BTreeMap::new();
+    for e in out.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let tab = e
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or_else(|| io::Error::other("unexpected ls-tree output"))?;
+        let meta = std::str::from_utf8(&e[..tab])
+            .map_err(|_| io::Error::other("unexpected non-UTF-8 ls-tree metadata"))?;
+        let path = e[tab + 1..].to_vec();
+        let mut parts = meta.split(' ');
+        let (Some(mode), Some(kind), Some(oid)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(io::Error::other("unexpected ls-tree output"));
+        };
+        if parts.next().is_some() {
+            return Err(io::Error::other("unexpected ls-tree output"));
+        }
+        if entries
+            .insert(
+                path,
+                Entry {
+                    mode: mode.into(),
+                    kind: kind.into(),
+                    oid: oid.into(),
+                },
+            )
+            .is_some()
+        {
+            return Err(io::Error::other("duplicate path in ls-tree output"));
+        }
+    }
+    Ok(entries)
+}
+
+/// The resolved commit id and parent commit ids of `commit`, in order.
+pub fn parents_of(dir: &Path, commit: &str) -> io::Result<(String, Vec<String>)> {
+    let out = run(dir, &["rev-list", "--no-walk", "--parents", commit], None)?;
+    let text = String::from_utf8(out)
+        .map_err(|_| io::Error::other("git printed something that isn't UTF-8"))?;
+    let mut lines = text.lines().filter(|l| !l.is_empty());
+    let first = lines
+        .next()
+        .ok_or_else(|| io::Error::other("unexpected rev-list output"))?;
+    if lines.next().is_some() {
+        return Err(io::Error::other("unexpected multi-line rev-list output"));
+    }
+    let mut parts = first.split_whitespace();
+    let self_oid = parts
+        .next()
+        .ok_or_else(|| io::Error::other("unexpected rev-list output"))?
+        .to_string();
+    Ok((self_oid, parts.map(str::to_string).collect()))
 }
 
 /// The files under `folders` (paths from the repository's top, taken
@@ -269,6 +367,84 @@ pub fn read_blobs(dir: &Path, oids: &[String]) -> io::Result<Vec<Vec<u8>>> {
         }
         blobs.push(rest[..size].to_vec());
         rest = &rest[size + 1..];
+    }
+    Ok(blobs)
+}
+
+/// Maximum blob size read during rollback verification when `plan.json`'s
+/// `contents` table was damaged and an exact expected length isn't available.
+const MAX_ROLLBACK_VERIFY_BLOB_BYTES: usize = 64 * 1024 * 1024;
+
+/// Verifies each blob's exact object type (`blob`) and byte size with
+/// `git cat-file --batch-check` before reading any blob payload bytes, then
+/// reads and returns the blobs in order. When `want_size` is `Some(n)`, fails
+/// closed unless the blob is exactly `n` bytes; when `None` (rollback with
+/// damaged stored `contents`), enforces `size <= MAX_ROLLBACK_VERIFY_BLOB_BYTES`.
+pub fn read_blobs_checked(
+    dir: &Path,
+    expected: &[(String, Option<usize>)],
+) -> io::Result<Vec<Vec<u8>>> {
+    if expected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = String::new();
+    for (oid, _) in expected {
+        input.push_str(oid);
+        input.push('\n');
+    }
+    let check = run(
+        dir,
+        &["cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+        Some(input.as_bytes()),
+    )?;
+    let text = String::from_utf8(check)
+        .map_err(|_| io::Error::other("git cat-file --batch-check printed non-UTF-8"))?;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() != expected.len() {
+        return Err(io::Error::other(
+            "cat-file --batch-check returned unexpected line count",
+        ));
+    }
+    let mut checked_sizes = Vec::with_capacity(expected.len());
+    for (line, (oid, want_size)) in lines.iter().zip(expected) {
+        if line.ends_with(" missing") {
+            return Err(io::Error::other(format!("git object {oid} is missing")));
+        }
+        let Some((kind, size_str)) = line.split_once(' ') else {
+            return Err(io::Error::other(format!("cat-file: {oid} {line}")));
+        };
+        let size: usize = size_str
+            .parse()
+            .map_err(|_| io::Error::other(format!("cat-file: {oid} {line}")))?;
+        if kind != "blob" {
+            return Err(io::Error::other(format!(
+                "git object {oid} is {kind}, expected blob"
+            )));
+        }
+        match want_size {
+            Some(want) if size != *want => {
+                return Err(io::Error::other(format!(
+                    "git blob {oid} has size {size}, expected {want}"
+                )));
+            }
+            None if size > MAX_ROLLBACK_VERIFY_BLOB_BYTES => {
+                return Err(io::Error::other(format!(
+                    "git blob {oid} has size {size}, exceeding limit {MAX_ROLLBACK_VERIFY_BLOB_BYTES}"
+                )));
+            }
+            _ => {}
+        }
+        checked_sizes.push(size);
+    }
+    let oids: Vec<String> = expected.iter().map(|(oid, _)| oid.clone()).collect();
+    let blobs = read_blobs(dir, &oids)?;
+    for ((blob, (oid, _)), want_size) in blobs.iter().zip(expected).zip(checked_sizes) {
+        if blob.len() != want_size {
+            return Err(io::Error::other(format!(
+                "git blob {oid} read {} bytes, expected {want_size}",
+                blob.len()
+            )));
+        }
     }
     Ok(blobs)
 }
@@ -488,39 +664,125 @@ pub fn tag(dir: &Path, name: &str, commit: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// A unified diff of `old` to `new` content for `path`, as git writes it.
+/// Quotes a path label using Git's C-style quoting when it contains spaces,
+/// quotes, backslashes, control characters, or non-ASCII bytes.
+fn git_quote(path: &str) -> String {
+    let needs_quote = path
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || b >= 0x80 || b == b'"' || b == b'\\' || b == b' ');
+    if !needs_quote {
+        return path.to_string();
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('"');
+    for b in path.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x07 => out.push_str("\\a"),
+            0x08 => out.push_str("\\b"),
+            0x0c => out.push_str("\\f"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x0b => out.push_str("\\v"),
+            b if b < 0x20 || b == 0x7f || b >= 0x80 => {
+                out.push_str(&format!("\\{:03o}", b));
+            }
+            b => out.push(b as char),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A unified diff of `old` to `new` content for `path`, as git writes it,
+/// without writing loose objects into the repository's `.git/objects`.
 pub fn diff(dir: &Path, path: &str, old: &[u8], new: &[u8]) -> io::Result<String> {
-    let a = write_blob(dir, old)?;
-    let b = write_blob(dir, new)?;
+    if old == new {
+        return Ok(String::new());
+    }
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir_path = std::env::temp_dir().join(format!(
+        "mdkg-migrate-diff-{}-{}",
+        std::process::id(),
+        mdkg_format::Uuid7::now()
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(&dir_path)?;
+    let _guard = TempDir(dir_path.clone());
+    let a = dir_path.join("old");
+    let b = dir_path.join("new");
+    std::fs::write(&a, old)?;
+    std::fs::write(&b, new)?;
+    let scratch_str = dir_path
+        .to_str()
+        .ok_or_else(|| io::Error::other("temporary diff path is not UTF-8"))?;
+    // Keep `dir` as the hardened checkout context (empty attr-source + hooks off),
+    // then switch cwd via `-C <scratch>` with CRLF conversion and attribute
+    // lookup disabled so repo `.gitattributes` and user `core.autocrlf` /
+    // `core.safecrlf` never strip CRLF bytes or inject stderr warnings.
     let out = run(
         dir,
         &[
+            "-C",
+            scratch_str,
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.safecrlf=false",
+            "-c",
+            "core.attributesFile=/dev/null",
             "diff",
+            "--no-index",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            &a,
-            &b,
+            "--",
+            "old",
+            "new",
         ],
         None,
     )?;
-    let text = String::from_utf8_lossy(&out).into_owned();
-    Ok(text
-        .lines()
-        .map(|l| {
-            if l.starts_with("diff --git ") {
-                format!("diff --git a/{path} b/{path}")
-            } else if l.starts_with("--- ") {
-                format!("--- a/{path}")
-            } else if l.starts_with("+++ ") {
-                format!("+++ b/{path}")
+    if out.is_empty() {
+        return Err(io::Error::other(
+            "git diff --no-index produced empty output for differing inputs",
+        ));
+    }
+    let a_label = git_quote(&format!("a/{path}"));
+    let b_label = git_quote(&format!("b/{path}"));
+    let mut rewritten = Vec::with_capacity(out.len() + path.len() * 4);
+    let mut in_header = true;
+    for chunk in out.split_inclusive(|b| *b == b'\n') {
+        if in_header {
+            if chunk.starts_with(b"@@ ") {
+                in_header = false;
+                rewritten.extend_from_slice(chunk);
+            } else if chunk.starts_with(b"diff --git ") {
+                rewritten.extend_from_slice(format!("diff --git {a_label} {b_label}\n").as_bytes());
+            } else if chunk.starts_with(b"--- ") {
+                rewritten.extend_from_slice(format!("--- {a_label}\n").as_bytes());
+            } else if chunk.starts_with(b"+++ ") {
+                rewritten.extend_from_slice(format!("+++ {b_label}\n").as_bytes());
             } else {
-                l.to_string()
+                rewritten.extend_from_slice(chunk);
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n")
+        } else {
+            rewritten.extend_from_slice(chunk);
+        }
+    }
+    Ok(String::from_utf8_lossy(&rewritten).into_owned())
 }
 
 #[cfg(test)]

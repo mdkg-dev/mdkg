@@ -893,7 +893,7 @@ the latch (`graph.push_unrecorded` when the outcome is unknown), so a
 refusal is never lost to a crash or a misread error.
 
 **Conflicts.** When both sides changed a path, the remote's version wins,
-deletions included (G12). The local version is kept in history as the
+deletions included. The local version is kept in history as the
 merge's first parent (for an adopted rewrite, in the backup ref instead) and named in an `Mdkg-Conflict: <path> local=<blob>
 remote=<blob>` trailer. Each conflict is recorded in `<git common
 dir>/mdkg/graph/conflicts.json`; `mdkg graph conflicts` lists them and

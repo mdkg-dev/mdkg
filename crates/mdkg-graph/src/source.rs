@@ -207,6 +207,10 @@ pub struct Sources {
     /// The git common dir, canonical.
     common: PathBuf,
     cache: PathBuf,
+    /// Whether resolving a target from a present local source persists it
+    /// into `<common>/mdkg/sources`. Disabled during non-writing diagnostics
+    /// and validation reports.
+    persist_cache: bool,
 }
 
 impl Sources {
@@ -232,7 +236,15 @@ impl Sources {
             limits,
             cache: common.join(CACHE_DIR),
             common,
+            persist_cache: true,
         })
+    }
+
+    /// Disables persisting resolved targets into `<common>/mdkg/sources`,
+    /// keeping reads and checks free of cache writes.
+    pub fn without_cache_writes(mut self) -> Self {
+        self.persist_cache = false;
+        self
     }
 
     pub fn lock(&self) -> &Lock {
@@ -326,7 +338,7 @@ impl Sources {
         let repo = SourceRepo::open(dir).map_err(|e| read_failed(&format!("source {name}"), e))?;
         let found = self.read_from(&repo, &entry.commit, path)?;
         let kept = match &found {
-            Resolution::Found(target) => self.keep(&key, path, target),
+            Resolution::Found(target) if self.persist_cache => self.keep(&key, path, target),
             _ => Ok(()),
         };
         Ok((found, kept))
@@ -977,7 +989,7 @@ pub fn check(
     if uses.is_empty() {
         return (errors, warnings);
     }
-    let sources = match Sources::with_lock(lock, top, limits) {
+    let sources = match Sources::with_lock(lock, top, limits).map(Sources::without_cache_writes) {
         Ok(sources) => sources,
         Err(e) => {
             for u in uses {

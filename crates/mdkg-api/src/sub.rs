@@ -223,6 +223,19 @@ impl<E: 'static> Subscription<E> {
         Self::armed(call, Some(bell), None, after, source)
     }
 
+    /// [`Subscription::new`] handing over a doorbell [`Waiter`] the caller
+    /// already armed before fixing its start position (K8 §4 step 1).
+    pub(crate) fn with_waiter(
+        call: &Call,
+        after: Option<String>,
+        source: impl Source<Event = E>,
+        waiter: Waiter,
+    ) -> Self {
+        let switch = Arc::clone(call.switch());
+        let waiter = (!source.finished()).then_some(waiter);
+        Self::finish(call, switch, after, source, waiter)
+    }
+
     fn armed(
         call: &Call,
         bell: Option<&Path>,
@@ -233,7 +246,7 @@ impl<E: 'static> Subscription<E> {
         let switch = Arc::clone(call.switch());
         // A graph no git repository holds has no store to ring: it polls,
         // and its source's first read of the store is `io.git_failed`.
-        let mut waiter = match bell {
+        let waiter = match bell {
             _ if source.finished() => None,
             Some(bell) => Some(
                 call.inputs
@@ -244,6 +257,16 @@ impl<E: 'static> Subscription<E> {
                 "the graph has no store: no git repository holds it",
             )),
         };
+        Self::finish(call, switch, after, source, waiter)
+    }
+
+    fn finish(
+        call: &Call,
+        switch: Arc<Switch>,
+        after: Option<String>,
+        source: impl Source<Event = E>,
+        mut waiter: Option<Waiter>,
+    ) -> Self {
         let nudge = waiter.as_ref().map(Waiter::nudge);
         let bell = call
             .inputs

@@ -423,13 +423,16 @@ fn dry_run_apply_and_rollback_round_trip() {
     );
     assert_eq!(counts["nodes"], 5, "every node stays");
     assert_eq!(counts["files_deleted"], 0);
-    // A dry run changes nothing, and gives the same hash again.
+    // A dry run changes nothing, writes no plan/patch files, and gives the same hash again.
     assert_eq!(snapshot(&repo), before);
     assert_eq!(dry_run(&repo), hash);
-    assert!(Path::new(out["data"]["patch_file"].as_str().expect("patch")).exists());
+    assert!(out["data"]["plan_file"].is_null(), "{out}");
+    assert!(out["data"]["patch_file"].is_null(), "{out}");
+    assert!(!repo.join(".git/mdkg/migrate").exists());
 
     let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
     assert_eq!(code, 0, "{out}");
+    assert!(Path::new(out["data"]["patch_file"].as_str().expect("patch")).exists());
     assert_eq!(out["data"]["stage"], "done");
     // One commit on the base, a clean tree, and the backups.
     assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), base);
@@ -541,16 +544,19 @@ fn with_work_history_store_the_history_leaves_git_as_in_0_7_0() {
     assert_eq!(counts["legacy_events"], 1);
     assert_eq!(counts["review_records"], 1);
     assert_eq!(counts["nodes"], 3, "two tasks and the open test stay");
-    // A dry run changes nothing, and gives the same hash again.
+    // A dry run changes nothing, writes no plan/patch files, and gives the same hash again.
     assert_eq!(snapshot(&repo), before);
     assert_eq!(dry_run_store(&repo), hash);
-    assert!(Path::new(out["data"]["patch_file"].as_str().expect("patch")).exists());
+    assert!(out["data"]["plan_file"].is_null(), "{out}");
+    assert!(out["data"]["patch_file"].is_null(), "{out}");
+    assert!(!repo.join(".git/mdkg/migrate").exists());
 
     let (code, out) = run(
         &repo,
         &["migrate", "--apply", &hash, "--work-history", "store"],
     );
     assert_eq!(code, 0, "{out}");
+    assert!(Path::new(out["data"]["patch_file"].as_str().expect("patch")).exists());
     assert_eq!(out["data"]["stage"], "done");
     // One commit on the base, a clean tree, and the backups.
     assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), base);
@@ -1030,7 +1036,18 @@ fn subgraph_refs_resolve_whether_or_not_the_child_migrated_first() {
     git(&parent, &["commit", "-q", "-m", "subgraph"]);
 
     let planned = |repo: &Path| -> String {
-        let (code, out) = run(repo, &["migrate", "--dry-run"]);
+        let out_dir = dir
+            .0
+            .join(format!("plan-out-{}", mdkg_format::Uuid7::now()));
+        let (code, out) = run(
+            repo,
+            &[
+                "migrate",
+                "--dry-run",
+                "--plan-out",
+                out_dir.to_str().expect("utf-8"),
+            ],
+        );
         assert_eq!(code, 0, "{out}");
         let plan = Path::new(out["data"]["plan_file"].as_str().expect("plan")).to_path_buf();
         let stored: Value = serde_json::from_slice(&fs::read(plan).expect("plan")).expect("json");
@@ -1157,7 +1174,18 @@ fn a_ref_to_a_node_on_another_branch_gets_that_branchs_id() {
     git(&repo, &["commit", "-q", "-am", "ref"]);
 
     let content = |worktree: &Path, path: &str| -> String {
-        let (code, out) = run(worktree, &["migrate", "--dry-run"]);
+        let out_dir = dir
+            .0
+            .join(format!("plan-out-{}", mdkg_format::Uuid7::now()));
+        let (code, out) = run(
+            worktree,
+            &[
+                "migrate",
+                "--dry-run",
+                "--plan-out",
+                out_dir.to_str().expect("utf-8"),
+            ],
+        );
         assert_eq!(code, 0, "{out}");
         let plan = Path::new(out["data"]["plan_file"].as_str().expect("plan")).to_path_buf();
         let stored: Value = serde_json::from_slice(&fs::read(plan).expect("plan")).expect("json");
@@ -1218,7 +1246,12 @@ fn planned_task2_with(repo: &Path, refs: &str, extra: &[&str]) -> String {
     )
     .expect("ref");
     git(repo, &["commit", "-q", "-am", "ref"]);
-    let mut args = vec!["migrate", "--dry-run"];
+    let out_dir = repo
+        .parent()
+        .expect("parent")
+        .join(format!("plan-out-{}", mdkg_format::Uuid7::now()));
+    let out_arg = out_dir.to_str().expect("utf-8");
+    let mut args = vec!["migrate", "--dry-run", "--plan-out", out_arg];
     args.extend_from_slice(extra);
     let (code, out) = run(repo, &args);
     assert_eq!(code, 0, "{out}");
@@ -4433,4 +4466,825 @@ fn a_status_s_text_escapes_the_journal() {
     assert!(text.contains("abc\\u{1b}[2Jforged"), "{text:?}{err:?}");
     assert!(!text.contains('\u{1b}'), "{text:?}");
     assert!(!err.contains('\u{1b}'), "{err:?}");
+}
+
+/// Tampering, deleting, or injecting payloads in stored `plan.json` (or
+/// forging `journal.commit`'s git blob) before resuming `migrate --apply`
+/// must fail closed instead of trusting recorded `after` digest metadata.
+#[test]
+fn resume_fails_closed_when_stored_plan_payload_or_commit_blob_is_tampered() {
+    let dir = scratch();
+
+    // Case 1: Tampered, missing, and extra payloads in plan.json before commit build.
+    for mutation in ["tamper", "missing", "extra"] {
+        let repo = repo(&dir, &format!("resume-{mutation}"));
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&repo);
+        let (code, _) = run_env(&repo, &["migrate", "--apply", &hash], Some("recorded"));
+        assert_eq!(code, 86, "{mutation}");
+
+        let plan_file = PathBuf::from(out_status_folder(&repo)).join("plan.json");
+        let mut stored: Value =
+            serde_json::from_slice(&fs::read(&plan_file).expect("plan.json")).expect("json");
+        let contents = stored["contents"].as_object_mut().expect("contents object");
+        let key = contents
+            .keys()
+            .find(|k| k.ends_with("config.json"))
+            .expect("config.json payload")
+            .clone();
+        match mutation {
+            "tamper" => {
+                contents.insert(key, Value::String("{\"tampered\":true}\n".into()));
+            }
+            "missing" => {
+                contents.remove(&key);
+            }
+            "extra" => {
+                contents.insert(
+                    ".mdkg/work/unexpected.md".into(),
+                    Value::String("injected\n".into()),
+                );
+            }
+            _ => unreachable!(),
+        }
+        fs::write(&plan_file, serde_json::to_vec(&stored).expect("json")).expect("write");
+
+        let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+        assert_ne!(code, 0, "{mutation}: resume must fail closed: {out}");
+        assert_eq!(
+            codes(&out),
+            vec!["migrate.step_failed"],
+            "{mutation}: {out}"
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{mutation}");
+    }
+
+    // Case 2: Tampered git blob in journal.commit with valid parent (`base`) and valid paths/modes,
+    // testing BOTH same-length tampered blob (exercises SHA-256 verification) and different-length
+    // tampered blob (exercises pre-read blob size check).
+    {
+        let r = repo(&dir, "resume-forged-blob");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("built"));
+        assert_eq!(code, 86);
+
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        let orig_commit = journal["commit"].as_str().expect("commit").to_owned();
+        let orig_config = git(&r, &["show", &format!("{orig_commit}:.mdkg/config.json")]);
+        let orig_config_bytes = orig_config.as_bytes();
+        // Same-length tampered payload (flip one character while keeping exact byte length).
+        let mut same_len = orig_config_bytes.to_vec();
+        assert!(!same_len.is_empty());
+        same_len[0] = if same_len[0] == b'{' { b' ' } else { b'{' };
+        let diff_len = b"{\"tampered\":true,\"longer\":1234567890}\n".to_vec();
+
+        for (label, tampered_bytes) in [("same-len", same_len), ("diff-len", diff_len)] {
+            let blob_out = isolated(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&r)
+                    .args(["hash-object", "-w", "--stdin"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped()),
+            )
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write as _;
+                c.stdin.take().unwrap().write_all(&tampered_bytes)?;
+                c.wait_with_output()
+            })
+            .expect("hash-object");
+            assert!(blob_out.status.success());
+            let tampered_oid = String::from_utf8_lossy(&blob_out.stdout).trim().to_owned();
+
+            // Rebuild `.mdkg` subtree with only `config.json` swapped to `tampered_oid`.
+            let orig_mdkg_tree = git(&r, &["rev-parse", &format!("{orig_commit}:.mdkg")]);
+            let mdkg_ls = git(&r, &["ls-tree", &orig_mdkg_tree]);
+            let orig_cfg_oid = git(
+                &r,
+                &["rev-parse", &format!("{orig_commit}:.mdkg/config.json")],
+            );
+            let forged_mdkg_ls = format!("{}\n", mdkg_ls.replace(&orig_cfg_oid, &tampered_oid));
+            assert_ne!(mdkg_ls, forged_mdkg_ls.trim_end());
+            let forged_mdkg_out = isolated(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&r)
+                    .args(["mktree"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped()),
+            )
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write as _;
+                c.stdin
+                    .take()
+                    .unwrap()
+                    .write_all(forged_mdkg_ls.as_bytes())?;
+                c.wait_with_output()
+            })
+            .expect("mktree mdkg");
+            assert!(forged_mdkg_out.status.success());
+            let forged_mdkg_oid = String::from_utf8_lossy(&forged_mdkg_out.stdout)
+                .trim()
+                .to_owned();
+
+            let root_ls = git(&r, &["ls-tree", &orig_commit]);
+            let forged_root_ls =
+                format!("{}\n", root_ls.replace(&orig_mdkg_tree, &forged_mdkg_oid));
+            let forged_root_out = isolated(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&r)
+                    .args(["mktree"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped()),
+            )
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write as _;
+                c.stdin
+                    .take()
+                    .unwrap()
+                    .write_all(forged_root_ls.as_bytes())?;
+                c.wait_with_output()
+            })
+            .expect("mktree root");
+            assert!(forged_root_out.status.success());
+            let forged_root_oid = String::from_utf8_lossy(&forged_root_out.stdout)
+                .trim()
+                .to_owned();
+
+            let forged_commit = git(
+                &r,
+                &[
+                    "commit-tree",
+                    &forged_root_oid,
+                    "-p",
+                    &base,
+                    "-m",
+                    "forged blob with valid parent",
+                ],
+            );
+            journal["commit"] = Value::String(forged_commit);
+            fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+
+            let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+            assert_ne!(code, 0, "{label}: forged blob must fail closed: {out}");
+            assert_eq!(codes(&out), vec!["migrate.step_failed"], "{label}: {out}");
+            assert_eq!(git(&r, &["rev-parse", "HEAD"]), base, "{label}");
+        }
+    }
+
+    // Case 3: Substitute commit with identical planned tree but altered parent (orphan commit).
+    {
+        let r = repo(&dir, "resume-forged-parent");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("built"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        let orig_commit = journal["commit"].as_str().expect("commit").to_owned();
+        let orig_tree = git(&r, &["rev-parse", &format!("{orig_commit}^{{tree}}")]);
+        let orphan_commit = git(&r, &["commit-tree", &orig_tree, "-m", "forged parent"]);
+        journal["commit"] = Value::String(orphan_commit);
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_ne!(code, 0, "altered parent commit must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), base);
+    }
+
+    // Case 4: Substitute commit with all planned blobs intact, same parent, but an unplanned extra file.
+    {
+        let r = repo(&dir, "resume-unplanned-file");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("built"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        let orig_commit = journal["commit"].as_str().expect("commit").to_owned();
+        let orig_tree = git(&r, &["rev-parse", &format!("{orig_commit}^{{tree}}")]);
+        let extra_blob = git(&r, &["hash-object", "-w", "--stdin"]);
+        let mut ls = git(&r, &["ls-tree", &orig_tree]);
+        ls.push_str(&format!(
+            "\n100644 blob {extra_blob}\tUNPLANNED_BACKDOOR.txt\n"
+        ));
+        let forged_tree_out = isolated(
+            Command::new("git")
+                .arg("-C")
+                .arg(&r)
+                .args(["mktree"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()),
+        )
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write as _;
+            c.stdin.take().unwrap().write_all(ls.as_bytes())?;
+            c.wait_with_output()
+        })
+        .expect("mktree");
+        assert!(forged_tree_out.status.success());
+        let forged_tree = String::from_utf8_lossy(&forged_tree_out.stdout)
+            .trim()
+            .to_owned();
+        let extra_commit = git(
+            &r,
+            &[
+                "commit-tree",
+                &forged_tree,
+                "-p",
+                &base,
+                "-m",
+                "unplanned extra file",
+            ],
+        );
+        journal["commit"] = Value::String(extra_commit);
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_ne!(code, 0, "unplanned extra file must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), base);
+    }
+
+    // Case 5: Substitute commit with all planned blobs intact, same parent, but altered file mode (100755).
+    {
+        let r = repo(&dir, "resume-forged-mode");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("built"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        let orig_commit = journal["commit"].as_str().expect("commit").to_owned();
+        let orig_tree = git(&r, &["rev-parse", &format!("{orig_commit}^{{tree}}")]);
+        // Flip AGENTS.md (unplanned when rewrite_refs=false) mode from 100644 to 100755.
+        let ls = git(&r, &["ls-tree", &orig_tree]);
+        let modified_ls = ls.replace("100644 blob ", "100755 blob ");
+        assert_ne!(ls, modified_ls);
+        let forged_tree_out = isolated(
+            Command::new("git")
+                .arg("-C")
+                .arg(&r)
+                .args(["mktree"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()),
+        )
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write as _;
+            c.stdin.take().unwrap().write_all(modified_ls.as_bytes())?;
+            c.wait_with_output()
+        })
+        .expect("mktree");
+        assert!(forged_tree_out.status.success());
+        let forged_tree = String::from_utf8_lossy(&forged_tree_out.stdout)
+            .trim()
+            .to_owned();
+        let mode_commit = git(
+            &r,
+            &[
+                "commit-tree",
+                &forged_tree,
+                "-p",
+                &base,
+                "-m",
+                "forged file mode",
+            ],
+        );
+        journal["commit"] = Value::String(mode_commit);
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_ne!(code, 0, "altered file mode must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), base);
+    }
+
+    // Case 6: Stage::Swapped with missing journal.commit fails closed BEFORE touching outside patches.
+    {
+        let r = repo(&dir, "resume-swapped-missing-commit");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let agents_before = fs::read_to_string(r.join("AGENTS.md")).expect("AGENTS.md");
+        let hash = dry_run(&r);
+        let (code, _) = run_env(
+            &r,
+            &["migrate", "--apply", &hash, "--rewrite-refs"],
+            Some("swapped"),
+        );
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        journal["commit"] = Value::Null;
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--apply", &hash, "--rewrite-refs"]);
+        assert_ne!(
+            code, 0,
+            "missing commit at Stage::Swapped must fail closed: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), base);
+        assert_eq!(
+            fs::read_to_string(r.join("AGENTS.md")).expect("AGENTS.md"),
+            agents_before,
+            "outside patch must not be written when commit is missing at Stage::Swapped"
+        );
+    }
+
+    // Case 7: Mutable ref name in journal.commit (e.g. "HEAD") fails closed.
+    {
+        let r = repo(&dir, "resume-mutable-ref");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("built"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        journal["commit"] = Value::String("HEAD".into());
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_ne!(
+            code, 0,
+            "mutable ref in journal.commit must fail closed: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), base);
+    }
+
+    // Case 8: Stage::Done reapply verifies journal.commit and fails closed if forged or missing.
+    {
+        let r = repo(&dir, "reapply-done-forged");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_eq!(code, 0, "{out}");
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        for forged in [
+            Value::String(base),
+            Value::String("0".repeat(40)),
+            Value::Null,
+        ] {
+            journal["commit"] = forged.clone();
+            fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+            let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+            assert_ne!(
+                code, 0,
+                "Stage::Done reapply with forged commit {forged} must fail closed: {out}"
+            );
+            assert_eq!(codes(&out), vec!["migrate.step_failed"], "{forged}: {out}");
+        }
+    }
+
+    // Case 9: Rollback at Stage::Swapped with missing journal.commit fails closed without
+    // deleting staging or marking RolledBack while the migrated graph is live.
+    {
+        let r = repo(&dir, "rollback-swapped-missing-commit");
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("swapped"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        let staging = PathBuf::from(journal["staging"].as_str().expect("staging"));
+        assert!(staging.exists(), "staging holds old .mdkg before rollback");
+        journal["commit"] = Value::Null;
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+
+        let (code, out) = run(&r, &["migrate", "--rollback"]);
+        assert_ne!(
+            code, 0,
+            "rollback at Swapped with missing commit must fail closed: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert!(
+            staging.exists(),
+            "staging must not be deleted on failed rollback"
+        );
+        let after: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        assert_eq!(after["stage"], "swapped");
+    }
+
+    // Case 10: Substitute commit with an injected empty subtree fails closed.
+    {
+        let r = repo(&dir, "resume-empty-subtree");
+        let base = git(&r, &["rev-parse", "HEAD"]);
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("built"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        let orig_commit = journal["commit"].as_str().expect("commit").to_owned();
+        let orig_tree = git(&r, &["rev-parse", &format!("{orig_commit}^{{tree}}")]);
+        let empty_tree_out = isolated(
+            Command::new("git")
+                .arg("-C")
+                .arg(&r)
+                .args(["mktree"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()),
+        )
+        .spawn()
+        .and_then(|c| c.wait_with_output())
+        .expect("empty mktree");
+        assert!(empty_tree_out.status.success());
+        let empty_tree = String::from_utf8_lossy(&empty_tree_out.stdout)
+            .trim()
+            .to_owned();
+        let mut ls = git(&r, &["ls-tree", &orig_tree]);
+        ls.push_str(&format!("\n040000 tree {empty_tree}\tinjected_empty_dir\n"));
+        let forged_tree_out = isolated(
+            Command::new("git")
+                .arg("-C")
+                .arg(&r)
+                .args(["mktree"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()),
+        )
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write as _;
+            c.stdin.take().unwrap().write_all(ls.as_bytes())?;
+            c.wait_with_output()
+        })
+        .expect("mktree");
+        assert!(forged_tree_out.status.success());
+        let forged_tree = String::from_utf8_lossy(&forged_tree_out.stdout)
+            .trim()
+            .to_owned();
+        let empty_tree_commit = git(
+            &r,
+            &[
+                "commit-tree",
+                &forged_tree,
+                "-p",
+                &base,
+                "-m",
+                "injected empty subtree",
+            ],
+        );
+        journal["commit"] = Value::String(empty_tree_commit);
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_ne!(code, 0, "injected empty subtree must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), base);
+    }
+}
+
+#[test]
+fn tampered_journal_staging_path_refuses_and_leaves_unrelated_dir_untouched() {
+    let dir = scratch();
+
+    // Case 1: Committed resume with tampered `staging` pointing to an unrelated
+    // temp directory fails closed before `remove_staging` can delete it.
+    {
+        let r = repo(&dir, "tampered-staging-apply");
+        let hash = dry_run(&r);
+        let (code, _) = run_env(&r, &["migrate", "--apply", &hash], Some("committed"));
+        assert_eq!(code, 86);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let unrelated = dir.0.join("unrelated-keep-apply");
+        fs::create_dir_all(&unrelated).expect("unrelated");
+        let sentinel = unrelated.join("keep.txt");
+        fs::write(&sentinel, "do not delete\n").expect("sentinel");
+
+        let mut journal: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        journal["staging"] = Value::String(unrelated.display().to_string());
+        fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_ne!(
+            code, 0,
+            "tampered staging path on resume must fail closed: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(
+            fs::read_to_string(&sentinel).expect("sentinel kept"),
+            "do not delete\n",
+            "unrelated directory must remain untouched"
+        );
+    }
+
+    // Case 2: Rollback (normal and --force) with tampered `staging` or `folder`
+    // fails closed and leaves unrelated directories untouched.
+    {
+        let r = repo(&dir, "tampered-staging-rollback");
+        let hash = dry_run(&r);
+        let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+        assert_eq!(code, 0, "{out}");
+        let live_after_apply = snapshot(&r);
+        let head_after_apply = git(&r, &["rev-parse", "HEAD"]);
+        let folder = PathBuf::from(out_status_folder(&r));
+        let journal_path = folder.parent().expect("root").join("journal.json");
+        let orig_journal_bytes = fs::read(&journal_path).expect("journal");
+
+        let unrelated = dir.0.join("unrelated-keep-rollback");
+        fs::create_dir_all(&unrelated).expect("unrelated");
+        let sentinel = unrelated.join("keep.txt");
+        fs::write(&sentinel, "precious\n").expect("sentinel");
+
+        for field in ["staging", "folder", "graph_dir"] {
+            let mut journal: Value = serde_json::from_slice(&orig_journal_bytes).expect("json");
+            journal[field] = Value::String(unrelated.display().to_string());
+            fs::write(&journal_path, serde_json::to_vec(&journal).expect("json")).expect("write");
+
+            for args in [
+                vec!["migrate", "--rollback"],
+                vec!["migrate", "--rollback", "--force"],
+            ] {
+                let (code, out) = run(&r, &args);
+                assert_ne!(
+                    code, 0,
+                    "tampered {field} on {args:?} must fail closed: {out}"
+                );
+                assert_eq!(codes(&out), vec!["migrate.step_failed"], "{field}: {out}");
+                assert_eq!(
+                    fs::read_to_string(&sentinel).expect("sentinel kept"),
+                    "precious\n",
+                    "unrelated directory must remain untouched for {field}"
+                );
+                assert_eq!(snapshot(&r), live_after_apply, "live repo untouched");
+                assert_eq!(git(&r, &["rev-parse", "HEAD"]), head_after_apply);
+            }
+        }
+    }
+}
+
+#[test]
+fn rollback_refuses_corrupted_backup_files_without_mutating_live_repo() {
+    let dir = scratch();
+    let r = repo(&dir, "corrupt-backup");
+    let hash = dry_run(&r);
+    let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    let live_after_apply = snapshot(&r);
+    let head_after_apply = git(&r, &["rev-parse", "HEAD"]);
+    let folder = PathBuf::from(out_status_folder(&r));
+    let journal_path = folder.parent().expect("root").join("journal.json");
+    let backup_dir = folder.join("mdkg");
+
+    // 1. Corrupt an ordinary node file in the backup copy.
+    let node_backup = backup_dir.join("work/task-1-first.md");
+    let orig_node = fs::read(&node_backup).expect("backup node");
+    fs::write(&node_backup, "CORRUPTED BACKUP NODE\n").expect("corrupt node");
+
+    for args in [
+        vec!["migrate", "--rollback"],
+        vec!["migrate", "--rollback", "--force"],
+    ] {
+        let (code, out) = run(&r, &args);
+        assert_ne!(
+            code, 0,
+            "corrupted backup node on {args:?} must fail closed: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(snapshot(&r), live_after_apply, "live repo must not change");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), head_after_apply);
+        let j: Value =
+            serde_json::from_slice(&fs::read(&journal_path).expect("journal")).expect("json");
+        assert_eq!(j["stage"], "done", "stage must remain unchanged on refusal");
+    }
+
+    // 2. Restore the node and corrupt config.json in the backup copy instead.
+    fs::write(&node_backup, &orig_node).expect("restore node");
+    let cfg_backup = backup_dir.join("config.json");
+    let orig_cfg = fs::read(&cfg_backup).expect("backup config");
+    fs::write(&cfg_backup, "{\"tampered\": true}\n").expect("corrupt config");
+
+    for args in [
+        vec!["migrate", "--rollback"],
+        vec!["migrate", "--rollback", "--force"],
+    ] {
+        let (code, out) = run(&r, &args);
+        assert_ne!(
+            code, 0,
+            "corrupted backup config on {args:?} must fail closed: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(snapshot(&r), live_after_apply, "live repo must not change");
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), head_after_apply);
+    }
+
+    // 3. Restore backup config, then clear journal.inventory -> fails closed.
+    fs::write(&cfg_backup, &orig_cfg).expect("restore config");
+    let orig_journal = fs::read(&journal_path).expect("journal");
+    let mut missing_inv: Value = serde_json::from_slice(&orig_journal).expect("json");
+    missing_inv["inventory"] = Value::Null;
+    fs::write(
+        &journal_path,
+        serde_json::to_vec(&missing_inv).expect("json"),
+    )
+    .expect("write");
+    let (code, out) = run(&r, &["migrate", "--rollback"]);
+    assert_ne!(code, 0, "missing inventory must fail closed: {out}");
+    assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+    assert_eq!(snapshot(&r), live_after_apply, "live repo must not change");
+    assert_eq!(git(&r, &["rev-parse", "HEAD"]), head_after_apply);
+
+    // 4. Restoring the authentic journal allows clean rollback.
+    fs::write(&journal_path, &orig_journal).expect("restore journal");
+    let (code, out) = run(&r, &["migrate", "--rollback"]);
+    assert_eq!(code, 0, "valid backup and journal roll back cleanly: {out}");
+}
+
+#[test]
+fn journal_non_canonical_paths_symlinked_plan_tampered_snapshot_and_mode_flip_fail_closed() {
+    let dir = scratch();
+
+    // 1. Trailing `/.` on journal paths, symlinked `plan.json`, tampered
+    //    `snapshot`, and mode-bit flip in backup copy all fail closed.
+    let r = repo(&dir, "hardened-journal-checks");
+    let hash = dry_run(&r);
+    let (code, out) = run(&r, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    let live_after_apply = snapshot(&r);
+    let head_after_apply = git(&r, &["rev-parse", "HEAD"]);
+    let folder = PathBuf::from(out_status_folder(&r));
+    let journal_path = folder.parent().expect("root").join("journal.json");
+    let orig_journal = fs::read(&journal_path).expect("journal");
+
+    // 1a. Non-canonical trailing `/.` spelling on folder or staging fails closed.
+    for field in ["folder", "staging", "graph_dir"] {
+        let mut j: Value = serde_json::from_slice(&orig_journal).expect("json");
+        let raw = j[field].as_str().expect("str").to_owned();
+        j[field] = Value::String(format!("{raw}/."));
+        fs::write(&journal_path, serde_json::to_vec(&j).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--rollback"]);
+        assert_ne!(code, 0, "trailing /. on {field} must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{field}: {out}");
+        assert_eq!(snapshot(&r), live_after_apply);
+    }
+
+    // 1b. Tampered snapshot path pointing outside the store directory fails closed.
+    {
+        let mut j: Value = serde_json::from_slice(&orig_journal).expect("json");
+        let bogus_snap = dir.0.join("bogus-snapshot.sqlite");
+        fs::write(&bogus_snap, b"not a snapshot").expect("bogus");
+        j["snapshot"] = Value::String(bogus_snap.display().to_string());
+        fs::write(&journal_path, serde_json::to_vec(&j).expect("json")).expect("write");
+        let (code, out) = run(&r, &["migrate", "--rollback"]);
+        assert_ne!(code, 0, "tampered snapshot path must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(snapshot(&r), live_after_apply);
+        assert_eq!(git(&r, &["rev-parse", "HEAD"]), head_after_apply);
+    }
+
+    // 1c. Restore journal, replace plan.json with a symlink -> fails closed on status & rollback.
+    fs::write(&journal_path, &orig_journal).expect("restore journal");
+    #[cfg(unix)]
+    {
+        let plan_path = folder.join("plan.json");
+        let relocated = dir.0.join("relocated-plan.json");
+        fs::rename(&plan_path, &relocated).expect("move plan");
+        std::os::unix::fs::symlink(&relocated, &plan_path).expect("symlink plan");
+        for args in [vec!["migrate", "--status"], vec!["migrate", "--rollback"]] {
+            let (code, out) = run(&r, &args);
+            assert_ne!(code, 0, "symlinked plan.json on {args:?} must fail: {out}");
+            assert_eq!(codes(&out), vec!["migrate.step_failed"], "{args:?}: {out}");
+        }
+        fs::remove_file(&plan_path).expect("rm link");
+        fs::rename(&relocated, &plan_path).expect("restore plan");
+    }
+
+    // 1d. Flip executable bit on a backed-up file -> fails closed without mutating live repo.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let cfg_backup = folder.join("mdkg/config.json");
+        let orig_mode = fs::metadata(&cfg_backup).expect("meta").permissions();
+        fs::set_permissions(&cfg_backup, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let (code, out) = run(&r, &["migrate", "--rollback"]);
+        assert_ne!(code, 0, "mode flip in backup must fail closed: {out}");
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(snapshot(&r), live_after_apply);
+        fs::set_permissions(&cfg_backup, orig_mode).expect("restore chmod");
+    }
+
+    // 2. Pre-swap backup mismatch: an ignored file added between BackedUp and swap
+    //    refuses cleanly before swapping so rollback cannot be bricked later.
+    {
+        let r2 = repo(&dir, "preswap-backup-mismatch");
+        fs::write(r2.join(".gitignore"), ".mdkg/index/\n.mdkg/archive/\n").expect("gitignore");
+        git(&r2, &["add", ".gitignore"]);
+        git(&r2, &["commit", "-q", "-m", "ignore archive"]);
+        let hash2 = dry_run(&r2);
+        let (code, _) = run_env(&r2, &["migrate", "--apply", &hash2], Some("backed-up"));
+        assert_eq!(code, 86);
+        let ignored_dir = r2.join(".mdkg/archive/run-1");
+        fs::create_dir_all(&ignored_dir).expect("archive dir");
+        fs::write(ignored_dir.join("notes.txt"), "added after backup\n").expect("write");
+        let base2 = git(&r2, &["rev-parse", "HEAD"]);
+        let (code, out) = run(&r2, &["migrate", "--apply", &hash2]);
+        assert_ne!(
+            code, 0,
+            "live folder drifting from backup before swap must refuse: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.dirty"], "{out}");
+        assert_eq!(git(&r2, &["rev-parse", "HEAD"]), base2);
+    }
+
+    // 3. When git `core.fileMode=false`, flipping the Unix exec bit on a
+    //    tracked file still allows apply and rollback to succeed cleanly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let r3 = repo(&dir, "filemode-false");
+        git(&r3, &["config", "core.fileMode", "false"]);
+        let cfg = r3.join(".mdkg/config.json");
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let before3 = snapshot(&r3);
+        let hash3 = dry_run(&r3);
+        let (code, out) = run(&r3, &["migrate", "--apply", &hash3]);
+        assert_eq!(
+            code, 0,
+            "apply must succeed when core.fileMode=false: {out}"
+        );
+        let (code, out) = run(&r3, &["migrate", "--rollback"]);
+        assert_eq!(
+            code, 0,
+            "rollback must succeed when core.fileMode=false: {out}"
+        );
+        assert_eq!(snapshot(&r3), before3);
+    }
+
+    // 4. Even under `--rollback --force`, a missing store snapshot fails
+    //    closed in preflight BEFORE mutating `.mdkg/`, HEAD, or the index.
+    {
+        let r4 = repo(&dir, "force-missing-snapshot");
+        let (code, out) = run(&r4, &["claim", "task-2"]);
+        assert_eq!(code, 0, "{out}");
+        let hash4 = dry_run_store(&r4);
+        let (code, out) = run(
+            &r4,
+            &["migrate", "--apply", &hash4, "--work-history", "store"],
+        );
+        assert_eq!(code, 0, "{out}");
+        let live4 = snapshot(&r4);
+        let head4 = git(&r4, &["rev-parse", "HEAD"]);
+        let folder4 = PathBuf::from(out_status_folder(&r4));
+        let jpath4 = folder4.parent().expect("root").join("journal.json");
+        let j4: Value = serde_json::from_slice(&fs::read(&jpath4).expect("journal")).expect("json");
+        let snap4 = PathBuf::from(j4["snapshot"].as_str().expect("snapshot"));
+        fs::remove_file(&snap4).expect("remove snapshot");
+
+        let (code, out) = run(&r4, &["migrate", "--rollback", "--force"]);
+        assert_ne!(
+            code, 0,
+            "--rollback --force with missing snapshot must fail in preflight: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(snapshot(&r4), live4, "live repo must remain untouched");
+        assert_eq!(git(&r4, &["rev-parse", "HEAD"]), head4, "HEAD unchanged");
+
+        // Replacing the snapshot with a valid-but-unrelated SQLite DB (with a
+        // readable sqlite_master) must also fail closed in preflight BEFORE
+        // mutating live `.mdkg/`, HEAD, or the index!
+        let unrelated_conn = rusqlite::Connection::open(&snap4).expect("open dummy sqlite");
+        unrelated_conn
+            .execute_batch(
+                "CREATE TABLE dummy (id INTEGER PRIMARY KEY); INSERT INTO dummy VALUES (1);",
+            )
+            .expect("init dummy sqlite");
+        drop(unrelated_conn);
+
+        let (code, out) = run(&r4, &["migrate", "--rollback", "--force"]);
+        assert_ne!(
+            code, 0,
+            "--rollback --force with unrelated SQLite snapshot must fail in preflight: {out}"
+        );
+        assert_eq!(codes(&out), vec!["migrate.step_failed"], "{out}");
+        assert_eq!(snapshot(&r4), live4, "live repo must remain untouched");
+        assert_eq!(git(&r4, &["rev-parse", "HEAD"]), head4, "HEAD unchanged");
+        assert_eq!(
+            git(&r4, &["status", "--porcelain"]),
+            "",
+            "git index and worktree must remain completely clean"
+        );
+    }
 }

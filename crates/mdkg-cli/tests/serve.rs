@@ -3539,3 +3539,188 @@ fn changeset_abandon_is_not_served() {
         "{abandoned}"
     );
 }
+
+#[test]
+fn http_flag_shaped_recipients_refuse_without_opening_or_mutating_store() {
+    let f = Fixture::new();
+    let store_path = f.repo.join(".git/mdkg/coord.sqlite");
+    assert!(!store_path.exists(), "fresh fixture has no store yet");
+    let s = f.serve(&[]);
+    let socket = s.socket();
+
+    for (path, body) in [
+        (
+            "/v1/messages",
+            json!({"to": ["--flag"], "kind": "note", "text": "hi"}),
+        ),
+        (
+            "/v1/messages",
+            json!({"to": "lane-a,-bob", "kind": "note", "text": "hi"}),
+        ),
+        (
+            "/v1/messages",
+            json!({"channel": "dev", "to": ["--flag"], "kind": "note", "text": "hi"}),
+        ),
+        (
+            "/v1/messages:forward",
+            json!({"ids": ["http-seed"], "to": ["--flag"]}),
+        ),
+        ("/v1/channels", json!({"name": "dev", "member": ["--flag"]})),
+    ] {
+        let (status, v) = ask(&socket, "POST", path, Some("lane-b"), Some(&body));
+        assert_eq!(
+            (status, code(&v)),
+            (400, "recipient.flag_shaped"),
+            "{path}: {v}"
+        );
+    }
+    let (status, conflict) = ask(
+        &socket,
+        "POST",
+        "/v1/messages",
+        Some("lane-b"),
+        Some(&json!({"channel": "dev", "to": ["lane-a"], "kind": "note", "text": "hi"})),
+    );
+    assert_eq!(
+        (status, code(&conflict)),
+        (400, "usage.invalid_arguments"),
+        "conflicting channel+to must refuse before opening store: {conflict}"
+    );
+    assert!(
+        !store_path.exists(),
+        "refused HTTP calls must not create coord.sqlite"
+    );
+
+    let (status, ok_resp) = ask(
+        &socket,
+        "POST",
+        "/v1/messages",
+        Some("lane-b"),
+        Some(&json!({"to": ["lane-a"], "kind": "note", "id": "http-seed", "text": "ok"})),
+    );
+    assert_eq!(
+        (status, ok_resp["ok"].as_bool()),
+        (201, Some(true)),
+        "{ok_resp}"
+    );
+    let wal_hold = rusqlite::Connection::open_with_flags(
+        &store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("wal reader");
+    wal_hold.execute_batch("BEGIN DEFERRED;").expect("begin");
+    let _: i64 = wal_hold
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("pin wal");
+    let (status2, ok_resp2) = ask(
+        &socket,
+        "POST",
+        "/v1/messages",
+        Some("lane-b"),
+        Some(&json!({"to": ["lane-a"], "kind": "note", "id": "http-seed-2", "text": "wal-frame"})),
+    );
+    assert_eq!(
+        (status2, ok_resp2["ok"].as_bool()),
+        (201, Some(true)),
+        "{ok_resp2}"
+    );
+    let wal_path = PathBuf::from(format!("{}-wal", store_path.display()));
+    let bytes = || {
+        (
+            std::fs::read(&store_path).expect("read sqlite"),
+            std::fs::read(&wal_path).expect("read live wal"),
+        )
+    };
+    let before = bytes();
+    assert!(!before.1.is_empty(), "live WAL must be non-empty");
+    for (path, body) in [
+        (
+            "/v1/messages",
+            json!({"to": ["--body"], "kind": "note", "text": "blocked"}),
+        ),
+        (
+            "/v1/messages",
+            json!({"channel": "dev", "to": ["--body"], "kind": "note", "text": "blocked"}),
+        ),
+        (
+            "/v1/messages:forward",
+            json!({"ids": ["http-seed"], "to": ["-foo"]}),
+        ),
+    ] {
+        let (status, v) = ask(&socket, "POST", path, Some("lane-b"), Some(&body));
+        assert_eq!(
+            (status, code(&v)),
+            (400, "recipient.flag_shaped"),
+            "{path}: {v}"
+        );
+    }
+    let after = bytes();
+    assert!(!after.1.is_empty(), "live WAL must remain non-empty");
+    assert_eq!(
+        after, before,
+        "refused HTTP calls must not mutate store or live WAL"
+    );
+    drop(wal_hold);
+    let conn = rusqlite::Connection::open_with_flags(
+        &store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("readonly");
+    let msgs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("msgs");
+    let dels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_deliveries", [], |r| r.get(0))
+        .expect("dels");
+    assert_eq!((msgs, dels), (2, 2));
+}
+
+/// K8 F6: GET /v1/events accepts `idle_wal` omitted (default), `idle_wal=refuse`,
+/// and `idle_wal=wait` as a no-op on a writable served watch, delivering the
+/// same events, and rejects invalid values with `usage.invalid_arguments`.
+#[test]
+fn k8_served_events_accepts_idle_wal_values() {
+    use mdkg_ops::wire::EventStream as _;
+    let f = Fixture::new();
+    let (exit, v) = cli_as(
+        &f,
+        "a",
+        &[
+            "msg", "send", "--to", "b", "--kind", "note", "--id", "k8-http", "--text", "hi",
+        ],
+    );
+    assert_eq!(exit, 0, "{v}");
+    let s = f.serve(&[]);
+    let socket = s.socket();
+
+    for query in [
+        "after=start&types=mdkg.message.sent",
+        "after=start&types=mdkg.message.sent&idle_wal=refuse",
+        "after=start&types=mdkg.message.sent&idle_wal=wait",
+    ] {
+        let mut stream = events(&socket, "/v1/events", Some(query));
+        let ev = stream.next_event().expect("event").expect("an event");
+        let parsed: Value = serde_json::from_str(&ev.data).expect("json");
+        assert_eq!(parsed["type"], "mdkg.message.sent", "{query}: {parsed}");
+        assert_eq!(
+            parsed["data"]["message"]["messageId"], "k8-http",
+            "{query}: {parsed}"
+        );
+    }
+
+    let mut c = ClientConnection::new(Box::new(
+        std::os::unix::net::UnixStream::connect(&socket).expect("connect"),
+    ));
+    c.send(
+        &Outgoing::new("GET", "/v1/events", Some("idle_wal=bogus".into())),
+        Duration::from_secs(10),
+    )
+    .expect("send");
+    let head = c.read_head(Duration::from_secs(10)).expect("head");
+    let body = c
+        .read_body(&head, 1 << 20, Duration::from_secs(10))
+        .expect("body");
+    let v: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(head.status, 400, "{v}");
+    assert_eq!(code(&v), "usage.invalid_arguments");
+}

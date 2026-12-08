@@ -67,10 +67,11 @@ fn named<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
 /// it, with the named members besides.
 pub(crate) fn create(call: &Call, req: &ChannelRequest) -> Report<ChannelData> {
     let created = || {
-        let mut store = store(call)?;
         let actor = actor::agent(call)?;
         check_room(&req.name)?;
+        check_new_mailbox(&actor)?;
         req.member.iter().try_for_each(|m| check_new_mailbox(m))?;
+        let mut store = store(call)?;
         let room = store
             .room_create(&req.name, &actor, &req.member, call.now_ms())
             .map_err(mail_error)?;
@@ -82,14 +83,14 @@ pub(crate) fn create(call: &Call, req: &ChannelRequest) -> Report<ChannelData> {
 /// `channel join`: adds the actor, or the named members, to the channel.
 pub(crate) fn join(call: &Call, req: &ChannelRequest) -> Report<ChannelData> {
     let joined = || {
-        let mut store = store(call)?;
         let actor = actor::agent(call)?;
         check_room(&req.name)?;
         let now = call.now_ms();
         // Names are checked on the way in; `leave` takes any current
         // member, so a name an older build allowed can still go.
-        req.member.iter().try_for_each(|m| check_new_mailbox(m))?;
         let members = or_actor(&req.member, &actor);
+        members.iter().try_for_each(|m| check_new_mailbox(m))?;
+        let mut store = store(call)?;
         let own = own_mailboxes(&store, &actor, now)?;
         let room = store
             .room_join(&req.name, &members, &actor, &own, now)
@@ -178,7 +179,11 @@ fn channel(room: &mdkg_coord_sqlite::mail::Room) -> ChannelData {
 /// version checks and upgrade policy.
 fn store(call: &Call) -> Result<Store, GraphError> {
     refuse_read_only(call)?;
-    opened(call, call.graph()?.open_store()?)
+    let graph = call.graph()?;
+    crate::store::unreachable_store(graph.store()?)?;
+    let store = opened(call, graph.open_store()?)?;
+    call.record_store_notices(&store);
+    Ok(store)
 }
 
 /// A handler's report: its data with its warnings, or the refusal.

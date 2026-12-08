@@ -222,6 +222,12 @@ source or redirect just part of the preparation:
 ```sh
 cd <out>
 export CARGO_TARGET_DIR="$PWD/target" CARGO_NET_OFFLINE=true
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+SYSROOT_DIR="$(rustc --print sysroot)"
+SEP="$(printf '\037')"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${HOME}=/build${SEP}--remap-path-prefix=${PWD}=/workspace${SEP}--remap-path-prefix=${CARGO_HOME_DIR}=/cargo${SEP}--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup${SEP}--remap-path-prefix=${SYSROOT_DIR}=/rustup"
+export CFLAGS="-ffile-prefix-map=${HOME}=/build -ffile-prefix-map=${PWD}=/workspace -ffile-prefix-map=${CARGO_HOME_DIR}=/cargo -ffile-prefix-map=${RUSTUP_HOME_DIR}=/rustup -ffile-prefix-map=${SYSROOT_DIR}=/rustup"
 # Keep the machine's CARGO_BUILD_JOBS setting; run one Cargo command at a time.
 cargo build --release --locked --offline -p mdkg
 target/release/mdkg --version

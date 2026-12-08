@@ -609,7 +609,7 @@ fn changed_graph_paths(
     notices: &mut Vec<Diagnostic>,
 ) -> Result<BTreeSet<String>, GraphError> {
     if ref_mode {
-        return Ok(match ref_changed_paths(call.top())? {
+        return Ok(match ref_changed_paths(call, call.top())? {
             Some(changed) => changed,
             None => {
                 notices.push(graph_warning(
@@ -644,7 +644,7 @@ fn changed_graph_paths(
 /// commit the graph files hold), repository-relative; `None` when no code
 /// base resolves. Read from the graph ref's settings and the graph files'
 /// manifest, so it needs no command's binding (serve and MCP hold none).
-fn ref_changed_paths(checkout: &Path) -> Result<Option<BTreeSet<String>>, GraphError> {
+fn ref_changed_paths(call: &Call, checkout: &Path) -> Result<Option<BTreeSet<String>>, GraphError> {
     let graph = mdkg_graph::graphref::resolve(checkout).map_err(crate::leases::graph::from_ref)?;
     let Some(base) = graph.and_then(|g| g.main_ref_base) else {
         return Ok(None);
@@ -652,7 +652,18 @@ fn ref_changed_paths(checkout: &Path) -> Result<Option<BTreeSet<String>>, GraphE
     if mdkg_git::commit_of(checkout, &base).is_err() {
         return Ok(None);
     }
-    let manifest = mdkg_graph::cache::Cache::open(checkout)
+    if let Ok(g) = call.graph()
+        && let Some(mode) = g
+            .ref_context
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    {
+        return changed_paths(checkout, &base, &mode.commit(), &mode.paths)
+            .map(Some)
+            .map_err(git_error);
+    }
+    let manifest = mdkg_graph::cache::Cache::open_read_only(checkout)
         .and_then(|cache| cache.manifest())
         .map_err(crate::leases::graph::from_write)?
         .ok_or_else(|| {

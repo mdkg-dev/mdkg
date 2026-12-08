@@ -259,8 +259,8 @@ struct Channel {
 /// A transient read transaction for every poll, with replay state retained
 /// outside SQLite. No records, schema upgrades, purges or mark-shown
 /// effects; a reader opened with [`Checkpoints::save`] writes only saved
-/// replay states.
-#[derive(Debug)]
+/// replay states. A clone stages a read that may yet be discarded (K8).
+#[derive(Debug, Clone)]
 pub struct Reader {
     path: PathBuf,
     position: Option<Cursor>,
@@ -423,7 +423,18 @@ impl Reader {
         after: Option<&str>,
         checkpoints: Checkpoints,
     ) -> Result<Self, ReadError> {
-        let conn = read_only(path)?;
+        Self::open_on(&read_only(path)?, path, graph, after, checkpoints)
+    }
+
+    /// [`Reader::open_with`] through `conn`, a read-only connection to the
+    /// store at `path` its caller opened (an idle look's, K8).
+    pub fn open_on(
+        conn: &Connection,
+        path: &Path,
+        graph: &str,
+        after: Option<&str>,
+        checkpoints: Checkpoints,
+    ) -> Result<Self, ReadError> {
         let tx = conn.unchecked_transaction()?;
         let head = head_in(&tx)?;
         let target = match after {
@@ -612,13 +623,19 @@ impl Reader {
     /// from the start to its position once (a saving reader saves a good
     /// state in place of the one it started from) and reads again.
     pub fn poll(&mut self, limit: usize) -> Result<Page, ReadError> {
-        match self.poll_once(limit) {
+        self.poll_on(&read_only(&self.path)?, limit)
+    }
+
+    /// [`Reader::poll`] through `conn`, a read-only connection to this
+    /// reader's store its caller opened (an idle look's, K8).
+    pub fn poll_on(&mut self, conn: &Connection, limit: usize) -> Result<Page, ReadError> {
+        match self.poll_once(conn, limit) {
             Err(ReadError::Store(e)) if self.from_save.is_some() => {
                 let redo = self.from_save.take();
                 self.passed_over =
                     redo.map(|seq| format!("the state saved at record {seq} didn't replay ({e})"));
-                self.replay_from_start(redo)?;
-                self.poll_once(limit)
+                self.replay_from_start(conn, redo)?;
+                self.poll_once(conn, limit)
             }
             result => result,
         }
@@ -626,11 +643,10 @@ impl Reader {
 
     /// Replays from the start to the reader's position, queueing the state
     /// after `redo` to replace the saved one there.
-    fn replay_from_start(&mut self, redo: Option<u64>) -> Result<(), ReadError> {
+    fn replay_from_start(&mut self, conn: &Connection, redo: Option<u64>) -> Result<(), ReadError> {
         let Some(target) = self.position.clone() else {
             return Ok(());
         };
-        let conn = read_only(&self.path)?;
         let tx = conn.unchecked_transaction()?;
         let head = head_in(&tx)?;
         check_cursor(&tx, &target, &head)?;
@@ -645,8 +661,7 @@ impl Reader {
         Ok(())
     }
 
-    fn poll_once(&mut self, limit: usize) -> Result<Page, ReadError> {
-        let conn = read_only(&self.path)?;
+    fn poll_once(&mut self, conn: &Connection, limit: usize) -> Result<Page, ReadError> {
         let tx = conn.unchecked_transaction()?;
         let head = head_in(&tx)?;
         check_cursor(&tx, self.position.as_ref().unwrap_or(&self.origin), &head)?;
@@ -3933,5 +3948,213 @@ mod tests {
             r.poll(20),
             Err(ReadError::Store(StoreError::ReplayDiverged(2)))
         ));
+    }
+
+    #[test]
+    fn per_grant_expire_emits_single_lease_and_legacy_expire_due_stays_compatible() {
+        let f = Fixture::new();
+        let mut store = f.store();
+        let claim_at = |owner: &str, scope: &str, now: u64| Command::Claim {
+            owner: owner.into(),
+            scope: Scope::new(scope),
+            mode: Mode::Exclusive,
+            now,
+            request: None,
+            node: None,
+            branch: None,
+        };
+        let l1 = id(store.execute(&claim_at("a", "p1", 0)).expect("claim l1"));
+        let l2 = id(store.execute(&claim_at("b", "p2", 0)).expect("claim l2"));
+        let l3 = id(store.execute(&claim_at("c", "p3", 0)).expect("claim l3"));
+        let l4 = id(store.execute(&claim_at("d", "p4", 0)).expect("claim l4"));
+        let l5 = id(store.execute(&claim_at("e", "p5", 1500)).expect("claim l5"));
+
+        store
+            .execute(&Command::Expire {
+                lease: l1.clone(),
+                now: 2000,
+            })
+            .expect("expire l1");
+        store
+            .execute(&Command::Expire {
+                lease: l2.clone(),
+                now: 2000,
+            })
+            .expect("expire l2");
+        // Legacy batched ExpireDue remains 1 record -> 1 event (no fan-out).
+        store
+            .execute(&Command::ExpireDue { now: 2000 })
+            .expect("expire_due");
+
+        let events = f.events();
+        assert_eq!(
+            events.len(),
+            store.log_head().expect("log head").0 as usize,
+            "1:1 log.seq <-> Cursor invariant preserved"
+        );
+        for (idx, event) in events.iter().enumerate() {
+            assert_eq!(
+                Cursor::parse(&event.cursor).expect("cursor").seq,
+                idx as u64 + 1
+            );
+        }
+
+        let expired: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == "mdkg.lease.expired")
+            .collect();
+        assert_eq!(expired.len(), 3, "{expired:?}");
+
+        // First two are per-grant Command::Expire with singleton data.leases ([record]).
+        for (ev, (lease_id, owner, scope)) in expired[..2]
+            .iter()
+            .zip([(&l1, "a", "p1"), (&l2, "b", "p2")])
+        {
+            assert!(ev.data.get("lease").is_none(), "{ev:?}");
+            let single = ev.data["leases"]
+                .as_array()
+                .expect("per-grant leases singleton");
+            assert_eq!(single.len(), 1, "{ev:?}");
+            assert_eq!(single[0]["id"], lease_id.to_string());
+            assert_eq!(single[0]["owner"], owner);
+            assert_eq!(single[0]["scope"], scope);
+            assert_eq!(single[0]["status"], "expired");
+            assert!(ev.subjects.contains(&path("leases", &lease_id.to_string())));
+            assert!(ev.subjects.contains(&path("agents", owner)));
+        }
+
+        // Third is legacy Command::ExpireDue with data.leases (2 expired leases, not l5).
+        let legacy = expired[2];
+        assert!(legacy.data.get("lease").is_none(), "{legacy:?}");
+        let batch = legacy.data["leases"]
+            .as_array()
+            .expect("legacy leases array");
+        let batch_ids: Vec<&str> = batch
+            .iter()
+            .map(|v| {
+                assert_eq!(v["status"], "expired");
+                v["id"].as_str().expect("batch lease id")
+            })
+            .collect();
+        assert_eq!(batch_ids, vec![l3.0.as_str(), l4.0.as_str()]);
+        assert!(!batch_ids.contains(&l5.0.as_str()));
+    }
+
+    #[test]
+    fn lease_event_negative_cases_emit_no_spurious_or_duplicate_transitions() {
+        let f = Fixture::new();
+        let mut store = f.store();
+        let l1 = id(store
+            .execute(&claim("a", "s1", Some("req-1")))
+            .expect("claim l1"));
+        // Negative 2: idempotent repeat claim emits 0 duplicate claimed events.
+        let repeat = id(store
+            .execute(&claim("a", "s1", Some("req-1")))
+            .expect("repeat claim"));
+        assert_eq!(repeat, l1);
+        // Negative 1: refused claim emits refused, 0 claimed.
+        assert!(matches!(
+            store
+                .execute(&claim("b", "s1", None))
+                .expect("refused claim"),
+            Outcome::Refused {
+                error: mdkg_coord::Error::Held(_)
+            }
+        ));
+        // Negative 3a: session-held heartbeat emits 0 renewed events.
+        let held = id(store
+            .execute(&claim("a", "s-held", None))
+            .expect("claim held"));
+        store
+            .execute(&Command::Hold {
+                owner: "a".into(),
+                lease: held.clone(),
+                session: "run-1".into(),
+            })
+            .expect("hold");
+        store
+            .execute(&Command::Heartbeat {
+                owner: "a".into(),
+                lease: held.clone(),
+                now: 500,
+            })
+            .expect("held heartbeat");
+        // Negative 3b: failed renewals (wrong owner, past deadline, unknown lease) emit 0 renewed.
+        store
+            .execute(&Command::Heartbeat {
+                owner: "b".into(),
+                lease: l1.clone(),
+                now: 100,
+            })
+            .expect("wrong owner heartbeat");
+        store
+            .execute(&Command::Heartbeat {
+                owner: "a".into(),
+                lease: l1.clone(),
+                now: 2000,
+            })
+            .expect("past deadline heartbeat");
+        store
+            .execute(&Command::Heartbeat {
+                owner: "a".into(),
+                lease: LeaseId("lease-999".into()),
+                now: 100,
+            })
+            .expect("unknown lease heartbeat");
+        // Negative 4: failed and repeated release emit 0 duplicate released events.
+        store
+            .execute(&Command::Release {
+                owner: "b".into(),
+                lease: l1.clone(),
+                now: 100,
+            })
+            .expect("wrong owner release");
+        store
+            .execute(&Command::Release {
+                owner: "a".into(),
+                lease: l1.clone(),
+                now: 100,
+            })
+            .expect("release l1");
+        store
+            .execute(&Command::Release {
+                owner: "a".into(),
+                lease: l1.clone(),
+                now: 101,
+            })
+            .expect("repeat release");
+        // Failed renew on already-released lease emits 0 renewed.
+        store
+            .execute(&Command::Heartbeat {
+                owner: "a".into(),
+                lease: l1,
+                now: 102,
+            })
+            .expect("released heartbeat");
+        // Negative 5: repeated expire emits 0 duplicate expired events.
+        let exp = id(store
+            .execute(&claim("a", "s-exp", None))
+            .expect("claim exp"));
+        store
+            .execute(&Command::Expire {
+                lease: exp.clone(),
+                now: 2000,
+            })
+            .expect("expire exp");
+        store
+            .execute(&Command::Expire {
+                lease: exp.clone(),
+                now: 2001,
+            })
+            .expect("repeat expire");
+
+        let events = f.events();
+        let count = |kind: &str| events.iter().filter(|e| e.kind == kind).count();
+        assert_eq!(count("mdkg.lease.claimed"), 3, "l1, held, exp only");
+        assert_eq!(count("mdkg.lease.refused"), 1);
+        assert_eq!(count("mdkg.lease.held_by_session"), 1);
+        assert_eq!(count("mdkg.lease.renewed"), 0);
+        assert_eq!(count("mdkg.lease.released"), 1);
+        assert_eq!(count("mdkg.lease.expired"), 1);
     }
 }

@@ -468,12 +468,14 @@ fn secret_scan_check(found: &RefGraph, path: Option<&OsStr>) -> Option<Check> {
 
 /// `graph.intents`: writes recorded but not yet published.
 fn intents_check(found: &RefGraph) -> Check {
-    match mdkg_graph::intent::Journal::open(&found.graph.common).and_then(|j| j.pending()) {
-        Ok(p) if p.is_empty() => check("graph.intents", Status::Ok, "none pending"),
-        Ok(p) => check(
+    match mdkg_graph::intent::Journal::open_if_exists(&found.graph.common)
+        .and_then(|j| j.map_or_else(|| Ok(Vec::new()), |j| j.pending()))
+    {
+        Ok(pending) if pending.is_empty() => check("graph.intents", Status::Ok, "none pending"),
+        Ok(pending) => check(
             "graph.intents",
             Status::Warning,
-            format!("{} pending", plural(p.len(), "intent")),
+            format!("{} pending", plural(pending.len(), "intent")),
         )
         .hint(format!(
             "the next graph command replays them; `{BIN} status` runs one"

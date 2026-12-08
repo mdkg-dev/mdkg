@@ -44,6 +44,9 @@ pub struct Host {
     /// Binds this command to the graph ref when the clone is in ref mode:
     /// the graph root it runs against (the cache), `None` in checkout mode.
     pub bind: fn(&Path) -> Result<Option<PathBuf>, GraphError>,
+    /// Non-writing variant of [`Host::bind`] for previews and dry runs:
+    /// never replays pending graph intents, refreshes the cache, or creates locks.
+    pub bind_read_only: fn(&Path) -> Result<Option<PathBuf>, GraphError>,
     /// The caller's environment, as config reads take it.
     pub caller_env: fn() -> CallerEnv,
     /// The receipt calls the launcher's mail client makes.

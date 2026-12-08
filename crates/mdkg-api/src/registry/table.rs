@@ -143,6 +143,7 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::NODE_BATCH])
         .graph_files()
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     mcp_op!(
         node.update,
@@ -179,6 +180,7 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::NODE_FORMAT])
         .graph_files()
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // `node edit` writes an editable copy into a folder and `node save`
     // reads it back from there: files by path.
@@ -560,6 +562,7 @@ const CORE: &[OpSpec] = &[
         tools::REQ_VERDICT,
         tools::REVIEW_COMPLETE,
     ])
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     .graph_files(),
     mcp_op!(
         entry.add,
@@ -669,6 +672,7 @@ const CORE: &[OpSpec] = &[
             "mdkg.entry.fix.v1",
         )
     )
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     .graph_files(),
     mcp_op!(
         entry.verify,
@@ -1037,6 +1041,30 @@ const CORE: &[OpSpec] = &[
         .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
         .no_actor()
     },
+    // One session's turns, or its transitions, a page at a time from a
+    // cursor: a viewer's bounded catch-up.
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::session::turns)),
+        ..read(
+            "session.turns",
+            &["session", "turns"],
+            get("/v1/sessions/{session}/turns"),
+            "mdkg.session.turns.v1",
+        )
+        .tools(&[tools::SESSION_TURNS])
+        .no_actor()
+    },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::session::events)),
+        ..read(
+            "session.events",
+            &["session", "events"],
+            get("/v1/sessions/{session}/events"),
+            "mdkg.session.events.v1",
+        )
+        .tools(&[tools::SESSION_EVENTS])
+        .no_actor()
+    },
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::session::boot)),
         ..write(
@@ -1215,6 +1243,7 @@ const CORE: &[OpSpec] = &[
         .not_idempotent()
         .coordinator()
         .graph_files()
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // Its destination and recipients are read from the graph's committed
     // config, which a served call in ref mode binds first.
@@ -1232,7 +1261,8 @@ const CORE: &[OpSpec] = &[
         )
     )
     .coordinator()
-    .graph_files(),
+    .graph_files()
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler),
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::mail::reads::thread)),
         ..write(
@@ -1243,6 +1273,8 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::CHANNEL_READ, tools::ROOM_READ])
         .coordinator()
+        // `--no-mark` opens read-only in the handler without creating or upgrading.
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::mail::reads::inbox)),
@@ -1337,10 +1369,10 @@ const CORE: &[OpSpec] = &[
         // ref mode binds first; the binding ends as the subscription
         // opens, so the stream holds no graph lock.
         .graph_files()
-        // A reader: its call opens the store read-only and recovers or
-        // upgrades nothing, as the log reader does (a named watch's keep
-        // opens it for writing).
-        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
+        // The stream handler validates request options (including K8's
+        // `idle_wal=wait` refusals) before touching the store, then opens
+        // its reader read-only without recovering or upgrading it.
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // The first event after a cursor that `msg watch`'s selection (and
     // its agent) takes, or none at the timeout: a long poll across queue
@@ -1367,6 +1399,7 @@ const CORE: &[OpSpec] = &[
         ..write("msg.import", &["msg", "import"], None, "mdkg.msg.import.v1")
             .class(Class::Launcher)
             .graph_files()
+            .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // Mail carried in from another graph, by the operator or that graph's
     // orchestrator, never by this graph's agents: not served, and no MCP
@@ -1381,6 +1414,7 @@ const CORE: &[OpSpec] = &[
         )
         .class(Class::Operator)
         .graph_files()
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // A person's read across mailboxes, outside agent turns: not served until
     // person-signed requests are, and no MCP tool, since MCP serves agents. A
@@ -1433,7 +1467,8 @@ const CORE: &[OpSpec] = &[
         )
     )
     .capability("channels")
-    .coordinator(),
+    .coordinator()
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler),
     mcp_op!(
         channel.join,
         crate::mail::channels::join,
@@ -1447,7 +1482,8 @@ const CORE: &[OpSpec] = &[
         )
     )
     .capability("channels")
-    .coordinator(),
+    .coordinator()
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler),
     mcp_op!(
         channel.leave,
         crate::mail::channels::leave,

@@ -224,9 +224,7 @@ fn hooks_check(context: &CheckContext<'_>) -> Check {
     let mut problems: Vec<String> = enabled
         .iter()
         .filter_map(|h| {
-            if *h == Harness::OpenCode
-                && let Some(tip) = context.graph_tip
-            {
+            if let Some(tip) = context.graph_tip {
                 // Preserve the exact bytes, including the final newline:
                 // git_out trims output and cannot judge an exact default.
                 let path = h.adapter().hook_layout().canonical;

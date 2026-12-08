@@ -69,6 +69,46 @@ pub(crate) fn forward_to_git(which: Forwarded) {
     });
 }
 
+/// Unregisters pre-open stream signal handlers when dropped.
+#[derive(Debug)]
+pub(crate) struct CancelGuard(Vec<signal_hook::SigId>);
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        for id in self.0.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
+/// Makes SIGINT and SIGTERM set `cancel` while a stream is opening (such as a
+/// K8 idle-WAL watch waiting for a busy or half-pair store to become readable,
+/// K8 N4 / F5). A second signal takes the default action. Drop the guard once
+/// `open_stream` returns so [`stop_subscription`] owns steady-state signals.
+pub(crate) fn cancel_while_opening(cancel: &Arc<AtomicBool>) -> CancelGuard {
+    let mut ids = Vec::new();
+    for signal in [SIGINT, SIGTERM] {
+        let registered = (|| -> std::io::Result<()> {
+            let second = signal_hook::flag::register_conditional_default(signal, cancel.clone())?;
+            match signal_hook::flag::register(signal, cancel.clone()) {
+                Ok(id) => {
+                    ids.push(second);
+                    ids.push(id);
+                    Ok(())
+                }
+                Err(e) => {
+                    signal_hook::low_level::unregister(second);
+                    Err(e)
+                }
+            }
+        })();
+        if let Err(e) = registered {
+            eprintln!("warning: signal {signal} won't cancel stream open cleanly: {e}");
+        }
+    }
+    CancelGuard(ids)
+}
+
 /// Makes SIGINT and SIGTERM stop a stream operation's subscription as its
 /// stopper does: set its flag, then send a byte to its waiter's socket
 /// (signal-hook runs a signal's actions in the order they were

@@ -155,17 +155,36 @@ pub fn bind_read_only(
             pending,
         }) => (resolved, cache, pending),
     };
-    let skipped = |what: String| {
-        Diagnostic::warning(Code::StoreReadOnly, what).with_hint(format!(
-            "a command without --read-only ({} renew, say) brings the graph cache up to date",
-            BIN
-        ))
-    };
     if pending > 0 {
-        notices.push(skipped(format!(
-            "{pending} graph write intent(s) await replay; --read-only left them pending, so \
-             the graph ref may not hold the latest write yet"
-        )));
+        if mdkg_coord_sqlite::store_writes_forbidden() {
+            notices.push(
+                Diagnostic::warning(
+                    Code::StoreReadOnly,
+                    format!(
+                        "{pending} graph write intent(s) await replay; --read-only left them \
+                         pending, so the graph ref may not hold the latest write yet"
+                    ),
+                )
+                .with_hint(format!(
+                    "a command without --read-only ({} renew, say) brings the graph cache up to date",
+                    BIN
+                )),
+            );
+        } else {
+            notices.push(
+                Diagnostic::warning(
+                    Code::GraphIntents,
+                    format!(
+                        "{pending} graph write intent(s) await replay; this preview left them \
+                         pending, so the graph ref may not hold the latest write yet"
+                    ),
+                )
+                .with_hint(format!(
+                    "run a writing graph command (or `{} graph sync`) to replay pending writes",
+                    BIN
+                )),
+            );
+        }
     }
     let publish::Resolved {
         graph,
@@ -193,10 +212,13 @@ pub fn bind_read_only(
         cache::MATERIALIZED_PREFIX,
         mdkg_format::Uuid7::now()
     ));
-    MATERIALIZED.with(|m| m.borrow_mut().push(folder.clone()));
+    // Register cleanup only after `materialize` succeeds: `Cache::materialize`
+    // owns cleanup if it created `folder` and failed while populating blobs, so
+    // an exclusive-create collision never deletes an entry this call didn't make.
     let cache = Cache::open_read_only(&top)
         .and_then(|c| c.materialize(&tip, &paths, &folder))
         .map_err(from_write)?;
+    MATERIALIZED.with(|m| m.borrow_mut().push(folder));
     let mode = Arc::new(RefMode {
         graph,
         checkout: top,

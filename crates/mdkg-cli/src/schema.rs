@@ -46,6 +46,8 @@ pub const COMMANDS: &[&str] = &[
     "main.receipt",
     "session.list",
     "session.show",
+    "session.turns",
+    "session.events",
     "session.boot",
     "session.clear-boot-disposition",
     "session.open",
@@ -346,6 +348,8 @@ fn output_schema(command: &str) -> Option<Schema> {
         "main.receipt" => envelope::<crate::code_main::ReceiptData>(command),
         "session.list" => envelope::<crate::session::ListData>(command),
         "session.show" => envelope::<crate::session::ShowData>(command),
+        "session.turns" => envelope::<crate::session::TurnsData>(command),
+        "session.events" => envelope::<crate::session::EventsData>(command),
         "session.boot" => envelope::<crate::session::BootData>(command),
         "session.clear-boot-disposition" => {
             envelope::<crate::session::ClearBootDispositionData>(command)

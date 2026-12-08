@@ -611,10 +611,11 @@ fn is_graph_lease_scope(scope: &Scope, graph_paths: &[String]) -> bool {
     })
 }
 
-/// Decision Q7A + F10 + F16: when `mdkg.graph.remote` is set and
+/// When `mdkg.graph.remote` is set and
 /// `mdkg.graph.remoteRef` is unset (auto-pinned to `from`) or equals `from`,
 /// validate `to` (and `from` when pinning) via `check_remote_ref`, perform
-/// zero remote mutations, and return G23-ordered manual cutover commands.
+/// zero remote mutations, and return ordered manual cutover commands
+/// (approve before sync).
 /// When `mdkg.graph.remoteRef` is already explicitly pinned to a custom ref
 /// distinct from `from`, leave it untouched and emit no cutover/delete steps.
 pub(super) fn plan_remote(
@@ -633,11 +634,11 @@ pub(super) fn plan_remote(
         let normalized = normalize_graph_ref(existing, "mdkg.graph.remoteRef")
             .unwrap_or_else(|_| existing.clone());
         if normalized != from {
-            // Custom explicit remoteRef (!= from): never advise repointing or deleting it (F16).
+            // Custom explicit remoteRef (!= from): never advise repointing or deleting it.
             return Ok((None, Vec::new()));
         }
     }
-    // Validate `to` against the remote's protected/default code branches (F10).
+    // Validate `to` against the remote's protected/default code branches.
     check_remote_ref(common, &remote, to, main_ref, protected)
         .map_err(|e| graph_error(e.code, e.message))?;
     let pin = if existing_remote_ref.is_none() {

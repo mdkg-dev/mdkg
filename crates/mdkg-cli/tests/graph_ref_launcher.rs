@@ -721,7 +721,7 @@ fn an_unborn_code_base_refuses_the_worker_until_the_first_commit() {
     assert!(replied(&events), "{events:?}");
 }
 
-/// G15: `follow: "merge"` in a committed definition runs under `agents up`
+/// `follow: "merge"` in a committed definition runs under `agents up`
 /// and follows by notes: the prompt says how far behind mainRef the branch
 /// is and that automatic merge is unavailable, nothing is merged, and
 /// `agents status` shows the lag. `--unset follow` takes it off.

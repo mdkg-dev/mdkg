@@ -124,24 +124,21 @@ fn all_checks(call: &crate::Call, repair: bool, legacy: &mut bool) -> Vec<Check>
         }
         Mode::Ref(Some(found)) => {
             files = found.top.clone();
-            let (config_check, _) = judge_config(
+            let (config_check, cfg) = judge_config(
                 config::from_snapshot(found.config.clone()),
                 found.config.clone(),
                 Some(Ok(found.config.clone())),
                 None,
             );
             checks.push(config_check);
-            // `graph.ref` validated the tip strictly.
-            checks.push(check(
-                "graph",
-                Status::Ok,
-                format!("valid at {} (read from the graph ref)", short(&found.tip)),
-            ));
-            checks.push(check(
-                "mirrors",
-                Status::Skip,
-                "ref mode: install mirrors the skills from the graph tip",
-            ));
+            checks.push(match &cfg {
+                Some(cfg) => ref_graph_check(found, cfg),
+                None => check("graph", Status::Skip, "no readable config"),
+            });
+            checks.push(match &cfg {
+                Some(cfg) => ref_mirrors_check(found, cfg),
+                None => check("mirrors", Status::Skip, "no readable config"),
+            });
             *legacy = found.config.is_object() && super::legacy_projections(&found.config);
             Projections::from_config(&found.config).unwrap_or_else(|_| Projections::none())
         }
@@ -374,21 +371,29 @@ fn graph_sync_check(root: &Path, read_only: bool) -> Check {
                     "a read-only call cannot check whether main already holds the diverged graph",
                 );
             }
-            if !already_merged(&graph, &main) {
-                return ok();
-            }
-            check(
-                "graph_worktree",
-                Status::Warning,
-                format!(
-                    "the graph checkout has diverged from {main}, so it no longer follows \
-                     it (a squash or rebase merge of the graph branch)"
+            match already_merged(&graph, &main) {
+                Ok(false) => ok(),
+                Ok(true) => check(
+                    "graph_worktree",
+                    Status::Warning,
+                    format!(
+                        "the graph checkout has diverged from {main}, so it no longer follows \
+                         it (a squash or rebase merge of the graph branch)"
+                    ),
+                )
+                // Everything it holds is in main, so moving the branch to main
+                // loses nothing, and --keep refuses if it would; merging main
+                // into it would still not fast-forward.
+                .hint(graph_sync_recovery_hint(&graph, &main)),
+                Err(why) => check(
+                    "graph_worktree",
+                    Status::Warning,
+                    format!(
+                        "the graph checkout has diverged from {main}, and doctor could not \
+                         compare its content against {main}: {why}"
+                    ),
                 ),
-            )
-            // Everything it holds is in main, so moving the branch to main
-            // loses nothing, and --keep refuses if it would; merging main
-            // into it would still not fast-forward.
-            .hint(graph_sync_recovery_hint(&graph, &main))
+            }
         }
         _ => ok(),
     }
@@ -403,27 +408,103 @@ fn graph_sync_recovery_hint(graph: &Path, main: &str) -> String {
     )
 }
 
+/// Quotes a directory path for `GIT_ALTERNATE_OBJECT_DIRECTORIES` using Git's
+/// C-style quoting rule when the path contains `:` or quoting metacharacters,
+/// so a colon in a repository path never splits the alternate entry.
+fn quote_git_alternate_dir(path: &Path) -> std::ffi::OsString {
+    let Some(s) = path.to_str() else {
+        return path.as_os_str().to_os_string();
+    };
+    let needs_quote = s
+        .bytes()
+        .any(|b| matches!(b, b':' | b'"' | b'\\' | b'\n' | b'\r'));
+    if !needs_quote {
+        return path.as_os_str().to_os_string();
+    }
+    let mut quoted = String::with_capacity(s.len() + 4);
+    quoted.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    std::ffi::OsString::from(quoted)
+}
+
 /// Whether merging the graph checkout's HEAD into `main` would change
 /// nothing: its commits are in main by content, not ancestry, as a squash
 /// or rebase merge leaves them. A graph branch with work main lacks yet
 /// is the normal state, not this.
-fn already_merged(graph: &Path, main: &str) -> bool {
-    let run = |args: &[&str]| {
-        mdkg_git::command(graph)
+///
+/// Writes any ephemeral merge-tree objects into a disposable temporary object
+/// directory (reading the repository's objects via alternates) so `doctor`
+/// never adds loose objects to the repository's `.git/objects`.
+fn already_merged(graph: &Path, main: &str) -> Result<bool, String> {
+    struct TempObjects(PathBuf);
+    impl Drop for TempObjects {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let common =
+        mdkg_git::common_dir(graph).map_err(|e| format!("resolving git common dir: {e}"))?;
+    let tmp_objects = std::env::temp_dir().join(format!(
+        "mdkg-doctor-objects-{}-{}",
+        std::process::id(),
+        mdkg_format::Uuid7::now()
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&tmp_objects)
+        .map_err(|e| format!("creating temporary object dir: {e}"))?;
+    let _guard = TempObjects(tmp_objects.clone());
+    let alt_objects = quote_git_alternate_dir(&common.join("objects"));
+    let run = |args: &[&str], isolate: bool| -> Result<String, String> {
+        let mut cmd = mdkg_git::command(graph);
+        if isolate {
+            cmd = cmd
+                .env("GIT_OBJECT_DIRECTORY", &tmp_objects)
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &alt_objects);
+        }
+        let out = cmd
             .args(args)
             .run(None)
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .map_err(|e| format!("running git {}: {e}", args.first().copied().unwrap_or("")))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {} exited {}: {}",
+                args.first().copied().unwrap_or(""),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
-    let merged = run(&["merge-tree", "--write-tree", "--no-messages", main, "HEAD"]);
-    let tree = run(&[
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        &format!("{main}^{{tree}}"),
-    ]);
-    matches!((merged, tree), (Some(m), Some(t)) if m.lines().next() == Some(t.as_str()))
+    let merged = run(
+        &["merge-tree", "--write-tree", "--no-messages", main, "HEAD"],
+        true,
+    )?;
+    let tree = run(
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{main}^{{tree}}"),
+        ],
+        false,
+    )?;
+    Ok(merged.lines().next() == Some(tree.as_str()))
 }
 
 /// This build: version, commit and where it runs from.
@@ -663,7 +744,12 @@ fn config_check(
 }
 
 fn graph_check(root: &Path, cfg: &mdkg_graph::Config) -> Check {
-    match mdkg_graph::validate::validate(root, cfg) {
+    match mdkg_graph::validate::validate_tasks_at(
+        root,
+        root,
+        cfg,
+        &std::collections::HashMap::new(),
+    ) {
         Ok(r) if r.ok() => check(
             "graph",
             Status::Ok,
@@ -683,6 +769,76 @@ fn graph_check(root: &Path, cfg: &mdkg_graph::Config) -> Check {
     }
 }
 
+/// Canonical task and graph validation on the committed ref tip (plus any
+/// clone-local work), materialized in a disposable temporary folder so
+/// ref-mode `doctor` matches `mdkg validate` without writing to the clone.
+fn ref_graph_check(found: &RefGraph, cfg: &mdkg_graph::Config) -> Check {
+    use mdkg_graph::cache::{self, Cache};
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = cache::discard_materialized(&self.0);
+        }
+    }
+    let paths = match mdkg_graph::graphref::graph_paths(cfg) {
+        Ok(paths) => paths,
+        Err(e) => return check("graph", Status::Error, e.message),
+    };
+    let base = std::env::temp_dir();
+    let temp = std::fs::canonicalize(&base).unwrap_or(base);
+    let folder = temp.join(format!(
+        "{}{}",
+        cache::MATERIALIZED_PREFIX,
+        mdkg_format::Uuid7::now()
+    ));
+    // `Cache::materialize` owns cleanup on partial population failure; take
+    // cleanup ownership here only once `materialize` created `folder`.
+    if let Err(e) =
+        Cache::open_read_only(&found.top).and_then(|c| c.materialize(&found.tip, &paths, &folder))
+    {
+        return check("graph", Status::Error, e.to_string());
+    }
+    let _guard = Guard(folder.clone());
+    let mat_cfg = match mdkg_graph::config::load(&folder) {
+        Ok(c) => c,
+        Err(e) => return check("graph", Status::Error, e.diagnostic.message.clone()),
+    };
+    match mdkg_graph::validate::validate_tasks_at(
+        &folder,
+        &found.top,
+        &mat_cfg,
+        &std::collections::HashMap::new(),
+    ) {
+        Ok(mut r) => {
+            r.warnings.retain(|d| {
+                !matches!(
+                    d.code,
+                    mdkg_format::Code::SkillMirrorDrift | mdkg_format::Code::SkillMirrorMissing
+                )
+            });
+            if r.ok() {
+                check(
+                    "graph",
+                    Status::Ok,
+                    format!("valid at {} (read from the graph ref)", short(&found.tip)),
+                )
+            } else {
+                check(
+                    "graph",
+                    Status::Error,
+                    format!(
+                        "{}, {}",
+                        plural(r.errors.len(), "error"),
+                        plural(r.warnings.len(), "warning")
+                    ),
+                )
+                .hint(format!("`{BIN} validate` lists them"))
+            }
+        }
+        Err(e) => check("graph", Status::Error, e.diagnostic.message.clone()),
+    }
+}
+
 fn mirrors_check(root: &Path, cfg: &mdkg_graph::Config) -> Check {
     let diags = crate::skills::mirrors::mirror_check(
         root,
@@ -690,6 +846,59 @@ fn mirrors_check(root: &Path, cfg: &mdkg_graph::Config) -> Check {
         cfg,
         None,
     );
+    judge_mirrors(root, cfg, diags, crate::skills::SKILLS_DIR)
+}
+
+fn ref_skill_count(top: &Path, tip: &str) -> usize {
+    let Ok(mut objects) = mdkg_git::ObjectReader::open(top) else {
+        return 0;
+    };
+    let spec = format!("{tip}:{}", crate::skills::SKILLS_DIR);
+    objects
+        .tree(&spec, 4 << 20)
+        .ok()
+        .flatten()
+        .map(|(_, entries)| entries.into_iter().filter(|e| e.mode == "40000").count())
+        .unwrap_or(0)
+}
+
+fn ref_mirrors_check(found: &RefGraph, cfg: &mdkg_graph::Config) -> Check {
+    if cfg.skill_mirror_targets.is_empty() {
+        let skills = ref_skill_count(&found.top, &found.tip);
+        return check(
+            "mirrors",
+            Status::Ok,
+            format!(
+                "{} in the graph ref; no skill mirror is enabled",
+                plural(skills, "skill")
+            ),
+        );
+    }
+    let snapshot = match crate::setup::ProjectionSource::read(&found.top, &found.tip) {
+        Ok(s) => s,
+        Err(e) => {
+            return check(
+                "mirrors",
+                Status::Warning,
+                format!(
+                    "can't read skills from the graph tip: {}",
+                    e.diagnostic.message
+                ),
+            )
+            .hint(format!("`{BIN} skills validate` checks the mirrors"));
+        }
+    };
+    let diags =
+        crate::skills::mirrors::mirror_check_ref(&found.top, snapshot.path(), &found.tip, cfg);
+    judge_mirrors(snapshot.path(), cfg, diags, "the graph ref")
+}
+
+fn judge_mirrors(
+    root: &Path,
+    cfg: &mdkg_graph::Config,
+    diags: Vec<Diagnostic>,
+    where_: &str,
+) -> Check {
     let skills = std::fs::read_dir(root.join(crate::skills::SKILLS_DIR))
         .map(|e| {
             e.flatten()
@@ -697,36 +906,74 @@ fn mirrors_check(root: &Path, cfg: &mdkg_graph::Config) -> Check {
                 .count()
         })
         .unwrap_or(0);
-    if diags.is_empty() && cfg.skill_mirror_targets.is_empty() {
+    let mut problems = Vec::new();
+    let mut info = Vec::new();
+    for d in diags {
+        if d.severity == mdkg_format::Severity::Info {
+            info.push(d);
+        } else {
+            problems.push(d);
+        }
+    }
+    if problems.is_empty() && cfg.skill_mirror_targets.is_empty() {
         return check(
             "mirrors",
             Status::Ok,
             format!(
-                "{} in {}; no skill mirror is enabled",
-                plural(skills, "skill"),
-                crate::skills::SKILLS_DIR
+                "{} in {where_}; no skill mirror is enabled",
+                plural(skills, "skill")
             ),
         );
     }
-    if diags.is_empty() {
-        return check(
-            "mirrors",
-            Status::Ok,
+    if problems.is_empty() {
+        let summary = if info.is_empty() {
             format!(
                 "{} mirrored to {}",
                 plural(skills, "skill"),
                 cfg.skill_mirror_targets.join(", ")
-            ),
-        );
+            )
+        } else {
+            let mut codes: Vec<&str> = info.iter().map(|d| d.code.as_str()).collect();
+            codes.sort_unstable();
+            codes.dedup();
+            format!(
+                "{} mirrored to {} ({}: {})",
+                plural(skills, "skill"),
+                cfg.skill_mirror_targets.join(", "),
+                plural(info.len(), "note"),
+                codes.join(", ")
+            )
+        };
+        let mut out = check("mirrors", Status::Ok, summary);
+        if !info.is_empty() {
+            out = out.hint(format!(
+                "`{BIN} skills validate` lists the informational mirror notes"
+            ));
+        }
+        return out;
     }
-    let mut codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+    let mut codes: Vec<&str> = problems.iter().map(|d| d.code.as_str()).collect();
+    codes.sort_unstable();
     codes.dedup();
-    check(
-        "mirrors",
-        Status::Warning,
-        format!("{}: {}", plural(diags.len(), "problem"), codes.join(", ")),
-    )
-    .hint(format!(
+    let summary = if info.is_empty() {
+        format!(
+            "{}: {}",
+            plural(problems.len(), "problem"),
+            codes.join(", ")
+        )
+    } else {
+        let mut info_codes: Vec<&str> = info.iter().map(|d| d.code.as_str()).collect();
+        info_codes.sort_unstable();
+        info_codes.dedup();
+        format!(
+            "{}: {}; {}: {}",
+            plural(problems.len(), "problem"),
+            codes.join(", "),
+            plural(info.len(), "note"),
+            info_codes.join(", ")
+        )
+    };
+    check("mirrors", Status::Warning, summary).hint(format!(
         "`{BIN} skills validate` lists them, each with its fix"
     ))
 }
@@ -747,12 +994,14 @@ fn graph_names_check(root: &Path, config_files: Option<&[PathBuf]>) -> Check {
     let Ok(path) = mdkg_coord_sqlite::git::store_path(&repo.top) else {
         return skip();
     };
-    let conn = match mdkg_coord_sqlite::Store::open_raw_read_only(&path) {
-        Ok(Some(conn)) => conn,
+    let names = match mdkg_coord_sqlite::Store::with_raw_read_only(&path, |conn| {
+        Ok(stored_graph_names(conn))
+    }) {
+        Ok(Some(names)) => names,
         Ok(None) => return check(NAME, Status::Ok, "no store yet"),
         Err(_) => return skip(),
     };
-    match stored_graph_names(&conn) {
+    match names {
         Ok(names) if names.is_empty() => check(
             NAME,
             Status::Ok,
@@ -999,6 +1248,24 @@ fn agents_check(root: &Path, projections: &Projections, graph: Option<&RefGraph>
                     "bring in this build's: `{BIN} skills add mdkg-workflow --replace` (it replaces the project's own additions, so re-apply them after)"
                 )
             });
+        } else if !workflow_frontmatter_is_valid_yaml(&t) {
+            problems.push(format!(
+                "the mdkg-workflow skill{} has frontmatter that fails standard YAML parsers",
+                if graph.is_some() {
+                    " on the graph ref"
+                } else {
+                    ""
+                },
+            ));
+            hints.push(if graph.is_some() {
+                format!(
+                    "refresh with this build's valid-YAML skill: `{BIN} skills add mdkg-workflow --replace` publishes it to the graph ref (it replaces the project's own additions, so re-apply them after), then `{BIN} install` mirrors it"
+                )
+            } else {
+                format!(
+                    "refresh with this build's valid-YAML skill: `{BIN} skills add mdkg-workflow --replace` (it replaces the project's own additions, so re-apply them after)"
+                )
+            });
         } else if t != crate::init::WORKFLOW_SKILL {
             extended = true;
         }
@@ -1028,6 +1295,12 @@ fn skill_version(text: &str) -> Option<String> {
     let parsed = mdkg_format::frontmatter::parse(text, "SKILL.md").ok()?;
     let version = parsed.frontmatter.get("version")?.as_str()?;
     Some(version.to_string())
+}
+
+fn workflow_frontmatter_is_valid_yaml(text: &str) -> bool {
+    let (canon, _) = mdkg_session::install::skill_md::canonical(text);
+    mdkg_session::install::skill_md::yaml::parse_frontmatter(&canon)
+        .is_ok_and(|p| p.unquoted_list_colons.is_empty())
 }
 
 /// Whether each enabled MCP projection's config starts a program that's

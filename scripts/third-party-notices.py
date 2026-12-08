@@ -23,7 +23,9 @@ aren't crates; BUNDLED would list them, and it lists none. pypi.yml runs
 --check-wheel on every wheel it builds, so a bundled library fails the
 build unless it is listed.
 """
+import contextlib
 import hashlib
+import io
 import json
 import pathlib
 import re
@@ -36,7 +38,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "THIRD_PARTY_NOTICES.md"
 BINARY = "mdkg"
-# The release targets (dist-workspace.toml); Windows waits for 0.7.1.
+# The release targets (dist-workspace.toml).
 TARGETS = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -278,18 +280,60 @@ def self_test():
                 self.assertEqual(len(b), 5)
                 self.assertTrue(b[4].startswith("https://"))
 
+        def test_cli_help_and_unknown_args(self):
+            for flag_args in (["-h"], ["--help"], ["--check-wheel", "-h"], ["--check-wheel", "--help"]):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = main(flag_args)
+                self.assertEqual(rc, 0)
+                self.assertIn("Usage: scripts/third-party-notices.py", buf.getvalue())
+            for bad in (
+                ["--unknown"],
+                ["--check", "--extra"],
+                ["--self-test", "extra"],
+                ["--check-wheel"],
+                ["--check-wheel", "--bogus"],
+                ["--check-wheel", "ok.whl", "--extra"],
+            ):
+                buf = io.StringIO()
+                with contextlib.redirect_stderr(buf):
+                    rc = main(bad)
+                self.assertEqual(rc, 2)
+                self.assertIn("Usage: scripts/third-party-notices.py", buf.getvalue())
+
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests))
     return 0 if result.wasSuccessful() else 1
 
 
-def main():
-    args = sys.argv[1:]
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args in (["-h"], ["--help"]):
+        print((__doc__ or "").strip())
+        return 0
     if args[:1] == ["--check-wheel"]:
-        return check_wheels(args[1:])
+        rest = args[1:]
+        if rest in (["-h"], ["--help"]):
+            print((__doc__ or "").strip())
+            return 0
+        if not rest or any(a.startswith("-") for a in rest):
+            print(
+                f"invalid --check-wheel arguments: {' '.join(args)}\n"
+                "Usage: scripts/third-party-notices.py [--check | --check-wheel WHEEL... | --self-test | --help]",
+                file=sys.stderr,
+            )
+            return 2
+        return check_wheels(rest)
     if args == ["--self-test"]:
         return self_test()
+    if args not in ([], ["--check"]):
+        print(
+            f"unknown arguments: {' '.join(args)}\n"
+            "Usage: scripts/third-party-notices.py [--check | --check-wheel WHEEL... | --self-test | --help]",
+            file=sys.stderr,
+        )
+        return 2
     text, crates, missing = render()
-    if "--check" in sys.argv[1:]:
+    if args == ["--check"]:
         current = OUT.read_text() if OUT.is_file() else ""
         if current != text:
             print("THIRD_PARTY_NOTICES.md is stale: run scripts/third-party-notices.py", file=sys.stderr)

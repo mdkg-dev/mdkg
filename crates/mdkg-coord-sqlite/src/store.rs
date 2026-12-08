@@ -18,9 +18,12 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
+mod save;
 mod schema_v9;
-mod strict_read;
-use strict_read::{hold_wal, side_identity, strict_read_sides};
+pub(crate) mod strict_read;
+#[cfg(test)]
+use strict_read::note_side_file_created;
+use strict_read::{SIDE_FILES_CREATED, hold_wal, strict_read_sides};
 
 use crate::git;
 use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
@@ -100,7 +103,7 @@ pub const DEFAULT_TTL_MS: u64 = 2 * 60 * 60 * 1000;
 /// Versions this binary upgrades in place on open.
 const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS journal (
     seq INTEGER PRIMARY KEY,
@@ -126,6 +129,14 @@ CREATE INDEX IF NOT EXISTS log_ledger_settles_by_seq
     ON log(seq DESC) WHERE instr(record, '\"ledger.settle\"') > 0;
 CREATE INDEX IF NOT EXISTS log_supervisor_lifecycle_by_seq
     ON log(seq) WHERE instr(record, '\"supervisor.lifecycle\"') > 0;
+CREATE INDEX IF NOT EXISTS log_session_transitions_by_session
+    ON log(
+        CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END,
+        CASE WHEN json_valid(record) THEN json_extract(record, '$.body.session') END,
+        seq
+    )
+    WHERE CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END
+        IN ('session.transition', 'log.import');
 ";
 
 #[derive(Debug)]
@@ -518,7 +529,7 @@ pub fn store_writes_forbidden() -> bool {
 
 /// Whether [`forbid_store_writes`] forbade store writes for this whole
 /// process (`--read-only`), not just a [`without_store_writes`] scope.
-fn process_forbids_store_writes() -> bool {
+pub(crate) fn process_forbids_store_writes() -> bool {
     #[cfg(not(test))]
     return WRITES_FORBIDDEN_HERE.load(Ordering::SeqCst);
     #[cfg(test)]
@@ -595,7 +606,7 @@ impl Upgrade {
     /// [`StoreError::UpgradeHeld`] only for [`Upgrade::Held`], and
     /// [`StoreError::UpgradeManaged`] only for a managed store under
     /// [`Upgrade::Standalone`], the cause the policy carried here.
-    fn refusal(self, managed: bool, from: String, to: String) -> Option<StoreError> {
+    pub(crate) fn refusal(self, managed: bool, from: String, to: String) -> Option<StoreError> {
         match self {
             Upgrade::Allow => None,
             Upgrade::Standalone if !managed => None,
@@ -666,6 +677,9 @@ pub struct Store {
     /// ([`Store::set_cancel`]): an ack checks it under its write lock,
     /// before its commit, and a cancelled one writes nothing.
     pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Rings the watchers once the close left the store idle (K8 N2): after
+    /// `conn`, so it drops after the connection's close.
+    _closed: crate::idle_look::CloseRing,
 }
 
 /// Whether `command` may show a waiter mail: only by giving an actor a
@@ -1072,7 +1086,7 @@ fn check_initializable(conn: &Connection) -> Result<(), StoreError> {
 
 /// The upgrade opening this store makes, as `(from, to)` labels: none for a
 /// new store, one at this build's versions, or one no build here reads.
-fn upgrade_of(conn: &Connection) -> Result<Option<(String, String)>, StoreError> {
+pub(super) fn upgrade_of(conn: &Connection) -> Result<Option<(String, String)>, StoreError> {
     check_initializable(conn)?;
     let Some(schema) = meta(conn, "schema")? else {
         return Ok(None);
@@ -1093,40 +1107,8 @@ fn upgrade_of(conn: &Connection) -> Result<Option<(String, String)>, StoreError>
     )))
 }
 
-/// The upgrade opening the store at `path` for writing would make, read
-/// through a read-only connection that doesn't checkpoint a WAL a crashed
-/// writer left when it closes. A store that doesn't exist yet needs none.
-///
-/// A store this build doesn't read (a newer one) is
-/// [`StoreError::Schema`]. A store that needs SQLite's crash recovery (a
-/// crashed writer's hot rollback journal, or a write-ahead log a reader
-/// can't recover), which only a writer does, is read from a recovered
-/// copy ([`probe_recovered_copy`]): the store itself is rolled back only
-/// by the writer's open that follows, once its versions are ones this
-/// build opens, so a newer or older store is refused untouched.
-/// [`check_on_open`] reads the same answer for a reader, which never
-/// recovers anything.
-fn probe_upgrade(path: &Path) -> Result<Option<(String, String)>, StoreError> {
-    #[cfg(test)]
-    PROBES.with(|n| n.set(n.get() + 1));
-    if !store_file_present(path)? {
-        return Ok(None);
-    }
-    let probe = |flags: OpenFlags| -> Result<Option<(String, String)>, StoreError> {
-        let probe = open_durable(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        probe.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )?;
-        upgrade_of(&probe)
-    };
-    match probe(OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(read_only_error) {
-        // A crashed writer's hot rollback journal (a store a restore left
-        // in rollback mode) needs a writer to roll it back.
-        Err(StoreError::ReadRecoveryRequired(_)) => probe_recovered_copy(path),
-        other => other,
-    }
-}
+use strict_read::probe_upgrade;
+pub use strict_read::{check_on_open, stored_label};
 
 /// The database file at `path` says it's in WAL mode: its header's read
 /// and write versions (bytes 18 and 19) are both 2. Read from the file, not
@@ -1151,9 +1133,8 @@ fn recovery_prefix(name: &str) -> String {
     format!("{name}.recover-")
 }
 
-/// A recovery copy and its side files, removed whenever the probe ends:
-/// a refusal, an error or a panic.
-struct RecoveryCopy(PathBuf);
+/// A recovery copy and its side files, removed on drop.
+pub(crate) struct RecoveryCopy(pub(crate) PathBuf);
 
 impl Drop for RecoveryCopy {
     fn drop(&mut self) {
@@ -1164,28 +1145,17 @@ impl Drop for RecoveryCopy {
     }
 }
 
-/// [`probe_upgrade`]'s answer for a store that needs crash recovery,
-/// read from a copy. The store's file and its journal or log are copied
-/// byte for byte beside it (the same folder, so the same volume), and the
-/// copy is opened as a writer, which runs SQLite's recovery there and
-/// puts back the last committed state. The versions come from that copy,
-/// which is then removed; the store and its side files are only read.
-fn probe_recovered_copy(path: &Path) -> Result<Option<(String, String)>, StoreError> {
+/// Byte-for-byte recovery copy of `path` (plus `-journal`/`-wal`, never
+/// `-shm`) beside it under [`crate::snapshot::with_source_gate`] (`0o600`).
+pub(crate) fn copy_for_recovery(path: &Path) -> Result<RecoveryCopy, StoreError> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     remove_stale_recovery_copies(dir, &name);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let copy = RecoveryCopy(dir.join(format!(
-        "{}{}-{nanos}.sqlite",
-        recovery_prefix(&name),
-        std::process::id()
-    )));
+        .map_or(0, |d| d.as_nanos());
+    let pid = std::process::id();
+    let copy = RecoveryCopy(dir.join(format!("{}{pid}-{nanos}.sqlite", recovery_prefix(&name))));
     copy_new(path, &copy.0)?;
     injected("recovery_copy")?;
     for end in ["-journal", "-wal"] {
@@ -1194,6 +1164,12 @@ fn probe_recovered_copy(path: &Path) -> Result<Option<(String, String)>, StoreEr
             other => other?,
         }
     }
+    Ok(copy)
+}
+
+/// [`probe_upgrade`]'s answer for a store needing crash recovery, read from a copy.
+fn probe_recovered_copy(path: &Path) -> Result<Option<(String, String)>, StoreError> {
+    let copy = copy_for_recovery(path)?;
     let probe = open_durable(
         &copy.0,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1265,28 +1241,6 @@ pub(crate) fn scan_recovery_dir(dir: &Path, visit: impl FnMut(std::fs::DirEntry)
     entries.flatten().for_each(visit);
 }
 
-/// The versions the store at `path` holds, as a label (`3+msg5`), to
-/// compare with [`build_label`]; `None` for a store that doesn't exist yet
-/// or has no schema. Read only, as [`check_on_open`] reads, and never
-/// through a writer: a hot rollback journal is an error here.
-pub fn stored_label(path: &Path) -> Result<Option<String>, StoreError> {
-    if !store_file_present(path)? {
-        return Ok(None);
-    }
-    let probe = open_durable(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    probe.set_db_config(
-        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-        true,
-    )?;
-    let Some(schema) = meta(&probe, "schema")? else {
-        return Ok(None);
-    };
-    Ok(Some(label(&schema, meta(&probe, "msg_schema")?.as_deref())))
-}
-
 #[cfg(test)]
 thread_local! {
     /// How many times [`probe_upgrade`] ran on this thread, for the tests
@@ -1315,67 +1269,10 @@ pub struct OpenCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckedStore((u64, u64));
 
-/// The checks of opening a graph, on one read-only connection that
-/// doesn't checkpoint when it closes, in one read transaction: the store
-/// opened once, not once each for the upgrade, the label and
-/// [`Store::open_read_only`]. The structure check and the upgrade come
-/// first, with the label: a store this build doesn't read is refused, and
-/// a crashed writer's hot rollback journal is
-/// [`StoreError::ReadRecoveryRequired`]. A store that needs no upgrade
-/// then gets [`Store::open_read_only`]'s checks, through the same helper:
-/// not replaced while it opened, the mail tables at this build's version,
-/// and a ttl. A store that doesn't exist yet, or has no schema, finds
-/// nothing.
-pub fn check_on_open(path: &Path) -> Result<OpenCheck, StoreError> {
-    let nothing = OpenCheck {
-        label: None,
-        upgrade: None,
-        checked: None,
-    };
-    let read = || -> Result<OpenCheck, StoreError> {
-        if !store_file_present(path)? {
-            return Ok(nothing.clone());
-        }
-        let before = crate::activity::identity_at(path)?;
-        let conn = open_durable(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )?;
-        let tx = conn.unchecked_transaction()?;
-        let upgrade = upgrade_of(&tx)?;
-        let Some(schema) = meta(&tx, "schema")? else {
-            return Ok(nothing.clone());
-        };
-        let label = Some(label(&schema, meta(&tx, "msg_schema")?.as_deref()));
-        if upgrade.is_some() {
-            return Ok(OpenCheck {
-                label,
-                upgrade,
-                checked: None,
-            });
-        }
-        if crate::activity::identity_at(path)? != before {
-            return Err(crate::activity::replaced());
-        }
-        current_ttl(&tx)?;
-        tx.finish()?;
-        Ok(OpenCheck {
-            label,
-            upgrade,
-            checked: before.map(CheckedStore),
-        })
-    };
-    read().map_err(read_only_error)
-}
-
 /// What a reader checks in a store that needs no upgrade, the same for
 /// [`check_on_open`] and [`Store::open_read_only`]: the mail tables at
 /// this build's version, and the store's ttl.
-fn current_ttl(conn: &Connection) -> Result<Ms, StoreError> {
+pub(super) fn current_ttl(conn: &Connection) -> Result<Ms, StoreError> {
     check_mail_schema(conn)?;
     let ttl: String =
         conn.query_row("SELECT value FROM meta WHERE key = 'ttl'", [], |r| r.get(0))?;
@@ -1413,7 +1310,7 @@ fn backup_path(path: &Path, from: &str, to: &str) -> PathBuf {
 /// ms a command. Set on every connection, read-only ones included, so no path
 /// opens one with weaker settings.
 pub(crate) fn open_durable(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
-    open_durable_wait(path, flags, BUSY_WAIT)
+    open_durable_wait(path, flags, BUSY_WAIT, None)
 }
 
 /// A missing/zero regular file is absent; an unreachable store link needs
@@ -1458,6 +1355,7 @@ fn open_durable_wait(
     path: &Path,
     flags: OpenFlags,
     wait: Duration,
+    lock: Option<&crate::sqlite_header::HeaderConnection>,
 ) -> rusqlite::Result<Connection> {
     // Every open of a store file, or of a copy beside it, comes through
     // here: a routed checkout's is refused before SQLite sees it.
@@ -1488,6 +1386,9 @@ fn open_durable_wait(
     let strict = flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY)
         && !path.as_os_str().is_empty()
         && store_writes_forbidden();
+    if strict {
+        strict_read::check_not_moved(lock, None)?;
+    }
     // Held from before the check to the comparison below, so a WAL deleted
     // in between can't hand its inode to the one made after it.
     let held_wal = if strict { hold_wal(path) } else { None };
@@ -1502,58 +1403,20 @@ fn open_durable_wait(
     {
         between();
     }
-    // A strict read in a process that forbids every store write (the CLI's
-    // `--read-only`) opens the -shm read-only (`readonly_shm`): SQLite then
-    // never writes it, not even a read mark after another process's commit,
-    // and reads the WAL into its own memory where the -shm can't serve it.
-    // Nor does it make one: a side file the last writer's close deleted after
-    // the check above is refused as a missing one is, with nothing created.
-    //
-    // A scoped strict read ([`without_store_writes`]: a library host's
-    // read-only graph) keeps SQLite's normal -shm open: SQLite maps one
-    // -shm per file per process, so a read-only mapping would make the
-    // host's own writable opens fail, and couldn't keep them from writing
-    // it anyway. It may take a read mark in the existing -shm, and makes
-    // no new file.
     let readonly_shm = sides.is_some() && process_forbids_store_writes();
-    let opened = (|| {
-        let conn = if readonly_shm {
-            Connection::open_with_flags(
-                crate::snapshot::file_uri(path, "readonly_shm=1"),
-                flags | OpenFlags::SQLITE_OPEN_URI,
-            )?
-        } else {
-            Connection::open_with_flags(path, flags)?
-        };
-        // Before anything else touches the file: every statement after
-        // this waits for a busy store instead of failing at once. Callers
-        // that must not wait (restore) set their own afterwards.
-        conn.busy_timeout(wait)?;
-        durable_settings(&conn)?;
-        if sides.is_some() {
-            // SQLite opens the side files at a connection's first read:
-            // read the schema cookie here, so that has happened.
-            conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
-        }
-        Ok(conn)
-    })();
+    let opened = strict_read::open_checked(path, flags, readonly_shm, wait, sides.is_some(), lock);
     // Looked at again after the read: a side file made by anything in the
     // window (there now, and not the one the check found) is reported, not
     // undone (KM1b D3).
     if let Some(before) = &sides {
-        for (end, was) in before {
-            if let Ok(now) = side_identity(&side_path(path, end))
-                && now.0
-                && now != *was
-            {
-                note_side_file_created(path, end);
-            }
-        }
+        strict_read::record_created_sides(path, before);
     }
     let conn = match (opened, &sides) {
         (Ok(conn), _) => conn,
         (Err(e), Some(_)) => {
-            strict_read::wal_sides(path)?;
+            if !strict_read::is_moved(&e) {
+                strict_read::wal_sides(path)?;
+            }
             return Err(e);
         }
         (Err(e), None) => return Err(e),
@@ -1588,6 +1451,11 @@ thread_local! {
         std::cell::RefCell::new(None);
 }
 
+#[cfg(test)]
+pub(crate) fn on_between_check_and_open(hook: impl FnOnce() + 'static) {
+    BETWEEN_CHECK_AND_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
 thread_local! {
     /// How many [`Store::open_read_only`] opens ran on this thread
     /// ([`read_only_opens_on_this_thread`]).
@@ -1602,32 +1470,7 @@ pub fn read_only_opens_on_this_thread() -> u64 {
     READ_ONLY_OPENS.with(std::cell::Cell::get)
 }
 
-/// A side file that appeared during a strict read: the store's path and
-/// which one.
-pub type SideFileCreated = (PathBuf, &'static str);
-
-thread_local! {
-    static SIDE_FILES_CREATED: std::cell::RefCell<Vec<SideFileCreated>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-fn note_side_file_created(path: &Path, end: &'static str) {
-    let created = (path.to_path_buf(), end);
-    SIDE_FILES_CREATED.with(|all| {
-        let mut all = all.borrow_mut();
-        if !all.contains(&created) {
-            all.push(created);
-        }
-    });
-}
-
-/// The side files strict reads on this thread saw appear since the last
-/// call, taken: a writer closed the store,
-/// deleting them, between a read's check and its open, and the read made
-/// new ones. Each interface reports them as warnings.
-pub fn take_side_files_created() -> Vec<SideFileCreated> {
-    SIDE_FILES_CREATED.with(|all| std::mem::take(&mut *all.borrow_mut()))
-}
+pub use strict_read::{SideFileCreated, take_side_files_created};
 
 pub(crate) fn durable_settings(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -1640,9 +1483,9 @@ pub(crate) fn durable_settings(conn: &Connection) -> rusqlite::Result<()> {
 const BUSY_WAIT: Duration = Duration::from_secs(30);
 
 /// Polling status must fail promptly even when an exclusive locker prevents reads.
-const READ_BUSY_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const READ_BUSY_WAIT: Duration = Duration::from_secs(5);
 
-fn read_only_error(error: StoreError) -> StoreError {
+pub(super) fn read_only_error(error: StoreError) -> StoreError {
     match error {
         StoreError::Sqlite(error)
             if matches!(&error, rusqlite::Error::SqliteFailure(code, _)
@@ -1897,7 +1740,7 @@ fn proof_path(copy: &Path) -> PathBuf {
 }
 
 /// Removes a copy and, in the same step, its proof.
-fn remove_copy(copy: &Path) {
+pub(crate) fn remove_copy(copy: &Path) {
     std::fs::remove_file(copy).ok();
     std::fs::remove_file(proof_path(copy)).ok();
 }
@@ -2255,16 +2098,18 @@ pub fn restore_if_head(
     restore_checked(path, copy, Some(expected_head), || {})
 }
 
-/// The restore, running `after_switch` once the store has left WAL mode
-/// (tests use it to act at that moment).
-fn restore_checked(
+/// Read-only preflight validation of a backup `copy` against the live store at
+/// `path`: checks SQLite integrity (`PRAGMA quick_check`), backup provenance
+/// (`backup_of` + `store_id` via [`copy_of`]), and schema compatibility without
+/// mutating either file.
+pub fn check_restore_source(path: &Path, copy: &Path) -> Result<(), StoreError> {
+    validate_restore_source(path, copy).map(|_| ())
+}
+
+fn validate_restore_source(
     path: &Path,
     copy: &Path,
-    expected_head: Option<&str>,
-    after_switch: impl FnOnce(),
-) -> Result<Restored, StoreError> {
-    crate::managed::fence(path)?;
-    may_write()?;
+) -> Result<(Connection, String, Option<String>, Option<String>), StoreError> {
     let refuse = |why: String| StoreError::Restore(why);
     let of = std::fs::canonicalize(path).map_err(|e| refuse(format!("{}: {e}", path.display())))?;
     let source = open_durable(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -2318,6 +2163,21 @@ fn restore_checked(
             copy.display()
         )));
     }
+    Ok((source, schema, mail, from_barrier))
+}
+
+/// The restore, running `after_switch` once the store has left WAL mode
+/// (tests use it to act at that moment).
+fn restore_checked(
+    path: &Path,
+    copy: &Path,
+    expected_head: Option<&str>,
+    after_switch: impl FnOnce(),
+) -> Result<Restored, StoreError> {
+    crate::managed::fence(path)?;
+    may_write()?;
+    let refuse = |why: String| StoreError::Restore(why);
+    let (source, schema, mail, from_barrier) = validate_restore_source(path, copy)?;
 
     let mut store = open_durable(path, OpenFlags::default())?;
     store.busy_timeout(Duration::ZERO)?;
@@ -2607,14 +2467,28 @@ impl Store {
     /// writer and return `ReadRecoveryRequired`. Each lock wait is at most 5 s.
     /// SQLite may maintain its WAL-index cache files during a read.
     pub fn open_read_only(path: &Path) -> Result<Option<Self>, StoreError> {
+        Self::open_read_only_locked(path, None)
+    }
+
+    fn open_read_only_locked(
+        path: &Path,
+        lock: Option<&crate::sqlite_header::HeaderConnection>,
+    ) -> Result<Option<Self>, StoreError> {
         crate::managed::fence(path)?;
-        Self::read_only_inner(path).map_err(read_only_error)
+        Self::read_only_inner(path, lock).map_err(read_only_error)
     }
 
     /// A guarded read handle without version validation, for diagnostics and
     /// migrations inspecting older schemas. Missing/uninitialized stores are
     /// absent; SQLite may maintain WAL-index caches, never logical contents.
     pub fn open_raw_read_only(path: &Path) -> Result<Option<Connection>, StoreError> {
+        Self::open_raw_read_only_locked(path, None)
+    }
+
+    pub(super) fn open_raw_read_only_locked(
+        path: &Path,
+        lock: Option<&crate::sqlite_header::HeaderConnection>,
+    ) -> Result<Option<Connection>, StoreError> {
         let read = || -> Result<Option<Connection>, StoreError> {
             if !store_file_present(path)? {
                 return Ok(None);
@@ -2623,11 +2497,9 @@ impl Store {
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 READ_BUSY_WAIT,
+                lock,
             )?;
-            conn.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
+            strict_read::no_ckpt_on_close(&conn)?;
             if !conn.prepare("SELECT 1 FROM sqlite_master")?.exists([])? {
                 return Ok(None);
             }
@@ -2641,22 +2513,83 @@ impl Store {
         Ok(Self::open_read_only(path)?.map(|store| store.conn))
     }
 
-    fn read_only_inner(path: &Path) -> Result<Option<Self>, StoreError> {
+    /// [`Store::open_read_only_connection`] bound to a look's SHARED lock
+    /// handle so a replacement inode is never read without its lock.
+    pub(crate) fn open_read_only_connection_locked(
+        path: &Path,
+        lock: &crate::sqlite_header::HeaderConnection,
+    ) -> Result<Option<Connection>, StoreError> {
+        Ok(Self::open_read_only_locked(path, Some(lock))?.map(|store| store.conn))
+    }
+
+    fn read_only_inner(
+        path: &Path,
+        lock: Option<&crate::sqlite_header::HeaderConnection>,
+    ) -> Result<Option<Self>, StoreError> {
         READ_ONLY_OPENS.with(|n| n.set(n.get() + 1));
+        if !store_writes_forbidden() && lock.is_none() {
+            enum Probed {
+                Store(Box<Store>),
+                Empty,
+                Fallback,
+            }
+            let live = |canonical: &Path,
+                        hdr: &crate::sqlite_header::HeaderConnection,
+                        gated: (u64, u64)|
+             -> Result<Probed, StoreError> {
+                let Some(conn) = Self::open_raw_read_only_locked(canonical, Some(hdr))? else {
+                    return Ok(Probed::Empty);
+                };
+                if crate::activity::identity_at(path)? != Some(gated) {
+                    return Err(crate::activity::replaced());
+                }
+                let Some(ttl) = strict_read::validate_read_only_connection(&conn)? else {
+                    return Ok(Probed::Empty);
+                };
+                Ok(Probed::Store(Box::new(Self {
+                    conn,
+                    file: Some(gated),
+                    ttl,
+                    backup: None,
+                    backup_weak: false,
+                    created_weak: false,
+                    ack_grace_ms: 0,
+                    pure_reads: true,
+                    role_clock: mdkg_format::time::now_ms,
+                    cancel: None,
+                    _closed: crate::idle_look::CloseRing::default(),
+                })))
+            };
+            match crate::idle_look::probe_idle_wal_or_live(
+                path,
+                |conn, _| match strict_read::validate_read_only_connection(conn)? {
+                    None => Ok(Probed::Empty),
+                    // Schema is current and valid on a cold WAL store: return
+                    // Fallback so the caller opens a normal live Store handle
+                    // (a schema-8 cold store already errored above with
+                    // ReadUpgradeRequired before creating any sidecars!).
+                    Some(_) => Ok(Probed::Fallback),
+                },
+                live,
+            )? {
+                crate::idle_look::ProbeOutcome::Handled(Probed::Store(s)) => return Ok(Some(*s)),
+                crate::idle_look::ProbeOutcome::Handled(Probed::Empty)
+                | crate::idle_look::ProbeOutcome::Absent => return Ok(None),
+                crate::idle_look::ProbeOutcome::Handled(Probed::Fallback)
+                | crate::idle_look::ProbeOutcome::NormalOpen => {}
+            }
+        }
         let before = crate::activity::identity_at(path)?;
-        let Some(conn) = Self::open_raw_read_only(path)? else {
+        let Some(conn) = Self::open_raw_read_only_locked(path, lock)? else {
             return Ok(None);
         };
         let file = crate::activity::identity_at(path)?;
         if before != file {
             return Err(crate::activity::replaced());
         }
-        let tx = conn.unchecked_transaction()?;
-        if let Some((from, to)) = upgrade_of(&tx)? {
-            return Err(StoreError::ReadUpgradeRequired { from, to });
-        }
-        let ttl = current_ttl(&tx)?;
-        tx.finish()?;
+        let Some(ttl) = strict_read::validate_read_only_connection(&conn)? else {
+            return Ok(None);
+        };
         Ok(Some(Self {
             conn,
             file,
@@ -2668,6 +2601,7 @@ impl Store {
             pure_reads: true,
             role_clock: mdkg_format::time::now_ms,
             cancel: None,
+            _closed: crate::idle_look::CloseRing::default(),
         }))
     }
 
@@ -2908,6 +2842,7 @@ impl Store {
                 pure_reads: false,
                 role_clock: mdkg_format::time::now_ms,
                 cancel: None,
+                _closed: crate::idle_look::CloseRing::writable(path),
             }),
             Err(e) => {
                 // The copy goes only when the upgrade failed before its
@@ -3080,64 +3015,6 @@ impl Store {
 
     pub fn ttl(&self) -> Ms {
         self.ttl
-    }
-
-    pub(crate) fn save(
-        tx: &Transaction<'_>,
-        seq: i64,
-        command: &Command,
-        outcome: &Outcome,
-        coordinator: &mut Coordinator,
-    ) -> Result<(), StoreError> {
-        tx.execute(
-            "INSERT INTO journal (seq, command, outcome) VALUES (?1, ?2, ?3)",
-            params![
-                seq,
-                serde_json::to_string(command)?,
-                serde_json::to_string(outcome)?
-            ],
-        )?;
-        crate::log::append_command(tx, seq, command, outcome, coordinator)?;
-        if let (
-            Command::SetWork {
-                leaf,
-                status: Some(status),
-                changeset: Some(id),
-                ..
-            },
-            Outcome::Done,
-        ) = (command, outcome)
-            && status == "done"
-        {
-            let changeset = coordinator.changesets().find(|c| &c.id == id);
-            let node = changeset
-                .and_then(|c| coordinator.lease(&c.lease))
-                .and_then(|l| l.node.as_deref())
-                .unwrap_or(leaf.as_str());
-            let revision = changeset
-                .and_then(|c| c.changes.get(leaf))
-                .and_then(Option::as_ref)
-                .cloned()
-                .unwrap_or_else(|| {
-                    changeset.and_then(|c| c.source.as_ref()).map_or_else(
-                        || format!("changeset:{id}"),
-                        |s| format!("commit:{}", s.commit),
-                    )
-                });
-            crate::activity::record_completion(tx, seq, leaf.as_str(), node, &revision)?;
-        }
-        for event in coordinator.drain_events() {
-            tx.execute(
-                "INSERT INTO events (seq, event) VALUES (?1, ?2)",
-                params![seq, serde_json::to_string(&event)?],
-            )?;
-        }
-        tx.execute(
-            "INSERT INTO state (id, seq, coordinator) VALUES (1, ?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, coordinator = excluded.coordinator",
-            params![seq, serde_json::to_string(coordinator)?],
-        )?;
-        Ok(())
     }
 
     /// Applies one command and records it.
@@ -3313,6 +3190,27 @@ impl Store {
         self.execute_built_chain(build, next, None, check)
     }
 
+    /// Like [`Store::execute_with_chain`], except `build` returns `Ok(None)`
+    /// when the locked state needs no command: the transaction is dropped with
+    /// nothing written and this returns `Ok(None)`.
+    pub fn execute_with_optional_chain(
+        &mut self,
+        build: impl FnOnce(&Coordinator) -> Result<Option<Command>, StoreError>,
+        next: impl FnMut(&Coordinator, &Outcome) -> Option<Command>,
+        check: Option<BeforeCommit<'_>>,
+    ) -> Result<Option<ChainOutcomes>, StoreError> {
+        let ttl = self.ttl;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::wake::attribute(&tx);
+        let (seq, coordinator) = load(&tx, ttl)?;
+        let Some(first) = build(&coordinator)? else {
+            return Ok(None);
+        };
+        Self::commit_chain(tx, seq, coordinator, &first, next, None, check).map(Some)
+    }
+
     fn execute_chain_completed(
         &mut self,
         first: &Command,
@@ -3326,7 +3224,7 @@ impl Store {
     fn execute_built_chain(
         &mut self,
         build: impl FnOnce(&Coordinator) -> Result<Command, StoreError>,
-        mut next: impl FnMut(&Coordinator, &Outcome) -> Option<Command>,
+        next: impl FnMut(&Coordinator, &Outcome) -> Option<Command>,
         completion: Option<(&str, &str)>,
         check: Option<BeforeCommit<'_>>,
     ) -> Result<ChainOutcomes, StoreError> {
@@ -3335,15 +3233,27 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::wake::attribute(&tx);
-        let (mut seq, mut coordinator) = load(&tx, ttl)?;
-        let first = &build(&coordinator)?;
+        let (seq, coordinator) = load(&tx, ttl)?;
+        let first = build(&coordinator)?;
+        Self::commit_chain(tx, seq, coordinator, &first, next, completion, check)
+    }
+
+    fn commit_chain(
+        tx: Transaction<'_>,
+        mut seq: i64,
+        mut coordinator: Coordinator,
+        first: &Command,
+        mut next: impl FnMut(&Coordinator, &Outcome) -> Option<Command>,
+        completion: Option<(&str, &str)>,
+        check: Option<BeforeCommit<'_>>,
+    ) -> Result<ChainOutcomes, StoreError> {
         if may_show_mail(first) {
             crate::wake::rings_everyone();
         }
         let mut outcome = coordinator.apply(first);
         let first_seq = seq + 1;
         seq += 1;
-        Self::save(&tx, seq, first, &outcome, &mut coordinator)?;
+        Self::save_record(&tx, seq, first, &outcome, &mut coordinator)?;
         let mut outcomes = vec![outcome.clone()];
         while let Some(command) = next(&coordinator, &outcome) {
             if may_show_mail(&command) {
@@ -3360,8 +3270,9 @@ impl Store {
                 });
             }
             seq += 1;
-            Self::save(&tx, seq, &command, &outcome, &mut coordinator)?;
+            Self::save_record(&tx, seq, &command, &outcome, &mut coordinator)?;
         }
+        Self::save_snapshot(&tx, seq, &coordinator)?;
         let all = outcomes.iter().all(|o| o.error().is_none());
         if all
             && let Some((node, revision)) = completion

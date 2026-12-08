@@ -690,14 +690,12 @@ fn a_cache_that_cant_be_written_still_lets_validate_check_the_bytes() {
     let mut want = vec![
         e("source.drift", 1),
         e("source.missing_anchor", 2),
-        warn("io.write_failed", 1),
-        warn("io.write_failed", 2),
         warn("source.machine_local", 1),
         warn("source.machine_local", 2),
     ];
     want.sort();
     assert_eq!(codes, want);
-    // `resolve` itself still reports the cache it couldn't write.
+    // `resolve` itself still writes to the cache and reports when it can't.
     assert!(sources.resolve("one", "docs/guide.md").is_err());
 }
 

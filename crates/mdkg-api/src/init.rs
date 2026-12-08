@@ -21,8 +21,13 @@
 //! init stopped halfway runs again over what it had written.
 
 mod fetched;
+mod readme;
 pub use fetched::{Fetched, missing_config_hint};
 use fetched::{LEGACY_PERSONAL_REF, PERSONAL_REF, refuse_fork};
+pub use readme::{
+    StockRefGuide, is_stock_checkout_readme, is_stock_ref_readme, ref_readme, ref_readme_for,
+    stock_ref_guide,
+};
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -57,55 +62,6 @@ pub const WORKFLOW_SKILL: &str = include_str!("workflow_skill.md");
 pub const WORKFLOW_PATH: &str = ".mdkg/skills/mdkg-workflow/SKILL.md";
 pub const README_PATH: &str = ".mdkg/README.md";
 pub const INIT_README: &str = include_str!("init_readme.md");
-/// Ref mode's "Start agents" section, in place of the checkout's.
-const REF_START: &str = include_str!("init_readme_ref.md");
-
-/// The guide ref mode commits to the graph ref: [`INIT_README`] with its
-/// "Start agents" section (a graph checkout, merges into `main`) replaced
-/// by ref mode's (publishes to the graph ref, no merge), and its skill
-/// steps replaced: in ref mode install refreshes the mirrors from the
-/// graph ref, `skills sync` refuses there, and `skills add` publishes to
-/// the graph ref. It opens with a lead for agents, who find no `.mdkg`
-/// folder in a ref-mode checkout to tell them the project uses mdkg.
-pub fn ref_readme() -> String {
-    const REPLACED: [(&str, &str); 4] = [
-        (
-            "# Project memory and agent setup\n\n",
-            "# Project memory and agent setup\n\n\
-             Agents: read `mdkg skills show mdkg-workflow` before any task (in a\n\
-             launcher turn, `\"$MDKG_BIN\" skills show mdkg-workflow`). Never run\n\
-             `mdkg init` in an existing clone: it would start a second graph.\n\n",
-        ),
-        ("\nmdkg skills sync\nmdkg doctor\n", "\nmdkg doctor\n"),
-        (
-            "Edit canonical skills in\n`.mdkg/skills/`, then run `mdkg skills sync` to refresh \
-             the enabled mirrors.\n",
-            "Canonical skills are in\n`.mdkg/skills/` on the graph ref, not in this checkout. \
-             `mdkg install`\nrefreshes the enabled mirrors from the graph ref; `mdkg skills \
-             sync` refuses\nhere.\n",
-        ),
-        (
-            "With\n`--graph-only`, the skill is omitted; add it later with\n`mdkg skills add \
-             mdkg-workflow`.\n",
-            "With\n`--graph-only`, the skill is omitted; add it later with\n`mdkg skills add \
-             mdkg-workflow`, which publishes it on the graph ref; once a skill\nmirror is \
-             enabled (`mdkg install --enable skills:.agents/skills`),\n`mdkg install` \
-             mirrors it.\n",
-        ),
-    ];
-    let mut guide = INIT_README.to_owned();
-    for (from, to) in REPLACED {
-        assert!(guide.contains(from), "the guide has {from:?}");
-        guide = guide.replacen(from, to, 1);
-    }
-    let start = guide
-        .find("## Start agents\n")
-        .expect("the guide has a Start agents section");
-    let end = guide
-        .find("## Work with the graph\n")
-        .expect("the guide has a Work with the graph section");
-    format!("{}{REF_START}\n{}", &guide[..start], &guide[end..])
-}
 
 /// The folders init stages files in.
 const STAGED_IN: [&str; 3] = [".", ".mdkg", ".mdkg/skills"];
@@ -1232,7 +1188,10 @@ fn init_ref(
     if !args.graph_only {
         planned.push((WORKFLOW_PATH, WORKFLOW_SKILL.into()));
     }
-    planned.push((README_PATH, ref_readme()));
+    let setup_kind = args
+        .setup
+        .unwrap_or_else(|| crate::setup::inferred(&top, Some(graph)));
+    planned.push((README_PATH, ref_readme_for(Some(setup_kind))));
     planned.push((CONFIG_PATH, config_text(&graph_id, work, args)));
     let files: Vec<InitFile> = planned
         .iter()

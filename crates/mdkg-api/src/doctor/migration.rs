@@ -9,12 +9,24 @@ use serde_json::Value;
 use std::path::Path;
 
 /// Runs the hardened Git command and returns its stdout on success.
+/// `git diff --no-index` reports differences with exit code 1, which is
+/// accepted only when stdout holds diff output and stderr is empty (so
+/// missing/unreadable input errors that also exit 1 still fail).
 pub fn run(top: &Path, args: &[&str], input: Option<&[u8]>) -> std::io::Result<Vec<u8>> {
     let out = mdkg_git::command(top).args(args).run(input)?;
-    if !out.status.success() {
+    let mut rest = args;
+    while rest.len() >= 2 && matches!(rest[0], "-c" | "-C") {
+        rest = &rest[2..];
+    }
+    let diff_no_index = rest.starts_with(&["diff", "--no-index"]);
+    let diff_ok = diff_no_index
+        && out.status.code() == Some(1)
+        && !out.stdout.is_empty()
+        && out.stderr.is_empty();
+    if !(out.status.success() || diff_ok) {
         return Err(std::io::Error::other(format!(
             "git {} failed: {}",
-            args.first().copied().unwrap_or("git"),
+            rest.first().copied().unwrap_or("git"),
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }

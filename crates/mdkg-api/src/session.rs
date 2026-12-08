@@ -17,7 +17,13 @@
 //!   leases do. `touch` renews those leases, and an external session's
 //!   move to done, closed or interrupted re-opens its claims.
 //! - Reads (`list`, `show`) answer from the rows; a graph with no store,
-//!   or none with sessions yet, lists none.
+//!   or none with sessions yet, lists none. `turns` and `events` page
+//!   through one session's turns and transitions from a cursor
+//!   ([`pages`]).
+
+mod pages;
+pub use pages::{EventsData, PageRequest, PagedTurn, SessionEventData, TurnsData};
+pub(crate) use pages::{events, turns};
 
 use mdkg_coord_sqlite::session::{
     BootDispositionKind, BootDispositionRow, BootDispositionSpec, Booted, Filter, Moved, OpenSpec,
@@ -1137,5 +1143,68 @@ mod tests {
             .data
             .unwrap();
         assert_eq!(after["sessions"].as_array().unwrap().len(), 0);
+    }
+
+    /// `session.turns` and `session.events` through the kernel, with
+    /// `limit` and `after` given as text, as a served query gives them.
+    #[test]
+    fn api_session_pages_take_text_arguments_and_refuse_a_bad_limit() {
+        let (_s, _k, graph) = fixture("pages");
+        let run =
+            |op: &'static str, body: serde_json::Value| call(&graph).run(op, &Request { op, body });
+        assert!(
+            run("session.boot", json!({"boot_id": "b1"}))
+                .failure
+                .is_none()
+        );
+        let opened = run(
+            "session.open",
+            json!({"incarnation": 1, "key": "k1", "type": "worker"}),
+        );
+        let id = opened.data.unwrap()["session"]["session"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for (key, n) in [("l1", 1), ("l2", 2)] {
+            for body in [
+                json!({"session": id, "to": "starting", "key": key, "incarnation": 1}),
+                json!({"session": id, "to": "running", "turn": n, "pid": 7, "pid_start": "st", "boot_id": "b1", "incarnation": 1}),
+                json!({"session": id, "to": "waiting", "reason": "answer", "incarnation": 1}),
+            ] {
+                let moved = run("session.transition", body);
+                assert!(moved.failure.is_none(), "{moved:?}");
+            }
+        }
+        let first = run("session.turns", json!({"session": id, "limit": "1"}));
+        let first = first.data.expect("a page");
+        assert_eq!(first["turns"][0]["turn"], 1, "{first}");
+        assert_eq!(first["more"], true, "{first}");
+        let next = run(
+            "session.turns",
+            json!({"session": id, "after": first["cursor"], "limit": "5"}),
+        )
+        .data
+        .expect("a page");
+        assert_eq!(next["turns"].as_array().unwrap().len(), 1, "{next}");
+        assert_eq!(next["turns"][0]["turn"], 2, "{next}");
+        assert_eq!(next["more"], false, "{next}");
+        let events = run("session.events", json!({"session": id}))
+            .data
+            .expect("a page");
+        assert_eq!(events["events"].as_array().unwrap().len(), 7, "{events}");
+        assert_eq!(events["events"][0]["type"], "mdkg.session.planned");
+        for limit in [json!(0), json!("1001"), json!(-1)] {
+            let refused = run("session.events", json!({"session": id, "limit": limit}));
+            assert_eq!(
+                refused.diagnostics[0].code,
+                Code::UsageInvalidArguments,
+                "{limit}"
+            );
+        }
+        let refused = run(
+            "session.events",
+            json!({"session": id, "after": first["cursor"]}),
+        );
+        assert_eq!(refused.diagnostics[0].code, Code::ApiBadCursor);
     }
 }

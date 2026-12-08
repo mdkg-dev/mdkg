@@ -7143,7 +7143,13 @@ fn a_wait_wakes_on_the_doorbell_at_p99_within_100_ms() {
         let waiter = spawn_wait(
             &wb,
             "b",
-            &["--timeout", "20", "--after", &after.to_string()],
+            &[
+                "--timeout",
+                "20",
+                "--after",
+                &after.to_string(),
+                "--no-mark",
+            ],
             &slow,
         );
         wait_until_armed(&path, 1);
@@ -7206,7 +7212,8 @@ fn a_wait_without_its_doorbell_polls_and_says_so() {
             .is_some_and(|m| m.contains("MDKG_WAKE=poll")),
         "{out}"
     );
-    // A timeout carries it too.
+    // Ack the delivered message so a level-triggered wait times out; a timeout carries the note too.
+    ok(&wb, "b", 3, &["msg", "ack", "polled"]);
     let (code, out) = envelope_of(spawn_wait(
         &wb,
         "b",
@@ -7977,4 +7984,1109 @@ fn text_ack_names_a_superseded_delivery() {
         !text.contains("acked old") && !text.contains("never listed"),
         "{text}"
     );
+}
+
+/// Runs mdkg as `actor` with `stdin_bytes` piped to stdin: (exit code, envelope).
+fn run_with_stdin(
+    worktree: &Path,
+    actor: &str,
+    now: u64,
+    args: &[&str],
+    stdin_bytes: &[u8],
+) -> (i32, Value) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(worktree)
+        .args(["--as", actor])
+        .args(args)
+        .arg("--json")
+        .env("MDKG_NOW_MS", now.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mdkg");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        let _ = stdin.write_all(stdin_bytes);
+    }
+    let out = child.wait_with_output().expect("wait mdkg");
+    let envelope: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "not JSON: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    common::conforms_envelope(&envelope);
+    (out.status.code().unwrap_or(-1), envelope)
+}
+
+#[test]
+fn msg_send_text_file_and_stdin_preserve_literal_markdown_verbatim() {
+    let (dir, wa, wb) = two_worktrees();
+    let payload_stdin = concat!(
+        "# Handoff `literal` $(not_executed)\n\n",
+        "Single 'quotes', \"double quotes\", and \\\"escaped\\\".\n",
+        "Vars: $HOME ${USER} $MDKG_ACTOR $PATH $0\n",
+        "Printf: %s %d %n %%\n",
+        "Literal escapes: \\n \\t \\\\ \\0\n\n",
+        "```sh\n",
+        "echo \"$(rm -rf /nonexistent)\" `id` '$VAR'\n",
+        "```\n",
+    );
+    let payload_file = concat!(
+        "## File body `tick` $(sub)\n",
+        "line with 'single' \"double\" $VAR %s \\n\r\n",
+        "final line without trailing newline",
+    );
+
+    let (code, sent_stdin) = run_with_stdin(
+        &wa,
+        "a",
+        1,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--id",
+            "lit-stdin",
+            "--text-file",
+            "-",
+        ],
+        payload_stdin.as_bytes(),
+    );
+    assert_eq!(code, 0, "{sent_stdin}");
+    assert_eq!(
+        sent_stdin["data"]["message"]["parts"],
+        json!([{"kind": "text", "text": payload_stdin}])
+    );
+
+    let body_path = dir.0.join("literal-body.md");
+    fs::write(&body_path, payload_file).expect("write body file");
+    let body_arg = body_path.to_str().expect("utf-8 path");
+    let sent_file = ok(
+        &wa,
+        "a",
+        2,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--id",
+            "lit-file",
+            "--text-file",
+            body_arg,
+        ],
+    );
+    assert_eq!(
+        sent_file["data"]["message"]["parts"],
+        json!([{"kind": "text", "text": payload_file}])
+    );
+
+    let prefix = "prefix `raw` $(cmd) 'q' \"dq\" $VAR %s \\n";
+    let (code, sent_combo) = run_with_stdin(
+        &wa,
+        "a",
+        3,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--id",
+            "lit-combo",
+            "--text",
+            prefix,
+            "--text-file",
+            "-",
+        ],
+        payload_file.as_bytes(),
+    );
+    assert_eq!(code, 0, "{sent_combo}");
+    assert_eq!(
+        sent_combo["data"]["message"]["parts"],
+        json!([
+            {"kind": "text", "text": prefix},
+            {"kind": "text", "text": payload_file},
+        ])
+    );
+
+    #[cfg(unix)]
+    {
+        let link_path = dir.0.join("literal-link.md");
+        std::os::unix::fs::symlink(&body_path, &link_path).expect("symlink");
+        let sent_link = ok(
+            &wa,
+            "a",
+            4,
+            &[
+                "msg",
+                "send",
+                "--to",
+                "b",
+                "--kind",
+                "note",
+                "--id",
+                "lit-link",
+                "--text-file",
+                link_path.to_str().expect("utf-8 link"),
+            ],
+        );
+        assert_eq!(
+            sent_link["data"]["message"]["parts"],
+            json!([{"kind": "text", "text": payload_file}])
+        );
+    }
+
+    // Read back via `msg inbox --json` and `msg thread --json`: exact byte-for-byte match.
+    let inbox = ok(&wb, "b", 5, &["msg", "inbox", "--no-mark"]);
+    let find = |id: &str| -> Value {
+        inbox["data"]["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|m| m["messageId"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} missing in inbox: {inbox}"))
+    };
+    assert_eq!(find("lit-stdin")["parts"][0]["text"], payload_stdin);
+    assert_eq!(find("lit-file")["parts"][0]["text"], payload_file);
+    assert_eq!(find("lit-combo")["parts"][0]["text"], prefix);
+    assert_eq!(find("lit-combo")["parts"][1]["text"], payload_file);
+
+    for (id, expected) in [("lit-stdin", payload_stdin), ("lit-file", payload_file)] {
+        let thread = ok(&wb, "b", 6, &["msg", "thread", id, "--no-mark"]);
+        let m = &thread["data"]["messages"][0];
+        assert_eq!(m["parts"][0]["text"], expected, "{id} parts");
+        assert_eq!(m["text"], expected, "{id} text");
+    }
+
+    // Plain text output keeps the Markdown/shell tokens intact too.
+    let plain = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(&wb)
+        .args(["--as", "b", "msg", "thread", "lit-stdin", "--no-mark"])
+        .env("MDKG_NOW_MS", "7")
+        .output()
+        .expect("run plain thread");
+    assert!(plain.status.success());
+    let stdout = String::from_utf8_lossy(&plain.stdout);
+    assert!(stdout.contains("$(not_executed)"), "{stdout}");
+    assert!(stdout.contains("$HOME ${USER} $MDKG_ACTOR"), "{stdout}");
+    assert!(stdout.contains("%s %d %n %%"), "{stdout}");
+    assert!(stdout.contains("\\n \\t \\\\ \\0"), "{stdout}");
+
+    // Oversized and invalid-UTF-8 stdin fail closed with zero extra rows.
+    let count_before = ids(&ok(&wb, "b", 8, &["msg", "inbox", "--no-mark"])).len();
+    let (code, too_big) = run_with_stdin(
+        &wa,
+        "a",
+        9,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--text-file",
+            "-",
+        ],
+        &vec![b'x'; 70_000],
+    );
+    assert_eq!((code, codes(&too_big)), (1, vec!["msg.too_large".into()]));
+    let (code, bad_utf8) = run_with_stdin(
+        &wa,
+        "a",
+        10,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--text-file",
+            "-",
+        ],
+        &[0xff, 0xfe, 0x80],
+    );
+    assert_eq!((code, codes(&bad_utf8)), (4, vec!["io.read_failed".into()]));
+    let count_after = ids(&ok(&wb, "b", 11, &["msg", "inbox", "--no-mark"])).len();
+    assert_eq!(count_before, count_after);
+
+    #[cfg(unix)]
+    {
+        let fifo = dir.0.join("cli-no-writer.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+        assert!(status.success(), "mkfifo");
+        let (code, refused) = run(
+            &wa,
+            "a",
+            12,
+            &[
+                "msg",
+                "send",
+                "--to",
+                "b",
+                "--kind",
+                "note",
+                "--text-file",
+                fifo.to_str().expect("utf-8 fifo"),
+            ],
+        );
+        assert_eq!((code, codes(&refused)), (4, vec!["io.read_failed".into()]));
+    }
+}
+
+fn sqlite_and_wal_bytes(store_path: &Path) -> (Vec<u8>, Option<Vec<u8>>) {
+    let wal_path = PathBuf::from(format!("{}-wal", store_path.display()));
+    let db = fs::read(store_path).expect("read sqlite");
+    let wal = wal_path
+        .exists()
+        .then(|| fs::read(&wal_path).expect("read wal"));
+    (db, wal)
+}
+
+fn sqlite_row_counts(store_path: &Path) -> (i64, i64) {
+    let conn = rusqlite::Connection::open_with_flags(
+        store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open readonly");
+    let msgs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("count msg_messages");
+    let dels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_deliveries", [], |r| r.get(0))
+        .expect("count msg_deliveries");
+    (msgs, dels)
+}
+
+#[test]
+fn msg_send_refuses_flag_shaped_recipients_without_mutating_store() {
+    let (dir, wa, wb) = two_worktrees();
+    let store_path = dir.0.join("repo/.git/mdkg/coord.sqlite");
+    assert!(!store_path.exists(), "fresh repo has no store yet");
+
+    let flag_cases: &[&[&str]] = &[
+        &["msg", "send", "--to=-foo", "--kind", "note", "--text", "hi"],
+        &[
+            "msg",
+            "send",
+            "--to=--kind",
+            "--kind",
+            "note",
+            "--text",
+            "hi",
+        ],
+        &[
+            "msg",
+            "send",
+            "--to=--body",
+            "--kind",
+            "note",
+            "--text",
+            "hi",
+        ],
+        &[
+            "msg", "send", "--to", "-foo", "--kind", "note", "--text", "hi",
+        ],
+        &[
+            "msg", "send", "--to", "--body", "--kind", "note", "--text", "hi",
+        ],
+        &["msg", "send", "--to", "-", "--kind", "note", "--text", "hi"],
+        &[
+            "msg",
+            "send",
+            "--to",
+            "peer-root,--text",
+            "--kind",
+            "note",
+            "--text",
+            "hi",
+        ],
+        &[
+            "msg", "send", "--to", "b,-bob", "--kind", "note", "--text", "hi",
+        ],
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b,--flag-secret-token",
+            "--kind",
+            "note",
+            "--text",
+            "hi",
+        ],
+        &["msg", "forward", "seed-1", "--to", "-foo"],
+        &["msg", "forward", "seed-1", "--to", "--body"],
+        &["channel", "create", "dev", "--member", "--flag"],
+        &["channel", "join", "dev", "--member", "-bob"],
+        &[
+            "msg",
+            "relay-in",
+            "--source-graph",
+            "0192f3a0-0000-7000-8000-000000000009",
+            "--source-id",
+            "src-1",
+            "--from",
+            "peer",
+            "--to",
+            "-foo",
+            "--kind",
+            "note",
+            "--text-file",
+            "unused.txt",
+        ],
+    ];
+    for args in flag_cases {
+        let (code, out) = run(&wa, "a", 1, args);
+        assert_eq!(
+            (code, codes(&out)),
+            (1, vec!["recipient.flag_shaped".to_string()]),
+            "{args:?}: {out}"
+        );
+        assert!(
+            !out.to_string().contains("flag-secret-token"),
+            "must not echo typed token: {out}"
+        );
+    }
+
+    // Invalid mailbox syntax fails closed with msg.bad_id (including empty --to on forward).
+    for args in [
+        &[
+            "msg", "send", "--to", "bad name", "--kind", "note", "--text", "hi",
+        ][..],
+        &["msg", "send", "--to", "", "--kind", "note", "--text", "hi"],
+        &[
+            "msg", "send", "--to", "run:b", "--kind", "note", "--text", "hi",
+        ],
+        &["msg", "forward", "seed-1", "--to", ""],
+    ] {
+        let (code, out) = run(&wa, "a", 1, args);
+        assert_eq!(
+            (code, codes(&out)),
+            (1, vec!["msg.bad_id".to_string()]),
+            "{args:?}: {out}"
+        );
+    }
+    assert!(
+        !store_path.exists(),
+        "refused sends/forwards/channels/relays must not create the coordinator store"
+    );
+
+    // Seed one valid message, hold a read transaction so a second seed leaves live WAL frames
+    // uncheckpointed, then re-verify refusals leave sqlite + live WAL + row counts untouched.
+    ok(
+        &wa,
+        "a",
+        2,
+        &[
+            "msg", "send", "--to", "b", "--kind", "note", "--id", "seed-1", "--text", "ok",
+        ],
+    );
+    let wal_hold = rusqlite::Connection::open_with_flags(
+        &store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("wal reader");
+    wal_hold.execute_batch("BEGIN DEFERRED;").expect("begin");
+    let _: i64 = wal_hold
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("pin wal");
+    ok(
+        &wa,
+        "a",
+        2,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--id",
+            "seed-2",
+            "--text",
+            "wal-frame",
+        ],
+    );
+    let (before_db, before_wal) = sqlite_and_wal_bytes(&store_path);
+    assert!(
+        before_wal.as_ref().is_some_and(|w| !w.is_empty()),
+        "WAL must be present and non-empty while reader holds a transaction"
+    );
+    for args in flag_cases {
+        let (code, out) = run(&wa, "a", 3, args);
+        assert_eq!(
+            (code, codes(&out)),
+            (1, vec!["recipient.flag_shaped".to_string()]),
+            "{args:?}: {out}"
+        );
+    }
+    let (after_db, after_wal) = sqlite_and_wal_bytes(&store_path);
+    assert!(
+        after_wal.as_ref().is_some_and(|w| !w.is_empty()),
+        "live WAL must remain present and non-empty while reader stays open"
+    );
+    assert_eq!(
+        before_db, after_db,
+        "flag-shaped sends must leave coord.sqlite byte-for-byte unchanged"
+    );
+    assert_eq!(
+        before_wal, after_wal,
+        "flag-shaped sends must leave coord.sqlite-wal byte-for-byte unchanged"
+    );
+    drop(wal_hold);
+    assert_eq!(sqlite_row_counts(&store_path), (2, 2));
+    let inbox = ok(&wb, "b", 4, &["msg", "inbox", "--no-mark"]);
+    assert_eq!(ids(&inbox), vec!["seed-1", "seed-2"]);
+}
+
+#[test]
+fn ref_mode_pending_intent_not_replayed_on_implicit_dashed_actor_or_peer_or_conflict() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::Stdio;
+
+    let mdkg_bin = env!("CARGO_BIN_EXE_mdkg");
+    let git_out = |dir: &Path, args: &[&str]| -> String {
+        let out = isolated(Command::new("git").arg("-C").arg(dir).args(args))
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .expect("utf-8")
+            .trim()
+            .to_owned()
+    };
+
+    let dir = scratch();
+    let repo = dir.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    test_git::init(&repo, "main");
+    sh(
+        &repo,
+        &["config", "mdkg.graph.ref", "refs/heads/mdkg-workspace"],
+    );
+    fs::write(repo.join("README.md"), "hi\n").unwrap();
+    sh(&repo, &["add", "README.md"]);
+    test_git::commit(&repo, &["-q", "-m", "init"]);
+
+    let init = isolated(&mut Command::new(mdkg_bin))
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "init",
+            "--work",
+            "shared",
+            "--json",
+        ])
+        .output()
+        .expect("init ref mode");
+    assert!(init.status.success(), "{init:?}");
+
+    // Enroll `lane-a` on the graph ref so `--peer mac` validates its enrollment cleanly.
+    let gwt = dir.0.join("graph-enroll");
+    sh(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            gwt.to_str().unwrap(),
+            "mdkg-workspace",
+        ],
+    );
+    fs::create_dir_all(gwt.join(".mdkg/agents")).unwrap();
+    fs::write(
+        gwt.join(".mdkg/agents/lane-a.json"),
+        r#"{"schema":"mdkg.agent.v1"}"#,
+    )
+    .unwrap();
+    sh(&gwt, &["add", ".mdkg/agents/lane-a.json"]);
+    test_git::commit(&gwt, &["-q", "-m", "enroll lane-a"]);
+    sh(&repo, &["worktree", "remove", gwt.to_str().unwrap()]);
+
+    // Read graph_id from committed graph ref config and enroll peer "mac" in XDG_CONFIG_HOME.
+    let cfg_json = git_out(
+        &repo,
+        &["show", "refs/heads/mdkg-workspace:.mdkg/config.json"],
+    );
+    let cfg: Value = serde_json::from_str(&cfg_json).expect("config json");
+    let graph_id = cfg["graph_id"].as_str().expect("graph_id").to_owned();
+
+    // Create a worktree whose folder basename starts with '-' for the implicit-actor test (B1.2).
+    let dashed_wt = dir.0.join("-dashed-wt");
+    sh(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "dashed-branch",
+            dashed_wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+
+    // Seed a replayable pending intent via MDKG_CRASH_AFTER=recorded.
+    let tip_before = git_out(&repo, &["rev-parse", "refs/heads/mdkg-workspace"]);
+    let crash = isolated(&mut Command::new(mdkg_bin))
+        .current_dir(&repo)
+        .env("MDKG_CRASH_AFTER", "recorded")
+        .env_remove("MDKG_ACTOR")
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "--as",
+            "orchestrator",
+            "config",
+            "set",
+            "coordination.messages.ack_grace_days",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("seed pending intent");
+    assert_eq!(crash.status.code(), Some(86), "{crash:?}");
+    assert_eq!(
+        git_out(&repo, &["rev-parse", "refs/heads/mdkg-workspace"]),
+        tip_before,
+        "intent recorded but not yet published"
+    );
+    let git_common = repo.join(".git");
+    assert_eq!(
+        mdkg_graph::intent::pending_count_read_only(&git_common).expect("pending count"),
+        1,
+        "exactly one pending intent seeded"
+    );
+    let store_path = git_common.join("mdkg/coord.sqlite");
+    let store_before = store_path
+        .exists()
+        .then(|| sqlite_and_wal_bytes(&store_path));
+
+    let assert_untouched = |label: &str| {
+        assert_eq!(
+            git_out(&repo, &["rev-parse", "refs/heads/mdkg-workspace"]),
+            tip_before,
+            "{label}: graph ref tip must not advance"
+        );
+        assert_eq!(
+            mdkg_graph::intent::pending_count_read_only(&git_common).expect("pending count"),
+            1,
+            "{label}: pending intent must remain un-replayed"
+        );
+        let store_after = store_path
+            .exists()
+            .then(|| sqlite_and_wal_bytes(&store_path));
+        assert_eq!(
+            store_after, store_before,
+            "{label}: coordinator store bytes must not change"
+        );
+    };
+
+    // B1.2: implicit dashed worktree basename on channel create / self-join refuses before bind().
+    for args in [
+        &["channel", "create", "dev", "--json"][..],
+        &["channel", "join", "dev", "--json"],
+    ] {
+        let out = isolated(&mut Command::new(mdkg_bin))
+            .current_dir(&dashed_wt)
+            .env_remove("MDKG_ACTOR")
+            .args(args)
+            .output()
+            .expect("dashed wt channel cmd");
+        let parsed: Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(
+            (out.status.code(), codes(&parsed)),
+            (Some(1), vec!["recipient.flag_shaped".to_string()]),
+            "{args:?}: {parsed}"
+        );
+        assert_untouched("implicit dashed worktree actor");
+    }
+
+    // B1.1 & B1.3: peer transport (`serve --stdio --peer mac`) and direct `serve --stdio`
+    // refuse flag-shaped recipients and conflicting `channel`+`to` before ref binding/replay.
+    let xdg = dir.0.join("xdg");
+    fs::create_dir_all(xdg.join("mdkg")).unwrap();
+    fs::write(
+        xdg.join("mdkg/peers.json"),
+        json!({
+            "schema": "mdkg.peers.v1",
+            "min_free_bytes": 1,
+            "peers": {
+                "mac": {
+                    "graph_id": graph_id,
+                    "root": repo,
+                    "actor": "lane-a",
+                    "verbs": ["coordination.status", "msg.send"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let xdg_unbound = dir.0.join("xdg-unbound");
+    fs::create_dir_all(&xdg_unbound).unwrap();
+    for (mode, extra_args, req_actor, xdg_dir) in [
+        ("peer", &["--peer", "mac"][..], "lane-a", &xdg),
+        ("stdio", &[][..], "orchestrator", &xdg_unbound),
+    ] {
+        let mut child = isolated(&mut Command::new(mdkg_bin))
+            .env("XDG_CONFIG_HOME", xdg_dir)
+            .args(["--root", repo.to_str().unwrap(), "serve", "--stdio"])
+            .args(extra_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve --stdio");
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        for (req_id, body, want_code) in [
+            (
+                "r1",
+                json!({"to": ["--flag"], "kind": "note", "text": "hi"}),
+                "recipient.flag_shaped",
+            ),
+            (
+                "r2",
+                json!({"channel": "dev", "to": ["--flag"], "kind": "note", "text": "hi"}),
+                "recipient.flag_shaped",
+            ),
+            (
+                "r3",
+                json!({"channel": "dev", "to": ["bob"], "kind": "note", "text": "hi"}),
+                "usage.invalid_arguments",
+            ),
+        ] {
+            let line = json!({
+                "v": 1,
+                "id": req_id,
+                "actor": req_actor,
+                "graph": graph_id,
+                "op": "msg.send",
+                "body": body,
+            });
+            writeln!(stdin, "{line}").expect("write stdio req");
+            stdin.flush().expect("flush");
+            let mut resp_line = String::new();
+            stdout.read_line(&mut resp_line).expect("read stdio resp");
+            let resp: Value = serde_json::from_str(&resp_line).expect("parse resp");
+            assert_eq!(
+                resp["envelope"]["diagnostics"][0]["code"], want_code,
+                "{mode} {req_id}: {resp}"
+            );
+            assert_untouched(mode);
+        }
+        drop(stdin);
+        let _ = child.wait();
+    }
+}
+
+/// Unnamed marking `msg wait` is level-triggered and
+/// urgent-first (`handoff`, `question` before other kinds) with monotonic
+/// cursor floor, parked exclusion, and strict edge-triggered preservation for
+/// `--watch` (including mixed-watch), `--no-mark`, and reading another
+/// mailbox.
+#[test]
+fn level_triggered_wait_prioritizes_urgent_floors_cursor_and_preserves_edge_modes() {
+    let (_dir, wa, wb) = two_worktrees();
+    let send = |id: &str, kind: &str, now: u64| {
+        ok(
+            &wa,
+            "a",
+            now,
+            &[
+                "msg", "send", "--to", "b", "--kind", kind, "--id", id, "--text", id,
+            ],
+        )
+    };
+    send("n1", "note", 10_000);
+    send("h2", "handoff", 20_000);
+    send("q3", "question", 30_000);
+    send("no4", "notice", 40_000);
+
+    // N1: unnamed marking wait returns all unacked immediately, urgent-first.
+    let all = ok(&wb, "b", 50_000, &["msg", "wait", "--timeout", "0"]);
+    assert_eq!(ids(&all), vec!["h2", "q3", "n1", "no4"]);
+    assert_eq!(all["data"]["cursor"], 4);
+    assert_eq!(all["data"]["more"], false);
+
+    // N3: --after 3 still surfaces unacked #2 (handoff), #3 (question), #1 (note), #4 (notice)
+    // and floors cursor at requested after.
+    ok(&wb, "b", 51_000, &["msg", "ack", "n1"]);
+    ok(&wb, "b", 52_000, &["msg", "ack", "no4"]);
+    let resurfaced = ok(
+        &wb,
+        "b",
+        53_000,
+        &["msg", "wait", "--timeout", "0", "--after", "3"],
+    );
+    assert_eq!(ids(&resurfaced), vec!["h2", "q3"]);
+    assert_eq!(resurfaced["data"]["cursor"], 3);
+
+    // --no-mark stays edge-triggered: --after 3 times out even with #2 and #3 unacked.
+    let (code, edge_no_mark) = run(
+        &wb,
+        "b",
+        54_000,
+        &["msg", "wait", "--timeout", "0", "--after", "3", "--no-mark"],
+    );
+    assert_eq!(code, 6, "{edge_no_mark}");
+    assert_eq!(codes(&edge_no_mark), vec!["msg.wait_timeout"]);
+
+    // N2: --limit 1 + ack + --after progression keeps cursor monotonic.
+    send("n5", "note", 55_000);
+    let p1 = ok(
+        &wb,
+        "b",
+        56_000,
+        &["msg", "wait", "--timeout", "0", "--limit", "1"],
+    );
+    assert_eq!(ids(&p1), vec!["h2"]);
+    assert_eq!(p1["data"]["cursor"], 2);
+    assert_eq!(p1["data"]["more"], true);
+    ok(&wb, "b", 57_000, &["msg", "ack", "h2"]);
+
+    let p2 = ok(
+        &wb,
+        "b",
+        58_000,
+        &[
+            "msg",
+            "wait",
+            "--timeout",
+            "0",
+            "--after",
+            "2",
+            "--limit",
+            "1",
+        ],
+    );
+    assert_eq!(ids(&p2), vec!["q3"]);
+    assert_eq!(p2["data"]["cursor"], 3);
+    assert_eq!(p2["data"]["more"], true);
+    ok(&wb, "b", 59_000, &["msg", "ack", "q3"]);
+
+    let p3 = ok(
+        &wb,
+        "b",
+        60_000,
+        &[
+            "msg",
+            "wait",
+            "--timeout",
+            "0",
+            "--after",
+            "3",
+            "--limit",
+            "1",
+        ],
+    );
+    assert_eq!(ids(&p3), vec!["n5"]);
+    assert_eq!(p3["data"]["cursor"], 5);
+    assert_eq!(p3["data"]["more"], false);
+    ok(&wb, "b", 61_000, &["msg", "ack", "n5"]);
+
+    // Once everything is acked, level-triggered wait times out cleanly.
+    let (code, empty) = run(
+        &wb,
+        "b",
+        62_000,
+        &["msg", "wait", "--timeout", "0", "--after", "5"],
+    );
+    assert_eq!(code, 6, "{empty}");
+    assert_eq!(codes(&empty), vec!["msg.wait_timeout"]);
+
+    // Mixed named watch regression (resolved_prefix=0, requested after=5,
+    // limit=1 returning #1) must keep cursor=1, NEVER jumping to 5!
+    let (_d2, wa2, wb2) = two_worktrees();
+    for (id, kind, t) in [
+        ("m1", "note", 1_000),
+        ("m2", "handoff", 2_000),
+        ("m3", "note", 3_000),
+        ("m4", "note", 4_000),
+        ("m5", "note", 5_000),
+    ] {
+        ok(
+            &wa2,
+            "a",
+            t,
+            &[
+                "msg", "send", "--to", "b", "--kind", kind, "--id", id, "--text", id,
+            ],
+        );
+    }
+    // First arm with filter `--kind handoff` establishes watch "mix".
+    let w1 = ok(
+        &wb2,
+        "b",
+        6_000,
+        &[
+            "msg",
+            "wait",
+            "--watch",
+            "mix",
+            "--kind",
+            "handoff",
+            "--timeout",
+            "0",
+        ],
+    );
+    assert_eq!(ids(&w1), vec!["m2"]);
+    // Re-arm same watch "mix" with a DIFFERENT filter (all kinds), passing --after 5
+    // and --limit 1: mixed filter resets to resolved_prefix=0, returns #1 (seq ASC,
+    // edge-triggered), and MUST report cursor=1 (NOT 5!).
+    let w2 = ok(
+        &wb2,
+        "b",
+        7_000,
+        &[
+            "msg",
+            "wait",
+            "--watch",
+            "mix",
+            "--after",
+            "5",
+            "--limit",
+            "1",
+            "--timeout",
+            "0",
+        ],
+    );
+    assert_eq!(ids(&w2), vec!["m1"]);
+    assert_eq!(
+        w2["data"]["cursor"], 1,
+        "mixed named watch must not jump cursor to requested after=5: {w2}"
+    );
+    assert_eq!(w2["data"]["more"], true);
+
+    // N4: Parked unacked handoff is excluded from msg wait (no spin), while
+    // still appearing in msg inbox with overdueAgeSecs past threshold.
+    let (_d3, wa3, wb3) = two_worktrees();
+    ok(
+        &wa3,
+        "a",
+        10_000,
+        &[
+            "msg", "send", "--to", "b", "--kind", "handoff", "--id", "park-me", "--text", "x",
+        ],
+    );
+    for round in 0..3u64 {
+        let arm = ok(
+            &wb3,
+            "b",
+            20_000 + round * 1_000,
+            &["msg", "wait", "--watch", "p", "--timeout", "0"],
+        );
+        let attempt = arm["data"]["attempt"].as_str().expect("attempt").to_owned();
+        ok(
+            &wb3,
+            "b",
+            20_500 + round * 1_000,
+            &[
+                "msg",
+                "ack",
+                "park-me",
+                "--attempt",
+                &attempt,
+                "--disposition",
+                "failed",
+                "--outcome",
+                "boom",
+            ],
+        );
+    }
+    // Parking emits a single park notice (#2); `park-me` (#1) itself is excluded.
+    let notice = ok(
+        &wb3,
+        "b",
+        999_000,
+        &["msg", "wait", "--timeout", "0", "--after", "1"],
+    );
+    assert_eq!(ids(&notice), vec!["mdkg.park.1.0"], "{notice}");
+    ok(&wb3, "b", 999_500, &["msg", "ack", "mdkg.park.1.0"]);
+    let (code, parked_wait) = run(
+        &wb3,
+        "b",
+        1_000_000,
+        &["msg", "wait", "--timeout", "0", "--after", "1"],
+    );
+    assert_eq!(code, 6, "parked handoff must not spin wait: {parked_wait}");
+    let inbox_parked = ok(&wb3, "b", 1_000_000, &["msg", "inbox"]);
+    assert_eq!(ids(&inbox_parked), vec!["park-me"]);
+    assert_eq!(inbox_parked["data"]["messages"][0]["overdueAgeSecs"], 990);
+}
+
+/// FB-1 R3: lazy read-time overdue age via `mail.unacked_alert_secs` across
+/// boundary (`>`), clock skew, CLI text & JSON parity on both `msg inbox` and
+/// `msg wait`, layer precedence (`user < project < config.local.json`), `0`/`null`
+/// disable, and sanitized `config.invalid` warning fallback without raw echo.
+#[test]
+fn overdue_unacked_age_respects_boundary_layers_and_sanitized_fallback() {
+    let (dir, wa, wb) = two_worktrees();
+    let local_cfg = dir.0.join("repo/.git/mdkg/config.local.json");
+    let xdg = dir.0.join("xdg");
+    let user_cfg = xdg.join("mdkg/config.json");
+    fs::create_dir_all(user_cfg.parent().unwrap()).unwrap();
+
+    // Send urgent + non-urgent messages at t=10_000ms and t=9_000ms.
+    ok(
+        &wa,
+        "a",
+        10_000,
+        &[
+            "msg", "send", "--to", "b", "--kind", "handoff", "--id", "h-eq", "--text", "eq",
+        ],
+    );
+    ok(
+        &wa,
+        "a",
+        9_000,
+        &[
+            "msg", "send", "--to", "b", "--kind", "question", "--id", "q-over", "--text", "over",
+        ],
+    );
+    ok(
+        &wa,
+        "a",
+        9_000,
+        &[
+            "msg", "send", "--to", "b", "--kind", "note", "--id", "n-old", "--text", "note",
+        ],
+    );
+
+    let run_with_xdg = |now_ms: u64, args: &[&str]| -> (i32, String) {
+        let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .arg("--root")
+            .arg(&wb)
+            .args(["--as", "b"])
+            .args(args)
+            .env("MDKG_NOW_MS", now_ms.to_string())
+            .env("XDG_CONFIG_HOME", &xdg)
+            .output()
+            .expect("run");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    // Layer precedence: user=120, project=90, local=60 -> effective 60s.
+    fs::write(&user_cfg, r#"{"mail":{"unacked_alert_secs":120}}"#).unwrap();
+    ok(
+        &wa,
+        "a",
+        11_000,
+        &["config", "set", "mail.unacked_alert_secs", "90"],
+    );
+    fs::create_dir_all(local_cfg.parent().unwrap()).unwrap();
+    fs::write(&local_cfg, r#"{"mail":{"unacked_alert_secs":60}}"#).unwrap();
+
+    // At now=70_000ms: h-eq age=60s (NOT > 60), q-over age=61s (> 60), n-old non-urgent.
+    for cmd in [
+        &["msg", "inbox", "--json"][..],
+        &["msg", "wait", "--timeout", "0", "--json"],
+    ] {
+        let (code, stdout) = run_with_xdg(70_000, cmd);
+        assert_eq!(code, 0, "{cmd:?}: {stdout}");
+        let v: Value = serde_json::from_str(&stdout).unwrap();
+        assert!(codes(&v).is_empty(), "{v}");
+        let msgs = v["data"]["messages"].as_array().unwrap();
+        let by_id = |id: &str| msgs.iter().find(|m| m["messageId"] == id).unwrap();
+        assert!(by_id("h-eq").get("overdueAgeSecs").is_none(), "{v}");
+        assert_eq!(by_id("q-over")["overdueAgeSecs"], 61, "{v}");
+        assert!(by_id("n-old").get("overdueAgeSecs").is_none(), "{v}");
+    }
+
+    // Text output on both msg inbox and msg wait prints `  overdue unacked: 61s`.
+    for cmd in [&["msg", "inbox"][..], &["msg", "wait", "--timeout", "0"]] {
+        let (code, text) = run_with_xdg(70_000, cmd);
+        assert_eq!(code, 0, "{cmd:?}: {text}");
+        assert!(
+            text.contains("  overdue unacked: 61s"),
+            "missing overdue text in {cmd:?}: {text}"
+        );
+    }
+
+    // Clock skew (now < sent_at_ms): no panic and no overdueAgeSecs.
+    let (code, skew_out) = run_with_xdg(5_000, &["msg", "inbox", "--json"]);
+    assert_eq!(code, 0, "{skew_out}");
+    let skew: Value = serde_json::from_str(&skew_out).unwrap();
+    for m in skew["data"]["messages"].as_array().unwrap() {
+        assert!(m.get("overdueAgeSecs").is_none(), "{skew}");
+    }
+
+    // Disable with 0 and null in config.local.json.
+    for disabled in [
+        r#"{"mail":{"unacked_alert_secs":0}}"#,
+        r#"{"mail":{"unacked_alert_secs":null}}"#,
+    ] {
+        fs::write(&local_cfg, disabled).unwrap();
+        let (code, out) = run_with_xdg(2_000_000, &["msg", "inbox", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert!(codes(&v).is_empty(), "{v}");
+        for m in v["data"]["messages"].as_array().unwrap() {
+            assert!(m.get("overdueAgeSecs").is_none(), "{disabled}: {v}");
+        }
+    }
+
+    // Invalid local value emits sanitized config.invalid warning (NO raw echo)
+    // and falls back to 900s without failing the read.
+    let secret_bad = "SENTINEL_BAD_VALUE_DO_NOT_ECHO";
+    fs::write(
+        &local_cfg,
+        format!(r#"{{"mail":{{"unacked_alert_secs":"{secret_bad}"}}}}"#),
+    )
+    .unwrap();
+    let (code, bad_out) = run_with_xdg(1_000_000, &["msg", "inbox", "--json"]);
+    assert_eq!(code, 0, "{bad_out}");
+    assert!(
+        !bad_out.contains(secret_bad),
+        "raw config value leaked into output: {bad_out}"
+    );
+    let v: Value = serde_json::from_str(&bad_out).unwrap();
+    assert_eq!(codes(&v), vec!["config.invalid"]);
+    assert_eq!(v["diagnostics"][0]["severity"], "warning");
+    let q_over = v["data"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["messageId"] == "q-over")
+        .unwrap();
+    // Fallback default is 900s: age = (1_000_000 - 9_000) / 1000 = 991s > 900s.
+    assert_eq!(q_over["overdueAgeSecs"], 991);
+
+    // Malformed optional user JSON also falls back to 900s with sanitized warning
+    // without echoing the malformed token or breaking msg inbox / msg wait.
+    fs::remove_file(&local_cfg).unwrap();
+    fs::write(&user_cfg, "{ MALFORMED_SECRET_TOKEN").unwrap();
+    let (code, mal_out) = run_with_xdg(1_000_000, &["msg", "wait", "--timeout", "0", "--json"]);
+    assert_eq!(code, 0, "{mal_out}");
+    assert!(
+        !mal_out.contains("MALFORMED_SECRET_TOKEN"),
+        "malformed user JSON leaked: {mal_out}"
+    );
+    let mv: Value = serde_json::from_str(&mal_out).unwrap();
+    assert_eq!(codes(&mv), vec!["config.invalid"]);
+    assert_eq!(mv["diagnostics"][0]["severity"], "warning");
 }

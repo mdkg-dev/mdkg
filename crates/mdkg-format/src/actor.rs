@@ -102,6 +102,19 @@ pub fn names_another_graph(name: &str) -> bool {
     has_prefix(name, GRAPH_PREFIX)
 }
 
+/// Refuses a recipient token that begins with `-`: it looks like a CLI flag
+/// (such as `--body`, `-x`, or `-`) rather than a mailbox name.
+pub fn check_not_flag_shaped(m: &str) -> Result<(), ActorError> {
+    if m.starts_with('-') {
+        return Err(ActorError::new(
+            Code::RecipientFlagShaped,
+            "a recipient cannot begin with `-`: it looks like a flag, not a mailbox",
+            "pass a valid mailbox name to `--to` (never a flag-shaped token starting with `-`); nothing was sent",
+        ));
+    }
+    Ok(())
+}
+
 /// A mailbox: an actor, `role:<name>` or `human:<name>` (lowercase), of
 /// printable ASCII `A-Z a-z 0-9 . _ : @ -` (no spaces or commas). `run:*` is
 /// a turn, not a mailbox.
@@ -283,6 +296,28 @@ mod tests {
             too_long.as_str(),
         ] {
             assert!(check_mailbox(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn flag_shaped_recipients_are_refused_with_typed_code() {
+        for flag in [
+            "-",
+            "-x",
+            "--body",
+            "--kind",
+            "-bob",
+            "--to",
+            "--secret-token",
+        ] {
+            let err = check_not_flag_shaped(flag).expect_err(flag);
+            assert_eq!(err.diagnostic.code, Code::RecipientFlagShaped, "{flag}");
+            if flag.len() > 1 {
+                assert!(!err.diagnostic.message.contains(flag), "{flag}");
+            }
+        }
+        for ok in ["alice", "peer-root", "role:reviewer", "human:person", "a-b"] {
+            assert!(check_not_flag_shaped(ok).is_ok(), "{ok}");
         }
     }
 }

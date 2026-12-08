@@ -65,6 +65,16 @@ fn repo() -> (Scratch, PathBuf, PathBuf, PathBuf) {
 /// its top): the paths returned for `wt-a` and `wt-b` are their graph
 /// roots.
 fn repo_with_graph_in(sub: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
+    repo_in(sub, false)
+}
+
+/// [`repo`] on a format 0.7 graph (a graph id, no 0.6 nodes): the event
+/// stream needs one.
+fn repo_07() -> (Scratch, PathBuf, PathBuf, PathBuf) {
+    repo_in("", true)
+}
+
+fn repo_in(sub: &str, v07: bool) -> (Scratch, PathBuf, PathBuf, PathBuf) {
     let dir = Scratch(common::temp::short("mdkg-cli-read-only").canonical());
     let repo = dir.0.join("repo");
     let graph = if sub.is_empty() {
@@ -75,13 +85,20 @@ fn repo_with_graph_in(sub: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     fs::create_dir_all(&graph).expect("graph");
     copy_tree(&conformance.join("base"), &graph);
-    copy_tree(&conformance.join("cases/g01-valid-basic"), &graph);
+    if !v07 {
+        copy_tree(&conformance.join("cases/g01-valid-basic"), &graph);
+    }
     fs::remove_file(graph.join("commands")).ok();
     fs::remove_file(graph.join("README.md")).ok();
     let config = graph.join(".mdkg/config.json");
     let mut value: Value =
         serde_json::from_slice(&fs::read(&config).expect("config")).expect("config JSON");
     value["coordination"]["messages"]["retention"] = "ttl:1".into();
+    if v07 {
+        value["schema_version"] = 3.into();
+        value["format_version"] = "0.7".into();
+        value["graph_id"] = "0192f3a4-0000-7000-8000-000000000c08".into();
+    }
     fs::write(&config, serde_json::to_vec_pretty(&value).expect("JSON")).expect("config");
     common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
@@ -1771,4 +1788,520 @@ fn empty_or_zero_table_store_is_refused_by_store_reads() {
             );
         }
     }
+}
+
+/// `--read-only` accepts `session turns` and `session events`,
+/// leaves the store byte-identical, and fails closed with `store.read_only`
+/// on a pre-index store whose unindexed log tail exceeds the bounded scan.
+#[test]
+fn read_only_session_turns_and_events_leave_the_store_byte_identical() {
+    let (_dir, repo, wa, wb) = repo();
+    ok(
+        &wa,
+        "svc",
+        1,
+        &["session", "boot", "--boot-id", "boot-a", "--pid", "100"],
+    );
+    let opened = ok(
+        &wa,
+        "svc",
+        2,
+        &[
+            "session",
+            "open",
+            "--incarnation",
+            "1",
+            "--key",
+            "ro-k5",
+            "--type",
+            "worker",
+        ],
+    );
+    let id = opened["data"]["session"]["session"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    ok(
+        &wa,
+        "svc",
+        3,
+        &[
+            "session",
+            "transition",
+            &id,
+            "--to",
+            "starting",
+            "--key",
+            "ro-launch-1",
+            "--incarnation",
+            "1",
+        ],
+    );
+    ok(
+        &wa,
+        "svc",
+        4,
+        &[
+            "session",
+            "transition",
+            &id,
+            "--to",
+            "running",
+            "--turn",
+            "1",
+            "--pid",
+            "4242",
+            "--pid-start",
+            "1794850000",
+            "--boot-id",
+            "boot-a",
+            "--incarnation",
+            "1",
+        ],
+    );
+    ok(
+        &wa,
+        "svc",
+        5,
+        &[
+            "session",
+            "transition",
+            &id,
+            "--to",
+            "waiting",
+            "--reason",
+            "answer",
+            "--incarnation",
+            "1",
+        ],
+    );
+
+    let _live = live(&repo);
+    let before = untouched(&repo);
+
+    let turns = ok(&wb, "b", 10, &["--read-only", "session", "turns", &id]);
+    assert_eq!(turns["data"]["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(turns["data"]["more"], false);
+    same(&before, &untouched(&repo), "--read-only session turns");
+
+    let events = ok(
+        &wb,
+        "b",
+        10,
+        &["--read-only", "session", "events", &id, "--limit", "2"],
+    );
+    assert_eq!(events["data"]["events"].as_array().unwrap().len(), 2);
+    assert_eq!(events["data"]["more"], true);
+    let cursor = events["data"]["cursor"].as_str().unwrap().to_string();
+    let rest = ok(
+        &wb,
+        "b",
+        10,
+        &["--read-only", "session", "events", &id, "--after", &cursor],
+    );
+    assert_eq!(rest["data"]["events"].as_array().unwrap().len(), 2);
+    assert_eq!(rest["data"]["more"], false);
+    let last = rest["data"]["cursor"].as_str().unwrap().to_string();
+    let empty = ok(
+        &wb,
+        "b",
+        10,
+        &[
+            "--read-only",
+            "session",
+            "events",
+            &id,
+            "--after",
+            &last,
+            "--limit",
+            "1",
+        ],
+    );
+    assert!(empty["data"]["events"].as_array().unwrap().is_empty());
+    assert_eq!(empty["data"]["cursor"], last.as_str());
+    same(&before, &untouched(&repo), "--read-only session events");
+
+    // Simulate a pre-K5 store (no `log_session_transitions_by_session`)
+    // with an unrelated log tail exceeding `UNINDEXED_SCAN_LIMIT`.
+    drop(_live);
+    {
+        let conn = rusqlite::Connection::open(store(&repo)).expect("open store");
+        conn.execute_batch("DROP INDEX log_session_transitions_by_session;")
+            .expect("drop index");
+        let tx = conn.unchecked_transaction().expect("tx");
+        let (mut seq, mut hash): (i64, String) = tx
+            .query_row(
+                "SELECT seq, hash FROM log ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("head");
+        for _ in 0..2_500 {
+            let next_seq = (seq as u64) + 1;
+            let body = serde_json::json!({
+                "session": "other-session",
+                "to": "waiting",
+            });
+            let record = mdkg_log::record::Record::next(
+                Some((seq as u64, hash.as_str())),
+                1_700_000_000_000,
+                "bulk",
+                "session.transition",
+                Vec::new(),
+                body.as_object().unwrap().clone(),
+            );
+            let (text, sealed) = record.seal().expect("seal");
+            assert_eq!(record.seq, next_seq);
+            seq = next_seq as i64;
+            hash = sealed;
+            tx.execute(
+                "INSERT INTO log (seq, hash, record) VALUES (?1, ?2, ?3)",
+                rusqlite::params![seq, hash, text],
+            )
+            .expect("insert");
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('log_head', ?1)",
+            [format!("{seq} {hash}")],
+        )
+        .expect("head meta");
+        tx.commit().expect("commit");
+    }
+    let _live = live(&repo);
+    let unindexed_before = untouched(&repo);
+    let (code, refused) = run(
+        &wb,
+        "b",
+        10,
+        &[
+            "--read-only",
+            "session",
+            "events",
+            &id,
+            "--after",
+            &last,
+            "--limit",
+            "1",
+        ],
+    );
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(codes(&refused), vec!["store.read_only"], "{refused}");
+    same(
+        &unindexed_before,
+        &untouched(&repo),
+        "--read-only unindexed bounded refusal",
+    );
+    // `session turns` still succeeds on the pre-K5 store (uses PK).
+    let turns_pre = ok(&wb, "b", 10, &["--read-only", "session", "turns", &id]);
+    assert_eq!(turns_pre["data"]["turns"].as_array().unwrap().len(), 1);
+    same(
+        &unindexed_before,
+        &untouched(&repo),
+        "--read-only session turns pre-index",
+    );
+}
+
+/// `--read-only msg watch --idle-wal wait`: a stream on a store no
+/// process holds, its stdout read line by line. Polls on a short backoff
+/// where the doorbell can't bind (a sandbox).
+struct IdleWatch {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<Value>,
+}
+
+impl IdleWatch {
+    fn start(worktree: &Path, actor: &str, extra: &[&str]) -> Self {
+        use std::io::BufRead as _;
+        let mut child = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(worktree)
+            .arg("--root")
+            .arg(worktree)
+            .args([
+                "--as",
+                actor,
+                "--read-only",
+                "msg",
+                "watch",
+                "--idle-wal",
+                "wait",
+            ])
+            .args(extra)
+            .arg("--json")
+            .env("MDKG_WAIT_POLL_MAX_MS", "100")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("watch starts");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let value = serde_json::from_str::<Value>(&line).unwrap_or(Value::String(line));
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, lines }
+    }
+
+    /// The next frame, or `None` once `budget` passes with none.
+    fn next(&self, budget: std::time::Duration) -> Option<Value> {
+        self.lines.recv_timeout(budget).ok()
+    }
+
+    /// Frames until one of `kind` with `messageId` `id`, failing after 20 s.
+    fn until_message(&self, kind: &str, id: &str) -> Vec<Value> {
+        let mut seen = Vec::new();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < until {
+            if let Some(frame) = self.next(std::time::Duration::from_millis(200)) {
+                let done = frame["type"] == kind && frame["data"]["message"]["messageId"] == id;
+                seen.push(frame);
+                if done {
+                    return seen;
+                }
+            }
+        }
+        panic!("no {kind} for {id}: {seen:?}");
+    }
+}
+
+impl Drop for IdleWatch {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+/// R1 and R4 through the binary: on a store no process holds, the watch
+/// starts (its head frame says it's ready) without making a side file,
+/// gives none of the mail sent before it started, and gives the message a
+/// writer sends after, once. The store is left as idle as it found it.
+#[test]
+fn k8_read_only_watch_waits_on_an_idle_wal_and_creates_nothing() {
+    let (_dir, repo, wa, wb) = repo_07();
+    two_messages(&wa, &wb);
+    assert_eq!(side_files(&repo), (false, false), "no process holds it");
+    let watch = IdleWatch::start(&wb, "b", &[]);
+    let first = watch
+        .next(std::time::Duration::from_secs(20))
+        .expect("the watch starts");
+    assert_eq!(first["type"], "mdkg.graph.head_changed", "{first}");
+    assert_eq!(
+        side_files(&repo),
+        (false, false),
+        "the watch made a side file"
+    );
+    // Nothing from before the start.
+    assert!(
+        watch.next(std::time::Duration::from_millis(300)).is_none(),
+        "the watch gave a frame from before it started"
+    );
+    ok(
+        &wa,
+        "a",
+        DAY,
+        &[
+            "msg", "send", "--to", "b", "--kind", "note", "--id", "after", "--text", "later",
+        ],
+    );
+    let seen = watch.until_message("mdkg.message.sent", "after");
+    let sent: Vec<_> = seen
+        .iter()
+        .filter(|f| f["type"] == "mdkg.message.sent")
+        .map(|f| f["data"]["message"]["messageId"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        ["after"],
+        "only mail sent after the start, once: {seen:?}"
+    );
+    // The writer's close may overlap one of the watch's looks and keep its
+    // WAL (the note's Limits), so the store's state after it isn't
+    // asserted here; before any writer, the watch made nothing (above).
+    drop(watch);
+}
+
+/// R6 and the default, per interface the CLI has: without the mode,
+/// `msg watch` doesn't run under --read-only; with it, a named watch is
+/// refused before arming (it needs a strict read to arm), and nothing is
+/// created either way.
+#[test]
+fn k8_read_only_watch_refusals_create_nothing() {
+    let (_dir, repo, wa, wb) = repo_07();
+    two_messages(&wa, &wb);
+    let (code, out) = run(&wb, "b", 1, &["--read-only", "msg", "watch"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(codes(&out), vec!["store.read_only"], "{out}");
+    let (code, out) = run(
+        &wb,
+        "b",
+        1,
+        &[
+            "--read-only",
+            "msg",
+            "watch",
+            "--idle-wal",
+            "wait",
+            "--watch",
+            "w1",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(codes(&out), vec!["usage.invalid_arguments"], "{out}");
+    assert!(
+        out["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("strict read")),
+        "{out}"
+    );
+    assert_eq!(side_files(&repo), (false, false), "a side file was made");
+}
+
+/// A store a writer holds (both side files there): the watch's looks take
+/// the strict branch, so a message appended to the held WAL, which moves no
+/// stat of the main file, is read. Once the holder closes the store is idle
+/// again, and the next message is read through the idle branch. The watch
+/// makes no side file of its own at any point.
+#[test]
+fn k8_held_writer_wal_append() {
+    let (_dir, repo, wa, wb) = repo_07();
+    two_messages(&wa, &wb);
+    let held = live(&repo);
+    assert_eq!(side_files(&repo), (true, true));
+    let watch = IdleWatch::start(&wb, "b", &[]);
+    let first = watch
+        .next(std::time::Duration::from_secs(20))
+        .expect("the watch starts");
+    assert_eq!(first["type"], "mdkg.graph.head_changed", "{first}");
+    ok(
+        &wa,
+        "a",
+        DAY,
+        &[
+            "msg", "send", "--to", "b", "--kind", "note", "--id", "held", "--text", "x",
+        ],
+    );
+    watch.until_message("mdkg.message.sent", "held");
+    drop(held);
+    // A close that overlaps one of the watch's looks can't take EXCLUSIVE
+    // and keeps its WAL (the note's Limits): close a connection again until
+    // one doesn't overlap, and the store is idle.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while side_files(&repo) != (false, false) {
+        assert!(
+            std::time::Instant::now() < until,
+            "the store never went idle"
+        );
+        drop(live(&repo));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ok(
+        &wa,
+        "a",
+        DAY,
+        &[
+            "msg", "send", "--to", "b", "--kind", "note", "--id", "idle", "--text", "y",
+        ],
+    );
+    // The writer's own close may overlap a look too, so the store's state
+    // after it isn't asserted: the watch makes no file (the other K8 tests).
+    watch.until_message("mdkg.message.sent", "idle");
+}
+
+/// K8 N4 / F5: interrupting a CLI `--read-only msg watch --idle-wal wait`
+/// while it is blocked waiting to open (here on a half-pair store with `-wal`
+/// only) handles SIGINT cleanly and emits an `api.draining` JSON refusal
+/// envelope instead of terminating via the OS default signal action, creating
+/// no `-shm`.
+#[cfg(unix)]
+#[test]
+fn k8_cli_signal_during_busy_open_returns_draining() {
+    let (_dir, repo, wa, wb) = repo_07();
+    two_messages(&wa, &wb);
+    assert_eq!(side_files(&repo), (false, false));
+    // Half pair (`-wal` only): K8 open loop waits until a writer resolves it.
+    let wal = store(&repo).with_file_name("coord.sqlite-wal");
+    fs::write(&wal, b"").expect("create half-pair -wal");
+    assert_eq!(side_files(&repo), (true, false));
+
+    // Pre-create a private `wake/` folder so the `--read-only` watch binds its
+    // doorbell socket inside `idle::start`, giving us a deterministic barrier
+    // proving pre-open signal handlers are installed before we send SIGINT.
+    let wake_dir = repo.join(".git/mdkg/wake");
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let _ = fs::DirBuilder::new().mode(0o700).create(&wake_dir);
+    }
+
+    let child = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&wb)
+        .arg("--root")
+        .arg(&wb)
+        .args([
+            "--as",
+            "b",
+            "--read-only",
+            "msg",
+            "watch",
+            "--idle-wal",
+            "wait",
+            "--json",
+        ])
+        .env_remove("MDKG_WAKE")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("watch starts");
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("child pid");
+    let ready_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fs::read_dir(&wake_dir).map(|d| d.count()).unwrap_or(0) == 0 {
+        assert!(
+            std::time::Instant::now() < ready_by,
+            "watch never armed doorbell in wake/"
+        );
+        std::thread::yield_now();
+    }
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("send SIGINT");
+    let out = child.wait_with_output().expect("watch exits");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.code().is_some(),
+        "expected clean exit with api.draining envelope, not signal death: status={:?} stdout={stdout} stderr={stderr}",
+        out.status
+    );
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+        panic!("expected JSON refusal envelope ({e}): stdout={stdout} stderr={stderr}")
+    });
+    assert_eq!(
+        report["ok"],
+        Value::Bool(false),
+        "expected refusal: {report}"
+    );
+    let diags = report["diagnostics"].as_array().expect("diagnostics array");
+    let mut draining_errors = 0usize;
+    let mut would_create_infos = 0usize;
+    for diag in diags {
+        match (diag["severity"].as_str(), diag["code"].as_str()) {
+            (Some("error"), Some("api.draining")) => draining_errors += 1,
+            (Some("info"), Some("store.read_would_create")) => would_create_infos += 1,
+            other => panic!("unexpected or malformed diagnostic {other:?} in refusal: {report}"),
+        }
+    }
+    assert_eq!(
+        draining_errors, 1,
+        "expected exactly one api.draining error refusal: {report}"
+    );
+    assert!(
+        would_create_infos <= 1,
+        "expected at most one store.read_would_create info notice: {report}"
+    );
+    assert_eq!(
+        side_files(&repo),
+        (true, false),
+        "interrupted open must create no -shm"
+    );
 }

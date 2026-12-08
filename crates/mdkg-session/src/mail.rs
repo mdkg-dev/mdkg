@@ -404,6 +404,16 @@ pub trait Mail {
             "mail client has no no-mark digest read",
         ))
     }
+    /// Preview inbox read for dry runs: lists unread mail and outstanding lease
+    /// requests without marking mail shown or delivering stale-request reminders.
+    fn preview_inbox_after(
+        &mut self,
+        agent: &str,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Inbox, RunError> {
+        self.digest_inbox_after(agent, after, limit)
+    }
     /// Mark only complete bodies delivered to a successful digest turn.
     fn mark_digest_shown(&mut self, _agent: &str, _messages: &[Message]) -> Result<(), RunError> {
         Err(RunError::failure(

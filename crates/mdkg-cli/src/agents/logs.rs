@@ -87,17 +87,23 @@ fn text_line(e: &Event) -> String {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        "tool.started" => format!(
-            "{} {}",
-            e.data
+        "tool.started" => {
+            let name = e
+                .data
                 .get("name")
                 .and_then(Value::as_str)
-                .unwrap_or_default(),
-            e.data
+                .unwrap_or_default();
+            let summary = e
+                .data
                 .get("summary")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-        ),
+                .unwrap_or_default();
+            if summary.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} {summary}")
+            }
+        }
         _ => e.data.to_string(),
     };
     format!("[{seq}] {}: {}", e.kind, safe(&detail))

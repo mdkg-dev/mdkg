@@ -127,7 +127,7 @@ pub struct AgentStatus {
     /// from this snapshot: never "from now", so a turn that starts or ends
     /// in between is still delivered.
     pub follow_from: String,
-    /// A worker's branch against mainRef (ref mode, G15): absent when
+    /// A worker's branch against mainRef (ref mode): absent when
     /// there's no mainRef here, or no worktree yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_base: Option<CodeBase>,
@@ -479,7 +479,7 @@ pub fn status_with(
     child: &mdkg_session::env::Source,
     config_unread: Option<&str>,
 ) -> Result<(StatusData, Vec<Diagnostic>), GraphError> {
-    // Ref mode: each worker's lag behind mainRef (G15). Settings that
+    // Ref mode: each worker's lag behind mainRef. Settings that
     // can't be read leave it out; status still reports the rest.
     let main_ref = graph_ref(top).ok().flatten().and_then(|g| g.main_ref_base);
     let dir = mdkg_session::state::run_dir(top).map_err(run_error)?;
@@ -584,8 +584,7 @@ pub fn status_with(
             )
         });
         // As made, else the config's `allow`, which will make it: a
-        // cloned repository's rules are named before any turn runs
-        // (RC1 security audit SEC5).
+        // cloned repository's rules are named before any turn runs.
         let dropped_allow = crate::profile::dropped_allow(
             &st.as_ref().map_or_else(
                 || configured_allow(cfg.get("agents").and_then(|a| a.get(&name))),

@@ -11,7 +11,7 @@
 //! once the reply is out), a channel read is a member's, and its sent mail
 //! is its own.
 
-use mdkg_coord_sqlite::mail::{InboxQuery, Shown};
+use mdkg_coord_sqlite::mail::{InboxQuery, Message, Shown};
 use mdkg_coord_sqlite::{Store, mail_list};
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::GraphError;
@@ -47,10 +47,13 @@ pub struct InboxData {
     pub event_cursor: Option<String>,
     /// The mailboxes read.
     pub mailboxes: Vec<String>,
-    /// Oldest first.
+    /// Ascending by sequence, except an unnamed marking `msg wait`, which
+    /// puts unacked `handoff` and `question` messages first.
     pub messages: Vec<MessageRecord>,
-    /// Pass back as `--after` so the same mail doesn't come again. It covers
-    /// the mailboxes it was issued for: after taking a role, read once
+    /// Pass back as `--after` for the next page. In an unnamed marking
+    /// `msg wait` (level-triggered), this is floored at `after` and does not
+    /// hold back still-unacked mail (ack returned messages before re-arming).
+    /// Covers the mailboxes it was issued for: after taking a role, read once
     /// without `--after` to see the role's backlog.
     pub cursor: u64,
     /// More matched than `--limit` allowed.
@@ -363,6 +366,10 @@ pub struct InboxRequest {
     /// Also list the lease requests still waiting on the reader.
     #[serde(default, deserialize_with = "flag")]
     pub lease_requests: bool,
+    /// Suppress stale lease-request reminder and escalation writes during
+    /// dry-run previews while still listing outstanding lease requests.
+    #[serde(default, deserialize_with = "flag")]
+    pub no_reminders: bool,
 }
 
 /// `msg inbox` on the call's graph, as its actor: the listing, marked
@@ -400,6 +407,61 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
         return Err(together("no_mark", "defer_mark"));
     }
     let limit = check_limit(req.limit)?;
+    let mailbox = req.mailbox.as_deref();
+    let actor = actor::reader(call, mailbox)?;
+    let mut q = inbox_query(
+        room,
+        mailbox,
+        &req.kind,
+        room_kinds,
+        &req.from,
+        req.after,
+        limit,
+        req.all,
+        call.now_ms(),
+    )?;
+    // Scoped non-creating read for `--no-mark` reads that cannot trigger
+    // lease-request reminder writes (including launcher preview reads): keeps
+    // even a cold current-schema WAL store completely free of `-wal`/`-shm`.
+    if req.mark_shown.is_empty()
+        && req.no_mark
+        && (!req.lease_requests || req.no_reminders)
+        && !mdkg_coord_sqlite::store_writes_forbidden()
+    {
+        let clock = || call.now_ms();
+        let read = call.with_read_only_store(|store| {
+            let (data, _marks) = super::inbox(
+                store,
+                &actor,
+                mailbox,
+                &req.from,
+                &mut q,
+                req.lease_requests,
+                &clock,
+            )?;
+            Ok(data)
+        })?;
+        let Some(mut data) = read else {
+            let mailboxes = mdkg_coord_sqlite::mail_list::select_read_mailboxes(
+                vec![actor.clone()],
+                &actor,
+                mailbox,
+            )
+            .map_err(super::mail_error)?;
+            return Ok((
+                InboxData {
+                    mailboxes,
+                    cursor: q.after.unwrap_or(0),
+                    ..InboxData::default()
+                },
+                Vec::new(),
+            ));
+        };
+        let overdue = crate::mail::overdue::annotate_lazy(&mut data, call.now_ms(), || {
+            crate::mail::overdue::resolve_threshold(call)
+        });
+        return Ok((data, overdue.into_iter().collect()));
+    }
     // Marking writes, even on a read-only graph, which refuses it. A
     // `--no-mark` read opens read-only without creating or upgrading a store;
     // a marking listing reads on when the store refuses write access, and
@@ -418,19 +480,6 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
         )?;
         (Some(store), warning)
     };
-    let mailbox = req.mailbox.as_deref();
-    let actor = actor::reader(call, mailbox)?;
-    let mut q = inbox_query(
-        room,
-        mailbox,
-        &req.kind,
-        room_kinds,
-        &req.from,
-        req.after,
-        limit,
-        req.all,
-        call.now_ms(),
-    )?;
     let Some(mut store) = store else {
         let mailboxes = mdkg_coord_sqlite::mail_list::select_read_mailboxes(
             vec![actor.clone()],
@@ -462,12 +511,13 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
     // turn. A read that marks nothing (a digest-shape turn's `no_mark`)
     // checks too: the check's writer opens its own store, never on a
     // read-only graph.
-    let checked = (req.lease_requests && !mdkg_coord_sqlite::store_writes_forbidden())
-        .then(|| check_lease_requests(call, &mut store))
-        .transpose()?
-        .flatten();
+    let checked =
+        (req.lease_requests && !req.no_reminders && !mdkg_coord_sqlite::store_writes_forbidden())
+            .then(|| check_lease_requests(call, &mut store))
+            .transpose()?
+            .flatten();
     let clock = || call.now_ms();
-    let (data, marks) = super::inbox(
+    let (mut data, marks) = super::inbox(
         &mut store,
         &actor,
         mailbox,
@@ -476,6 +526,9 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
         req.lease_requests,
         &clock,
     )?;
+    let overdue = crate::mail::overdue::annotate_lazy(&mut data, call.now_ms(), || {
+        crate::mail::overdue::resolve_threshold(call)
+    });
     if marks
         && warning.is_none()
         && !marks_nothing(req.no_mark)
@@ -484,7 +537,10 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
     {
         mark_delivered(&mut store, &data.messages, &data.mailboxes, call.now_ms())?;
     }
-    Ok((data, warning.into_iter().chain(checked).collect()))
+    Ok((
+        data,
+        warning.into_iter().chain(checked).chain(overdue).collect(),
+    ))
 }
 
 /// The kernel's lazy lease-request check ([`super::leasewait::check`]) for
@@ -743,6 +799,13 @@ pub(crate) fn thread(call: &Call, req: &ThreadRequest) -> Report<ThreadData> {
     warned(read)
 }
 
+pub(super) fn thread_message_record(message: Message) -> MessageRecord {
+    let mut record = message_record(&message);
+    record.text = message.parts.as_ref().map(super::body_text);
+    record.nodes = message.nodes;
+    record
+}
+
 fn thread_data(
     call: &Call,
     req: &ThreadRequest,
@@ -791,9 +854,47 @@ fn thread_data(
             "--member reads a channel: give --channel",
         ));
     }
-    let (mut store, warning) = reading_store(call, req.no_mark)?;
     // Anyone reads threads; a human must still be one.
     let human = actor::human_actor(call)?;
+    if req.no_mark && !mdkg_coord_sqlite::store_writes_forbidden() {
+        let reader = req.member.then(|| actor::name(call).to_owned());
+        let clock = || call.now_ms();
+        let read = call.with_read_only_store(|store| {
+            if over_mcp(call)
+                && let Some(room) = &room
+                && !a_member_itself(call, store, room)?
+            {
+                return Err(usage(Code::ChannelNotMember, "not a member"));
+            }
+            super::thread(
+                store,
+                req.target.as_deref(),
+                room.as_deref(),
+                reader.as_deref(),
+                req.after,
+                limit,
+                tail,
+                &clock,
+            )
+        })?;
+        let Some(data) = read else {
+            if let Some(name) = &room {
+                if over_mcp(call) || req.member {
+                    return Err(usage(Code::ChannelNotMember, "not a member"));
+                }
+                return Err(usage(
+                    Code::ChannelUnknown,
+                    format!("unknown channel {name}"),
+                ));
+            }
+            return Err(usage(
+                Code::MsgUnknownContext,
+                "no message or context has this id",
+            ));
+        };
+        return Ok((data, None));
+    }
+    let (mut store, warning) = reading_store(call, req.no_mark)?;
     if over_mcp(call)
         && let Some(room) = &room
         && !a_member_itself(call, &mut store, room)?
@@ -1220,6 +1321,77 @@ pub(crate) fn channel_list(call: &Call, req: &ChannelListRequest) -> Report<Chan
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn thread_returns_each_messages_bound_nodes_in_order() {
+        use crate::mail::{Outgoing, Retention, To};
+        use mdkg_coord_sqlite::Upgrade;
+        use mdkg_coord_sqlite::ledger::{ExpiryPolicy, NodeLink, SendFlow};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+
+        let dir =
+            Scratch(std::env::temp_dir().join(format!("mdkg-thread-{}", uuid::Uuid::now_v7())));
+        let mut store =
+            Store::open_with(&dir.0.join("coord.sqlite"), 1_000, Upgrade::Allow).expect("store");
+        let first = "task-0192f3a4-0000-7000-8000-00000000c105";
+        let second = "task-0192f3a4-0000-7000-8000-00000000c104";
+        let mut message = Outgoing {
+            message_id: "bound".into(),
+            context_id: Some("conversation".into()),
+            kind: "note".into(),
+            sender: "a".into(),
+            sender_mailboxes: vec!["a".into()],
+            via: None,
+            to: To::Mailboxes(vec!["b".into()]),
+            reference_ids: vec![],
+            parts: json!([{"kind": "text", "text": "hello"}]),
+            retention: Retention::Durable,
+            human_hold_days: 2,
+            now_ms: 1,
+        };
+        let flow = SendFlow {
+            nodes: [first, second, first]
+                .map(|id| NodeLink::of(id).expect("node"))
+                .into(),
+            ..SendFlow::default()
+        };
+        store
+            .send_flow(
+                &message,
+                &flow,
+                &ExpiryPolicy::default(),
+                &mut |_, _| Ok(()),
+            )
+            .expect("send with nodes");
+        message.message_id = "unbound".into();
+        message.now_ms = 2;
+        store.send(&message).expect("send without nodes");
+
+        let data = crate::mail::thread(
+            &mut store,
+            Some("conversation"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            &|| 3,
+        )
+        .expect("thread");
+        let [bound, unbound] = data.messages.as_slice() else {
+            panic!("expected two messages in the thread");
+        };
+        assert_eq!(bound.message_id, "bound");
+        assert_eq!(bound.nodes, [first, second]);
+        assert_eq!(unbound.message_id, "unbound");
+        assert!(unbound.nodes.is_empty());
+    }
 
     /// A request takes each argument as the CLI binds it, as a query's text
     /// and as an MCP tool's comma-separated text.

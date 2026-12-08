@@ -379,9 +379,13 @@ pub(super) fn wait_cut(op: &OpSpec, given: &Map<String, Value>) -> Map<String, V
 }
 
 /// Cuts a mail page that's too large down to the messages that fit (at
-/// least one), and says more follow from the last one kept. The budget
-/// counts the whole envelope, with the widest cursor it may gain.
-pub(super) fn trim_mail(envelope: &mut Value) {
+/// least one), and says more follow from the highest retained sequence.
+/// For an unnamed `inbox_wait`, applies `unnamed_wait_after` as a cursor
+/// floor only when the pre-trim page contains a sequence `<= after` (which
+/// proves level-triggered selection ran; otherwise every retained seq is
+/// already `> after`). The budget counts the whole envelope, with the
+/// widest cursor it may gain.
+pub(super) fn trim_mail(envelope: &mut Value, unnamed_wait_after: Option<u64>) {
     if envelope.to_string().len() <= MAX_MAIL_BYTES {
         return;
     }
@@ -392,6 +396,13 @@ pub(super) fn trim_mail(envelope: &mut Value) {
         return;
     };
     let messages = std::mem::take(messages);
+    let cursor_floor = unnamed_wait_after.filter(|&after| {
+        messages.iter().any(|m| {
+            m.get("seq")
+                .and_then(Value::as_u64)
+                .is_some_and(|s| s <= after)
+        })
+    });
     let (more, cursor) = (data.remove("more"), data.remove("cursor"));
     data.insert("more".to_string(), json!(true));
     data.insert("cursor".to_string(), json!(u64::MAX));
@@ -408,11 +419,11 @@ pub(super) fn trim_mail(envelope: &mut Value) {
     let cut = keep < messages.len();
     let mut messages = messages;
     messages.truncate(keep);
-    let last = messages
-        .last()
-        .and_then(|m| m.get("seq"))
-        .filter(|seq| seq.is_u64())
-        .cloned();
+    let retained_max = messages
+        .iter()
+        .filter_map(|m| m.get("seq").and_then(Value::as_u64))
+        .max()
+        .map(|max_seq| max_seq.max(cursor_floor.unwrap_or(0)));
     let Some(data) = envelope.get_mut("data").and_then(Value::as_object_mut) else {
         return;
     };
@@ -423,8 +434,8 @@ pub(super) fn trim_mail(envelope: &mut Value) {
         // Without a seq to go on from, the page says more follow and gives
         // no cursor, rather than one that skips what was cut.
         data.insert("more".to_string(), json!(true));
-        if let Some(seq) = last {
-            data.insert("cursor".to_string(), seq);
+        if let Some(seq) = retained_max {
+            data.insert("cursor".to_string(), json!(seq));
         }
     } else {
         for (key, value) in [("more", more), ("cursor", cursor)] {
@@ -439,9 +450,17 @@ pub(super) fn trim_mail(envelope: &mut Value) {
 /// other agents' data. Generated tools include the notice in their
 /// structured content as well.
 pub(super) fn tool_result(tool: &Tool, envelope: Value) -> Value {
+    tool_result_for_wait(tool, envelope, None)
+}
+
+pub(super) fn tool_result_for_wait(
+    tool: &Tool,
+    envelope: Value,
+    unnamed_wait_after: Option<u64>,
+) -> Value {
     let mut envelope = envelope;
     if tool.mail {
-        trim_mail(&mut envelope);
+        trim_mail(&mut envelope, unnamed_wait_after);
     }
     let ok = envelope.get("ok").and_then(Value::as_bool).unwrap_or(false);
     // A wait that ran out of time found no mail; that isn't a failure.
@@ -637,7 +656,7 @@ mod tests {
             "data": { "messages": messages, "cursor": 6, "more": false },
             "diagnostics": [],
         });
-        trim_mail(&mut envelope);
+        trim_mail(&mut envelope, None);
         let kept = envelope["data"]["messages"]
             .as_array()
             .map(Vec::len)
@@ -657,7 +676,7 @@ mod tests {
             "data": { "messages": messages, "cursor": 9, "more": false },
             "diagnostics": [{ "message": "z".repeat(300_000) }],
         });
-        trim_mail(&mut crowded);
+        trim_mail(&mut crowded, None);
         assert!(crowded.to_string().len() <= MAX_MAIL_BYTES, "over the cap");
         assert_eq!(crowded["data"]["more"], true);
         let kept = crowded["data"]["messages"].as_array().map_or(0, Vec::len);
@@ -665,8 +684,87 @@ mod tests {
         // A page under the cap is left alone.
         let mut small =
             json!({ "data": { "messages": [{ "seq": 1 }], "cursor": 1, "more": false } });
-        trim_mail(&mut small);
+        trim_mail(&mut small, None);
         assert_eq!(small["data"]["more"], false);
+    }
+
+    #[test]
+    fn trim_mail_priority_page_uses_max_retained_seq_and_level_floor() {
+        let body = "x".repeat(400_000);
+        // Priority-ordered level page: urgent #5, note #2, note #7 -> trimmed to [#5, #2].
+        let make = || {
+            json!({
+                "ok": true,
+                "data": {
+                    "messages": [
+                        { "seq": 5, "kind": "handoff", "parts": [{ "text": body }] },
+                        { "seq": 2, "kind": "note", "parts": [{ "text": body }] },
+                        { "seq": 7, "kind": "note", "parts": [{ "text": body }] },
+                    ],
+                    "cursor": 7,
+                    "more": false,
+                },
+                "diagnostics": [],
+            })
+        };
+        let mut no_floor = make();
+        trim_mail(&mut no_floor, None);
+        assert_eq!(no_floor["data"]["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(no_floor["data"]["more"], true);
+        assert_eq!(
+            no_floor["data"]["cursor"], 5,
+            "max retained seq, not last()"
+        );
+
+        // Unnamed level wait with after=6: page contains seq <= 6, proving level
+        // selection ran, so trimmed cursor is floored at 6.
+        let mut floored = make();
+        trim_mail(&mut floored, Some(6));
+        assert_eq!(floored["data"]["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(floored["data"]["more"], true);
+        assert_eq!(
+            floored["data"]["cursor"], 6,
+            "floored at after when page proves level mode"
+        );
+
+        // Unnamed edge wait with after=1: every seq > 1, so retained_max > 1
+        // and no floor alters cursor.
+        let mut edge_after = json!({
+            "ok": true,
+            "data": {
+                "messages": [
+                    { "seq": 2, "kind": "note", "parts": [{ "text": body }] },
+                    { "seq": 3, "kind": "note", "parts": [{ "text": body }] },
+                    { "seq": 4, "kind": "note", "parts": [{ "text": body }] },
+                ],
+                "cursor": 4,
+                "more": false,
+            },
+            "diagnostics": [],
+        });
+        trim_mail(&mut edge_after, Some(1));
+        assert_eq!(edge_after["data"]["cursor"], 3);
+
+        // Named mixed-watch page passes unnamed_wait_after = None: [#1, #3, #6]
+        // trimmed to [#1] keeps cursor = 1, never jumping ahead.
+        let big = "y".repeat(600_000);
+        let mut mixed = json!({
+            "ok": true,
+            "data": {
+                "messages": [
+                    { "seq": 1, "kind": "note", "parts": [{ "text": big }] },
+                    { "seq": 3, "kind": "note", "parts": [{ "text": big }] },
+                    { "seq": 6, "kind": "note", "parts": [{ "text": big }] },
+                ],
+                "cursor": 6,
+                "more": false,
+            },
+            "diagnostics": [],
+        });
+        trim_mail(&mut mixed, None);
+        assert_eq!(mixed["data"]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(mixed["data"]["more"], true);
+        assert_eq!(mixed["data"]["cursor"], 1);
     }
 
     #[test]

@@ -47,6 +47,7 @@ pub use boot::{
     BOOT_DISPOSITION_CLEAR, BootDispositionKind, BootDispositionRow, BootDispositionSpec,
     SessionShown,
 };
+pub mod pages;
 
 /// Creates Schema "9"'s `session_boot_dispositions` table inside `finish_open`.
 pub(crate) fn create_schema_9(conn: &Connection) -> Result<(), StoreError> {

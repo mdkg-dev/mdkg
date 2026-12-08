@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-first-launch"
-version = "0.7.7"
+version = "0.7.8"
 description = "The macOS cargo target runner for this repository: each new test program's first launch runs alone, machine-wide. Development tooling, never published or shipped"
 edition.workspace = true
 license.workspace = true

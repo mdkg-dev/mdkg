@@ -153,9 +153,16 @@ fn sync_report(root: &Path, inputs: &Inputs, dry_run: bool) -> Result<InstallRep
     refuse_below_top(&repo)?;
     // The mirrors are written under the graph writers' lock in the shared
     // graph checkout: the CLI holds it from before its first read, and so
-    // does `skills add`; any other caller takes it here.
-    let _writer = mdkg_session::install::worktree::lock_graph_writer_unless_held(&repo.top)
-        .map_err(RunError::into_graph_error)?;
+    // does `skills add`; any other writer takes it here. Dry-run previews
+    // inspect the checkout without taking locks or recovering journals.
+    let _writer = if dry_run {
+        let _ = mdkg_session::install::worktree::inspect_graph_writable(&repo.top)
+            .map_err(RunError::into_graph_error)?;
+        None
+    } else {
+        mdkg_session::install::worktree::lock_graph_writer_unless_held(&repo.top)
+            .map_err(RunError::into_graph_error)?
+    };
     mdkg_session::install::mirrors::sync_skills(
         &repo.top,
         dry_run,
@@ -249,7 +256,7 @@ fn added(
     // Every branch below writes, the in-place one outside git included.
     writable(call, "skills add")?;
     let root = call.files()?;
-    config::load(root)?;
+    let config = config::load(root)?;
     let slug = req.slug.as_str();
     let Some(text) = bundled(slug) else {
         return Err(GraphError::not_found(
@@ -321,7 +328,7 @@ fn added(
             commit,
             changesets: changesets.unwrap_or_default(),
         });
-        if ref_mode && action != "kept" {
+        if ref_mode && action != "kept" && !config.skill_mirror_targets.is_empty() {
             report.diagnostics.push(Diagnostic::warning(
                 Code::SkillMirrorDrift,
                 format!("the skill is on the graph ref; run `{BIN} install` to mirror it"),

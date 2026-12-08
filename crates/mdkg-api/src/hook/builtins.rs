@@ -407,12 +407,12 @@ pub fn stop_audit(e: &HookEvent, reminded: &dyn Reminded, changes: &dyn Changes)
         Ok(true) => {}
         Ok(false) => return None,
         // A record that can't be read or written (a damaged one is
-        // rewritten, KAUDITREC D1) never turns the audit into permission,
+        // rewritten) never turns the audit into permission,
         // for a file set or a refusal alike: every Stop that doesn't follow
         // a block blocks, naming the record, until it can be written. A
         // Stop that follows a block goes on and records nothing, so a
-        // refusal first met there is told at the next Stop (CHANGES-B F3
-        // (a)). The text is fixed and the record's error is never echoed;
+        // refusal first met there is told at the next Stop. The text is
+        // fixed and the record's error is never echoed;
         // the actor's part of the name is `file_part`'s.
         Err(_) if e.stop_active => return None,
         Err(_) => {
@@ -1091,10 +1091,10 @@ mod tests {
         }
     }
 
-    /// KAUDITREC D1 (2): a damaged record with unleased changes is
-    /// rewritten with the set, so a quiet Stop blocks once per set in the
-    /// session, whatever the harness says of the stop (OpenCode never marks
-    /// one as following a block).
+    /// A damaged record with unleased changes is rewritten with the set,
+    /// so a quiet Stop blocks once per set in the session, whatever the
+    /// harness says of the stop (OpenCode never marks one as following a
+    /// block).
     #[test]
     fn a_damaged_audit_record_blocks_once_per_set_and_is_rewritten() {
         let stored = Stored::new("damaged-audit");
@@ -1121,11 +1121,10 @@ mod tests {
         ));
     }
 
-    /// KAUDITREC D1 (3), V4's probe: a readable record in a folder that
-    /// can't be written blocks every quiet Stop with unleased changes,
-    /// naming the record, and never lets one pass silently. A Stop that
-    /// follows a block goes on and records nothing, so a refusal first met
-    /// there is told at the next Stop.
+    /// A readable record in a folder that can't be written blocks every
+    /// quiet Stop with unleased changes, naming the record, and never lets
+    /// one pass silently. A Stop that follows a block goes on and records
+    /// nothing, so a refusal first met there is told at the next Stop.
     #[cfg(unix)]
     #[test]
     fn an_unwritable_audit_record_blocks_every_quiet_stop() {

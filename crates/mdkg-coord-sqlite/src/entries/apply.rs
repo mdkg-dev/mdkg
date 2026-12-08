@@ -1,6 +1,9 @@
 //! Applying one op: the dispatch from an [`Op`](super::op::Op) to the change it makes.
 
-use super::fixes::{declare_paths, fix_record, fix_with, fixed_at, repoint, verify_at};
+use super::fixes::{
+    declare_paths, fix_record, fix_with, fixed_at, repeated_fix, repoint, resolve_fix_commits,
+    stale_reopen_fix, verify_at,
+};
 use super::gate::unconfirmed;
 use super::op::{Action, Fields};
 use super::opening::{
@@ -68,6 +71,17 @@ pub(crate) fn anchored_in(
     })
 }
 
+/// Read-only preflight for [`Action::Fix`]: `Ok(Some(..))` for an idempotent
+/// no-op, `Ok(None)` when valid and needing a writable transaction.
+pub(crate) fn preflight_fix_in(
+    tx: &Connection,
+    c: &Change<'_>,
+    env: &dyn Env,
+) -> Result<Option<Applied>, EntryError> {
+    let a = apply_judged(tx, c, env, false)?;
+    Ok(a.existing.is_some().then_some(a))
+}
+
 /// Applies one op inside the caller's transaction or savepoint (the mail
 /// transaction, for a reply's import), checking authorization and transition rules first. A refused op has
 /// written nothing when it returns.
@@ -77,17 +91,22 @@ pub(crate) fn apply_in(
     env: &dyn Env,
 ) -> Result<Applied, EntryError> {
     env.head_checked(c.op.action.checks_head());
-    let applied = apply_judged(tx, c, env);
+    let applied = apply_judged(tx, c, env, true);
     env.head_checked(false);
     applied
 }
 
 /// [`apply_in`], with `env` reading where `c`'s op reads its node.
-fn apply_judged(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Applied, EntryError> {
+fn apply_judged(
+    tx: &Connection,
+    c: &Change<'_>,
+    env: &dyn Env,
+    write: bool,
+) -> Result<Applied, EntryError> {
     let on = op_node(c, env).ok();
     let class = class_on(tx, c, env, on.as_ref())?;
     let c = &Change { class, ..*c };
-    match (apply_classed_in(tx, c, env), on.as_ref()) {
+    match (apply_classed_in(tx, c, env, write), on.as_ref()) {
         (Err(EntryError::NotAllowed { class, op }), Some(node)) => Err(
             EntryError::not_allowed_on_node(tx, class, op, node, env, c.now_ms)?,
         ),
@@ -95,7 +114,12 @@ fn apply_judged(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Applie
     }
 }
 
-fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Applied, EntryError> {
+fn apply_classed_in(
+    tx: &Connection,
+    c: &Change<'_>,
+    env: &dyn Env,
+    write: bool,
+) -> Result<Applied, EntryError> {
     let name = c.op.action.name();
     // A person's ruling the coordinator records (`for`): judged as the
     // person's own op once the recorder is allowed to record it.
@@ -121,6 +145,13 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
     }
     let mut changed = Vec::new();
     let mut unverified = Vec::new();
+    if !write && !matches!(c.op.action, Action::Fix { .. }) {
+        return Ok(Applied {
+            changed,
+            existing: None,
+            unverified,
+        });
+    }
     match &c.op.action {
         Action::Add { kind, new } => return add(tx, c, env, *kind, new, name),
         Action::ReviewFinding(new) => {
@@ -216,7 +247,9 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 return Err(bad_transition(&e, "repoint"));
             }
             check_allowed(c.class, Rule::Fix, name)?;
-            changed.push(repoint(tx, &mut e, from, sha, c, env)?);
+            if let Some(ch) = repoint(tx, &mut e, from, sha, c, env, write)? {
+                changed.push(ch);
+            }
         }
         Action::Fix {
             entry,
@@ -231,32 +264,24 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 return Err(bad_transition(&e, name));
             }
             check_allowed(c.class, Rule::Fix, name)?;
+            if e.state == "fixed" {
+                let existing =
+                    repeated_fix(tx, &e, c, env)?.ok_or_else(|| bad_transition(&e, name))?;
+                return Ok(Applied {
+                    changed,
+                    existing: Some(existing),
+                    unverified,
+                });
+            }
             if !matches!(e.state.as_str(), "open" | "reopened") {
                 return Err(bad_transition(&e, name));
             }
-            let sha = env.commit(sha)?;
-            // A supersede replaces every declaration with only those it
-            // gives for its own commit.
+            let (declared, fixers) = if *supersede || e.state == "reopened" {
+                fix_record(tx, &e)?
+            } else {
+                (Vec::new(), Vec::new())
+            };
             if *supersede {
-                e.data.remove("fix_declared_paths");
-            }
-            declare_paths(tx, &mut e, &sha, paths, env)?;
-            let mut named = vec![sha.clone()];
-            for commit in commits {
-                let full = env.commit(commit)?;
-                if !named.contains(&full) {
-                    named.push(full);
-                }
-            }
-            if *supersede {
-                // A finding fixed before `fix_commits` and `fixers` were
-                // recorded carries them forward from every fix its history
-                // holds.
-                let (declared, fixers) = fix_record(tx, &e)?;
-                // A superseded fix is withdrawn on a reopened finding, by
-                // one of its fixers: these commits replace every one it
-                // declared, which drop out of the checks and stay listed
-                // as `superseded_commits`.
                 if e.state != "reopened" {
                     return Err(bad_transition(&e, "supersede"));
                 }
@@ -266,6 +291,22 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                         op: "supersede".into(),
                     });
                 }
+            }
+            let (sha, named) = resolve_fix_commits(env, sha, commits)?;
+            if stale_reopen_fix(tx, &e, &sha, &named, &declared, c)? {
+                return Err(bad_transition(
+                    &e,
+                    if *supersede { "supersede" } else { name },
+                ));
+            }
+            // A supersede replaces every declaration with only those it
+            // gives for its own commit.
+            if *supersede && write {
+                e.data.remove("fix_declared_paths");
+            }
+            declare_paths(tx, &mut e, &sha, paths, env, write)?;
+            if !write {
+            } else if *supersede {
                 let mut gone = e.get_strs("superseded_commits");
                 for commit in &declared {
                     if !named.contains(commit) && !gone.contains(commit) {

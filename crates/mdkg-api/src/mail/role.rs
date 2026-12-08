@@ -81,6 +81,7 @@ mod tests {
             nodes: Vec::new(),
             supersedes: Vec::new(),
             relayed: None,
+            overdue_age_secs: None,
         };
         let view = serde_json::to_value(metadata_view(record)).expect("json");
         assert_eq!(view["kind"], "decision");

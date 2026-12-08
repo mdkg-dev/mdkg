@@ -278,6 +278,19 @@ pub fn check_task_write(content: &str, path: &str) -> Result<(), GraphError> {
     check_task_fields(&parsed.frontmatter, &parsed.body, content, path)
 }
 
+/// All active-task authoring errors on finalized format 0.7 node bytes, using
+/// the exact same rules as `graph.validate` (`validate_tasks_at`).
+pub fn task_body_diagnostics(content: &str, path: &str) -> Vec<Diagnostic> {
+    let Ok(parsed) = mdkg_format::frontmatter::parse_with(
+        content,
+        path,
+        mdkg_format::frontmatter::Lexical::Ascii,
+    ) else {
+        return Vec::new();
+    };
+    task_body_errors(&parsed.frontmatter, &parsed.body, content, path)
+}
+
 /// The same write check for a caller that already parsed the final bytes.
 pub fn check_task_fields(
     fields: &Frontmatter,

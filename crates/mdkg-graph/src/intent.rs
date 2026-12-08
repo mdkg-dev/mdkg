@@ -156,6 +156,38 @@ impl Journal {
         })
     }
 
+    /// Opens an existing `<common>/mdkg/graph/intents` journal without
+    /// creating or changing any directory; checks every journal path component
+    /// for symbolic links and returns `Ok(None)` when absent.
+    pub fn open_if_exists(common: &Path) -> io::Result<Option<Self>> {
+        let mut dir = common.to_path_buf();
+        for component in ["mdkg", "graph", "intents"] {
+            dir.push(component);
+            match fs::symlink_metadata(&dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(io::Error::other(format!(
+                            "{} is a symbolic link",
+                            dir.display()
+                        )));
+                    }
+                    if !meta.is_dir() {
+                        return Err(io::Error::other(format!(
+                            "{} is not a directory",
+                            dir.display()
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Some(Self {
+            dir,
+            common: common.canonicalize()?,
+        }))
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -587,5 +619,37 @@ fn sweep_temporaries(dir: &Path, target: &str) {
         if old {
             fs::remove_file(entry.path()).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_if_exists_rejects_ancestor_symlink_without_creating() {
+        let base =
+            std::env::temp_dir().join(format!("mdkg-intent-symlink-{}", mdkg_format::Uuid7::now()));
+        let common = base.join("common");
+        let foreign = base.join("foreign");
+        fs::create_dir_all(foreign.join("intents")).unwrap();
+        fs::create_dir_all(common.join("mdkg")).unwrap();
+
+        // Missing path returns Ok(None) and creates nothing.
+        assert!(Journal::open_if_exists(&common).unwrap().is_none());
+        assert!(!common.join("mdkg/graph").exists());
+
+        // Symlinked `graph` ancestor must be refused instead of redirected.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&foreign, common.join("mdkg/graph")).unwrap();
+            let err = Journal::open_if_exists(&common)
+                .expect_err("symlinked graph ancestor must be rejected");
+            assert!(
+                err.to_string().contains("symbolic link"),
+                "unexpected error: {err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

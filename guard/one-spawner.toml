@@ -171,14 +171,14 @@ expires = 2026-12-31
 [[site]]
 file = "crates/mdkg-session/src/launcher_git.rs"
 functions = { git_plain = 1 }
-reason = "the launcher's git reads and worktree writes (`git_plain`); split from turn.rs's row when the runner moved (C13B)"
+reason = "the launcher's git reads and worktree writes (`git_plain`); split from turn.rs's row when the runner moved"
 owner = "task-0192f3a4-0000-7000-8000-00000000a007"
 expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-session/src/bounded.rs"
 functions = { signal = 1 }
-reason = "`kill` for a bounded command and everything it started, once it passes its time or size limit; split from turn.rs's row when the runner moved (C13B)"
+reason = "`kill` for a bounded command and everything it started, once it passes its time or size limit; split from turn.rs's row when the runner moved"
 # Retiring the launcher deletes the bounded runner; its kernel use, through launcher_git, is a kernel git start that goes first.
 owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-31

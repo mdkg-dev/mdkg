@@ -140,6 +140,7 @@ fn selection(req: &WaitRequest) -> Result<EventWatch, GraphError> {
         queue: req.queue,
         after: req.after.clone(),
         name: None,
+        idle_wal: false,
     };
     watch.validate()?;
     Ok(watch)

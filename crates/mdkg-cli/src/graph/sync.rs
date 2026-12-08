@@ -10,8 +10,8 @@ use crate::output;
 /// `mdkg graph remote` subcommands.
 #[derive(Debug, clap::Subcommand)]
 pub enum RemoteCommand {
-    /// Approve graph.remote's destination, so graph pushes may go there
-    /// (G23). Shows the remote, its remoteRef and its effective fetch and
+    /// Approve graph.remote's destination, so graph pushes may go there.
+    /// Shows the remote, its remoteRef and its effective fetch and
     /// push destinations, and pins them in <git common dir>/mdkg/graph/remote.json.
     /// Only a person runs it, outside any agent turn; configuration alone
     /// never pushes. Run it again after changing the remote's URL or

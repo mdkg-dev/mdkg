@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.7.8
+
+### Upgrading from 0.7.7
+
+- **No coordinator store migration.** The coordinator store stays at
+  `schema 9+msg5` with no schema migration step, so 0.7.7 and 0.7.8
+  processes interoperate cleanly on the same store. The first writable
+  0.7.8 open adds an additive partial index on `log`
+  (`log_session_transitions_by_session`) for paged `session events`
+  queries; until that first writable open runs, read-only `session
+  events` scans can hit their bounded scan limit on large logs.
+- **Refresh `mdkg-workflow` and projections where installed.** Run
+  `mdkg skills add mdkg-workflow --replace` to update the bundled skill
+  to 0.7.8 (re-apply any local project additions afterward), then run
+  `mdkg install` to refresh mirrors and projections.
+
+### New
+
+- **Paged session catch-up.** New `mdkg session turns`
+  (`mdkg.session.turns.v1`) and `mdkg session events`
+  (`mdkg.session.events.v1`) commands and API operations provide
+  cursor-based paged catch-up over a session's turns and events with
+  canonical cursors and bounded read-only scans.
+- **Strict read-only idle-WAL watch.** `mdkg msg watch --read-only
+  --idle-wal=wait` reads an idle WAL coordinator store (with no `-wal`
+  or `-shm` side files) under SQLite's shared lock without creating any
+  side file or writing any byte to the store. When the store is busy or
+  in a half-pair state (`-wal` without `-shm`), it waits on the wake
+  doorbell until a writer resolves it, emitting `store.read_idle_wal` or
+  `store.read_would_create` info diagnostics and cancelling cleanly with
+  `api.draining` on signal or deadline.
+- **Per-grant lease expiry events.** When a writable coordinator
+  operation sweeps leases past their deadline, it emits one per-grant
+  `mdkg.lease.expired` event per expired lease (in deterministic
+  lease-id order, carrying a singleton `leases` record and per-lease and
+  agent subjects) instead of a single bulk expiry event; read-only
+  operations continue to emit no expiry events.
+- **Bound `nodes` and exact recipient `acked_ms` on `msg thread`.**
+  `mdkg msg thread` (`mdkg.msg.thread.v1`) populates batched bound
+  `nodes` lists on each message record and reports exact per-recipient
+  `acked_ms` acknowledgement timestamps.
+
+### Fixed & Changed
+
+- **Level-triggered `msg wait` with unacked floor and bounded drain.**
+  `mdkg msg wait` (`mdkg.msg.wait.v1`) and MCP `inbox_wait` treat the
+  caller's own mailbox as level-triggered so unacknowledged mail is
+  never hidden behind an advanced cursor, report overdue unacked ages
+  (configurable via `mail.unacked_alert_secs`, default 900 s), and
+  enforce a single bounded expiry drain and bounded stale retries across
+  deadlines.
+- **Atomic `entry fix` preflight.** `mdkg entry fix` validates inputs
+  and path scopes through a read-only preflight before opening the store
+  for writing, leaving the store unchanged on refusal and remaining
+  idempotent on retry.
+- **Literal flag-safe `msg send` validation.** `mdkg msg send` rejects
+  flag-shaped recipient arguments and enforces bounded verbatim
+  `--text-file` reads during preflight before writing any message.
+
 ## 0.7.7
 
 ### Upgrading from 0.7.6

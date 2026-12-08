@@ -86,6 +86,7 @@ pub(crate) const HOST: Host = Host {
     lease_inputs: crate::coord::lease_inputs,
     library: crate::dispatch::library,
     bind: crate::coord::graph_git::bind,
+    bind_read_only: |checkout| crate::coord::graph_git::bind_read_only(checkout, false),
     caller_env: crate::config_cmd::caller_env,
     receipts: mdkg_run::mail::ReceiptCallbacks {
         review_import: crate::msg::attest_review_import,

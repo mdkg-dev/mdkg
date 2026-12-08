@@ -27,6 +27,7 @@ mod digest_cache;
 pub mod entries;
 pub mod events;
 pub mod git;
+pub mod idle_look;
 pub mod lease_stats;
 pub mod ledger;
 pub mod lifecycle;
@@ -53,10 +54,11 @@ pub use activity::{
 pub use store::{
     BackupInfo, BeforeCommit, ChainOutcomes, Chained, CheckedStore, DEFAULT_TTL_MS, LogReport,
     OpenCheck, PLAIN_FSYNC_ENV, REFUSE_UPGRADE_ENV, Restored, SCHEMA_VERSION, SideFileCreated,
-    Store, StoreError, Upgrade, allow_store_upgrades, backups, build_label, check_on_open, copy_of,
-    forbid_store_writes, read_only_opens_on_this_thread, restore, restore_if_head, snapshot,
-    store_upgrade_switch, store_upgrades_allowed, store_writes_forbidden, stored_label,
-    take_side_files_created, with_store_upgrade, without_store_writes,
+    Store, StoreError, Upgrade, allow_store_upgrades, backups, build_label, check_on_open,
+    check_restore_source, copy_of, forbid_store_writes, read_only_opens_on_this_thread, restore,
+    restore_if_head, snapshot, store_upgrade_switch, store_upgrades_allowed,
+    store_writes_forbidden, stored_label, take_side_files_created, with_store_upgrade,
+    without_store_writes,
 };
 
 #[cfg(test)]

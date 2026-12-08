@@ -89,9 +89,45 @@ fn same_projection(
     )
 }
 
-/// The skills a mirror's `.mdkg-managed.json` lists, if it has one.
-fn managed(target: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(target.join(MANAGED_FILE)).ok()?;
+/// The most read when inspecting a skill mirror's `.mdkg-managed.json`.
+const MANAGED_FILE_CAP: u64 = 1 << 20;
+
+/// The skills a mirror's `.mdkg-managed.json` lists, if it is a plain regular
+/// file of at most [`MANAGED_FILE_CAP`] bytes (opened with `O_NOFOLLOW` and
+/// `O_NONBLOCK` so symlinks are never followed and FIFOs never hang doctor).
+fn managed(base: &Path, target: &str) -> Option<Vec<String>> {
+    use mdkg_session::install::at::{Links, Tree, open_file};
+    use std::ffi::OsStr;
+    use std::io::Read as _;
+
+    let tree = Tree::open(base).ok()?;
+    let links = if matches!(
+        Path::new(target)
+            .components()
+            .filter_map(|c| c.as_os_str().to_str())
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [".agents", "skills"] | [".claude", "skills"]
+    ) {
+        Links::Allowed
+    } else {
+        Links::Never
+    };
+    let folder = tree.folder(Path::new(target), false, links).ok()?;
+    let file = open_file(&folder.fd, OsStr::new(MANAGED_FILE)).ok()?;
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MANAGED_FILE_CAP)
+    {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MANAGED_FILE_CAP + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MANAGED_FILE_CAP {
+        return None;
+    }
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     Some(
         v.get("managed_slugs")?
@@ -112,6 +148,31 @@ pub fn mirror_check(
     config: &Config,
     only: Option<&str>,
 ) -> Vec<Diagnostic> {
+    let plan = mode.map(|m| skill_mirror_plan(&m.checkout, root, None));
+    let base = mode.map_or(root, |m| m.checkout.as_path());
+    mirror_check_with(root, base, mode.is_some(), config, only, plan)
+}
+
+/// Read-only ref-mode mirror check against a disposable snapshot of `tip`
+/// (used by `doctor`, which never binds or mutates the shared graph cache).
+pub fn mirror_check_ref(
+    top: &Path,
+    snapshot: &Path,
+    tip: &str,
+    config: &Config,
+) -> Vec<Diagnostic> {
+    let plan = Some(skill_mirror_plan(top, snapshot, Some(tip)));
+    mirror_check_with(snapshot, top, true, config, None, plan)
+}
+
+fn mirror_check_with(
+    root: &Path,
+    base: &Path,
+    ref_mode: bool,
+    config: &Config,
+    only: Option<&str>,
+    plan: Option<Result<mdkg_session::install::mirrors::SkillPreview, GraphError>>,
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     // The mirrors are compared with what sync projects them from, their
     // includes filled from the same graph.
@@ -119,7 +180,7 @@ pub fn mirror_check(
         dir: source,
         mut graph,
         ..
-    } = match super::source(root, mode.is_some()) {
+    } = match super::source(root, ref_mode) {
         Ok(s) => s,
         Err(e) => return vec![*e.diagnostic],
     };
@@ -130,17 +191,11 @@ pub fn mirror_check(
             .collect(),
         Err(_) => return diags,
     };
-    // In ref mode `root` is the graph cache, which holds the sources; the
-    // mirrors are in the checkout, and install refreshes them. In ref mode,
-    // install's own plan for this setup: the verdicts on each mirror's
-    // content come from it.
-    let plan = mode.map(|m| skill_mirror_plan(&m.checkout, root));
     let planned_under = |prefix: &str| matches!(&plan, Some(Ok(p)) if p.changes.iter().any(|c| c.path.starts_with(prefix)));
-    let base = mode.map_or(root, |m| m.checkout.as_path());
     // What install does with a mirror depends on the setup: personal and
     // local overwrite it, professional leaves tracked and linked mirrors
     // alone. The ref-mode hint says both rather than promise either.
-    let (fix, drift_fix) = if mode.is_some() {
+    let (fix, drift_fix) = if ref_mode {
         let fix = format!(
             "run `{BIN} install` to copy the graph ref's skills over the mirrors; it replaces \
              edits made in a mirror, so commit or set those aside first, and in professional \
@@ -202,7 +257,7 @@ pub fn mirror_check(
         let harnesses = skill_md::mirror_harnesses(base, target);
         // In ref mode the verdicts on each mirror's content come from the
         // plan (below), so they match what install does in this setup.
-        for s in sources.iter().filter(|_| mode.is_none()) {
+        for s in sources.iter().filter(|_| !ref_mode) {
             let mirror = dir.join(&s.slug);
             let shown = rel(base, &mirror);
             let (Some(want), have) = (files_under(&s.dir), files_under(&mirror)) else {
@@ -236,9 +291,9 @@ pub fn mirror_check(
             }
         }
         if only.is_none() {
-            match managed(&dir) {
+            match managed(base, target) {
                 // In ref mode the plan rewrites a missing manifest.
-                None if mode.is_some() => {}
+                None if ref_mode => {}
                 None => diags.push(
                     Diagnostic::warning(
                         Code::SkillMirrorManifestMissing,
@@ -258,7 +313,7 @@ pub fn mirror_check(
                             && has_dir(&dir.join(&slug))
                             && !planned_under(&format!("{shown}/"))
                         {
-                            let (message, hint) = if mode.is_some() {
+                            let (message, hint) = if ref_mode {
                                 (
                                     "a mirrored skill whose source is gone, which install leaves in place",
                                     format!("remove {shown} yourself"),
@@ -387,6 +442,7 @@ fn planned_verdicts(
 fn skill_mirror_plan(
     top: &Path,
     cache: &Path,
+    committed_tip: Option<&str>,
 ) -> Result<mdkg_session::install::mirrors::SkillPreview, GraphError> {
     use crate::setup::{Setup, inferred};
     let graph = mdkg_graph::graphref::resolve(top).map_err(|e| graph_error(e.code, e.message))?;
@@ -394,8 +450,22 @@ fn skill_mirror_plan(
     let projections = mdkg_session::projection::Projections::read(cache)
         .map_err(mdkg_session::RunError::into_graph_error)?;
     let keep = |path: &Path| !professional || professional_keeps(top, path);
-    mdkg_session::install::mirrors::preview_skill_mirrors(cache, top, &projections, &keep)
-        .map_err(mdkg_session::RunError::into_graph_error)
+    match committed_tip {
+        Some(tip) => {
+            let mut committed = skill_md::Graph::committed(top, tip);
+            mdkg_session::install::mirrors::preview_skill_mirrors_with_graph(
+                cache,
+                top,
+                &projections,
+                &keep,
+                &mut committed,
+            )
+        }
+        None => {
+            mdkg_session::install::mirrors::preview_skill_mirrors(cache, top, &projections, &keep)
+        }
+    }
+    .map_err(mdkg_session::RunError::into_graph_error)
 }
 
 /// The professional setup leaves tracked, linked and unrepresentable

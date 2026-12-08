@@ -1,5 +1,5 @@
 //! `--base`'s approvals: the kinds of baseline growth the candidate's own
-//! `DECISION:` lines approve (GUARDDECISION).
+//! `DECISION:` lines approve.
 //!
 //! **Which commits count.** The trusted main ref is the code base's,
 //! `mdkg.mainRef`, else `main` (`mdkg_git::code_main_ref`'s rule, read
@@ -187,7 +187,7 @@ mod tests {
             kinds("DECISION: [owner] a\nDECISION: [count] b\n"),
             [Owner, Count]
         );
-        // Before GUARDDECISION: no bracket approves every kind.
+        // Legacy unbracketed form: no bracket approves every kind.
         assert_eq!(
             kinds("DECISION: the rows split per function"),
             [Owner, Split, Count, Expiry]

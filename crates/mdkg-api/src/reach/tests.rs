@@ -113,10 +113,10 @@ fn a_reach_entry_for_the_checkout_s_graph_routes_it_and_nothing_else_does() {
             "ssh",
             "hub",
             "/bin/mdkg-beta",
-            "--root",
-            "/g",
-            "serve",
-            "--stdio"
+            "'--root'",
+            "'/g'",
+            "'serve'",
+            "'--stdio'"
         ]
     );
     // A reach entry that's there but can't be used is an error, never a
@@ -669,4 +669,439 @@ fn peer_admission_reads_only_the_enrolled_regular_blob_at_the_current_commit() {
     git(&["add", ".mdkg"]);
     git(&["commit", "-qm", "linked definition"]);
     assert!(peer.admit(repo.root(), &mut status).is_err());
+}
+
+#[test]
+fn ssh_transport_quotes_remote_args_literally_while_direct_transport_preserves_native_argv() {
+    let dir = std::env::temp_dir().join(format!("mdkg-reach-ssh-{}", mdkg_format::Uuid7::now()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let canary = dir.join("pwned");
+    let payloads = [
+        "/srv/my repo/graph".to_owned(),
+        format!("/srv/repo; touch {}", canary.display()),
+        format!("/srv/$(touch {})", canary.display()),
+        format!("/srv/`touch {}`", canary.display()),
+        "/srv/$HOME/graph".to_owned(),
+        "/srv/\"quoted\"|cat".to_owned(),
+    ];
+
+    for (transport, remote_prefix_len) in [
+        (vec!["ssh", "hub", "/usr/local/bin/mdkg"], 2usize),
+        (
+            vec!["/usr/bin/ssh", "-o", "BatchMode=yes", "hub", "/bin/mdkg"],
+            4usize,
+        ),
+        (
+            vec!["tailscale", "ssh", "hub", "/usr/local/bin/mdkg"],
+            3usize,
+        ),
+        (vec!["env", "ssh", "hub", "/usr/local/bin/mdkg"], 3usize),
+        (
+            vec![
+                "/usr/bin/env",
+                "-i",
+                "-u",
+                "SSH_AUTH_SOCK",
+                "FOO=bar",
+                "/usr/bin/ssh",
+                "hub",
+                "/usr/local/bin/mdkg",
+            ],
+            7usize,
+        ),
+        (
+            vec![
+                "env",
+                "FOO=1",
+                "nice",
+                "-n",
+                "5",
+                "timeout",
+                "30",
+                "ssh",
+                "hub",
+                "/usr/local/bin/mdkg",
+            ],
+            9usize,
+        ),
+        (
+            vec![
+                "env",
+                "--",
+                "FOO=1",
+                "tailscale",
+                "ssh",
+                "hub",
+                "/usr/local/bin/mdkg",
+            ],
+            6usize,
+        ),
+        (
+            vec!["env", "-S", "nice -n 5 ssh hub /usr/local/bin/mdkg"],
+            2usize,
+        ),
+        (vec!["env", "-iS", "ssh hub /usr/local/bin/mdkg"], 2usize),
+        (
+            vec!["env", "--split", "ssh hub /usr/local/bin/mdkg"],
+            2usize,
+        ),
+        (vec!["env", "--split-s=ssh hub /usr/local/bin/mdkg"], 1usize),
+        (
+            vec![
+                "env",
+                "-S",
+                "FOO=1 timeout 30 tailscale ssh hub /usr/local/bin/mdkg",
+            ],
+            2usize,
+        ),
+        (vec!["sudo", "-u", "ops", "ssh", "hub", "/bin/mdkg"], 5usize),
+        (vec!["doas", "ssh", "hub", "/bin/mdkg"], 3usize),
+        (vec!["sshpass", "-e", "ssh", "hub", "/bin/mdkg"], 4usize),
+        (vec!["autossh", "-M", "0", "hub", "/bin/mdkg"], 4usize),
+        (vec!["torsocks", "ssh", "hub", "/bin/mdkg"], 3usize),
+        (
+            vec!["proxychains4", "-q", "ssh", "hub", "/bin/mdkg"],
+            4usize,
+        ),
+        (vec!["dbclient", "hub", "/bin/mdkg"], 2usize),
+        (vec!["plink", "hub", "/bin/mdkg"], 2usize),
+        (
+            vec!["gcloud", "compute", "ssh", "hub", "--", "/bin/mdkg"],
+            5usize,
+        ),
+        (vec!["tsh", "ssh", "hub", "/bin/mdkg"], 3usize),
+        (
+            vec!["flatpak-spawn", "--host", "ssh", "hub", "/bin/mdkg"],
+            4usize,
+        ),
+    ] {
+        let transport: Vec<String> = transport.into_iter().map(str::to_owned).collect();
+        for payload in &payloads {
+            let route = Route {
+                graph_id: GRAPH.into(),
+                machine: Some("mac".into()),
+                reach: Reach {
+                    host: "hub".into(),
+                    root: payload.clone(),
+                    transport: transport.clone(),
+                    timeout_s: None,
+                    peer: Some("mac".into()),
+                },
+            };
+            let argv = route.argv();
+            assert_eq!(&argv[..transport.len()], transport.as_slice());
+            assert_eq!(argv[transport.len()], "'--root'");
+            assert_eq!(argv[transport.len() + 1], transport::quote_ssh_arg(payload));
+            assert_eq!(argv[transport.len() + 2], "'serve'");
+            assert_eq!(argv[transport.len() + 3], "'--stdio'");
+            assert_eq!(argv[transport.len() + 4], "'--peer'");
+            assert_eq!(argv[transport.len() + 5], "'mac'");
+
+            // Simulate OpenSSH joining remote command words with spaces and
+            // passing the result to the remote login shell. Replace the remote
+            // program word with a shell function that records each received
+            // positional argument verbatim (NUL-separated).
+            let mut remote_words = vec!["record".to_owned()];
+            remote_words.extend_from_slice(&argv[remote_prefix_len + 1..]);
+            let joined_cmd = remote_words.join(" ");
+            let script = format!("record() {{ printf '%s\\0' \"$@\"; }}; {joined_cmd}");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{payload}: {out:?}");
+            let mut received: Vec<String> = out
+                .stdout
+                .split(|b| *b == 0)
+                .map(|s| String::from_utf8(s.to_vec()).unwrap())
+                .collect();
+            assert_eq!(received.pop().as_deref(), Some(""));
+            assert_eq!(
+                received,
+                [
+                    "--root",
+                    payload.as_str(),
+                    "serve",
+                    "--stdio",
+                    "--peer",
+                    "mac"
+                ],
+                "remote shell altered argv for {payload:?}"
+            );
+            assert!(
+                !canary.exists(),
+                "shell injection executed for payload {payload:?}"
+            );
+        }
+    }
+
+    // Direct local transports (even under `env FOO=1` or safe `env -S`) pass native argv without shell single quotes.
+    for transport in [
+        vec!["/usr/local/bin/mdkg".to_owned()],
+        vec![
+            "env".to_owned(),
+            "FOO=1".to_owned(),
+            "/usr/local/bin/mdkg".to_owned(),
+        ],
+        vec![
+            "env".to_owned(),
+            "-S".to_owned(),
+            "FOO=1 /usr/local/bin/mdkg".to_owned(),
+        ],
+    ] {
+        let direct = Route {
+            graph_id: GRAPH.into(),
+            machine: Some("standin".into()),
+            reach: Reach {
+                host: "hub".into(),
+                root: "/srv/my repo; id".into(),
+                transport: transport.clone(),
+                timeout_s: None,
+                peer: Some("mac".into()),
+            },
+        };
+        let mut expected = transport;
+        expected.extend(
+            [
+                "--root",
+                "/srv/my repo; id",
+                "serve",
+                "--stdio",
+                "--peer",
+                "mac",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(direct.argv(), expected);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn host_root_with_control_chars_or_empty_is_refused_everywhere() {
+    let repo = Repo::new("bad-root");
+    let canary = repo.root().join("transport-ran");
+    let probe_script = format!("touch '{}'; exit 0", canary.display());
+    for bad in [
+        "",
+        "   ",
+        "/srv/a\0b",
+        "/srv/a\nid",
+        "/srv/a\rid",
+        "/srv/a\r\nid",
+        "/srv/a\tb",
+        "/srv/a\x1bb",
+        "/srv/user's repo",
+        r"/srv/foo\'; id; echo \'",
+        r"/srv/a\b",
+    ] {
+        // 1. route() refuses bad root in config.local.json with ConfigInvalid.
+        repo.write_local(&json!({
+            "machine": {"id": "mac"},
+            "reach": {GRAPH: {"host": "hub", "root": bad, "transport": ["ssh", "hub", "/bin/mdkg"]}}
+        }));
+        let err = route(repo.root()).expect_err("bad root in route()");
+        assert_eq!(err.diagnostic.code, Code::ConfigInvalid, "{bad:?}");
+
+        // 2. Link::open() refuses bad root before spawning anything.
+        let r = Route {
+            graph_id: GRAPH.into(),
+            machine: Some("mac".into()),
+            reach: Reach {
+                host: "hub".into(),
+                root: bad.into(),
+                transport: vec!["/bin/sh".into(), "-c".into(), probe_script.clone()],
+                timeout_s: None,
+                peer: None,
+            },
+        };
+        let err = Link::open(&r).expect_err("bad root in Link::open()");
+        assert_eq!(err.diagnostic.code, Code::UsageInvalidArguments, "{bad:?}");
+
+        // 3. machine.join refuses bad host_root before probing transport or writing config.
+        std::fs::remove_file(repo.local()).ok();
+        let call = crate::Kernel::new(crate::Options::default())
+            .at(repo.root(), crate::OpenOptions::default())
+            .unwrap()
+            .call_as(crate::Caller::this_process(), Some("peer-host".into()))
+            .unwrap();
+        let req = JoinRequest {
+            graph_id: GRAPH.into(),
+            machine: "mac".into(),
+            host: "hub".into(),
+            host_root: bad.into(),
+            peer: None,
+            transport: vec!["/bin/sh".into(), "-c".into(), probe_script.clone()],
+        };
+        let report = join_op(&call, &req);
+        assert!(report.failure.is_some(), "{bad:?}");
+        assert_eq!(
+            report.diagnostics[0].code,
+            Code::UsageInvalidArguments,
+            "{bad:?}"
+        );
+        assert!(!repo.local().exists(), "bad join wrote config for {bad:?}");
+        assert!(!canary.exists(), "transport spawned for bad root {bad:?}");
+    }
+}
+
+#[test]
+fn ambiguous_or_quoted_env_split_string_transports_fail_closed() {
+    let repo = Repo::new("bad-env-s");
+    for bad_transport in [
+        vec!["env", "-S"],
+        vec!["env", "-S", ""],
+        vec!["env", "-S", "'ssh' hub /bin/mdkg"],
+        vec!["env", "-S", "\"ssh\" hub /bin/mdkg"],
+        vec!["env", "-S", r"s\sh hub /bin/mdkg"],
+        vec!["env", "-S", "$SSH hub /bin/mdkg"],
+        vec!["env", "--split-string='ssh' hub /bin/mdkg"],
+        vec!["env", "-S", "nice\nssh hub /bin/mdkg"],
+    ] {
+        let transport: Vec<String> = bad_transport.into_iter().map(str::to_owned).collect();
+        repo.write_local(&json!({
+            "machine": {"id": "mac"},
+            "reach": {GRAPH: {"host": "hub", "root": "/g", "transport": transport}}
+        }));
+        let err = route(repo.root()).expect_err("bad env -S in route()");
+        assert_eq!(err.diagnostic.code, Code::ConfigInvalid, "{transport:?}");
+
+        let r = Route {
+            graph_id: GRAPH.into(),
+            machine: Some("mac".into()),
+            reach: Reach {
+                host: "hub".into(),
+                root: "/g".into(),
+                transport: transport.clone(),
+                timeout_s: None,
+                peer: None,
+            },
+        };
+        let err = Link::open(&r).expect_err("bad env -S in Link::open()");
+        assert_eq!(
+            err.diagnostic.code,
+            Code::UsageInvalidArguments,
+            "{transport:?}"
+        );
+
+        std::fs::remove_file(repo.local()).ok();
+        let call = crate::Kernel::new(crate::Options::default())
+            .at(repo.root(), crate::OpenOptions::default())
+            .unwrap()
+            .call_as(crate::Caller::this_process(), Some("peer-host".into()))
+            .unwrap();
+        let req = JoinRequest {
+            graph_id: GRAPH.into(),
+            machine: "mac".into(),
+            host: "hub".into(),
+            host_root: "/g".into(),
+            peer: None,
+            transport: transport.clone(),
+        };
+        let report = join_op(&call, &req);
+        assert!(report.failure.is_some(), "{transport:?}");
+        assert_eq!(
+            report.diagnostics[0].code,
+            Code::UsageInvalidArguments,
+            "{transport:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_transport_with_non_plain_root_and_tilde_ssh_root_fail_closed() {
+    let repo = Repo::new("unknown-and-tilde");
+    // 1. Unknown transport (e.g. custom SSH wrapper or non-ssh tailscale subcommand)
+    // fails closed whenever host_root contains spaces or shell metacharacters.
+    for unknown_transport in [
+        vec!["/usr/local/bin/my-ssh", "hub", "/bin/mdkg"],
+        vec!["tailscale", "status", "ssh", "hub", "/bin/mdkg"],
+        vec!["mdkg-ssh-wrap", "hub", "/bin/mdkg"],
+        vec!["/usr/local/bin/mdkg-ssh-wrap", "hub", "/bin/mdkg"],
+    ] {
+        let transport: Vec<String> = unknown_transport.into_iter().map(str::to_owned).collect();
+        for unsafe_root in ["/srv/my repo", "/srv/repo; id", "/srv/$(whoami)"] {
+            repo.write_local(&json!({
+                "machine": {"id": "mac"},
+                "reach": {GRAPH: {"host": "hub", "root": unsafe_root, "transport": transport}}
+            }));
+            let err = route(repo.root()).expect_err("unknown transport + non-plain root");
+            assert_eq!(err.diagnostic.code, Code::ConfigInvalid, "{unsafe_root}");
+
+            let r = Route {
+                graph_id: GRAPH.into(),
+                machine: Some("mac".into()),
+                reach: Reach {
+                    host: "hub".into(),
+                    root: unsafe_root.into(),
+                    transport: transport.clone(),
+                    timeout_s: None,
+                    peer: None,
+                },
+            };
+            let err = Link::open(&r).expect_err("Link::open unknown transport");
+            assert_eq!(err.diagnostic.code, Code::UsageInvalidArguments);
+
+            std::fs::remove_file(repo.local()).ok();
+            let call = crate::Kernel::new(crate::Options::default())
+                .at(repo.root(), crate::OpenOptions::default())
+                .unwrap()
+                .call_as(crate::Caller::this_process(), Some("peer-host".into()))
+                .unwrap();
+            let req = JoinRequest {
+                graph_id: GRAPH.into(),
+                machine: "mac".into(),
+                host: "hub".into(),
+                host_root: unsafe_root.into(),
+                peer: None,
+                transport: transport.clone(),
+            };
+            let report = join_op(&call, &req);
+            assert!(report.failure.is_some(), "{transport:?} {unsafe_root}");
+            assert_eq!(
+                report.diagnostics[0].code,
+                Code::UsageInvalidArguments,
+                "{transport:?} {unsafe_root}"
+            );
+            assert!(
+                !repo.local().exists(),
+                "refused join must not write config for {transport:?} {unsafe_root}"
+            );
+        }
+        // Strictly shell-plain root still works for unknown/local wrappers.
+        repo.write_local(&json!({
+            "machine": {"id": "mac"},
+            "reach": {GRAPH: {"host": "hub", "root": "/srv/plain-graph", "transport": transport}}
+        }));
+        assert!(route(repo.root()).unwrap().is_some());
+    }
+
+    // Direct exact mdkg binaries still receive native argv with spaces in root.
+    for direct_bin in ["/usr/local/bin/mdkg", "mdkg"] {
+        repo.write_local(&json!({
+            "machine": {"id": "mac"},
+            "reach": {GRAPH: {"host": "hub", "root": "/srv/my repo", "transport": [direct_bin]}}
+        }));
+        let routed = route(repo.root()).unwrap().expect("direct mdkg route");
+        assert_eq!(
+            routed.argv(),
+            [direct_bin, "--root", "/srv/my repo", "serve", "--stdio"]
+        );
+    }
+
+    // 2. Tilde-prefixed host_root on SSH routes is refused with an actionable message.
+    for tilde_root in ["~", "~/graph", "~/work/mdkg"] {
+        repo.write_local(&json!({
+            "machine": {"id": "mac"},
+            "reach": {GRAPH: {"host": "hub", "root": tilde_root, "transport": ["ssh", "hub", "/bin/mdkg"]}}
+        }));
+        let err = route(repo.root()).expect_err("tilde root on SSH");
+        assert_eq!(err.diagnostic.code, Code::ConfigInvalid, "{tilde_root}");
+        assert!(
+            err.diagnostic.message.contains("absolute remote path"),
+            "{}",
+            err.diagnostic.message
+        );
+    }
 }

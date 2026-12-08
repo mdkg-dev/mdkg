@@ -61,7 +61,10 @@ pub struct WaitRequest {
     /// Only mail from these senders.
     #[serde(default, deserialize_with = "list")]
     pub from: Vec<String>,
-    /// Only mail after this cursor.
+    /// Cursor floor for unnamed marking waits (unacked mail at or below it
+    /// still returns); edge-triggered cursor (`seq > after`) for `no_mark`,
+    /// strict-read, and reading another person's mailbox; kept position for a
+    /// named `watch` before resolving its prefix.
     #[serde(default, deserialize_with = "count")]
     #[schemars(with = "Option<u64>")]
     pub after: Option<u64>,
@@ -279,14 +282,38 @@ fn waited(
     query.reply_to = req.reply_to.clone();
     query.signal = req.signal.clone();
     query.unparked = true;
+    // Normal unnamed marking waits are level-triggered and urgent-first
+    // (handoff/question before other kinds); named watches, --no-mark,
+    // strict reads and reads for another stay strictly edge-triggered.
+    let level = req.watch.is_none() && !pure && marks;
+    query.level_unacked = level;
+    query.prioritize_urgent = level;
     let timeout = req.timeout.unwrap_or_else(default_secs);
-    let (store, warning) = match reading_store(call, req.no_mark) {
-        Ok((store, warning)) => (Some(store), warning),
-        Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 && req.watch.is_none() => {
-            crate::mail::watching::note_idle(e, notes);
-            (None, None)
+    // Unnamed `--no-mark` waits never write (no watch lease, no shown marks),
+    // so open read-only without creating or upgrading a store. Named watches
+    // (`--watch <name>`) acquire and maintain a watch lease in the store and
+    // therefore keep the policy-checked writer path even with `--no-mark`.
+    let (store, warning) = if req.no_mark
+        && req.watch.is_none()
+        && !mdkg_coord_sqlite::store_writes_forbidden()
+    {
+        match call.open_read_only_store() {
+            Ok(store) => (store, None),
+            Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 => {
+                crate::mail::watching::note_idle(e, notes);
+                (None, None)
+            }
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
+    } else {
+        match reading_store(call, req.no_mark) {
+            Ok((store, warning)) => (Some(store), warning),
+            Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 && req.watch.is_none() => {
+                crate::mail::watching::note_idle(e, notes);
+                (None, None)
+            }
+            Err(e) => return Err(e),
+        }
     };
     let clock = || call.now_ms();
     let waited = crate::mail::wait(
@@ -310,7 +337,7 @@ fn waited(
         notes,
         &clock,
     );
-    let (data, mut store) = match waited {
+    let (mut data, mut store) = match waited {
         Ok(found) => found,
         // Over MCP a held role's mail isn't reached, so the CLI's hint
         // about one isn't given.
@@ -319,6 +346,11 @@ fn waited(
         }
         Err(e) => return Err(e),
     };
+    if let Some(overdue) = crate::mail::overdue::annotate_lazy(&mut data, call.now_ms(), || {
+        crate::mail::overdue::resolve_threshold(call)
+    }) {
+        notes.push(overdue);
+    }
     if marks && warning.is_none() && !pure && !req.defer_mark && !data.messages.is_empty() {
         // A returned body can now be acknowledged under its attempt.
         let seqs: Vec<_> = data

@@ -276,7 +276,7 @@ impl Ctx {
         let scan = |_: &mdkg_api::host::TestLock| {
             private_rules.map_or(Ok(()), |rules| {
                 scan_built_mdkg(self, capture, |bin, path, timeout| {
-                    crate::leaks::scan_bin(rules, bin, path, timeout)
+                    crate::leaks::scan_mcp(rules, bin, path, timeout)
                 })
             })
         };

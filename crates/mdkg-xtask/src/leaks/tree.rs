@@ -212,6 +212,20 @@ fn file(
     found: &mut Vec<Finding>,
 ) -> Result<(), LeakError> {
     found.extend(rules.scan(&format!("{path} (entry name)"), None, path));
+    if super::tar_check::is_tar_archive(path) {
+        let Some(pin) = rules.fixtures.get(path) else {
+            return Err(LeakError::Unpinned {
+                path: path.to_owned(),
+            });
+        };
+        if sha256_hex(bytes) != *pin {
+            return Err(LeakError::FixtureMismatch {
+                path: path.to_owned(),
+            });
+        }
+        found.extend(super::tar_check::scan_archive(path, bytes)?);
+        return Ok(());
+    }
     if let Some(pin) = rules.fixtures.get(path) {
         if sha256_hex(bytes) != *pin {
             return Err(LeakError::FixtureMismatch {

@@ -422,17 +422,22 @@ pub(super) fn reopen(
     top: &std::path::Path,
     ttl_ms: u64,
     pure: bool,
+    named_watch: bool,
     grace: u32,
     notes: &mut Vec<Diagnostic>,
 ) -> Result<Store, GraphError> {
-    if mdkg_coord_sqlite::store_writes_forbidden() {
+    if mdkg_coord_sqlite::store_writes_forbidden() || (pure && !named_watch) {
         let path = mdkg_coord_sqlite::git::store_path(top).map_err(crate::store::git_error)?;
         return Store::open_read_only(&path)
             .map_err(|e| crate::store::store_error_in(e, Some(top)))?
             .ok_or_else(|| {
                 GraphError::usage(
                     Code::StoreReadOnly,
-                    "the coordinator store went away during the wait, and --read-only won't create one",
+                    if mdkg_coord_sqlite::store_writes_forbidden() {
+                        "the coordinator store went away during the wait, and --read-only won't create one"
+                    } else {
+                        "the coordinator store went away during the wait, and --no-mark won't create one"
+                    },
                 )
             });
     }
@@ -443,6 +448,231 @@ pub(super) fn reopen(
         store.set_pure_reads();
     }
     Ok(store)
+}
+
+/// Reads a page from `store` and revalidates file identity and restore
+/// generation before accepting it.
+pub(super) enum Seeded {
+    Found(super::InboxData),
+    Empty,
+    Stale,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fetch_verified(
+    store: &mut Store,
+    generation: u64,
+    actor: &str,
+    mailbox: Option<&str>,
+    senders: &[String],
+    query: &InboxQuery,
+    clock: &dyn Fn() -> u64,
+) -> Result<Seeded, GraphError> {
+    let current = |s: &Store| -> Result<bool, GraphError> {
+        Ok(s.is_current_file().map_err(store_error)?
+            && s.restore_generation().map_err(store_error)? == generation)
+    };
+    if !current(store)? {
+        return Ok(Seeded::Stale);
+    }
+    let mut q = InboxQuery {
+        now_ms: clock(),
+        ..query.clone()
+    };
+    let (inbox, mailboxes) = store
+        .inbox_from_for_actor(&q, senders, actor, mailbox, clock)
+        .map_err(super::mail_error)?;
+    if inbox.messages.is_empty() {
+        return Ok(if current(store)? {
+            Seeded::Empty
+        } else {
+            Seeded::Stale
+        });
+    }
+    q.mailboxes = mailboxes;
+    let data = super::inbox_data(store, &q, &inbox)?;
+    if !current(store)? {
+        return Ok(Seeded::Stale);
+    }
+    Ok(Seeded::Found(data))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_wait(
+    store: &mut Store,
+    lease: &mut Option<Lease<'_>>,
+    wait: &MailWait<'_>,
+    top: &std::path::Path,
+    ttl_ms: u64,
+    pure: bool,
+    grace: u32,
+    actor: &str,
+    mailbox: Option<&str>,
+    senders: &[String],
+    query: &InboxQuery,
+    watch: Option<&str>,
+    notes: &std::cell::RefCell<&mut Vec<Diagnostic>>,
+    final_drain_used: &mut bool,
+    clock: &dyn Fn() -> u64,
+) -> Result<super::InboxData, GraphError> {
+    use mdkg_coord_sqlite::wake;
+    let given_after = query.after.is_some();
+    let mut query = query.clone();
+    if let (Some(name), Some(watched), Some(lease)) = (watch, mailbox, lease.as_mut()) {
+        query.after = Some(arm_watch(
+            store,
+            actor,
+            watched,
+            senders,
+            &query,
+            name,
+            lease,
+            wait.timeout,
+            clock,
+        )?);
+    }
+    let mut generation = store.restore_generation().map_err(store_error)?;
+    let mut look = mdkg_coord_sqlite::look::Look::new(wait.path);
+    let mut bound = false;
+    let mut seed_pending = mdkg_coord_sqlite::store_writes_forbidden();
+    let mut expired_reopen_used = false;
+    let reopen_store = |used: &mut bool| -> Result<Store, GraphError> {
+        let opened = reopen(
+            top,
+            ttl_ms,
+            pure,
+            watch.is_some(),
+            grace,
+            &mut notes.borrow_mut(),
+        );
+        match opened {
+            Err(e) if e.code() == Code::StoreReadIdleWal && wait.timeout > 0 => {
+                note_idle(e, &mut notes.borrow_mut());
+                wait.readable(notes, used, false)
+            }
+            opened => opened,
+        }
+    };
+    loop {
+        if std::mem::take(&mut seed_pending) {
+            if wait
+                .cancel
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+            {
+                return Err(drained());
+            }
+            match fetch_verified(store, generation, actor, mailbox, senders, &query, clock)? {
+                Seeded::Found(data) => return Ok(data),
+                Seeded::Empty if wait.timeout == 0 => {
+                    return Err(timed_out(wait.timeout, watch.is_some()));
+                }
+                Seeded::Empty => {}
+                Seeded::Stale if given_after => return Err(cursor_reset()),
+                Seeded::Stale
+                    if wait.timeout == 0 || std::time::Instant::now() >= wait.deadline =>
+                {
+                    return Err(timed_out(wait.timeout, watch.is_some()));
+                }
+                Seeded::Stale => {
+                    // Strict reads cannot hold a named watch lease, so no watch re-arm is needed.
+                    look.close();
+                    bound = false;
+                    *store = reopen_store(final_drain_used)?;
+                    generation = store.restore_generation().map_err(store_error)?;
+                    seed_pending = true;
+                    continue;
+                }
+            }
+        }
+        let waited = wait.until(notes, final_drain_used, || {
+            let q = InboxQuery {
+                now_ms: clock(),
+                ..query.clone()
+            };
+            let selection = mdkg_coord_sqlite::look::LookQuery {
+                actor,
+                mailbox,
+                senders,
+                query: &q,
+            };
+            let seen = match look.look(&selection, clock()).map_err(super::look_error) {
+                Err(e) if e.code() == Code::StoreReadIdleWal && wait.timeout > 0 => {
+                    note_idle(e, &mut notes.borrow_mut());
+                    return Ok(None);
+                }
+                seen => seen?,
+            };
+            if matches!(seen, mdkg_coord_sqlite::look::Seen::Reset) {
+                return Ok(Some(None));
+            }
+            let mail = matches!(seen, mdkg_coord_sqlite::look::Seen::Mail(_));
+            if (mail || !bound)
+                && (!store.is_current_file().map_err(store_error)?
+                    || store.restore_generation().map_err(store_error)? != generation)
+            {
+                return Ok(Some(None));
+            }
+            bound = true;
+            check_arm(store, lease.as_ref())?;
+            if !mail {
+                return Ok(None);
+            }
+            match fetch_verified(store, generation, actor, mailbox, senders, &q, clock)? {
+                Seeded::Found(data) => Ok(Some(Some(data))),
+                Seeded::Empty => Ok(None),
+                Seeded::Stale => Ok(Some(None)),
+            }
+        })?;
+        match waited {
+            wake::Waited::Found(Some(data)) => return Ok(data),
+            wake::Waited::Found(None) | wake::Waited::Stale if given_after => {
+                return Err(cursor_reset());
+            }
+            wake::Waited::Found(None) | wake::Waited::Stale if wait.timeout == 0 => {
+                return Err(timed_out(wait.timeout, watch.is_some()));
+            }
+            wake::Waited::Found(None) | wake::Waited::Stale => {
+                if std::time::Instant::now() >= wait.deadline
+                    && (!matches!(waited, wake::Waited::Stale)
+                        || std::mem::replace(&mut expired_reopen_used, true))
+                {
+                    return Err(timed_out(wait.timeout, watch.is_some()));
+                }
+                look.close();
+                bound = false;
+                *store = reopen_store(final_drain_used)?;
+                generation = store.restore_generation().map_err(store_error)?;
+                seed_pending = mdkg_coord_sqlite::store_writes_forbidden();
+                if let (Some(name), Some(watched), Some(lease)) = (watch, mailbox, lease.as_mut()) {
+                    let resumed = InboxQuery {
+                        after: None,
+                        ..query.clone()
+                    };
+                    query.after = Some(arm_watch(
+                        store,
+                        actor,
+                        watched,
+                        senders,
+                        &resumed,
+                        name,
+                        lease,
+                        wait.timeout,
+                        clock,
+                    )?);
+                }
+            }
+            wake::Waited::Stopped
+                if wait
+                    .cancel
+                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) =>
+            {
+                return Err(drained());
+            }
+            wake::Waited::Deadline | wake::Waited::Stopped => {
+                return Err(timed_out(wait.timeout, watch.is_some()));
+            }
+        }
+    }
 }
 
 /// One mailbox, deadline and cancel pipe for both phases of a mail wait:
@@ -460,6 +690,7 @@ impl MailWait<'_> {
     pub fn until<T>(
         &self,
         notes: &std::cell::RefCell<&mut Vec<Diagnostic>>,
+        final_drain_used: &mut bool,
         check: impl FnMut() -> Result<Option<T>, GraphError>,
     ) -> Result<mdkg_coord_sqlite::wake::Waited<T>, GraphError> {
         let mut waiter = mdkg_coord_sqlite::wake::Waiter::arm_for(self.path, Some(self.mailbox))
@@ -471,9 +702,10 @@ impl MailWait<'_> {
             self.cancel
                 .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
         };
-        waiter.wait_for_rung(
+        waiter.wait_for_rung_bounded(
             self.deadline,
             self.cancel.map(|_| &stopped as &dyn Fn() -> bool),
+            (self.timeout > 0).then_some(final_drain_used),
             &mut |note| {
                 let code = crate::wake::code(note);
                 let mut notes = notes.borrow_mut();
@@ -489,13 +721,16 @@ impl MailWait<'_> {
     pub fn readable(
         &self,
         notes: &std::cell::RefCell<&mut Vec<Diagnostic>>,
+        final_drain_used: &mut bool,
         given_after: bool,
     ) -> Result<Store, GraphError> {
         use mdkg_coord_sqlite::wake::Waited;
         loop {
-            let waited = self.until(notes, || match Store::open_read_only(self.path) {
-                Err(mdkg_coord_sqlite::StoreError::ReadIdleWal) => Ok(None),
-                opened => opened.map_err(store_error),
+            let waited = self.until(notes, final_drain_used, || {
+                match Store::open_read_only(self.path) {
+                    Err(mdkg_coord_sqlite::StoreError::ReadIdleWal) => Ok(None),
+                    opened => opened.map_err(store_error),
+                }
             })?;
             match waited {
                 Waited::Found(store) => return Ok(store),
@@ -657,5 +892,560 @@ mod tests {
             let refused = check_watch_owner("lane-a", other).expect_err(other);
             assert_eq!(refused.code(), Code::MsgNotHolder, "{other}");
         }
+    }
+
+    #[test]
+    fn strict_read_seed_reads_open_handle_and_zero_timeout_is_single_probe() {
+        use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+        let dir = std::env::temp_dir().join(format!("mdkg-seed-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let mut writer =
+            Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        writer
+            .send(&Outgoing {
+                message_id: "e1".into(),
+                context_id: None,
+                kind: "handoff".into(),
+                sender: "a".into(),
+                via: None,
+                sender_mailboxes: vec![],
+                to: To::Mailboxes(vec!["b".into()]),
+                reference_ids: vec![],
+                parts: serde_json::json!([{"kind": "text", "text": "hello"}]),
+                retention: Retention::Durable,
+                human_hold_days: 7,
+                now_ms: 10,
+            })
+            .unwrap();
+
+        // Case 1: Strict-read opens while writer is live, then writer closes
+        // (making a second strict open fail with ReadIdleWal). Seed check on
+        // the already-open handle still returns E1 without touching Look.
+        let (strict_open, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        drop(writer);
+        let mut notes = Vec::new();
+        let q = InboxQuery {
+            unparked: true,
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+        let (res, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            super::super::wait(
+                strict_open,
+                &path,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q,
+                None,
+                5,
+                None,
+                None,
+                &mut notes,
+                &|| 20,
+            )
+        });
+        let (data, _) = res.expect("seed check must return E1 without reopening Look");
+        assert_eq!(data.messages.len(), 1);
+        assert_eq!(data.messages[0].message_id, "e1");
+
+        // Case 2: Strict-read zero-timeout empty seed is the sole probe.
+        // Reopen writer so strict open succeeds, close writer so a second Look
+        // open would fail with ReadIdleWal, and wait with after=999 timeout=0:
+        // must return MsgWaitTimeout directly, NOT StoreReadIdleWal from Look!
+        let writer2 = Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        let (strict_open2, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        drop(writer2);
+        let q_empty = InboxQuery {
+            after: Some(999),
+            unparked: true,
+            now_ms: 30,
+            ..InboxQuery::default()
+        };
+        let mut notes2 = Vec::new();
+        let (res2, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            super::super::wait(
+                strict_open2,
+                &path,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q_empty,
+                None,
+                0,
+                None,
+                None,
+                &mut notes2,
+                &|| 30,
+            )
+        });
+        assert_eq!(
+            res2.unwrap_err().code(),
+            Code::MsgWaitTimeout,
+            "zero-timeout strict-read empty seed must not fall through to Look"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fetch_verified_rejects_atomic_path_swap_and_generation_change() {
+        use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+        let dir = std::env::temp_dir().join(format!("mdkg-swap-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let mut store = Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        store
+            .send(&Outgoing {
+                message_id: "m1".into(),
+                context_id: None,
+                kind: "note".into(),
+                sender: "a".into(),
+                via: None,
+                sender_mailboxes: vec![],
+                to: To::Mailboxes(vec!["b".into()]),
+                reference_ids: vec![],
+                parts: serde_json::json!([{"kind": "text", "text": "hello"}]),
+                retention: Retention::Durable,
+                human_hold_days: 7,
+                now_ms: 10,
+            })
+            .unwrap();
+        let gen0 = store.restore_generation().unwrap();
+        let q = InboxQuery {
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+
+        // Restore-generation mismatch returns Stale.
+        assert!(matches!(
+            fetch_verified(&mut store, gen0 + 1, "b", Some("b"), &[], &q, &|| 20).unwrap(),
+            Seeded::Stale
+        ));
+
+        // Atomic path swap AFTER preflight (during inbox_from_for_actor, before
+        // inbox_data assembly finishes) must still be rejected as Stale (F2).
+        let replacement = dir.join("replacement.sqlite");
+        let _other =
+            Store::open_with(&replacement, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        drop(_other);
+        let calls = std::cell::Cell::new(0u32);
+        let swap_after_preflight = || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 2 {
+                std::fs::rename(&replacement, &path).unwrap();
+            }
+            20
+        };
+        assert!(matches!(
+            fetch_verified(
+                &mut store,
+                gen0,
+                "b",
+                Some("b"),
+                &[],
+                &q,
+                &swap_after_preflight
+            )
+            .unwrap(),
+            Seeded::Stale
+        ));
+        assert_eq!(calls.get(), 2, "preflight passed before swap ran");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stale_strict_seed_at_zero_timeout_is_single_probe_and_preserves_cursor_reset() {
+        use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+        let dir = std::env::temp_dir().join(format!("mdkg-stale0-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let writer = Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        let (strict_cursorless, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        let (strict_with_after, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        drop(writer);
+
+        // Atomically replace store with a fresh live store containing E1.
+        let replacement = dir.join("replacement.sqlite");
+        let mut live =
+            Store::open_with(&replacement, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        live.send(&Outgoing {
+            message_id: "e1".into(),
+            context_id: None,
+            kind: "handoff".into(),
+            sender: "a".into(),
+            via: None,
+            sender_mailboxes: vec![],
+            to: To::Mailboxes(vec!["b".into()]),
+            reference_ids: vec![],
+            parts: serde_json::json!([{"kind": "text", "text": "hello"}]),
+            retention: Retention::Durable,
+            human_hold_days: 7,
+            now_ms: 10,
+        })
+        .unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        // Cursorless timeout=0 on stale strict seed exits immediately without reopening.
+        let q0 = InboxQuery {
+            unparked: true,
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+        let mut notes = Vec::new();
+        let (res0, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            super::super::wait(
+                strict_cursorless,
+                &path,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q0,
+                None,
+                0,
+                None,
+                None,
+                &mut notes,
+                &|| 20,
+            )
+        });
+        assert_eq!(res0.unwrap_err().code(), Code::MsgWaitTimeout);
+
+        // Explicit --after at timeout=0 still returns api.cursor_reset.
+        let q_after = InboxQuery {
+            after: Some(1),
+            unparked: true,
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+        let mut notes2 = Vec::new();
+        let (res_after, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            super::super::wait(
+                strict_with_after,
+                &path,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q_after,
+                None,
+                0,
+                None,
+                None,
+                &mut notes2,
+                &|| 20,
+            )
+        });
+        assert_eq!(res_after.unwrap_err().code(), Code::ApiCursorReset);
+        drop(live);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn strict_read_reopen_on_idle_wal_does_not_double_borrow_notes() {
+        use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+        let dir =
+            std::env::temp_dir().join(format!("mdkg-idle-reopen-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Minimal git repo so `reopen` can resolve `git::store_path(&dir)`.
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let path = mdkg_coord_sqlite::git::store_path(&dir).unwrap();
+        let writer = Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        let (strict_open, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        drop(writer);
+
+        // Replace with a closed (idle-WAL) store so reopen() returns StoreReadIdleWal.
+        let replacement = dir.join("idle-replacement.sqlite");
+        let rep =
+            Store::open_with(&replacement, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        drop(rep);
+        std::fs::rename(&replacement, &path).unwrap();
+        let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+        let shm = std::path::PathBuf::from(format!("{}-shm", path.display()));
+        std::fs::remove_file(&wal).ok();
+        std::fs::remove_file(&shm).ok();
+
+        let q = InboxQuery {
+            unparked: true,
+            now_ms: 50,
+            ..InboxQuery::default()
+        };
+        // Leg 1 (no writer): reopen() deterministically sees StoreReadIdleWal,
+        // must not panic on RefCell double-borrow, notes store.read_idle_wal,
+        // enters readable(), and times out cleanly.
+        let mut notes = Vec::new();
+        let (res, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            super::super::wait(
+                strict_open,
+                &path,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q,
+                None,
+                1,
+                Some(std::time::Duration::from_millis(50)),
+                None,
+                &mut notes,
+                &|| 50,
+            )
+        });
+        assert_eq!(res.unwrap_err().code(), Code::MsgWaitTimeout);
+        assert!(
+            notes.iter().any(|d| d.code == Code::StoreReadIdleWal),
+            "expected store.read_idle_wal info note: {notes:?}"
+        );
+
+        // Leg 2: a writer opening the idle replacement store and sending E1
+        // allows readable() + seed to deliver E1 cleanly.
+        let writer2 = Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        let (strict_open2, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        drop(writer2);
+        let replacement2 = dir.join("idle-replacement-2.sqlite");
+        let rep2 =
+            Store::open_with(&replacement2, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        drop(rep2);
+        std::fs::rename(&replacement2, &path).unwrap();
+        std::fs::remove_file(&wal).ok();
+        std::fs::remove_file(&shm).ok();
+
+        let path_bg = path.clone();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_bg = std::sync::Arc::clone(&done);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let mut w =
+                Store::open_with(&path_bg, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+            w.send(&Outgoing {
+                message_id: "e1-after-idle".into(),
+                context_id: None,
+                kind: "handoff".into(),
+                sender: "a".into(),
+                via: None,
+                sender_mailboxes: vec![],
+                to: To::Mailboxes(vec!["b".into()]),
+                reference_ids: vec![],
+                parts: serde_json::json!([{"kind": "text", "text": "hello"}]),
+                retention: Retention::Durable,
+                human_hold_days: 7,
+                now_ms: 50,
+            })
+            .unwrap();
+            mdkg_coord_sqlite::wake::ring_mailboxes(&path_bg, ["b"]);
+            while !done_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let mut notes2 = Vec::new();
+        let (res2, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            super::super::wait(
+                strict_open2,
+                &path,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q,
+                None,
+                5,
+                Some(std::time::Duration::from_millis(50)),
+                None,
+                &mut notes2,
+                &|| 50,
+            )
+        });
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        sender.join().unwrap();
+        let (data, _) = res2.expect("idle-WAL reopen must recover E1");
+        assert_eq!(data.messages.len(), 1);
+        assert_eq!(data.messages[0].message_id, "e1-after-idle");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn writable_zero_timeout_replacement_is_single_probe_and_preserves_cursor_reset() {
+        use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+        let dir = std::env::temp_dir().join(format!("mdkg-wr0-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let open_orig =
+            || Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        let orig_cursorless = open_orig();
+        let orig_with_after = open_orig();
+
+        // Replace store with a fresh store containing E1.
+        let replacement = dir.join("replacement.sqlite");
+        let mut rep =
+            Store::open_with(&replacement, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        rep.send(&Outgoing {
+            message_id: "e1-rep".into(),
+            context_id: None,
+            kind: "handoff".into(),
+            sender: "a".into(),
+            via: None,
+            sender_mailboxes: vec![],
+            to: To::Mailboxes(vec!["b".into()]),
+            reference_ids: vec![],
+            parts: serde_json::json!([{"kind": "text", "text": "hello"}]),
+            retention: Retention::Durable,
+            human_hold_days: 7,
+            now_ms: 10,
+        })
+        .unwrap();
+        drop(rep);
+        std::fs::rename(&replacement, &path).unwrap();
+
+        // Cursorless writable timeout=0 must exit without reopening replacement.
+        let q0 = InboxQuery {
+            unparked: true,
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+        let mut notes = Vec::new();
+        let res0 = super::super::wait(
+            orig_cursorless,
+            &path,
+            &dir,
+            60_000,
+            false,
+            0,
+            "b",
+            Some("b"),
+            &[],
+            &q0,
+            None,
+            0,
+            None,
+            None,
+            &mut notes,
+            &|| 20,
+        );
+        assert_eq!(res0.unwrap_err().code(), Code::MsgWaitTimeout);
+
+        // Explicit --after at timeout=0 still returns api.cursor_reset.
+        let q_after = InboxQuery {
+            after: Some(1),
+            unparked: true,
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+        let mut notes2 = Vec::new();
+        let res_after = super::super::wait(
+            orig_with_after,
+            &path,
+            &dir,
+            60_000,
+            false,
+            0,
+            "b",
+            Some("b"),
+            &[],
+            &q_after,
+            None,
+            0,
+            None,
+            None,
+            &mut notes2,
+            &|| 20,
+        );
+        assert_eq!(res_after.unwrap_err().code(), Code::ApiCursorReset);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn repeated_stale_strict_seeds_stop_cleanly_at_deadline() {
+        let dir =
+            std::env::temp_dir().join(format!("mdkg-stale-exp-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let writer = Store::open_with(&path, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        let (mut strict_open, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            Store::open_read_only(&path).unwrap().unwrap()
+        });
+        drop(writer);
+        let replacement = dir.join("replacement.sqlite");
+        let rep =
+            Store::open_with(&replacement, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
+        drop(rep);
+        std::fs::rename(&replacement, &path).unwrap();
+
+        let wait = MailWait {
+            path: &path,
+            mailbox: "b",
+            deadline: std::time::Instant::now() - std::time::Duration::from_millis(1),
+            timeout: 1,
+            safety_poll: None,
+            cancel: None,
+        };
+        let q = InboxQuery {
+            unparked: true,
+            now_ms: 20,
+            ..InboxQuery::default()
+        };
+        let mut notes_vec = Vec::new();
+        let notes = std::cell::RefCell::new(&mut notes_vec);
+        let mut used = false;
+        let mut lease = None;
+        let (res, _) = mdkg_coord_sqlite::without_store_writes(|| {
+            run_wait(
+                &mut strict_open,
+                &mut lease,
+                &wait,
+                &dir,
+                60_000,
+                true,
+                0,
+                "b",
+                Some("b"),
+                &[],
+                &q,
+                None,
+                &notes,
+                &mut used,
+                &|| 20,
+            )
+        });
+        assert_eq!(res.unwrap_err().code(), Code::MsgWaitTimeout);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

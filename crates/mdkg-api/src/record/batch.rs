@@ -800,7 +800,7 @@ impl PathIfNone for Box<Diagnostic> {
 
 /// A switch given as a boolean or as its word (the CLI and a query give
 /// every value as text).
-fn switch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+pub(crate) fn switch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Given {
@@ -825,6 +825,16 @@ pub(crate) fn batch(call: &Call, req: &BatchRequest) -> Report<BatchData> {
         Ok(lease) => lease,
         Err(error) => return crate::op::failed(error),
     };
+    if !req.dry && call.read_only() {
+        return crate::op::failed(
+            GraphError::usage(
+                Code::StoreReadOnly,
+                "batch writes node files and coordinator state, and the graph is open read-only; \
+                 nothing was written",
+            )
+            .with_hint("run batch on a graph opened for writes, or pass --dry"),
+        );
+    }
     if let Some(m) = &req.data.message
         && (m.trim().is_empty() || m.contains(['\n', '\r']) || m.len() > 200)
     {
@@ -887,6 +897,7 @@ pub(crate) fn batch(call: &Call, req: &BatchRequest) -> Report<BatchData> {
             held.push((leaf, lease_record));
         }
         let mut store = repo.store_with_ttl(lease.clock.lease_ttl_ms)?;
+        notices.extend(crate::store::upgrade_notices(&store));
         repo.observe(&mut store, now)?;
         let message = req.data.message.clone().unwrap_or_else(|| {
             format!(

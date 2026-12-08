@@ -496,6 +496,7 @@ pub(crate) fn apply(
     check(&applied.after)?;
     check_agents(&applied.parts, &applied.before, &applied.after)?;
     check_telemetry(&applied.parts, &applied.after)?;
+    crate::mail::overdue::check_mail_config(&applied.parts, &applied.after)?;
     // Only the key's own text changes, so the rest of the file keeps its
     // layout and a branch that changed another key merges cleanly.
     let bytes = layout::splice(before, &applied.parts, &applied.after).map_err(|why| {

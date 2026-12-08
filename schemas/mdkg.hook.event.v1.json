@@ -163,7 +163,7 @@
           "const": "agent"
         },
         {
-          "description": "A reviewer turn, which loads no project hooks (SEC7).",
+          "description": "A reviewer turn, which loads no project hooks.",
           "type": "string",
           "const": "reviewer"
         },

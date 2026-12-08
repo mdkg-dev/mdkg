@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-fake-harness"
-version = "0.7.7"
+version = "0.7.8"
 description = "Test support: a fake Claude Code, Codex or OpenCode that plays a scripted turn (output lines, a usage limit, an exit code, a crash, a hang) from a fixture file. Never shipped"
 edition.workspace = true
 license.workspace = true

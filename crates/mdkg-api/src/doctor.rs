@@ -513,7 +513,21 @@ pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
             );
         }
     };
-    let conn = match mdkg_coord_sqlite::Store::open_raw_read_only(&path) {
+    let versions = mdkg_coord_sqlite::Store::with_raw_read_only(&path, |conn| {
+        let read = |key: &str| -> Result<Option<String>, rusqlite::Error> {
+            use rusqlite::OptionalExtension;
+            let has_meta = conn
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")?
+                .exists([])?;
+            if !has_meta {
+                return Ok(None);
+            }
+            conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+                .optional()
+        };
+        Ok((read("schema")?, read("msg_schema")?))
+    });
+    let (schema, mail) = match versions {
         Ok(None) => {
             return check(
                 "store",
@@ -521,35 +535,16 @@ pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
                 "no store yet: the first claim, `new` or message creates it",
             );
         }
-        Ok(Some(conn)) => conn,
+        Ok(Some((s, m))) => (s, m),
         Err(e) => {
             return check(
                 "store",
                 Status::Error,
                 format!("can't read {}: {e}", path.display()),
-            );
-        }
-    };
-    let read = |key: &str| -> Result<Option<String>, rusqlite::Error> {
-        use rusqlite::OptionalExtension;
-        let has_meta = conn
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")?
-            .exists([])?;
-        if !has_meta {
-            return Ok(None);
-        }
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()
-    };
-    let (schema, mail) = match (read("schema"), read("msg_schema")) {
-        (Ok(s), Ok(m)) => (s, m),
-        (Err(e), _) | (_, Err(e)) => {
-            return check(
-                "store",
-                Status::Error,
-                format!("can't read {}: {e}", path.display()),
             )
-            .hint("stop other mdkg processes and run doctor again; `store snapshots` lists its copies");
+            .hint(
+                "stop other mdkg processes and run doctor again; `store snapshots` lists its copies",
+            );
         }
     };
     let Some(schema) = schema else {

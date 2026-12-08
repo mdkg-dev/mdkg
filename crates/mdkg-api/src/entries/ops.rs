@@ -279,12 +279,14 @@ fn maybe_switch<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Erro
 /// The call's store, opened under its graph's switches; a read-only call
 /// on a repository with no store yet has none to read.
 fn store(call: &Call) -> Result<mdkg_coord_sqlite::Store, GraphError> {
-    call.graph()?.open_store()?.ok_or_else(|| {
+    let store = call.graph()?.open_store()?.ok_or_else(|| {
         GraphError::not_found(
             Code::CoordStoreFailed,
             "this repository has no coordinator store yet",
         )
-    })
+    })?;
+    call.record_store_notices(&store);
+    Ok(store)
 }
 
 /// The entry ops' inputs from the call: the caller's clock, turn mark
@@ -649,7 +651,6 @@ fn apply(
     } else {
         Class::Other
     };
-    let mut store = store(call)?;
     let now = call.clock().now_ms;
     let mut results: Vec<OpResult> = Vec::new();
     let mut ops: Vec<(usize, Op)> = Vec::new();
@@ -689,39 +690,70 @@ fn apply(
     // out refuses. The store then refuses the op as made inside a turn.
     let in_a_turn = ops.iter().any(|(_, op)| op.delegation.is_some())
         && crate::mail::actor::outside_turns(call, &actor).is_err();
-    let held = self::store(call)?;
     let open = || self::store(call);
     let mut inputs = inputs(call, &open);
     inputs.turn_marked |= in_a_turn;
-    let mut env = RepoEnv::new(&repo, &inputs)?;
-    env.set_store(&held);
-    // Each op's node where that op reads it: a head-checked op's on the graph
-    // authority, given from the candidate's checkout, whose tree may predate
-    // the node; every other op's in this checkout. The ledger reads each op's
-    // other handles and folders the same way (`Env::head_checked`).
-    let (link, graph_link, notes) = op_nodes(&env, node_handle, &ops)?;
-    let mut notes = notes;
-    let changes: Vec<Change<'_>> = ops
+    let all_fix = ops
         .iter()
-        .map(|(_, op)| Change {
-            op,
-            actor: &actor,
-            class,
-            node: Some(if op.action.checks_head() {
-                &graph_link
-            } else {
-                &link
-            }),
-            message: None,
-            turn: None,
-            now_ms: now,
+        .all(|(_, op)| matches!(op.action, entries::op::Action::Fix { .. }));
+    let preflight = if ops.is_empty() {
+        let env = RepoEnv::new(&repo, &inputs)?;
+        let (link, _, notes) = op_nodes(&env, node_handle, &ops)?;
+        Some((link, notes, Vec::new()))
+    } else if all_fix {
+        let pre = call.graph()?.open_fix_preflight_store()?;
+        let mut env = RepoEnv::new(&repo, &inputs)?;
+        let (link, graph_link, mut notes) = op_nodes(&env, node_handle, &ops)?;
+        let changes = make_changes(&ops, &actor, class, &link, &graph_link, now);
+        let out = match &pre {
+            None => Some(
+                changes
+                    .iter()
+                    .map(|c| Ok(Err(absent_fix_refusal(c, &env)?)))
+                    .collect::<Result<Vec<_>, GraphError>>()?,
+            ),
+            Some(pre) => {
+                env.set_store(&pre.store);
+                pre.store
+                    .entry_preflight_fix(&changes, &env)
+                    .map_err(entry_failure)?
+            }
+        };
+        out.map(|outcomes| {
+            notes.extend(env.take_notes());
+            (link, notes, outcomes)
         })
-        .collect();
-    let outcomes = store
-        .entry_apply_each(&changes, &env)
-        .map_err(entry_failure)?;
-    notes.extend(env.take_notes());
-    drop(env);
+    } else {
+        None
+    };
+    let (link, notes, outcomes) = match preflight {
+        Some(done) => done,
+        None => {
+            let held = self::store(call)?;
+            let mut store = self::store(call)?;
+            held.set_no_ckpt_on_close(true)
+                .map_err(|e| entry_failure(EntryError::Store(e)))?;
+            store
+                .set_no_ckpt_on_close(true)
+                .map_err(|e| entry_failure(EntryError::Store(e)))?;
+            let mut env = RepoEnv::new(&repo, &inputs)?;
+            env.set_store(&held);
+            let (link, graph_link, mut notes) = op_nodes(&env, node_handle, &ops)?;
+            let changes = make_changes(&ops, &actor, class, &link, &graph_link, now);
+            let outcomes = store
+                .entry_apply_each(&changes, &env)
+                .map_err(entry_failure)?;
+            if outcomes
+                .iter()
+                .any(|r| r.as_ref().is_ok_and(|a| !a.changed.is_empty()))
+            {
+                held.set_no_ckpt_on_close(false)
+                    .map_err(|e| entry_failure(EntryError::Store(e)))?;
+            }
+            notes.extend(env.take_notes());
+            (link, notes, outcomes)
+        }
+    };
     for ((line, _), outcome) in ops.iter().zip(outcomes) {
         results.push(match outcome {
             Ok(a) => OpResult {
@@ -757,6 +789,63 @@ fn apply(
         },
         notes,
     ))
+}
+
+fn make_changes<'a>(
+    ops: &'a [(usize, Op)],
+    actor: &'a str,
+    class: Class,
+    link: &'a NodeLink,
+    graph_link: &'a NodeLink,
+    now_ms: u64,
+) -> Vec<Change<'a>> {
+    ops.iter()
+        .map(|(_, op)| Change {
+            op,
+            actor,
+            class,
+            node: Some(if op.action.checks_head() {
+                graph_link
+            } else {
+                link
+            }),
+            message: None,
+            turn: None,
+            now_ms,
+        })
+        .collect()
+}
+
+fn absent_fix_refusal(c: &Change<'_>, env: &RepoEnv<'_>) -> Result<EntryError, GraphError> {
+    if c.class == Class::Person && env.in_turn(c.actor).map_err(entry_failure)? {
+        return Ok(EntryError::NotAllowed {
+            class: c.class,
+            op: "fix".into(),
+        });
+    }
+    let fallback = c.node.map(|n| n.id.clone()).unwrap_or_default();
+    let entries::op::Action::Fix {
+        entry,
+        commits,
+        supersede,
+        repoint,
+        paths,
+        ..
+    } = &c.op.action
+    else {
+        return Ok(EntryError::NotFound(fallback));
+    };
+    if repoint.is_some() && (*supersede || !commits.is_empty() || !paths.is_empty()) {
+        return Ok(EntryError::BadOp("repoint".into()));
+    }
+    let id = match entry.node.as_deref().or(c.op.node.as_deref()) {
+        Some(h) => match env.node(h) {
+            Ok(n) => n.id,
+            Err(e) => return Ok(e),
+        },
+        None => fallback,
+    };
+    Ok(EntryError::NotFound(format!("{id}#{}", entry.id)))
 }
 
 /// The node `handle` names for `ops`: in this checkout for the ops that

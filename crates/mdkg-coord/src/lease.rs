@@ -174,6 +174,18 @@ impl Lease {
     pub fn holds_on(&self, branch: Option<&str>) -> bool {
         self.branch.is_none() || self.branch.as_deref() == branch
     }
+
+    /// Checks whether this lease is confirmed, active, and past its deadline
+    /// at `now`.
+    pub(crate) fn check_due(&self, now: Ms) -> Result<(), Error> {
+        if !self.confirmed || self.status != Status::Active {
+            return Err(Error::NotActive);
+        }
+        if now < self.deadline {
+            return Err(Error::NotDue);
+        }
+        Ok(())
+    }
 }
 
 /// Whether two leases' branches are named and differ.
@@ -812,15 +824,16 @@ impl Coordinator {
         Ok(())
     }
 
+    /// Confirmed, active leases whose deadline has passed at `now`, in the
+    /// order the coordinator recorded them.
+    pub fn due(&self, now: Ms) -> impl Iterator<Item = &Lease> {
+        self.leases().filter(move |l| l.check_due(now).is_ok())
+    }
+
     /// Expires one confirmed lease whose deadline has passed.
     pub fn expire(&mut self, id: &LeaseId, now: Ms) -> Result<(), Error> {
         let lease = self.leases.get_mut(id).ok_or(Error::UnknownLease)?;
-        if !lease.confirmed || lease.status != Status::Active {
-            return Err(Error::NotActive);
-        }
-        if now < lease.deadline {
-            return Err(Error::NotDue);
-        }
+        lease.check_due(now)?;
         lease.status = Status::Expired;
         let snapshot = lease.clone();
         self.emit(EventKind::Expire, &snapshot, COORDINATOR, now);
@@ -829,11 +842,7 @@ impl Coordinator {
 
     /// Expires every lease that is due; returns their ids.
     pub fn expire_due(&mut self, now: Ms) -> Vec<LeaseId> {
-        let due: Vec<LeaseId> = self
-            .leases()
-            .filter(|l| l.confirmed && l.status == Status::Active && now >= l.deadline)
-            .map(|l| l.id.clone())
-            .collect();
+        let due: Vec<LeaseId> = self.due(now).map(|l| l.id.clone()).collect();
         for id in &due {
             self.expire(id, now).ok();
         }

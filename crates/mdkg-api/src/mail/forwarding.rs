@@ -150,8 +150,7 @@ pub(super) fn named_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>,
         ));
     }
     let names = list(given).map_err(D::Error::custom)?;
-    // `""` splits into one empty name: nobody either.
-    if names.iter().all(String::is_empty) {
+    if names.is_empty() {
         return Err(D::Error::custom(
             "`to` names nobody: give the mailboxes, or leave it out",
         ));
@@ -198,29 +197,16 @@ fn forwarded(
     }
     // The CLI's argument rules, for the interfaces that don't parse its
     // flags: one destination.
-    let channel = match (&req.channel, &req.room) {
-        (Some(_), Some(_)) => {
-            return Err(usage(
-                Code::UsageInvalidArguments,
-                "`channel` and `room` can't be given together",
-            ));
-        }
-        (channel, room) => channel.as_deref().or(room.as_deref()),
-    };
-    match (channel.is_some(), req.to.is_empty()) {
-        (true, false) => {
-            return Err(usage(
-                Code::UsageInvalidArguments,
-                "`channel` and `to` can't be given together",
-            ));
-        }
-        (false, true) => {
-            return Err(usage(
-                Code::UsageInvalidArguments,
-                "give `channel` or `to`: a forward needs somewhere to go",
-            ));
-        }
-        _ => {}
+    let channel = super::sending::check_target_conflict(
+        req.channel.as_deref(),
+        req.room.as_deref(),
+        !req.to.is_empty(),
+    )?;
+    if channel.is_none() && req.to.is_empty() {
+        return Err(usage(
+            Code::UsageInvalidArguments,
+            "give `channel` or `to`: a forward needs somewhere to go",
+        ));
     }
     let lease = crate::leases::inputs::Inputs::of(call)?;
     let repo = lease.repo(call.root())?;
@@ -228,7 +214,7 @@ fn forwarded(
     // Read with the config in one lookup, before anything else reads it.
     let agents = recipient_agents(&repo, &to)?;
     let mut diagnostics = Vec::new();
-    let mut store = lease.store(&repo, &mut diagnostics)?;
+    let mut store = super::sending::write_store(call, &repo)?;
     let config = repo.committed_config()?;
     // An ack can purge a body: acked bodies stay for the committed grace.
     store.set_ack_grace_days(ack_grace_days(&config)?);
@@ -449,7 +435,6 @@ mod tests {
             json!({"ids": "m-1", "to": "a", "mailbox": 3}),
             json!({"ids": "m-1", "channel": "dev", "to": null}),
             json!({"ids": "m-1", "channel": "dev", "to": []}),
-            json!({"ids": "m-1", "channel": "dev", "to": ""}),
             json!({"ids": "m-1", "to": "a", "kind": null}),
             json!({"ids": "m-1", "to": "a", "outcome": null}),
             json!({"ids": "m-1", "to": "a", "channel": null}),

@@ -52,6 +52,7 @@ use crate::Call;
 use crate::sub::{Source, Subscribed, Subscription};
 
 pub mod head;
+mod idle;
 pub mod wait;
 
 pub(crate) use wait::wait;
@@ -96,6 +97,10 @@ pub struct EventWatch {
     /// The watch's name (1 to 64 of a-z, 0-9, `.`, `_` and `-`): the store
     /// keeps its position for the call's actor and this selection.
     pub name: Option<String>,
+    /// A stream in a process that forbids every store write waits on an
+    /// idle WAL store (no -wal, no -shm) instead of refusing it with
+    /// `store.read_idle_wal`, and writes nothing (K8, [`IdleWal::Wait`]).
+    pub idle_wal: bool,
 }
 
 fn type_matches(pattern: &str, kind: &str) -> bool {
@@ -126,6 +131,13 @@ impl EventWatch {
                 Code::UsageInvalidArguments,
                 "--types accepts event names or a prefix followed by one *",
             ));
+        }
+        if self.idle_wal && self.name.is_some() {
+            return Err(crate::mail::usage(
+                Code::UsageInvalidArguments,
+                "idle_wal=wait can't be used with a named watch: arming one needs a strict read",
+            )
+            .with_hint("leave the name out; pass the cursor a read returned as `after`"));
         }
         if let Some(name) = &self.name {
             crate::mail::check_watch_name(name)?;
@@ -335,10 +347,15 @@ struct Log {
     /// ([`Source::take_failure`]).
     failure: Option<String>,
     clock: fn() -> u64,
+    /// Set when the watch reads an idle WAL store through K8's looks.
+    idle: Option<idle::Idle>,
 }
 
 impl Log {
     fn read_page(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, ReadError> {
+        if self.idle.is_some() {
+            return self.read_idle(after);
+        }
         if self.reader.is_none() || self.given.as_deref() != after {
             self.reader = None;
             let reader = Reader::open_with(
@@ -357,11 +374,83 @@ impl Log {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(Vec::new());
         };
+        let page = reader.poll(PAGE)?;
+        Ok(self.select(page))
+    }
+
+    /// [`Log::read_page`] through K8's looks: the reader opened at the
+    /// subscription's cursor and its page read in one admitted look each,
+    /// the reader's state kept only when the look stands. A look to read
+    /// again sets `reading_on`; one to wait gives an empty page.
+    fn read_idle(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, ReadError> {
+        let mut notes = Vec::new();
+        self.reading_on = false;
+        let (mut reader, opened_for) = match self.reader.clone() {
+            Some(reader) if self.given.as_deref() == after => (reader, None),
+            _ => {
+                let (path, graph) = (self.path.clone(), self.graph.clone());
+                let checkpoints = self.checkpoints.clone();
+                let from = Some(after.unwrap_or("start"));
+                let open = |conn: &rusqlite::Connection| {
+                    Reader::open_on(conn, &path, &graph, from, checkpoints)
+                };
+                let Some(idle) = self.idle.as_mut() else {
+                    return Ok(Vec::new());
+                };
+                match idle.look(&mut notes, open) {
+                    Ok(idle::Step::Found(reader)) => (reader, Some(after.map(str::to_owned))),
+                    Ok(idle::Step::Again) => return self.idle_step(true, notes),
+                    Ok(idle::Step::Wait) => return self.idle_step(false, notes),
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        let Some(idle) = self.idle.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let page = match idle.look(&mut notes, |conn| reader.poll_on(conn, PAGE)) {
+            Ok(idle::Step::Found(page)) => page,
+            Ok(idle::Step::Again) => return self.idle_step(true, notes),
+            Ok(idle::Step::Wait) => return self.idle_step(false, notes),
+            Err(e) => return Err(e),
+        };
+        if let Some(given) = opened_for {
+            self.given = given;
+        }
+        self.reader = Some(reader);
+        self.note(notes);
+        Ok(self.select(page))
+    }
+
+    /// An idle look that didn't stand: read again at once, or wait.
+    fn idle_step(
+        &mut self,
+        again: bool,
+        notes: Vec<Diagnostic>,
+    ) -> Result<Vec<StreamEvent>, ReadError> {
+        self.note(notes);
+        self.reading_on = again;
+        Ok(Vec::new())
+    }
+
+    fn note(&self, mut notes: Vec<Diagnostic>) {
+        if !notes.is_empty()
+            && let Ok(mut held) = self.notes.lock()
+        {
+            held.append(&mut notes);
+        }
+    }
+
+    /// The events of `page` the watch selects, the reader moved past the
+    /// rest, and the head's move when it follows the head.
+    fn select(&mut self, page: events::Page) -> Vec<StreamEvent> {
+        let Some(reader) = self.reader.as_mut() else {
+            return Vec::new();
+        };
         // Events the watch leaves out move the reader on, not the
         // subscription's cursor. One page a read: a page it leaves all out,
         // with more behind it, says so ([`Source::reading_on`]), and the
         // subscription reads on after its stop and its deadline.
-        let page = reader.poll(PAGE)?;
         let (more, log_head) = (page.more, page.head);
         let mut selected: Vec<StreamEvent> = page
             .events
@@ -388,7 +477,7 @@ impl Log {
                 (self.clock)(),
             ));
         }
-        Ok(selected)
+        selected
     }
 }
 
@@ -674,21 +763,52 @@ fn open(
                 })?
                 .to_string();
             let path = store_path(call).map_err(|e| (e, None))?;
+            // K8: a stream asked to wait on an idle WAL, in a process whose
+            // store writes are forbidden, reads through looks; where those
+            // can't hold their guarantee the mode is refused before
+            // anything is read. With writes allowed it changes nothing.
+            let mut idle =
+                (stream && watch.idle_wal && mdkg_coord_sqlite::store_writes_forbidden())
+                    .then(|| idle::Idle::new(&path, call.folder()))
+                    .transpose()
+                    .map_err(|e| (e, None))?;
             let after = match &watch.name {
-                Some(name) => Some(arm(call, watch, name)?),
+                Some(name) => {
+                    // Run the read-only snapshot preflight before arming a
+                    // named watch so older schemas and hot journals fail closed
+                    // untouched instead of reaching writable `open_store()`.
+                    mdkg_coord_sqlite::Store::open_read_only(&path).map_err(|e| {
+                        (crate::store::store_error_in(e, Some(call.folder())), None)
+                    })?;
+                    Some(arm(call, watch, name)?)
+                }
                 None => watch.after.clone(),
             };
             // Resolve the starting cursor at open. A timed wait on an idle WAL
             // resolves it on the first readable look after arming instead.
-            let reader = match Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call))
-            {
-                Ok(reader) => Some(reader),
-                Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal))
-                    if timeout.is_some_and(|secs| secs > 0) =>
-                {
-                    None
+            let (reader, waiter) = match idle.as_mut() {
+                Some(idle) => {
+                    let (reader, waiter) = idle::start(
+                        call,
+                        idle,
+                        &path,
+                        &graph,
+                        after.as_deref(),
+                        &checkpoints(call),
+                        &mut binding_notes,
+                    )?;
+                    (Some(reader), Some(waiter))
                 }
-                Err(e) => return Err(read_error(e, call.folder())),
+                None => match Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call))
+                {
+                    Ok(reader) => (Some(reader), None),
+                    Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal))
+                        if timeout.is_some_and(|secs| secs > 0) =>
+                    {
+                        (None, None)
+                    }
+                    Err(e) => return Err(read_error(e, call.folder())),
+                },
             };
             let head =
                 if stream && watch.selects(head::HEAD_CHANGED, &[events::path("graphs", &graph)]) {
@@ -696,10 +816,10 @@ fn open(
                 } else {
                     None
                 };
-            Ok((graph, path, reader, head))
+            Ok((graph, path, reader, head, idle, waiter))
         })
     });
-    let (graph, path, reader, head) = opened.map_err(|e| {
+    let (graph, path, reader, head, idle, waiter) = opened.map_err(|e| {
         let mut report = refuse(e);
         report.diagnostics.append(&mut binding_notes);
         report
@@ -736,8 +856,12 @@ fn open(
         reading_on: false,
         failure: None,
         clock: call.host().clock,
+        idle,
     };
-    let subscription = Subscription::new(call, None, cursor, source);
+    let subscription = match waiter {
+        Some(waiter) => Subscription::with_waiter(call, cursor, source, waiter),
+        None => Subscription::new(call, None, cursor, source),
+    };
     // The head's folder watch rings this subscription's doorbell, armed
     // before its first read, so no move after that read is missed.
     if let Some((top, refname)) = head {
@@ -813,6 +937,26 @@ pub struct WatchRequest {
     #[serde(default, deserialize_with = "crate::op::count")]
     #[schemars(with = "Option<u64>")]
     pub heartbeat_secs: Option<u64>,
+    /// What a watch does on a coordinator store with neither a -wal nor a
+    /// -shm beside it (an idle WAL) when its process forbids every store
+    /// write (the CLI's `--read-only`): `refuse` (the default) with
+    /// `store.read_idle_wal`, or `wait` for events, reading the store under
+    /// a shared lock and writing nothing. Elsewhere `wait` is refused
+    /// with `api.idle_wal_unsupported`, and with writes allowed it changes
+    /// nothing.
+    #[serde(default)]
+    pub idle_wal: IdleWal,
+}
+
+/// A watch's choice for an idle WAL store ([`WatchRequest::idle_wal`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IdleWal {
+    /// Refuse it with `store.read_idle_wal`, as a strict read does.
+    #[default]
+    Refuse,
+    /// Wait for events, writing nothing.
+    Wait,
 }
 
 impl WatchRequest {
@@ -840,6 +984,7 @@ impl WatchRequest {
                 self.after.clone()
             },
             name: self.watch.clone(),
+            idle_wal: self.idle_wal == IdleWal::Wait,
         };
         watch.validate()?;
         Ok(watch)

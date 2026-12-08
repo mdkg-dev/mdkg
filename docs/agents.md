@@ -1267,11 +1267,21 @@ A session or script that has no supervisor can wait for its own actor's mail:
 mdkg msg wait --as <actor> --timeout <seconds>
 ```
 
-It returns as soon as matching mail arrives. If none arrives before the
-timeout it exits 6 with `msg.wait_timeout`; `--timeout` defaults to 600
-seconds. Add `--no-mark` when the caller is only watching for a wake and
-must leave the messages unshown. The command works with no `agents up`
-process running.
+An unnamed marking `msg wait` is level-triggered and urgent-first (`handoff`
+and `question` ahead of other kinds): if unacked matching mail already exists,
+it returns immediately even when `--after` is at or past it (flooring `cursor`
+at `--after`). Ack returned messages before re-arming; when `--limit`, MCP
+byte-trimming, or an `--after` floor is in effect on a priority-ordered page,
+ack returned message IDs explicitly rather than `msg ack --through <cursor>`.
+If no matching mail arrives before the timeout it exits 6 with
+`msg.wait_timeout`; `--timeout` defaults to 600 seconds. `--no-mark`,
+`--read-only`, and reading another person's mailbox stay strictly edge-triggered
+(`seq > --after`, oldest first); a named `--watch` stays edge-triggered from
+its resolved position (kept position, or resolved prefix when filters change,
+oldest first). Add `--no-mark` when the caller is only
+watching for a wake and must leave the messages unshown; use a named `--watch`
+when you need an `attempt` token for `msg ack --disposition failed` / parking.
+The command works with no `agents up` process running.
 
 A watch that runs in a loop should name itself, so a watch that stopped
 and is started again doesn't skip the mail that arrived in between:

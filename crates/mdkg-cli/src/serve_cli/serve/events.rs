@@ -115,6 +115,7 @@ pub fn request(head: &RequestHead) -> Result<WatchRequest, Response> {
         .map_err(|_| bad("the query isn't well formed"))?;
     let mut req = WatchRequest::default();
     let mut queue = None;
+    let mut idle_wal = None;
     for (name, value) in pairs {
         match name.as_str() {
             "after" if req.after.is_none() => {
@@ -135,6 +136,13 @@ pub fn request(head: &RequestHead) -> Result<WatchRequest, Response> {
                         .map_err(|_| bad("queue takes true or false"))?,
                 );
             }
+            "idle_wal" if idle_wal.is_none() => {
+                idle_wal = Some(match value.as_str() {
+                    "refuse" => mdkg_api::events::IdleWal::Refuse,
+                    "wait" => mdkg_api::events::IdleWal::Wait,
+                    _ => return Err(bad("idle_wal takes refuse or wait")),
+                });
+            }
             "types" => req.types.extend(
                 value
                     .split(',')
@@ -142,17 +150,18 @@ pub fn request(head: &RequestHead) -> Result<WatchRequest, Response> {
                     .map(str::to_owned),
             ),
             "channel" => req.channel.push(value),
-            "after" | "mailbox" | "agent" | "queue" => {
+            "after" | "mailbox" | "agent" | "queue" | "idle_wal" => {
                 return Err(bad("a query parameter is repeated"));
             }
             _ => {
                 return Err(bad(
-                    "the events stream takes after, types, channel, mailbox, agent and queue",
+                    "the events stream takes after, types, channel, mailbox, agent, queue and idle_wal",
                 ));
             }
         }
     }
     req.queue = queue.unwrap_or(false);
+    req.idle_wal = idle_wal.unwrap_or_default();
     Ok(req)
 }
 
@@ -374,7 +383,7 @@ mod tests {
     #[test]
     fn each_value_is_passed_as_data_whatever_it_starts_with() {
         let req = request(&head(
-            "after=-h&types=a,b&channel=--help&channel=c&mailbox=m&queue=true",
+            "after=-h&types=a,b&channel=--help&channel=c&mailbox=m&queue=true&idle_wal=wait",
         ))
         .expect("request");
         assert_eq!(req.after.as_deref(), Some("-h"));
@@ -382,15 +391,37 @@ mod tests {
         assert_eq!(req.types, ["a", "b"]);
         assert_eq!(req.channel, ["--help", "c"]);
         assert_eq!(req.mailbox.as_deref(), Some("m"));
+        assert_eq!(req.idle_wal, mdkg_api::events::IdleWal::Wait);
         for bad in [
             "after=a&after=b",
             "mailbox=a&mailbox=b",
             "queue=false&queue=true",
             "queue=unknown",
+            "idle_wal=refuse&idle_wal=wait",
+            "idle_wal=unknown",
             "since=1",
             "after=",
         ] {
             assert!(request(&head(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// K8 F6: GET /v1/events accepts `idle_wal` omitted (default `refuse`),
+    /// `idle_wal=refuse`, and `idle_wal=wait`, and a writable served watch
+    /// treats all three identically (a no-op on a writable open).
+    #[test]
+    fn k8_http_events_accepts_idle_wal_query_param() {
+        assert_eq!(
+            request(&head("")).unwrap().idle_wal,
+            mdkg_api::events::IdleWal::Refuse
+        );
+        assert_eq!(
+            request(&head("idle_wal=refuse")).unwrap().idle_wal,
+            mdkg_api::events::IdleWal::Refuse
+        );
+        assert_eq!(
+            request(&head("idle_wal=wait")).unwrap().idle_wal,
+            mdkg_api::events::IdleWal::Wait
+        );
     }
 }

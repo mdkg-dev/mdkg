@@ -701,6 +701,25 @@ impl Graph {
         Ok(binding)
     }
 
+    /// Non-writing counterpart to [`Graph::bind_call_files`] for preview,
+    /// check, and dry-run requests across every transport (CLI, HTTP, MCP):
+    /// binds a current cache read-only or materializes the committed tip into
+    /// a temporary folder owned by the returned [`FilesLock`]. Never replays
+    /// pending graph intents, refreshes the clone's cache, or creates locks.
+    pub fn bind_call_files_non_writing(
+        &self,
+        inputs: &crate::CallInputs,
+        transport: mdkg_ops::Transport,
+        notices: &mut Vec<Diagnostic>,
+    ) -> Result<Option<FilesLock>, GraphError> {
+        let binding = inputs.scope(|| {
+            self.state
+                .guarded(|| self.state.call_files_non_writing(transport, notices))
+        })?;
+        self.state.use_binding(binding.as_ref())?;
+        Ok(binding)
+    }
+
     /// Binds a graph-ref graph's files for a read at the graph ref's
     /// current tip that writes nothing (LINKEDTIPREAD), the one read-only
     /// binding the CLI's `--read-only` makes too
@@ -732,6 +751,97 @@ impl Graph {
         inputs: &crate::CallInputs,
     ) -> Result<Option<FilesLock>, GraphError> {
         inputs.scope(|| self.state.bind_tip_files())
+    }
+}
+
+/// Whether an operation and its JSON request represent a non-writing preview,
+/// check, or read-only call whose graph-ref binding must not replay pending
+/// intents, refresh the cache, or create lock files on any transport.
+///
+/// Decodes each conditional flag through the exact serde decoder its handler
+/// uses so HTTP query strings, MCP payloads, and CLI requests never disagree
+/// with the handler about write intent.
+pub fn request_is_non_writing(op: &str, body: &serde_json::Value) -> bool {
+    #[derive(serde::Deserialize)]
+    struct BatchDry {
+        #[serde(default, deserialize_with = "crate::record::batch::switch")]
+        dry: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct OpDryRun {
+        #[serde(default, deserialize_with = "crate::op::flag")]
+        dry_run: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct BoolDryRun {
+        #[serde(default)]
+        dry_run: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct OpCheck {
+        #[serde(default, deserialize_with = "crate::op::flag")]
+        check: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct OpNoMark {
+        #[serde(default, deserialize_with = "crate::op::flag")]
+        no_mark: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct InboxNoMark {
+        #[serde(default, deserialize_with = "crate::op::flag")]
+        no_mark: bool,
+        #[serde(default, deserialize_with = "crate::op::list")]
+        mark_shown: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct WaitNoMark {
+        #[serde(default, deserialize_with = "crate::op::flag")]
+        no_mark: bool,
+        #[serde(default)]
+        watch: Option<String>,
+    }
+    match op {
+        "graph.validate" | "graph.conflicts" | "skills.list" | "skills.show"
+        | "skills.validate" | "config.show" | "config.metadata" | "context.show"
+        | "msg.pending" | "msg.answered" | "msg.digest" | "msg.decisions" | "msg.health"
+        | "msg.stats" | "msg.list" => true,
+        // If a conditional flag fails to decode (for example `dry: "TRUE"`),
+        // the handler will reject the request with UsageInvalidArguments before
+        // writing; treat it as non-writing here so binding never replays pending
+        // intents or acquires a write lock for a malformed preview request.
+        "node.batch" => serde_json::from_value::<BatchDry>(body.clone()).map_or(true, |r| r.dry),
+        // `FormatRequest::write` is a plain JSON bool (`#[serde(default)]`).
+        // Anything other than `true` is either a report-only preview or rejected
+        // by request decoding before any write occurs.
+        "node.format" => !body
+            .get("write")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        "work.localize" => body
+            .get("apply")
+            .and_then(serde_json::Value::as_str)
+            .is_none(),
+        "graph.remote_approve" | "config.set" | "config.unset" | "graph.migrate_ref" => {
+            serde_json::from_value::<OpDryRun>(body.clone()).map_or(true, |r| r.dry_run)
+        }
+        "skills.sync" => {
+            serde_json::from_value::<BoolDryRun>(body.clone()).map_or(true, |r| r.dry_run)
+        }
+        "context.render" => {
+            serde_json::from_value::<OpCheck>(body.clone()).map_or(true, |r| r.check)
+        }
+        "msg.inbox" => serde_json::from_value::<InboxNoMark>(body.clone())
+            .map_or(true, |r| r.no_mark && r.mark_shown.is_empty()),
+        "msg.thread" => {
+            serde_json::from_value::<OpNoMark>(body.clone()).map_or(true, |r| r.no_mark)
+        }
+        // Named `--watch` takes a watch lease in the store; only unnamed
+        // `--no-mark` waits are strictly non-writing.
+        "msg.wait" => serde_json::from_value::<WaitNoMark>(body.clone()).map_or(true, |r| {
+            r.no_mark && r.watch.as_deref().map(str::trim).is_none_or(str::is_empty)
+        }),
+        _ => false,
     }
 }
 
@@ -939,6 +1049,114 @@ impl GraphState {
         Ok(Some(FilesLock::cache(mode, None)))
     }
 
+    pub(crate) fn call_files_non_writing(
+        &self,
+        transport: mdkg_ops::Transport,
+        notices: &mut Vec<Diagnostic>,
+    ) -> Result<Option<FilesLock>, GraphError> {
+        use crate::leases::graph::{RefMode, from_write};
+        use crate::record::publish::{self, ReadOnlyFiles};
+        use mdkg_format::program::BIN;
+        use mdkg_graph::cache::{self, Cache};
+
+        if self.mode != Mode::Ref {
+            return Ok(None);
+        }
+        if crate::config::root_folder_unsupported(&self.top) {
+            crate::config::check_ref_root_folder(&self.top)?;
+        }
+        let Some(common) = self.common.as_deref() else {
+            return Ok(None);
+        };
+        let map_err = |error: GraphError| {
+            if matches!(
+                transport,
+                mdkg_ops::Transport::Mcp | mdkg_ops::Transport::Http | mdkg_ops::Transport::Remote
+            ) {
+                let diagnostic = Diagnostic::error(
+                    error.diagnostic.code,
+                    "the graph ref couldn't be bound for this read",
+                )
+                .with_hint(format!("run `{} status` in the checkout to see why", BIN));
+                GraphError::new(error.kind, diagnostic)
+            } else {
+                error
+            }
+        };
+        let (resolved, pending) =
+            match publish::read_only_files(&self.top, common).map_err(map_err)? {
+                None => return Ok(None),
+                Some(ReadOnlyFiles::Cache { mode, lock }) => {
+                    return Ok(Some(FilesLock::cache(mode, Some(lock))));
+                }
+                Some(ReadOnlyFiles::Tip {
+                    resolved, pending, ..
+                }) => (resolved, pending),
+            };
+        if pending > 0 {
+            if self.options.read_only || mdkg_coord_sqlite::store_writes_forbidden() {
+                notices.push(
+                    Diagnostic::warning(
+                        Code::StoreReadOnly,
+                        format!(
+                            "{pending} graph write intent(s) await replay; --read-only left them \
+                             pending, so the graph ref may not hold the latest write yet"
+                        ),
+                    )
+                    .with_hint(format!(
+                        "a command without --read-only ({} renew, say) brings the graph cache up to date",
+                        BIN
+                    )),
+                );
+            } else {
+                notices.push(
+                    Diagnostic::warning(
+                        Code::GraphIntents,
+                        format!(
+                            "{pending} graph write intent(s) await replay; this preview left them \
+                             pending, so the graph ref may not hold the latest write yet"
+                        ),
+                    )
+                    .with_hint(format!(
+                        "run a writing graph command (or `{} graph sync`) to replay pending writes",
+                        BIN
+                    )),
+                );
+            }
+        }
+        let publish::Resolved {
+            graph,
+            top,
+            tip,
+            paths,
+            graph_id,
+            ..
+        } = *resolved;
+        let base = std::env::temp_dir();
+        let temp = std::fs::canonicalize(&base).unwrap_or(base);
+        let folder = temp.join(format!(
+            "{}{}",
+            cache::MATERIALIZED_PREFIX,
+            mdkg_format::Uuid7::now()
+        ));
+        // `Cache::materialize` owns cleanup if it created `folder` and failed
+        // while populating blobs; an exclusive-create collision returns Err
+        // without touching any pre-existing entry.
+        let cache = Cache::open_read_only(&top)
+            .and_then(|c| c.materialize(&tip, &paths, &folder))
+            .map_err(|e| map_err(from_write(e)))?;
+        let mode = Arc::new(RefMode {
+            graph,
+            checkout: top,
+            cache,
+            paths,
+            graph_id,
+            commit: Mutex::new(tip),
+            shared: Mutex::new(None),
+        });
+        Ok(Some(FilesLock::materialized(mode, folder)))
+    }
+
     fn use_binding(&self, binding: Option<&FilesLock>) -> Result<(), GraphError> {
         let Some(mode) = binding.and_then(FilesLock::ref_mode) else {
             return Ok(());
@@ -994,6 +1212,7 @@ impl GraphState {
         Ok(Some(FilesLock {
             mode: None,
             tip: Some((Arc::clone(self), std::thread::current().id(), number)),
+            materialized: None,
         }))
     }
 }
@@ -1009,6 +1228,8 @@ pub struct FilesLock {
     /// The tip binding it ends: the graph, the thread it was bound for
     /// and its number ([`BoundTips`]).
     tip: Option<(Arc<GraphState>, std::thread::ThreadId, u64)>,
+    /// A temporary folder materialized for a non-writing bind, removed on drop.
+    materialized: Option<PathBuf>,
 }
 
 impl FilesLock {
@@ -1024,6 +1245,15 @@ impl FilesLock {
         Self {
             mode: Some(mode),
             tip: None,
+            materialized: None,
+        }
+    }
+
+    fn materialized(mode: Arc<crate::leases::graph::RefMode>, folder: PathBuf) -> Self {
+        Self {
+            mode: Some(mode),
+            tip: None,
+            materialized: Some(folder),
         }
     }
 
@@ -1046,6 +1276,9 @@ impl Drop for FilesLock {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .unbind(*thread, *number);
+        }
+        if let Some(folder) = self.materialized.take() {
+            let _ = mdkg_graph::cache::discard_materialized(&folder);
         }
     }
 }
@@ -1180,8 +1413,8 @@ impl GraphState {
     /// that needs an upgrade or a crash recovery) as the call's local
     /// failure instead of refusing the open: the report runs and warns
     /// that it skipped the coordinator, and any other operation a call on
-    /// it runs is refused with that failure (RULINGS1118). The store is
-    /// skipped, never read immutable (KM1b D3). Every other open refuses
+    /// it runs is refused with that failure. The store is
+    /// skipped, never read immutable. Every other open refuses
     /// it, as before.
     fn check_store(&self) -> Result<Option<GraphError>, GraphError> {
         // The operation opens its store itself, after its request's checks,
@@ -1231,7 +1464,11 @@ impl GraphState {
                 done => done,
             },
             Ok(_) => self.open_store_keeping_notices(),
-            Err(StoreError::ReadRecoveryRequired(_)) if !self.options.read_only => {
+            Err(
+                StoreError::ReadRecoveryRequired(_)
+                | StoreError::ReadWouldCreate(_)
+                | StoreError::ReadIdleWal,
+            ) if !self.options.read_only && !self.skips_unreadable => {
                 self.open_store_keeping_notices()
             }
             // Refused untouched, with the hint that says how to recover it
@@ -1437,6 +1674,21 @@ pub(crate) fn open_store(
         .map_err(|e| store_error(e, root))
 }
 
+fn store_present(path: &Path) -> Result<bool, GraphError> {
+    match path.try_exists() {
+        Ok(false) => {
+            crate::store::unreachable_store(path)?;
+            Ok(false)
+        }
+        Ok(true) => Ok(true),
+        Err(e) => Err(GraphError::failure(
+            Code::CoordStoreFailed,
+            format!("can't read the coordinator store {}: {e}", path.display()),
+        )
+        .with_hint("check the permissions of the git folder's mdkg/ folder")),
+    }
+}
+
 impl GraphState {
     /// The store for a read, opened read-only without creating, upgrading,
     /// or recovering it (`None` while there is no store yet).
@@ -1445,19 +1697,8 @@ impl GraphState {
         snapshot: Option<Option<Store>>,
     ) -> Result<Option<Store>, GraphError> {
         let path = self.store()?;
-        match path.try_exists() {
-            Ok(false) => {
-                crate::store::unreachable_store(path)?;
-                return Ok(None);
-            }
-            Ok(true) => {}
-            Err(e) => {
-                return Err(GraphError::failure(
-                    Code::CoordStoreFailed,
-                    format!("can't read the coordinator store {}: {e}", path.display()),
-                )
-                .with_hint("check the permissions of the git folder's mdkg/ folder"));
-            }
+        if !store_present(path)? {
+            return Ok(None);
         }
         if self.options.read_only {
             return snapshot.map_or_else(|| self.open_store(), Ok);
@@ -1468,24 +1709,81 @@ impl GraphState {
                 Store::open_read_only(path).map_err(|e| snapshot_error(e, &self.root))
             })?,
         };
-        if opened.is_none() {
+        if opened.is_none() && store_present(path)? {
             // A store file with no schema (0-byte or 0-table, even with a
             // nonempty WAL) is never treated as absent or made again by a read:
             // its records may be lost (READYHOLD F2).
-            match path.try_exists() {
-                Ok(false) => {
-                    crate::store::unreachable_store(path)?;
-                    return Ok(None);
+            return Err(crate::store::uninitialized_error(path));
+        }
+        Ok(opened)
+    }
+
+    /// Runs `read` on a read-only store without creating, upgrading, or adding
+    /// WAL/SHM side files to a cold current-schema store (`Ok(None)` when absent).
+    pub(crate) fn with_store_for_read<T>(
+        &self,
+        snapshot: Option<Option<Store>>,
+        mut read: impl FnMut(&mut Store) -> Result<T, GraphError>,
+    ) -> Result<Option<T>, GraphError> {
+        let path = self.store()?;
+        if !store_present(path)? {
+            return Ok(None);
+        }
+        if self.options.read_only || snapshot.is_some() {
+            let Some(mut store) = self.open_store_for_read(snapshot)? else {
+                return Ok(None);
+            };
+            return read(&mut store).map(Some);
+        }
+        let mut inner_err: Option<GraphError> = None;
+        let out = self.guarded(|| {
+            Store::with_read_only(path, |store| {
+                inner_err = None;
+                match read(store) {
+                    Ok(v) => Ok(Some(v)),
+                    Err(e) => {
+                        inner_err = Some(e);
+                        Ok(None)
+                    }
                 }
-                Ok(true) => return Err(crate::store::uninitialized_error(path)),
-                Err(e) => {
-                    return Err(GraphError::failure(
-                        Code::CoordStoreFailed,
-                        format!("can't read the coordinator store {}: {e}", path.display()),
-                    )
-                    .with_hint("check the permissions of the git folder's mdkg/ folder"));
+            })
+            .map_err(|e| snapshot_error(e, &self.root))
+        })?;
+        if let Some(err) = inner_err {
+            return Err(err);
+        }
+        match out {
+            Some(Some(value)) => Ok(Some(value)),
+            Some(None) => Ok(None),
+            None => {
+                if store_present(path)? {
+                    return Err(crate::store::uninitialized_error(path));
                 }
+                Ok(None)
             }
+        }
+    }
+
+    /// Store handle for `entry fix` preflight: read-only when current, absent
+    /// without creating `coord.sqlite`, policy-refused without mutating when
+    /// upgrades are disallowed, and scratch-copied for allowed upgrades or hot
+    /// journals so refused fixes leave the live store byte-for-byte unchanged.
+    pub(crate) fn open_fix_preflight_store(
+        &self,
+    ) -> Result<Option<mdkg_coord_sqlite::entries::FixPreflight>, GraphError> {
+        let path = self.store()?;
+        if self.options.read_only {
+            return self
+                .open_store()
+                .map(|o| o.map(mdkg_coord_sqlite::entries::FixPreflight::direct));
+        }
+        if !store_present(path)? {
+            return Ok(None);
+        }
+        let opened = Store::open_fix_preflight(path, self.lease_ttl_ms, self.options.upgrade)
+            .map_err(|e| store_error(e, &self.root))?;
+        if opened.is_none() && store_present(path)? {
+            return Err(crate::store::uninitialized_error(path));
         }
         Ok(opened)
     }
@@ -1582,5 +1880,135 @@ mod tests {
         assert_eq!(take_checked(&slot), None, "a stale check");
         assert!(slot.lock().unwrap().is_none(), "dropped");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn request_is_non_writing_handles_bool_and_text_flags() {
+        use serde_json::json;
+        assert!(request_is_non_writing("node.batch", &json!({"dry": true})));
+        assert!(request_is_non_writing(
+            "node.batch",
+            &json!({"dry": "true"})
+        ));
+        assert!(request_is_non_writing("node.batch", &json!({"dry": "1"})));
+        // `batch::switch` treats empty/whitespace text as true (HTTP query `?dry=`).
+        assert!(request_is_non_writing("node.batch", &json!({"dry": ""})));
+        assert!(request_is_non_writing("node.batch", &json!({"dry": "   "})));
+        assert!(!request_is_non_writing(
+            "node.batch",
+            &json!({"dry": false})
+        ));
+        assert!(!request_is_non_writing(
+            "node.batch",
+            &json!({"dry": "false"})
+        ));
+        assert!(!request_is_non_writing("node.batch", &json!({"dry": "0"})));
+        assert!(!request_is_non_writing("node.batch", &json!({})));
+
+        assert!(request_is_non_writing("node.format", &json!({})));
+        assert!(request_is_non_writing(
+            "node.format",
+            &json!({"write": false})
+        ));
+        assert!(!request_is_non_writing(
+            "node.format",
+            &json!({"write": true})
+        ));
+
+        assert!(request_is_non_writing(
+            "msg.wait",
+            &json!({"no_mark": true})
+        ));
+        assert!(request_is_non_writing(
+            "msg.wait",
+            &json!({"no_mark": "true"})
+        ));
+        // Named watch requires acquiring/updating a watch lease even with no_mark.
+        assert!(!request_is_non_writing(
+            "msg.wait",
+            &json!({"no_mark": true, "watch": "w1"})
+        ));
+        assert!(!request_is_non_writing(
+            "msg.wait",
+            &json!({"no_mark": "true", "watch": "w1"})
+        ));
+
+        assert!(request_is_non_writing(
+            "msg.inbox",
+            &json!({"no_mark": "true"})
+        ));
+        assert!(!request_is_non_writing(
+            "msg.inbox",
+            &json!({"no_mark": "true", "mark_shown": ["1/abc/m1"]})
+        ));
+
+        // Invalid conditional flag values fail handler decoding before any write,
+        // so binding must stay non-writing and never replay pending intents.
+        assert!(request_is_non_writing(
+            "node.batch",
+            &json!({"dry": "TRUE"})
+        ));
+        assert!(request_is_non_writing(
+            "config.set",
+            &json!({"dry_run": "TRUE"})
+        ));
+        assert!(request_is_non_writing(
+            "skills.sync",
+            &json!({"dry_run": "TRUE"})
+        ));
+        assert!(request_is_non_writing(
+            "context.render",
+            &json!({"check": "TRUE"})
+        ));
+        assert!(request_is_non_writing(
+            "graph.remote_approve",
+            &json!({"dry_run": true})
+        ));
+        assert!(request_is_non_writing(
+            "graph.migrate_ref",
+            &json!({"dry_run": "1"})
+        ));
+
+        assert!(request_is_non_writing("config.show", &json!({})));
+        assert!(request_is_non_writing("config.metadata", &json!({})));
+        assert!(!request_is_non_writing("config.get", &json!({})));
+        assert!(!request_is_non_writing("config.validate", &json!({})));
+
+        // Every op name referenced by `request_is_non_writing` must be a real
+        // registered operation in `mdkg_api`.
+        for op in [
+            "graph.validate",
+            "graph.conflicts",
+            "skills.list",
+            "skills.show",
+            "skills.validate",
+            "config.show",
+            "config.metadata",
+            "context.show",
+            "msg.pending",
+            "msg.answered",
+            "msg.digest",
+            "msg.decisions",
+            "msg.health",
+            "msg.stats",
+            "msg.list",
+            "node.batch",
+            "node.format",
+            "work.localize",
+            "graph.remote_approve",
+            "config.set",
+            "config.unset",
+            "graph.migrate_ref",
+            "skills.sync",
+            "context.render",
+            "msg.inbox",
+            "msg.thread",
+            "msg.wait",
+        ] {
+            assert!(
+                crate::find(op).is_some(),
+                "request_is_non_writing references unregistered op {op}"
+            );
+        }
     }
 }

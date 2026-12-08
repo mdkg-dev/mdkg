@@ -1645,10 +1645,10 @@ fn nothing() -> mdkg_api::Request {
     }
 }
 
-/// KM4 slice 3b, D2 and D3: a folder call opens nothing, runs a folder
-/// operation in its folder (one that doesn't exist, too: that's the
-/// operation's own answer) with the caller's environment and under the
-/// caller's worktree trust, and refuses a graph operation before it runs.
+/// A folder call opens nothing, runs a folder operation in its folder
+/// (one that doesn't exist, too: that's the operation's own answer) with
+/// the caller's environment and under the caller's worktree trust, and
+/// refuses a graph operation before it runs.
 #[test]
 fn a_folder_call_runs_a_folder_operation_with_no_graph_opened() {
     let kernel = kernel();

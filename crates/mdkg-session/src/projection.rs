@@ -267,7 +267,7 @@ pub fn agents_block(_command: &str) -> String {
 This project uses mdkg for its graph, tasks, leases and mail. Read the graph's setup guide, `.mdkg/README.md` (in ref mode it's on the graph ref: `git show <graph ref>:.mdkg/README.md`), and `mdkg skills show mdkg-workflow` for the workflow.
 
 - {SHELL_INSTRUCTION}
-- Start each turn with `mdkg msg inbox`, then `mdkg status` and `mdkg next` or `mdkg show <id>`. Handle and acknowledge mail with `mdkg msg ack <id>`; check the inbox again before ending the turn.
+- Start each turn with `mdkg msg inbox` (in a launcher turn, skip the opening inbox read because your mail is already in the prompt), then `mdkg status` and `mdkg next` or `mdkg show <id>`. Handle and acknowledge mail with `mdkg msg ack <id>`; check the inbox again before ending the turn.
 - Before editing, claim the task and every file (`mdkg claim <id>`, `mdkg claim <path>`; `--new` for new files). Respect other actors' leases.
 - Follow `work.location` in `.mdkg/config.json`: local work stays beside the store; git work definitions are committed. Keep temporary progress in the coordinator.
 - Run relevant checks and `mdkg validate`, commit your work, and use `mdkg done <id>` only when its acceptance criteria are met. Release finished claims with `mdkg release <target>`.
@@ -344,5 +344,11 @@ mod tests {
             "{\r\n  \"a\": 1,\r\n  \"projections\": []\r\n}\r\n"
         );
         assert!(set_in_config("[1]", &[]).is_none());
+    }
+
+    #[test]
+    fn agents_block_notes_launcher_inbox_exception() {
+        let block = agents_block("mdkg");
+        assert!(block.contains("in a launcher turn, skip the opening inbox read"));
     }
 }

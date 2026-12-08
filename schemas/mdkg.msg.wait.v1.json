@@ -53,14 +53,14 @@
           }
         },
         "messages": {
-          "description": "Oldest first.",
+          "description": "Ascending by sequence, except an unnamed marking `msg wait`, which\nputs unacked `handoff` and `question` messages first.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/MessageRecord"
           }
         },
         "cursor": {
-          "description": "Pass back as `--after` so the same mail doesn't come again. It covers\nthe mailboxes it was issued for: after taking a role, read once\nwithout `--after` to see the role's backlog.",
+          "description": "Pass back as `--after` for the next page. In an unnamed marking\n`msg wait` (level-triggered), this is floored at `after` and does not\nhold back still-unacked mail (ack returned messages before re-arming).\nCovers the mailboxes it was issued for: after taking a role, read once\nwithout `--after` to see the role's backlog.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -248,6 +248,15 @@
               "type": "null"
             }
           ]
+        },
+        "overdueAgeSecs": {
+          "description": "Age in seconds at read time when an unacked `handoff` or `question`\ndelivery to the reader exceeds `mail.unacked_alert_secs`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -382,6 +391,15 @@
             "string",
             "null"
           ]
+        },
+        "ackedMs": {
+          "description": "This delivery's acknowledgement time in milliseconds since the Unix epoch.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         },
         "outcome": {
           "type": [
@@ -611,6 +629,7 @@
         "api.cursor_reset",
         "api.cursor_foreign",
         "api.cursor_expired",
+        "api.idle_wal_unsupported",
         "usage.empty_query",
         "usage.bad_limit",
         "usage.unsupported_type",
@@ -777,6 +796,7 @@
         "msg.id_reused",
         "msg.no_recipients",
         "msg.recipient_unknown",
+        "recipient.flag_shaped",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",

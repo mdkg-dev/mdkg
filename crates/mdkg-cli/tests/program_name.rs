@@ -232,25 +232,31 @@ fn no_hint_writes_a_literal_mdkg_command() {
         ("mdkg-format/src/program.rs", "\"`mdkg \""),
         // The ref-mode README's replacements: they must match the generated
         // README's own text (init_readme.md), which names the public command.
-        ("mdkg-api/src/init.rs", "run `mdkg skills sync` to refresh"),
         (
-            "mdkg-api/src/init.rs",
+            "mdkg-api/src/init/readme.rs",
+            "run `mdkg skills sync` to refresh",
+        ),
+        (
+            "mdkg-api/src/init/readme.rs",
             "`mdkg install`\\nrefreshes the enabled mirrors",
         ),
         (
-            "mdkg-api/src/init.rs",
+            "mdkg-api/src/init/readme.rs",
             "add it later with\\n`mdkg skills add",
         ),
-        ("mdkg-api/src/init.rs", "enabled (`mdkg install --enable"),
+        (
+            "mdkg-api/src/init/readme.rs",
+            "enabled (`mdkg install --enable",
+        ),
         // The ref-mode README's lead for agents: human documentation in the
         // user's repository, where `mdkg` is the published command, like the
         // README's `mdkg doctor` line.
         (
-            "mdkg-api/src/init.rs",
+            "mdkg-api/src/init/readme.rs",
             "Agents: read `mdkg skills show mdkg-workflow` before any task",
         ),
         (
-            "mdkg-api/src/init.rs",
+            "mdkg-api/src/init/readme.rs",
             "`mdkg init` in an existing clone: it would start a second graph.",
         ),
         // The AGENTS.md block install writes: the public command on PATH.

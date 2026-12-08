@@ -96,18 +96,30 @@ pub(crate) fn localize(call: &Call, req: &LocalizeRequest) -> Report<LocalizeDat
         if repo.mode.is_some() || crate::config::configured_ref(&repo.top)? {
             return Err(crate::leases::graph::graph_error(
                 "graph.unsupported",
-                "work localize doesn't run on a graph on the graph ref in 0.7.5",
+                "work localize doesn't run on a graph on the graph ref",
             )
             .with_hint(format!(
                 "run it in checkout mode before `{BIN} install` moves the clone to the graph ref; a new \
                  ref-mode graph already keeps work local"
             )));
         }
-        // The CLI already holds the graph checkout's writer guard. Linked
-        // callers take it here to cover the full conversion, including reads
-        // used to prepare or verify the plan.
-        let _writer = mdkg_session::install::worktree::lock_graph_writer_unless_held(&repo.top)
-            .map_err(mdkg_session::RunError::into_graph_error)?;
+        // The CLI already holds the graph checkout's writer guard for `--apply`.
+        // Previews inspect checkout state without creating locks or recovering
+        // crashed writer journals.
+        let _writer = if mode.is_some() {
+            mdkg_session::install::worktree::lock_graph_writer_unless_held(&repo.top)
+                .map_err(mdkg_session::RunError::into_graph_error)?
+        } else {
+            if let Some(msg) = mdkg_session::install::worktree::inspect_graph_writable(&repo.top)
+                .map_err(mdkg_session::RunError::into_graph_error)?
+            {
+                return Err(GraphError::conflict(Code::GraphCheckoutDirty, msg).with_hint(
+                    "run a writing graph command to recover the interrupted graph write journal \
+                     automatically, then rerun `work localize --dry-run`",
+                ));
+            }
+            None
+        };
         match mode {
             Some(hash) => apply::apply(call, &repo, hash, &mut notices),
             None => plan::build(&repo).map(|p| data(&p, false, None, None)),

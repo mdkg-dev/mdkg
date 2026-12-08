@@ -18,7 +18,7 @@ pub enum WorkCommand {
 pub struct LocalizeArgs {
     /// Check references and print the conversion plan without writing.
     #[arg(long)]
-    dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Apply the exact plan from --dry-run; repeat to finish an interruption.
     #[arg(long, value_name = "PLAN_HASH")]
     apply: Option<String>,

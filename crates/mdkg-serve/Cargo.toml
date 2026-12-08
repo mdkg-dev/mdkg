@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-serve"
-version = "0.7.7"
+version = "0.7.8"
 description = "Shared memory and traffic control for coding agents. mdkg serve: the coordinator's listeners, request authentication, enrolment endpoints and event fan-out. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -13,12 +13,12 @@ readme = "README.md"
 # The kernel: serve reaches the store, the graph and git only through it:
 # its error kinds, the per-request fresh read, and the operation table the
 # router is built over.
-mdkg-api = { path = "../mdkg-api", version = "0.7.7" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.7", features = ["directory-fd"] }
-mdkg-ops = { path = "../mdkg-ops", version = "0.7.7" }
+mdkg-api = { path = "../mdkg-api", version = "0.7.8" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.8", features = ["directory-fd"] }
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.8" }
 # The pairing code, fingerprints and the proof of possession.
-mdkg-wire = { path = "../mdkg-wire", version = "0.7.7" }
-mdkg-presence = { path = "../mdkg-presence", version = "0.7.7", default-features = false }
+mdkg-wire = { path = "../mdkg-wire", version = "0.7.8" }
+mdkg-presence = { path = "../mdkg-presence", version = "0.7.8", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

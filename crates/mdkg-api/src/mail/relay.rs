@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use super::sending::{caller_file, own_graph_id};
 use super::{
     SendData, ack_grace_days, actor, check_body, check_message_id, check_new_mailbox,
-    check_sent_kind, human_hold_days, mail_error, message_record, read_input, retention,
+    check_sent_kind, human_hold_days, mail_error, message_record, read_text_input, retention,
     turn_active, usage,
 };
 use crate::Call;
@@ -181,25 +181,20 @@ pub struct RelayInRequest {
 /// marked a duplicate on a retry. Refused inside a turn of this graph.
 pub(crate) fn relay_in(call: &Call, req: &RelayInRequest) -> Report<SendData> {
     match relayed_in(call, req) {
-        Ok((data, diagnostics)) => Report {
-            diagnostics,
-            ..Report::ok(data)
-        },
+        Ok(data) => Report::ok(data),
         Err(e) => failed(e),
     }
 }
 
-fn relayed_in(
-    call: &Call,
-    req: &RelayInRequest,
-) -> Result<(SendData, Vec<mdkg_format::Diagnostic>), GraphError> {
+fn relayed_in(call: &Call, req: &RelayInRequest) -> Result<SendData, GraphError> {
     // A read-only call writes nothing, whoever calls the handler: refused
     // before any store is opened.
     super::reads::refuse_read_only(call)?;
+    // Validate the destination mailbox before opening or mutating any store.
+    check_new_mailbox(&req.to)?;
     let lease = crate::leases::inputs::Inputs::of(call)?;
     let repo = lease.repo(call.root())?;
-    let mut diagnostics = Vec::new();
-    let mut store = lease.store(&repo, &mut diagnostics)?;
+    let mut store = super::sending::write_store(call, &repo)?;
     let config = repo.committed_config()?;
     store.set_ack_grace_days(ack_grace_days(&config)?);
     let relayer = actor::name(call);
@@ -234,7 +229,7 @@ fn relayed_in(
     // A crash here, after the message is stored and before the caller
     // hears: a retry returns it.
     call.fault("relayed")?;
-    Ok((data, diagnostics))
+    Ok(data)
 }
 
 /// One message carried in from another graph (`msg relay-in`).
@@ -355,7 +350,7 @@ fn stored(
     participants.dedup();
 
     check_refs(a.refs)?;
-    let text = read_input(a.body, "--text-file")?;
+    let text = read_text_input(a.body, "--text-file")?;
     let mut relayed_data = json!({
         "source_graph": source_graph,
         "source_message_id": a.source_id,

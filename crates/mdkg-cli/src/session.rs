@@ -4,7 +4,8 @@
 use clap::Subcommand;
 
 pub use mdkg_api::session::{
-    BootData, ClearBootDispositionData, ListData, MovedData, ShowData, TouchData,
+    BootData, ClearBootDispositionData, EventsData, ListData, MovedData, ShowData, TouchData,
+    TurnsData,
 };
 
 use crate::output;
@@ -42,6 +43,46 @@ pub enum SessionCommand {
     Show {
         /// The session's id.
         session: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One page of a session's turns, oldest first, and the cursor to
+    /// read on from. Each turn is as the read found it: one paged while
+    /// running doesn't come again when it ends (`session events` gives
+    /// its end; `session show` reads it whole).
+    #[command(after_help = examples!(
+        "session turns <session-id> --json",
+        "session turns <session-id> --after <cursor> --limit 50 --json"
+    ))]
+    Turns {
+        /// The session's id.
+        session: String,
+        /// Read on just after this cursor: the last page's `cursor`.
+        #[arg(long, value_name = "CURSOR")]
+        after: Option<String>,
+        /// At most this many (1 to 1000; 100 by default).
+        #[arg(long, value_name = "N")]
+        limit: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One page of a session's transitions, oldest first, as the event
+    /// stream names them, and the cursor to read on from.
+    #[command(after_help = examples!(
+        "session events <session-id> --json",
+        "session events <session-id> --after <cursor> --limit 50 --json"
+    ))]
+    Events {
+        /// The session's id.
+        session: String,
+        /// Read on just after this cursor: the last page's `cursor`.
+        #[arg(long, value_name = "CURSOR")]
+        after: Option<String>,
+        /// At most this many (1 to 1000; 100 by default).
+        #[arg(long, value_name = "N")]
+        limit: Option<String>,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -207,6 +248,8 @@ impl SessionCommand {
         match self {
             Self::List { .. } => "session.list",
             Self::Show { .. } => "session.show",
+            Self::Turns { .. } => "session.turns",
+            Self::Events { .. } => "session.events",
             Self::Boot { .. } => "session.boot",
             Self::ClearBootDisposition { .. } => "session.clear-boot-disposition",
             Self::Open { .. } => "session.open",
@@ -219,6 +262,8 @@ impl SessionCommand {
         match self {
             Self::List { json, .. }
             | Self::Show { json, .. }
+            | Self::Turns { json, .. }
+            | Self::Events { json, .. }
             | Self::Boot { json, .. }
             | Self::ClearBootDisposition { json, .. }
             | Self::Open { json, .. }
@@ -260,6 +305,38 @@ fn print_show(d: &ShowData) {
             .map_or_else(|| "open".to_string(), |e| format!("ended {e}"));
         println!("  turn {} (incarnation {}) {end}", t.turn, t.incarnation);
     }
+}
+
+fn print_next(cursor: Option<&str>, more: bool) {
+    if let Some(c) = cursor {
+        let more = if more { " (more follow)" } else { "" };
+        println!("next: --after {c}{more}");
+    }
+}
+
+fn print_turns(d: &TurnsData) {
+    if d.turns.is_empty() {
+        println!("no turns");
+    }
+    for t in &d.turns {
+        let t = &t.turn;
+        let end = t
+            .exit
+            .as_deref()
+            .map_or_else(|| "open".to_string(), |e| format!("ended {e}"));
+        println!("turn {} (incarnation {}) {end}", t.turn, t.incarnation);
+    }
+    print_next(d.cursor.as_deref(), d.more);
+}
+
+fn print_events(d: &EventsData) {
+    if d.events.is_empty() {
+        println!("no events");
+    }
+    for e in &d.events {
+        println!("{} {} {}", e.time, e.kind, e.actor);
+    }
+    print_next(d.cursor.as_deref(), d.more);
 }
 
 fn print_boot(d: &BootData) {
@@ -309,6 +386,14 @@ pub(crate) fn run_moved(
             mdkg_api::session::ShowRequest,
             mdkg_api::session::ShowData,
         >(op, matches, global, print_show),
+        SessionCommand::Turns { .. } => run_as::<
+            mdkg_api::session::PageRequest,
+            mdkg_api::session::TurnsData,
+        >(op, matches, global, print_turns),
+        SessionCommand::Events { .. } => run_as::<
+            mdkg_api::session::PageRequest,
+            mdkg_api::session::EventsData,
+        >(op, matches, global, print_events),
         SessionCommand::Boot { .. } => run_as::<
             mdkg_api::session::BootRequest,
             mdkg_api::session::BootData,

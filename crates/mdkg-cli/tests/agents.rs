@@ -96,7 +96,7 @@ fn make_repo_in(agents: Value, dir: common::temp::Root) -> (Scratch, PathBuf) {
     std::hash::Hash::hash(&agents_text, &mut config_key);
     common::template::copy(
         &format!(
-            "agents-repo-{:016x}",
+            "agents-repo-v2-{:016x}",
             std::hash::Hasher::finish(&config_key)
         ),
         &[&base, &case],
@@ -104,6 +104,14 @@ fn make_repo_in(agents: Value, dir: common::temp::Root) -> (Scratch, PathBuf) {
             copy_tree(&base, repo);
             copy_tree(&case, repo);
             common::claimable_work_template(repo, "task");
+            let active_task = repo.join(".mdkg/work/task-1-basic.md");
+            let mut body = fs::read_to_string(&active_task).expect("task-1-basic");
+            body.push_str(
+                "\n# Requirements\n\n- R1: The task shall satisfy 0.7 validation rules.\n\n\
+                 # Out of scope\n\n- Changes outside this agent fixture.\n\n\
+                 # Done when\n\n- `mdkg validate` reports no errors.\n",
+            );
+            fs::write(&active_task, body).expect("write task-1-basic");
             fs::remove_file(repo.join("commands")).ok();
             fs::remove_file(repo.join("README.md")).ok();
             fs::write(
@@ -309,7 +317,7 @@ fn definition_edits_twice_then_graph_write_keep_checkout_clean() {
         );
         assert_definition_commit(&root, &out, "Edit");
     }
-    ok(&root, "launcher", &["done", "task-1"]);
+    ok(&root, "launcher", &["done", "task-2"]);
     assert_clean(&root);
 }
 
@@ -467,7 +475,7 @@ fn definition_concurrent_same_actor_edits_preserve_both_changes() {
             .iter()
             .all(|l| l["scope"] != path)
     );
-    ok(&root, "launcher", &["done", "task-1"]);
+    ok(&root, "launcher", &["done", "task-2"]);
     assert_clean(&root);
 }
 
@@ -956,7 +964,7 @@ fn definition_process_crash_after_add_recovers_with_edit() {
     );
     let edited = ok(&root, "launcher", &["agents", "edit", "writer"]);
     assert_definition_commit(&root, &edited, "Edit");
-    ok(&root, "launcher", &["done", "task-1"]);
+    ok(&root, "launcher", &["done", "task-2"]);
     assert_clean(&root);
 }
 
@@ -996,7 +1004,7 @@ fn definition_process_crash_edit_and_rm_are_put_back_by_the_next_graph_write() {
         assert_ne!(fs::read(root.join(target)).ok(), Some(before.clone()));
         // The crash left a journal: the next graph write puts the
         // definition back under the graph writer's lock and goes on.
-        let (code, repaired) = mdkg(&root, "launcher", &["done", "task-1"]);
+        let (code, repaired) = mdkg(&root, "launcher", &["done", "task-2"]);
         assert_eq!(code, 0, "{args:?}: {repaired}");
         assert_eq!(fs::read(root.join(target)).unwrap(), before);
         assert_clean(&root);
@@ -1612,8 +1620,8 @@ fn unsupported_native_overrides_are_refused_before_writing_a_definition() {
 }
 
 /// `agents status` names the allow rules a configured agent's turns would
-/// drop before it has run once, read from its config (RC1 security audit
-/// SEC5), so a cloned repository's rules can be checked first.
+/// drop before it has run once, read from its config, so a cloned
+/// repository's rules can be checked first.
 #[test]
 fn status_names_dropped_rules_of_an_agent_not_yet_made() {
     let (_dir, repo) = make_repo(json!({
@@ -2186,7 +2194,8 @@ fn room_lease_only(repo: &Path, since: i64, what: &str) {
         .collect();
     for c in &commands {
         assert!(
-            c["op"] == "expire_due"
+            c["op"] == "expire"
+                || c["op"] == "expire_due"
                 || (c["owner"].as_str()).is_some_and(|o| o.starts_with("mdkg-supervisor-")),
             "{what}: lease activity besides the room's: {commands:?}"
         );
@@ -5443,7 +5452,7 @@ fn agents_logs_follows_an_agents_turns_in_order_from_a_status_position() {
     assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
     assert_eq!(
         turn1[3]["data"],
-        json!({"class": "shell", "name": "Bash", "call_id": "t1", "summary": "ls"})
+        json!({"class": "shell", "name": "Bash", "call_id": "t1", "summary": ""})
     );
     fs::write(scratch.0.join("release"), "").expect("release");
     let mut rest = follow.until("turn.ended");

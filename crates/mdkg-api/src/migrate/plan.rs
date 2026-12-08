@@ -21,6 +21,7 @@ use super::records::{LEGACY_ACTOR, Record, RecordKind};
 use super::rewrite::{self, Token};
 
 mod legacy;
+mod verify;
 
 /// The plan format; part of the hash.
 pub const PLAN_FORMAT: u32 = 1;
@@ -319,21 +320,6 @@ pub struct Plan {
 pub struct PlanError {
     pub path: String,
     pub message: String,
-}
-
-impl Plan {
-    /// The plan's hash: sha256 of its canonical JSON, with each file's new
-    /// content included.
-    pub fn hash(&self) -> String {
-        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
-        // The summary omits contents; the hash covers them through `after`.
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert("hash_of".into(), json!("mdkg-migrate-plan"));
-        }
-        Digest::of_record(&value)
-            .unwrap_or_else(|_| Digest::of_bytes(value.to_string().as_bytes()))
-            .to_string()
-    }
 }
 
 /// Keys whose values are never ids to rewrite.
@@ -1457,9 +1443,7 @@ pub fn plan(source: &Source) -> Result<Plan, PlanError> {
     }
 
     records.extend(source.replayed.iter().cloned());
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    patch.sort_by(|a, b| a.path.cmp(&b.path));
-    warnings.sort();
+    super::finalize_plan_outputs(&mut files, &mut patch, &mut warnings);
     Ok(Plan {
         format: PLAN_FORMAT,
         base: source.base.clone(),

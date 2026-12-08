@@ -1170,19 +1170,28 @@ mod tests {
                 .join("mdkg/localize")
                 .join(root_key.trim_start_matches("sha256:"))
                 .join(hash.trim_start_matches("sha256:"));
-            let blocked_write = folder.join(format!(".journal.json.tmp-{}", std::process::id()));
             let before: usize = git(&f.root, &["rev-list", "--count", "HEAD"])
                 .parse()
                 .expect("commit count");
             let failure = apply_after_commit(&call, &repo, &hash, &mut notices, &mut || {
                 // Fail exactly the next atomic journal write, after Git
                 // has committed and before its id can be persisted.
-                fs::create_dir(&blocked_write).expect("block journal temp file");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500))
+                        .expect("block journal temp file");
+                }
                 Ok(())
             })
             .expect_err("one failed write");
             assert_eq!(failure.diagnostic.code, Code::IoWriteFailed);
-            fs::remove_dir(&blocked_write).expect("clear one failed write");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))
+                    .expect("clear one failed write");
+            }
             let committed = git(&f.root, &["rev-parse", "HEAD"]);
             assert_ne!(committed, p.base);
             assert_eq!(

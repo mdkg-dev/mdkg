@@ -14,9 +14,14 @@
 //!   being recorded.
 
 mod checkout;
+mod readme;
 pub use checkout::checkout_mode;
 #[cfg(test)]
 use checkout::worktree_keys;
+pub(crate) use readme::ProjectionSource;
+use readme::{
+    ReadmeUpdate, classify_readme, read_blob_text, readme_note, stock_readme_diff_matches,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -408,125 +413,6 @@ enum Source {
     Create(String),
     /// No graph anywhere: `init` creates it.
     Init,
-}
-
-/// Private, disposable view of the selected commit's projection inputs.
-/// No shared cache, ref or configuration is changed for setup preflight.
-struct ProjectionSource(PathBuf, Vec<PathBuf>);
-
-impl Drop for ProjectionSource {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
-
-impl ProjectionSource {
-    fn read(top: &Path, tip: &str) -> Result<Self, GraphError> {
-        use std::io::Write as _;
-        // This process's own scratch folder (TMPDIR), never the caller's:
-        // a private folder it writes and removes, not an input.
-        let path =
-            std::env::temp_dir().join(format!("mdkg-install-preview-{}", uuid::Uuid::now_v7()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(&path).map_err(io)?;
-        let mut source = Self(path, Vec::new());
-        let mut objects = mdkg_git::ObjectReader::open(top).map_err(io)?;
-        let mut stack = vec![(format!("{tip}:.mdkg"), PathBuf::from(".mdkg"), 0usize)];
-        let mut bytes = 0u64;
-        let mut entries = 0usize;
-        while let Some((oid, prefix, depth)) = stack.pop() {
-            if depth > 128 || bytes >= mdkg_graph::cache::MAX_REFRESH_BYTES {
-                return Err(refused(
-                    "install.unmergeable",
-                    "projection source exceeds its preview limit",
-                ));
-            }
-            let (info, children) = objects
-                .tree(
-                    &oid,
-                    (4 << 20).min(mdkg_graph::cache::MAX_REFRESH_BYTES - bytes),
-                )
-                .map_err(io)?
-                .ok_or_else(|| {
-                    refused("install.unmergeable", "projection source tree is missing")
-                })?;
-            bytes += info.size;
-            for child in children {
-                entries += 1;
-                if entries > 100_000 {
-                    return Err(refused(
-                        "install.unmergeable",
-                        "projection source has too many entries",
-                    ));
-                }
-                let name = std::str::from_utf8(&child.name).map_err(|_| {
-                    refused("install.unmergeable", "projection source name is not UTF-8")
-                })?;
-                if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0'])
-                {
-                    return Err(refused(
-                        "install.unmergeable",
-                        "projection source has an invalid name",
-                    ));
-                }
-                if depth == 0 && !matches!(name, "config.json" | "README.md" | "skills" | "hooks") {
-                    continue;
-                }
-                let rel = prefix.join(name);
-                if rel.as_os_str().len() > 4096 {
-                    return Err(refused(
-                        "install.unmergeable",
-                        "projection source path is too long",
-                    ));
-                }
-                match child.mode.as_str() {
-                    "40000" => stack.push((child.oid, rel, depth + 1)),
-                    "100644" | "100755" => {
-                        let cap = mdkg_graph::cache::MAX_FILE_BYTES
-                            .min(mdkg_graph::cache::MAX_REFRESH_BYTES.saturating_sub(bytes));
-                        let (info, data) = objects
-                            .contents(&child.oid, cap)
-                            .map_err(io)?
-                            .ok_or_else(|| {
-                                refused("install.unmergeable", "projection source blob is missing")
-                            })?;
-                        if info.kind != "blob" {
-                            return Err(refused(
-                                "install.unmergeable",
-                                "projection source is not a blob",
-                            ));
-                        }
-                        bytes += info.size;
-                        let out = source.0.join(rel);
-                        if let Some(parent) = out.parent() {
-                            std::fs::create_dir_all(parent).map_err(io)?;
-                        }
-                        let mut file = std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&out)
-                            .map_err(io)?;
-                        file.write_all(&data).map_err(io)?;
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt as _;
-                            let mode = if child.mode == "100755" { 0o555 } else { 0o444 };
-                            file.set_permissions(std::fs::Permissions::from_mode(mode))
-                                .map_err(io)?;
-                        }
-                    }
-                    // Omitted by the real cache, but not absent from Git.
-                    _ => source.1.push(rel),
-                }
-            }
-        }
-        Ok(source)
-    }
 }
 
 /// Whether a tip holds files outside the exact graph folders. A nested graph
@@ -954,10 +840,12 @@ pub fn move_keeps_graph(
             &tip,
         ],
     )?;
-    if history
-        .lines()
-        .any(|c| graph_tree(top, c, &paths).as_deref() == Some(mine.as_str()))
-    {
+    let head_has_stock_readme = read_blob_text(top, "HEAD", crate::init::README_PATH)
+        .is_some_and(|t| crate::init::is_stock_checkout_readme(&t));
+    if history.lines().any(|c| {
+        graph_tree(top, c, &paths).as_deref() == Some(mine.as_str())
+            || stock_readme_diff_matches(top, c, &paths, head_has_stock_readme)
+    }) {
         return Ok(());
     }
     Err(refused(
@@ -1212,20 +1100,22 @@ fn checked_out(top: &Path, branch: &str) -> Option<String> {
 }
 
 /// An orphan, graph-only commit of `commit`'s graph folders, built in a
-/// private index: the files and their modes exactly as committed.
+/// private index: the files and their modes exactly as committed, with
+/// `.mdkg/README.md` replaced when `readme` is `Some`.
 fn graph_only_commit(
     top: &Path,
     common: &Path,
     commit: &str,
     paths: &[String],
     graph_id: &str,
+    readme: Option<&str>,
 ) -> Result<String, GraphError> {
     let index = common.join(format!("mdkg/graph/install-{}.index", std::process::id()));
-    let with_index = |args: &[&str]| -> Result<String, GraphError> {
+    let with_index = |args: &[&str], input: Option<&[u8]>| -> Result<String, GraphError> {
         let out = mdkg_coord_sqlite::git::command(top)
             .env("GIT_INDEX_FILE", &index)
             .args(args)
-            .run(None)
+            .run(input)
             .map_err(io)?;
         if !out.status.success() {
             return Err(refused(
@@ -1241,20 +1131,35 @@ fn graph_only_commit(
     };
     std::fs::create_dir_all(common.join("mdkg/graph")).map_err(io)?;
     let built = (|| {
-        with_index(&["read-tree", "--empty"])?;
+        with_index(&["read-tree", "--empty"], None)?;
         for p in paths {
             if git(top, &["cat-file", "-e", &format!("{commit}:{p}")])?
                 .status
                 .success()
             {
-                with_index(&[
-                    "read-tree",
-                    &format!("--prefix={p}/"),
-                    &format!("{commit}:{p}"),
-                ])?;
+                with_index(
+                    &[
+                        "read-tree",
+                        &format!("--prefix={p}/"),
+                        &format!("{commit}:{p}"),
+                    ],
+                    None,
+                )?;
             }
         }
-        let tree = with_index(&["write-tree"])?;
+        if let Some(guide) = readme {
+            let blob = with_index(&["hash-object", "-w", "--stdin"], Some(guide.as_bytes()))?;
+            with_index(
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{blob},{}", crate::init::README_PATH),
+                ],
+                None,
+            )?;
+        }
+        let tree = with_index(&["write-tree"], None)?;
         git_ok(
             top,
             &[
@@ -1665,7 +1570,19 @@ pub fn setup(
         let snapshot = ProjectionSource::read(top, tip)?;
         preflight(&snapshot.0, &snapshot.1, &listed, setup)?;
     }
+    let readme_update = match &src {
+        Source::Create(commit) => classify_readme(top, commit, setup),
+        Source::Keep(tip) | Source::Adopt { tip, .. }
+            if existing.is_none() || choice.setup.is_some() =>
+        {
+            classify_readme(top, tip, setup)
+        }
+        _ => ReadmeUpdate::Keep,
+    };
     notes.push(action);
+    if let Some(note) = readme_note(&src, &readme_update, existing.is_none(), name, setup) {
+        notes.push(note);
+    }
     for (key, value) in &keys {
         notes.push(match value {
             Some(v) => format!("{key} = {v}"),
@@ -1759,7 +1676,14 @@ pub fn setup(
             let authority = graphref::authority_at(top, commit).map_err(from_ref)?;
             let config = mdkg_graph::config::from_snapshot(authority.config)?;
             let paths = graphref::graph_paths(&config).map_err(from_ref)?;
-            let made = graph_only_commit(top, &common_dir, commit, &paths, &authority.graph_id)?;
+            let made = graph_only_commit(
+                top,
+                &common_dir,
+                commit,
+                &paths,
+                &authority.graph_id,
+                readme_update.replacement(),
+            )?;
             // Strictly valid before anything can read it as authority.
             mdkg_graph::committed::load_strict(top, &made, "", &authority.graph_id)?;
             git_ok(top, &["update-ref", name, &made, &zero])?;

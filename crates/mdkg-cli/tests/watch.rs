@@ -2264,3 +2264,178 @@ fn an_idle_watch_notes_a_passed_over_replay_state_before_it_waits() {
     assert_eq!(stream.stop(rustix::process::Signal::TERM), 0);
     reader.join().ok();
 }
+
+#[test]
+fn watch_emits_per_grant_lease_events_and_validates_new_and_legacy_expiry_schemas() {
+    let spec = json!({
+        "graph_id": "0192f3a4-0000-7000-8000-000000000706",
+        "files": {
+            "a.txt": "a\n",
+            "b.txt": "b\n",
+            "c.txt": "c\n",
+            "d.txt": "d\n",
+            "e.txt": "e\n",
+            "sub/x.txt": "x\n"
+        }
+    });
+    let fixture = Fixture::new(&spec);
+    // `Fixture::new` creates the store with a 60_000ms TTL.
+    let run_at = |actor: &str, now_ms: u64, args: &[&str]| -> (i32, Value) {
+        let mut cmd = fixture.command(
+            actor,
+            &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        );
+        cmd.env("MDKG_NOW_MS", now_ms.to_string());
+        let out = bounded_output(cmd, WAIT_BUDGET).expect("cli completed");
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+            panic!(
+                "not JSON: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        common::conforms_envelope(&value);
+        (out.status.code().unwrap_or(-1), value)
+    };
+
+    // Multi-grant claim (N = 2), dirty files, multi-grant renew (N = 2), multi-grant release (N = 2).
+    let (code, _) = run_at("a", 1_000, &["claim", "a.txt", "b.txt"]);
+    assert_eq!(code, 0);
+    fs::write(fixture.repo.join("a.txt"), "a changed\n").expect("dirty a");
+    fs::write(fixture.repo.join("b.txt"), "b changed\n").expect("dirty b");
+    let (code, _) = run_at("a", 2_000, &["renew"]);
+    assert_eq!(code, 0);
+    let (code, _) = run_at("a", 3_000, &["release", "a.txt", "b.txt"]);
+    assert_eq!(code, 0);
+    // Repeat release emits 0 duplicates.
+    let count_after_release = fixture.records().len();
+    let (code, _) = run_at("a", 3_500, &["release", "a.txt", "b.txt"]);
+    assert_eq!(code, 0);
+    assert_eq!(fixture.records().len(), count_after_release);
+
+    // Claim two leases that will expire (a.txt, b.txt at t=10_000 -> deadline 70_000)
+    // and one unexpired lease (sub/x.txt at t=40_000 -> deadline 100_000).
+    let (code, _) = run_at("a", 10_000, &["claim", "a.txt", "b.txt"]);
+    assert_eq!(code, 0);
+    let (code, _) = run_at("a", 40_000, &["claim", "sub/x.txt"]);
+    assert_eq!(code, 0);
+
+    // True mid-transaction claim rollback: target 1 (`d.txt`) is free and staged in-tx,
+    // then target 2 (`sub/`) fails the same-owner nested-scope check against `sub/x.txt`,
+    // rolling back with zero journal or log delta.
+    let journal_head = || -> i64 {
+        rusqlite::Connection::open(fixture.store_path())
+            .expect("store")
+            .query_row("SELECT coalesce(max(seq), 0) FROM journal", [], |r| {
+                r.get(0)
+            })
+            .expect("journal seq")
+    };
+    let j_before_rollback = journal_head();
+    let count_before_rollback = fixture.records().len();
+    let (code, _) = run_at("a", 41_000, &["claim", "d.txt", "sub/"]);
+    assert_ne!(code, 0);
+    assert_eq!(journal_head(), j_before_rollback);
+    assert_eq!(fixture.records().len(), count_before_rollback);
+
+    // Read-only status past deadline emits 0 expired events and writes 0 records.
+    let count_before_status = fixture.records().len();
+    let (code, _) = run_at("a", 71_000, &["status"]);
+    assert_eq!(code, 0);
+    assert_eq!(fixture.records().len(), count_before_status);
+
+    // Mutating command past deadline triggers per-grant expiry of a.txt and b.txt
+    // (sub/x.txt remains active and unexpired until 100_000).
+    let (code, _) = run_at("b", 71_000, &["claim", "d.txt"]);
+    assert_eq!(code, 0);
+
+    // Also append a legacy Command::ExpireDue record to verify schema compatibility
+    // for replayed legacy batches alongside new per-grant expired events.
+    let mut store = mdkg_coord_sqlite::Store::open(&fixture.store_path(), 60_000).expect("store");
+    store
+        .execute(&mdkg_coord::Command::ExpireDue { now: 200_000 })
+        .expect("legacy expire_due");
+    drop(store);
+
+    // `all_events` runs `validate_event` against the unchanged v1 `docs/api/mdkg.api.event.v1.json`.
+    let events = all_events(&fixture);
+    assert_eq!(events.len(), fixture.records().len());
+
+    let of_type = |t: &str| -> Vec<&Value> { events.iter().filter(|e| e["type"] == t).collect() };
+
+    let claimed = of_type("mdkg.lease.claimed");
+    assert_eq!(claimed.len(), 6, "2 + 2 + 1 (a) + 1 (b on d.txt)");
+    assert_eq!(
+        claimed
+            .iter()
+            .filter(|e| e["data"]["lease"]["owner"] == "b")
+            .count(),
+        1,
+        "only d.txt granted to b; rolled-back multi-claim emitted 0 claimed"
+    );
+
+    let renewed = of_type("mdkg.lease.renewed");
+    assert_eq!(renewed.len(), 2);
+
+    let released = of_type("mdkg.lease.released");
+    assert_eq!(released.len(), 2, "repeat release emitted 0 duplicates");
+
+    let expired = of_type("mdkg.lease.expired");
+    // 2 per-grant Command::Expire events (singleton data.leases) + 1 legacy Command::ExpireDue.
+    assert_eq!(expired.len(), 3, "{expired:?}");
+    let per_grant_scopes: Vec<&str> = expired[..2]
+        .iter()
+        .map(|e| {
+            assert!(e["data"].get("lease").is_none(), "{e}");
+            let leases = e["data"]["leases"]
+                .as_array()
+                .expect("per-grant leases singleton");
+            assert_eq!(leases.len(), 1, "{e}");
+            assert_eq!(leases[0]["owner"], "a");
+            assert_eq!(leases[0]["status"], "expired");
+            leases[0]["scope"].as_str().expect("expired scope")
+        })
+        .collect();
+    assert_eq!(per_grant_scopes, vec!["a.txt", "b.txt"]);
+    assert!(expired[2]["data"].get("lease").is_none());
+    let legacy_scopes: Vec<&str> = expired[2]["data"]["leases"]
+        .as_array()
+        .expect("legacy leases array")
+        .iter()
+        .map(|l| l["scope"].as_str().expect("legacy expired scope"))
+        .collect();
+    assert_eq!(legacy_scopes, vec!["sub/x.txt", "d.txt"]);
+
+    // Refused single claim through CLI emits 0 additional mdkg.lease.claimed events.
+    let (code, _) = run_at("a", 201_000, &["claim", "e.txt"]);
+    assert_eq!(code, 0);
+    let (code, _) = run_at("b", 201_500, &["claim", "e.txt"]);
+    assert_ne!(code, 0);
+    let mut reader = mdkg_coord_sqlite::events::Reader::open(
+        &fixture.store_path(),
+        "0192f3a4-0000-7000-8000-000000000706",
+        Some("start"),
+    )
+    .expect("reader");
+    let mut all = Vec::new();
+    loop {
+        let page = reader.poll(64).expect("poll");
+        all.extend(page.events);
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(
+        all.iter()
+            .filter(|e| e.kind == "mdkg.lease.claimed" && e.data["lease"]["owner"] == "b")
+            .count(),
+        1,
+        "refused single claim emitted 0 claimed events for b"
+    );
+    assert_eq!(
+        all.iter()
+            .filter(|e| e.kind == "mdkg.lease.refused")
+            .count(),
+        1
+    );
+}

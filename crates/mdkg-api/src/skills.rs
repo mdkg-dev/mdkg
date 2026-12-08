@@ -208,7 +208,7 @@ pub fn read_skill(
         );
         return None;
     }
-    let text = match std::fs::read_to_string(&file) {
+    let raw_text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) => {
             diags.push(
@@ -220,7 +220,7 @@ pub fn read_skill(
     };
     // Hyphenated Agent Skills keys read as their mdkg form, with a warning,
     // so such a skill is listed rather than refused.
-    let (text, renamed) = mdkg_session::install::skill_md::canonical(&text);
+    let (text, renamed) = mdkg_session::install::skill_md::canonical(&raw_text);
     for t in &renamed {
         let (from, to) = (&t.from, &t.to);
         let (message, hint) = if t.dropped {
@@ -240,33 +240,72 @@ pub fn read_skill(
                 .with_hint(hint),
         );
     }
-    let parsed = match mdkg_format::frontmatter::parse(&text, &shown) {
-        Ok(p) => p,
-        Err(e) => {
-            diags.push(
-                GraphError::from_format(&e, root)
-                    .diagnostic
-                    .as_ref()
-                    .clone(),
-            );
-            return None;
+    let parsed = if lint {
+        match skill_md::yaml::parse_frontmatter(&text) {
+            Ok(p) => p,
+            Err(e) => {
+                let mut diag = Diagnostic::error(e.code, e.message).at(shown, Some(e.line));
+                if f.slug == crate::init::WORKFLOW_SLUG {
+                    diag = diag.with_hint(format!(
+                        "quote the value, or refresh the shipped skill with `{BIN} skills add {} --replace`",
+                        crate::init::WORKFLOW_SLUG
+                    ));
+                }
+                diags.push(diag);
+                return None;
+            }
+        }
+    } else {
+        match skill_md::yaml::parse_frontmatter_lenient(&text) {
+            Ok(p) => p,
+            Err(e) => {
+                diags.push(Diagnostic::error(e.code, e.message).at(shown, Some(e.line)));
+                return None;
+            }
         }
     };
-    let fm = &parsed.frontmatter;
     let mut problems = Vec::new();
+    if lint {
+        for (line_no, key) in &parsed.unquoted_list_colons {
+            diags.push(
+                Diagnostic::warning(
+                    Code::SkillInvalid,
+                    format!(
+                        "{key}: unquoted ':' in a flow list item fails older or strict YAML parsers (such as macOS Ruby Psych)"
+                    ),
+                )
+                .at(shown.clone(), Some(*line_no))
+                .with_hint(
+                    "quote flow-list items containing ':' (for example [\"stage:plan\"])",
+                ),
+            );
+        }
+    }
     let mut text_field = |key: &str, required: bool| -> Option<String> {
-        match fm.get(key) {
-            Some(mdkg_format::Value::String(s)) if !s.trim().is_empty() => match decode_scalar(s) {
-                Ok(v) if !v.trim().is_empty() => Some(v),
-                Ok(_) => {
-                    problems.push(format!("{key} must be a non-empty string"));
-                    None
-                }
-                Err(e) => {
-                    problems.push(format!("{key}: {e}"));
-                    None
-                }
-            },
+        match parsed.get(key) {
+            Some(skill_md::yaml::SkillValue::String(v)) if !v.trim().is_empty() => Some(v.clone()),
+            Some(skill_md::yaml::SkillValue::String(_)) => {
+                problems.push(format!("{key} must be a non-empty string"));
+                None
+            }
+            Some(skill_md::yaml::SkillValue::Null) => {
+                problems.push(format!(
+                    "{key} parsed as YAML null; wrap it in quotes if it should be text"
+                ));
+                None
+            }
+            Some(skill_md::yaml::SkillValue::Bool(_)) => {
+                problems.push(format!(
+                    "{key} parsed as YAML boolean; wrap it in quotes if it should be text"
+                ));
+                None
+            }
+            Some(skill_md::yaml::SkillValue::Number(_)) => {
+                problems.push(format!(
+                    "{key} parsed as YAML number; wrap it in quotes if it should be text"
+                ));
+                None
+            }
             None if !required => None,
             _ => {
                 problems.push(if required {
@@ -282,9 +321,9 @@ pub fn read_skill(
     let description = text_field("description", true);
     let version = text_field("version", false);
     let mut list = |key: &str| -> Vec<String> {
-        match fm.get(key) {
+        match parsed.get(key) {
             None => Vec::new(),
-            Some(mdkg_format::Value::List(items)) => items.clone(),
+            Some(skill_md::yaml::SkillValue::List(items)) => items.clone(),
             Some(_) => {
                 problems.push(format!("{key} must be a list"));
                 Vec::new()
@@ -295,9 +334,9 @@ pub fn read_skill(
     let authors: Vec<String> = list("authors").iter().map(|a| a.to_lowercase()).collect();
     let links = list("links");
     list("scripts");
-    match fm.get("invocation") {
+    match parsed.get("invocation") {
         None => {}
-        Some(mdkg_format::Value::String(s)) if s == "auto" || s == "explicit" => {}
+        Some(skill_md::yaml::SkillValue::String(s)) if s == "auto" || s == "explicit" => {}
         Some(_) => problems.push("invocation must be auto or explicit".into()),
     }
     // A projection that would have to choose (two keys for one mirror key,
@@ -317,7 +356,7 @@ pub fn read_skill(
         .collect();
     problems.extend(mdkg_session::install::skill_md::conflicts(&text, &mirrors));
     if lint {
-        diags.extend(key_warnings(fm, &shown));
+        diags.extend(key_warnings(&parsed, &shown));
     }
     if !problems.is_empty() {
         diags.push(Diagnostic::error(Code::SkillInvalid, problems.join("; ")).at(shown, None));
@@ -359,7 +398,7 @@ const SKILL_KEYS: &[&str] = &[
 /// (mirrors carry it as written, and mdkg ignores it), and a harness key
 /// with more than one field (no mirror carries it). Other extension keys
 /// are data, carried as written.
-fn key_warnings(fm: &mdkg_format::Frontmatter, shown: &str) -> Vec<Diagnostic> {
+fn key_warnings(fm: &skill_md::yaml::ParsedSkill, shown: &str) -> Vec<Diagnostic> {
     use mdkg_session::install::skill_md::{harness_key, projected_key};
     let mut out = Vec::new();
     for key in fm.keys() {
@@ -386,94 +425,6 @@ fn key_warnings(fm: &mdkg_format::Frontmatter, shown: &str) -> Vec<Diagnostic> {
         );
     }
     out
-}
-
-/// A frontmatter text value as YAML reads it: a value wrapped in double
-/// quotes has its escapes decoded, one wrapped in single quotes has each
-/// `''` read as `'`, and a comment (` #` and after) ends the value, after
-/// a closing quote or in a plain one. So mdkg reads the same string the
-/// harnesses do.
-fn decode_scalar(raw: &str) -> Result<String, String> {
-    // What follows a value must be nothing, or a comment set off by
-    // whitespace.
-    let trailing = |rest: &str| -> Result<(), String> {
-        let t = rest.trim_start();
-        if t.is_empty() || (t.starts_with('#') && t.len() < rest.len()) {
-            Ok(())
-        } else {
-            Err("a quoted value has text after its closing quote".into())
-        }
-    };
-    let quote = match raw.chars().next() {
-        Some(q @ ('"' | '\'')) if raw.len() >= 2 => q,
-        _ => {
-            let end = raw
-                .char_indices()
-                .find(|&(i, c)| c == '#' && (i == 0 || raw[..i].ends_with([' ', '\t'])))
-                .map_or(raw.len(), |(i, _)| i);
-            return Ok(raw[..end].trim_end().to_string());
-        }
-    };
-    let mut out = String::new();
-    let mut chars = raw[1..].char_indices();
-    while let Some((i, c)) = chars.next() {
-        if quote == '\'' {
-            if c != '\'' {
-                out.push(c);
-            } else if raw[1 + i + 1..].starts_with('\'') {
-                out.push('\'');
-                chars.next();
-            } else {
-                trailing(&raw[1 + i + 1..])?;
-                return Ok(out);
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                trailing(&raw[1 + i + 1..])?;
-                return Ok(out);
-            }
-            '\\' => {
-                let (_, e) = chars.next().ok_or("a value ends in a lone \\")?;
-                let hex = |n: usize, chars: &mut std::str::CharIndices| -> Result<char, String> {
-                    let digits: String = chars.by_ref().take(n).map(|(_, d)| d).collect();
-                    u32::from_str_radix(&digits, 16)
-                        .ok()
-                        .filter(|_| digits.len() == n)
-                        .and_then(char::from_u32)
-                        .ok_or_else(|| format!("\\{e}{digits} isn't a character"))
-                };
-                out.push(match e {
-                    '0' => '\0',
-                    'a' => '\u{7}',
-                    'b' => '\u{8}',
-                    't' | '\t' => '\t',
-                    'n' => '\n',
-                    'v' => '\u{b}',
-                    'f' => '\u{c}',
-                    'r' => '\r',
-                    'e' => '\u{1b}',
-                    ' ' => ' ',
-                    '"' => '"',
-                    '/' => '/',
-                    '\\' => '\\',
-                    'N' => '\u{85}',
-                    '_' => '\u{a0}',
-                    'L' => '\u{2028}',
-                    'P' => '\u{2029}',
-                    'x' => hex(2, &mut chars)?,
-                    'u' => hex(4, &mut chars)?,
-                    'U' => hex(8, &mut chars)?,
-                    other => return Err(format!("\\{other} isn't a YAML escape")),
-                });
-            }
-            c => out.push(c),
-        }
-    }
-    Err(format!(
-        "a value opened with {quote} has no closing {quote}"
-    ))
 }
 
 pub fn not_found() -> GraphError {
@@ -705,6 +656,9 @@ fn show_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mdkg_session::install::skill_md::yaml::{
+        decode_scalar, parse_flow_list, parse_frontmatter,
+    };
 
     /// A quoted value reads as YAML reads it; anything else as written.
     #[test]
@@ -720,7 +674,38 @@ mod tests {
         assert!(decode_scalar("\"a \" b\"").is_err());
         assert!(decode_scalar("'a ' b'").is_err());
         assert!(decode_scalar("\"\\u00g1\"").is_err());
-        assert_eq!(decode_scalar("\"").unwrap(), "\"");
+        assert!(decode_scalar("\"").is_err());
+        assert!(decode_scalar("'").is_err());
+        // Unquoted `: `, trailing `:`, and leading YAML indicators fail.
+        assert!(decode_scalar("whatever the agent: mdkg").is_err());
+        assert!(decode_scalar("ends with:").is_err());
+        assert!(decode_scalar("`code`").is_err());
+        assert!(decode_scalar("@mention").is_err());
+        assert!(decode_scalar("- item").is_err());
+        assert_eq!(
+            decode_scalar("\"whatever the agent: mdkg\"").unwrap(),
+            "whatever the agent: mdkg"
+        );
+        // Flow lists decode quoted items (including embedded commas/escapes) and flag unquoted colons.
+        assert_eq!(
+            parse_flow_list(r#"["stage:plan", "stage:execute", "mdkg"]"#).unwrap(),
+            (
+                vec!["stage:plan".into(), "stage:execute".into(), "mdkg".into()],
+                false
+            )
+        );
+        assert_eq!(
+            parse_flow_list(r#"["one,,two", "scripts/it\"s.sh"]"#).unwrap(),
+            (vec!["one,,two".into(), "scripts/it\"s.sh".into()], false)
+        );
+        assert_eq!(
+            parse_flow_list("[stage:plan, mdkg]").unwrap(),
+            (vec!["stage:plan".into(), "mdkg".into()], true)
+        );
+        assert!(parse_flow_list("[stage: plan]").is_err());
+        assert!(parse_flow_list("[stage:]").is_err());
+        assert!(parse_flow_list("[a[b]]").is_err());
+        assert!(parse_flow_list("[\"unclosed]").is_err());
         // A comment ends the value, after a closing quote or in a plain one.
         assert_eq!(decode_scalar("\"a\\nb\" # why").unwrap(), "a\nb");
         assert_eq!(decode_scalar("'it''s'\t# why").unwrap(), "it's");
@@ -728,6 +713,27 @@ mod tests {
         assert_eq!(decode_scalar("a#b c").unwrap(), "a#b c");
         assert!(decode_scalar("\"a\"# no space").is_err());
         assert!(decode_scalar("\"unclosed").is_err());
+    }
+
+    #[test]
+    fn valid_yaml_constructs_and_indented_key_rejection() {
+        let valid = "---\nname: sample\ndescription: >-\n  First line\n  second line\ntags: [\"one,,two\", \"stage:plan\"]\nx-example.options: {limit: 3}\n---\nBody\n";
+        let parsed = parse_frontmatter(valid).expect("valid YAML frontmatter must parse");
+        assert_eq!(parsed.get("name").and_then(|v| v.as_str()), Some("sample"));
+        assert_eq!(
+            parsed.get("description").and_then(|v| v.as_str()),
+            Some("First line second line")
+        );
+        assert_eq!(
+            parsed.get("tags").and_then(|v| v.as_list()),
+            Some(&["one,,two".to_string(), "stage:plan".to_string()][..])
+        );
+        assert!(parsed.get("x-example.options").is_some());
+
+        // Leading indentation on a top-level mapping key is invalid YAML and must fail.
+        let indented = "---\nname: sample\n description: Fine\n---\nBody\n";
+        let err = parse_frontmatter(indented).expect_err("indented top-level key must fail");
+        assert_eq!(err.line, 3);
     }
 
     #[test]
@@ -739,5 +745,51 @@ mod tests {
         assert!(!is_slug("a--b"));
         assert!(!is_slug("A"));
         assert!(!is_slug("a_b"));
+    }
+
+    #[test]
+    fn shipped_workflow_skill_and_mirrors_pass_strict_yaml_check() {
+        use mdkg_session::Harness;
+        let canonical = crate::init::WORKFLOW_SKILL;
+        for (label, text) in [
+            ("canonical", canonical.to_string()),
+            (
+                "claude",
+                String::from_utf8(skill_md::project(canonical.as_bytes(), &[Harness::Claude]))
+                    .expect("utf8"),
+            ),
+            (
+                "codex-opencode",
+                String::from_utf8(skill_md::project(
+                    canonical.as_bytes(),
+                    &[Harness::Codex, Harness::OpenCode],
+                ))
+                .expect("utf8"),
+            ),
+            (
+                "joined",
+                String::from_utf8(skill_md::project(canonical.as_bytes(), &Harness::ALL))
+                    .expect("utf8"),
+            ),
+        ] {
+            let parsed = parse_frontmatter(&text)
+                .unwrap_or_else(|e| panic!("{label}: unexpected YAML parse error: {e:?}"));
+            assert!(
+                parsed.unquoted_list_colons.is_empty(),
+                "{label}: {:?}",
+                parsed.unquoted_list_colons
+            );
+            assert_eq!(
+                parsed.get("tags").and_then(|v| v.as_list()),
+                Some(
+                    &[
+                        "stage:plan".to_string(),
+                        "stage:execute".to_string(),
+                        "mdkg".to_string()
+                    ][..]
+                ),
+                "{label}"
+            );
+        }
     }
 }

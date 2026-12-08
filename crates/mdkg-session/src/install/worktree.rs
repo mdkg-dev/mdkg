@@ -1681,10 +1681,7 @@ impl GraphPlan {
                     // Install may advance past a committed declaration error.
                     // Registration and checkout safety are checked before the update;
                     // graph identities are checked afterwards, before publication.
-                    if let Some(status) = repair_checkout(path.clone(), &common)? {
-                        return Err(status.error());
-                    }
-                    Ok(())
+                    journal::check_repair(&path, &common, true)
                 },
             )?;
             None
@@ -1738,7 +1735,7 @@ impl GraphPlan {
                     .map_err(|e| RunError::io("can't read graph HEAD", e))?;
                 let target = git::commit_of(&self.path, &format!("refs/heads/{}", self.main_ref))
                     .map_err(|e| RunError::io("can't read main", e))?;
-                if old == target || preflight(&self.path, &old, &target, false)?.is_some() {
+                if old == target || preflight(&self.path, &old, &target, false, true)?.is_some() {
                     return Ok(false);
                 }
                 let mut paths = BTreeSet::from([PathBuf::from(".gitignore")]);
@@ -1867,9 +1864,7 @@ impl GraphPlan {
                 // identity gate. Hold the same lock over update and publication.
                 let sync = advance_checkout(&self.path, &self.main_ref, dry_run, false)?;
                 let finalize = || -> Result<(), RunError> {
-                    if let Some(status) = repair_checkout(self.path.clone(), &self.common)? {
-                        return Err(status.error());
-                    }
+                    journal::check_repair(&self.path, &self.common, dry_run)?;
                     if !dry_run {
                         record_identities(&self.path)?;
                         ensure_graph_writable(&self.path)?;
@@ -2357,25 +2352,25 @@ pub fn sync_graph(root: &Path, main_ref: &str, dry_run: bool) -> Result<GraphSyn
         return Ok(GraphSync::default());
     }
     let root = git::toplevel(root).map_err(|e| RunError::io("can't find graph checkout", e))?;
+    if dry_run {
+        return journal::preview_sync_graph(&root, main_ref);
+    }
     ensure_graph_writable(&root)?;
     let common = git::common_dir(&root).map_err(|e| RunError::io("can't find git folder", e))?;
-    let _lock = if dry_run {
-        None
-    } else {
-        let lock = graph_lock_file(&common)?;
-        if !try_graph_lock(&lock)? {
-            return Ok(GraphSync {
-                reason: Some(
-                    "graph not synced: a graph writer or another sync holds the checkout".into(),
-                ),
-                ..GraphSync::default()
-            });
-        }
-        Some(lock)
-    };
+    let lock = graph_lock_file(&common)?;
+    if !try_graph_lock(&lock)? {
+        return Ok(GraphSync {
+            reason: Some(
+                "graph not synced: a graph writer or another sync holds the checkout".into(),
+            ),
+            ..GraphSync::default()
+        });
+    }
     // A second launcher or an operator may have changed it while we waited.
     ensure_graph_writable(&root)?;
-    advance_checkout(&root, main_ref, dry_run, true)
+    let result = advance_checkout(&root, main_ref, false, true);
+    drop(lock);
+    result
 }
 
 /// Caller holds the graph lock and has checked registration and checkout state.
@@ -2393,7 +2388,7 @@ fn advance_checkout(
         main_ref.strip_prefix("refs/heads/").unwrap_or(main_ref)
     );
     let target = git::commit_of(root, &main).map_err(|e| RunError::io("can't read main", e))?;
-    let reason = preflight(root, &old, &target, identity)?;
+    let reason = preflight(root, &old, &target, identity, dry_run)?;
     if dry_run && !identity {
         // A preview validates the exact target tree only if the guarded
         // update could proceed. A refused update still validates current HEAD.
@@ -2733,24 +2728,14 @@ fn expected_head(root: &Path, commit: &str) -> Result<bool, RunError> {
     Ok(graph_head(root).is_some() && git::commit_of(root, "HEAD").is_ok_and(|head| head == commit))
 }
 
-fn checkout_ready(root: &Path, identity: bool) -> Result<(), RunError> {
-    if identity {
-        return ensure_graph_writable(root);
-    }
-    let common = git::common_dir(root).map_err(|e| RunError::io("can't find git folder", e))?;
-    if let Some(status) = repair_checkout(root.to_owned(), &common)? {
-        return Err(status.error());
-    }
-    Ok(())
-}
-
 fn preflight(
     root: &Path,
     old: &str,
     target: &str,
     identity: bool,
+    dry_run: bool,
 ) -> Result<Option<String>, RunError> {
-    checkout_ready(root, identity)?;
+    journal::checkout_ready(root, identity, dry_run)?;
     if !expected_head(root, old)? {
         return Ok(Some("branch or HEAD changed before fast-forward".into()));
     }
@@ -2762,9 +2747,12 @@ fn preflight(
         return Ok(Some("status unavailable".into()));
     }
     if !status.stdout.is_empty() {
-        return Ok(Some("dirty".into()));
+        return journal::dirty_reason(root, dry_run);
     }
     let common = git::common_dir(root).map_err(|e| RunError::io("can't find git folder", e))?;
+    if dry_run && journal::writer_lock_busy(&common)? {
+        return Ok(Some(journal::LOCK_HELD_MSG.into()));
+    }
     let code = common_read(&common, &ancestor_args(old, target))?.0;
     match ancestor_status(Some(code)) {
         Some(true) => (),
@@ -2834,14 +2822,14 @@ fn advance_with_identity(
     identity: bool,
 ) -> Result<Option<String>, RunError> {
     let branch = graph_head(root);
-    if let Some(reason) = preflight(root, old, target, identity)? {
+    if let Some(reason) = preflight(root, old, target, identity, false)? {
         return Ok(Some(reason));
     }
     probe(AdvancePhase::BeforeMerge);
     // Recheck at the mutation boundary. A branch switch in the remaining
     // window is a documented residual: Git may fast-forward that branch,
     // but loses no commits. The postflight reports it and writers freeze.
-    if let Some(reason) = preflight(root, old, target, identity)? {
+    if let Some(reason) = preflight(root, old, target, identity, false)? {
         return Ok(Some(reason));
     }
     if graph_head(root) != branch {
@@ -2849,7 +2837,7 @@ fn advance_with_identity(
     }
     let merged = merge(root, target);
     probe(AdvancePhase::AfterMerge);
-    checkout_ready(root, identity)?;
+    journal::checkout_ready(root, identity, false)?;
     let expected = if matches!(merged, Ok(true)) {
         target
     } else {
@@ -3418,6 +3406,8 @@ pub fn ensure_graph_writable(root: &Path) -> Result<(), RunError> {
         None => Ok(()),
     }
 }
+
+pub use journal::inspect_graph_writable;
 
 #[cfg(test)]
 mod tests {
@@ -4231,7 +4221,7 @@ mod tests {
             let tree = command(&graph, &["rev-parse", "HEAD^{tree}"]);
             let orphan = command(&graph, &["commit-tree", &tree, "-m", "orphan"]);
             assert_eq!(
-                preflight(&graph, &old, &orphan, false).expect("preflight"),
+                preflight(&graph, &old, &orphan, false, false).expect("preflight"),
                 Some("diverged".into())
             );
         });
@@ -4257,7 +4247,7 @@ mod tests {
             assert!(!expected_head(&graph, &old).expect("chained head"));
             // The repair check, which reads HEAD's branch the same way,
             // refuses before the fast-forward's own check.
-            let refused = preflight(&graph, &old, &target, false).expect_err("chained head");
+            let refused = preflight(&graph, &old, &target, false, false).expect_err("chained head");
             assert!(
                 refused
                     .message

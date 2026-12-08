@@ -30,6 +30,8 @@ const COMMANDS: &[&str] = &[
     "main.receipt",
     "session.list",
     "session.show",
+    "session.turns",
+    "session.events",
     "session.boot",
     "session.clear-boot-disposition",
     "session.open",

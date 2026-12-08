@@ -8,10 +8,14 @@ use mdkg_api::migrate::MigrateData;
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("mode").required(true).args(["dry_run", "apply", "rollback", "status"])))]
 pub struct MigrateArgs {
-    /// Print the plan and its hash, and write the full plan for review;
-    /// change nothing in the graph.
+    /// Print the plan and its hash; write nothing unless --plan-out is given.
     #[arg(long)]
     pub dry_run: bool,
+    /// With --dry-run: export plan.json and any rewrite-refs.patch into a
+    /// fresh or empty directory outside the checkout for review; default
+    /// writes nothing.
+    #[arg(long, value_name = "DIR", requires = "dry_run", conflicts_with_all = ["apply", "rollback", "status", "restore_history"])]
+    pub plan_out: Option<std::path::PathBuf>,
     /// Apply the plan with this hash (from --dry-run) in one commit, or
     /// finish one that stopped part way.
     #[arg(long, value_name = "HASH")]
@@ -22,8 +26,8 @@ pub struct MigrateArgs {
     /// Show how far the last migration got.
     #[arg(long)]
     pub status: bool,
-    /// With --apply: also apply the patch to AGENTS.md, CLAUDE.md, skills
-    /// and scripts that --dry-run wrote for review.
+    /// With --apply: also apply the planned patch to AGENTS.md, CLAUDE.md,
+    /// skills and scripts (exportable for review via `--dry-run --plan-out`).
     #[arg(long, requires = "apply")]
     pub rewrite_refs: bool,
     /// With --rollback: restore the store even though it changed since the
@@ -191,6 +195,14 @@ pub(crate) fn print(d: &MigrateData) {
         .warnings
         .iter()
         .filter(|w| w.code == "migrate.key_converted")
+    {
+        println!("    {}", crate::output::shown_path(&w.message));
+    }
+    // Tasks that will fail destination validation: each affected path and fix is listed.
+    for w in d
+        .warnings
+        .iter()
+        .filter(|w| w.code == "migrate.task_validation")
     {
         println!("    {}", crate::output::shown_path(&w.message));
     }

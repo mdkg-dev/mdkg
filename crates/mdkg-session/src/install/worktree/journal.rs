@@ -227,7 +227,7 @@ pub(super) fn recover(root: &Path, status: &RepairStatus) -> Result<bool, RunErr
         fs::remove_file(&journal).ok();
         return Ok(true);
     };
-    if !put_back(&status, &journal)? {
+    if !put_back(&status, &journal, true)? {
         return Ok(false);
     }
     if super::repair_status(root)?.is_some() {
@@ -237,9 +237,150 @@ pub(super) fn recover(root: &Path, status: &RepairStatus) -> Result<bool, RunErr
     Ok(true)
 }
 
-/// Puts the journaled paths back to HEAD when the journal accounts for
-/// every change in `status` (the only state being tracked changes).
-fn put_back(status: &RepairStatus, journal: &Path) -> Result<bool, RunError> {
+pub(super) const LOCK_HELD_MSG: &str =
+    "a graph writer currently holds the graph checkout lock; retry once it finishes";
+
+const LOCK_HELD_MID_COMMIT_MSG: &str = "a graph writer currently holds the graph checkout lock; \
+    its in-progress changes were left untouched; retry once it finishes";
+
+const PENDING_RECOVERY_MSG: &str = "pending graph checkout recovery: an interrupted graph write \
+    journal is present and was left untouched for the next writing command";
+
+/// Non-creating, non-blocking check for whether another process currently holds
+/// `<common>/mdkg/graph-worktree.lock` exclusive. Opens the lock file only if
+/// it already exists (never creates it, never follows symbolic links) and
+/// reuses [`super::try_graph_lock`] so no extra lock primitive is introduced.
+pub(super) fn writer_lock_busy(common: &Path) -> Result<bool, RunError> {
+    let path = common.join("mdkg").join("graph-worktree.lock");
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(RunError::io("can't inspect graph lock", e)),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| RunError::io("can't inspect graph lock", e))?;
+    if !meta.is_file() || holds_graph_writer(&meta) {
+        return Ok(false);
+    }
+    if try_graph_lock(&file)? {
+        let _ = file.unlock();
+        Ok(false)
+    } else {
+        Ok(true)
+    }
+}
+
+/// Inspection-only counterpart to [`super::ensure_graph_writable`] for
+/// previews and status commands: reports whether the registered graph checkout
+/// is frozen without creating `graph-worktree.lock` or recovering/removing an
+/// interrupted writer's journal.
+pub fn inspect_graph_writable(root: &Path) -> Result<Option<String>, RunError> {
+    if !is_graph_checkout(root)? {
+        return Ok(None);
+    }
+    let common = git::common_dir(root).map_err(|e| RunError::io("can't find git folder", e))?;
+    let held = writer_lock_busy(&common)?;
+    match super::repair_status(root)? {
+        None if held => Ok(Some(LOCK_HELD_MSG.into())),
+        None => Ok(None),
+        Some(status) if !held && is_recoverable(root, &status)? => {
+            Ok(Some(PENDING_RECOVERY_MSG.into()))
+        }
+        Some(status) if held && status.mid_commit(true) => {
+            Ok(Some(LOCK_HELD_MID_COMMIT_MSG.into()))
+        }
+        Some(status) => Err(status.error()),
+    }
+}
+
+pub(super) fn check_repair(root: &Path, common: &Path, dry_run: bool) -> Result<(), RunError> {
+    let Some(status) = super::repair_checkout(root.to_owned(), common)? else {
+        return Ok(());
+    };
+    if dry_run {
+        let held = writer_lock_busy(common)?;
+        if (!held && is_recoverable(root, &status)?) || (held && status.mid_commit(true)) {
+            return Ok(());
+        }
+    } else if recover(root, &status)? {
+        return Ok(());
+    }
+    Err(status.error())
+}
+
+pub(super) fn checkout_ready(root: &Path, identity: bool, dry_run: bool) -> Result<(), RunError> {
+    if identity {
+        return if dry_run {
+            inspect_graph_writable(root).map(|_| ())
+        } else {
+            super::ensure_graph_writable(root)
+        };
+    }
+    let common = git::common_dir(root).map_err(|e| RunError::io("can't find git folder", e))?;
+    check_repair(root, &common, dry_run)
+}
+
+pub(super) fn dirty_reason(root: &Path, dry_run: bool) -> Result<Option<String>, RunError> {
+    if !dry_run {
+        return Ok(Some("dirty".into()));
+    }
+    let common = git::common_dir(root).map_err(|e| RunError::io("can't find git folder", e))?;
+    let held = writer_lock_busy(&common)?;
+    match super::repair_status(root)? {
+        Some(status) if !held && is_recoverable(root, &status)? => {
+            Ok(Some(PENDING_RECOVERY_MSG.into()))
+        }
+        Some(status) if held && status.mid_commit(true) => {
+            Ok(Some(LOCK_HELD_MID_COMMIT_MSG.into()))
+        }
+        _ if held => Ok(Some(LOCK_HELD_MSG.into())),
+        _ => Ok(Some("dirty".into())),
+    }
+}
+
+pub(super) fn preview_sync_graph(
+    root: &Path,
+    main_ref: &str,
+) -> Result<super::GraphSync, RunError> {
+    let pending = inspect_graph_writable(root)?;
+    let mut sync = super::advance_checkout(root, main_ref, true, true)?;
+    if sync.reason.is_none()
+        && let Some(msg) = pending
+    {
+        sync.reason = Some(format!("graph not synced: {msg}"));
+    }
+    Ok(sync)
+}
+
+/// Non-mutating check for previews: `true` when `status` is caused solely by
+/// a crashed writer's valid journal that the next writing command will
+/// recover automatically (and no live writer currently holds the graph lock).
+/// Creates no lock file and leaves both tracked files and the journal untouched.
+pub(super) fn is_recoverable(root: &Path, status: &RepairStatus) -> Result<bool, RunError> {
+    if status.states.iter().any(|s| s != TRACKED_STATE) {
+        return Ok(false);
+    }
+    let common = git::common_dir(root).map_err(|e| RunError::io("can't find git folder", e))?;
+    if writer_lock_busy(&common)? {
+        return Ok(false);
+    }
+    let journal = file(&common);
+    if fs::symlink_metadata(&journal).is_err() {
+        return Ok(false);
+    }
+    put_back(status, &journal, false)
+}
+
+/// Puts the journaled paths back to HEAD when `apply` is true and the journal
+/// accounts for every change in `status`; when `apply` is false, validates
+/// recoverability without modifying any file, index entry, or journal.
+fn put_back(status: &RepairStatus, journal: &Path, apply: bool) -> Result<bool, RunError> {
     if status.states.iter().any(|s| s != TRACKED_STATE) {
         return Ok(false);
     }
@@ -343,6 +484,9 @@ fn put_back(status: &RepairStatus, journal: &Path) -> Result<bool, RunError> {
         if stage != Some("0") || (id != entry.old && id != entry.new) {
             return Ok(false);
         }
+    }
+    if !apply {
+        return Ok(true);
     }
     // A created file goes first, as the writer's own undo would remove it:
     // one that can't be removed fails the repair with the index untouched

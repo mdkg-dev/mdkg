@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use tools::{
     Tool, check_args, failure_envelope, one_op_request, reviewer_tool, tool_list, tool_result,
-    usage_envelope, wait_cut, without_null_options,
+    tool_result_for_wait, usage_envelope, wait_cut, without_null_options,
 };
 
 /// Revisions with the `initialize` handshake, newest first (`initialize`
@@ -220,9 +220,14 @@ fn call_tool(
         return Ok(tool_result(tool, missing_handler(tool)));
     }
     if op.long_poll().is_some() {
-        return Ok(tool_result(
+        let unnamed_after = (tool.name == "inbox_wait"
+            && given.get("watch").is_none_or(Value::is_null))
+        .then(|| given.get("after").and_then(Value::as_u64))
+        .flatten();
+        return Ok(tool_result_for_wait(
             tool,
             long_poll(ctx, tool, op, given, cancelled, progress),
+            unnamed_after,
         ));
     }
     // The client's cancel goes with the call: a write that honours it

@@ -378,6 +378,7 @@ mod tests {
                 git_discovery_overridden: false,
             },
             bind: |_| Ok(None),
+            bind_read_only: |_| Ok(None),
             caller_env: mdkg_api::config::CallerEnv::default,
             receipts: crate::mail::ReceiptCallbacks {
                 review_import: |_, _| unreachable!(),

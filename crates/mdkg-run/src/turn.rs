@@ -3075,33 +3075,12 @@ fn turn_usage(
     agent: &AgentState,
     ran_ms: (u64, u64),
 ) -> serde_json::Value {
-    let mut parser = live::Parser::seeded(seed.clone());
-    let mut last = None;
-    for (stream, ext) in [
-        (live::Stream::Stdout, "stdout"),
-        (live::Stream::Stderr, "stderr"),
-    ] {
-        let text = fs::read(stem.with_extension(ext)).unwrap_or_default();
-        for line in String::from_utf8_lossy(&text).lines() {
-            for (kind, data) in parser.line(stream, line) {
-                if kind == "usage" {
-                    last = Some(data);
-                }
-            }
-        }
-    }
+    let (last, ran) = live::Parser::replay_files(seed.clone(), stem);
     let configured = usage::Ran {
         model: agent.spec.model.clone(),
         effort: agent.spec.effort.clone(),
     };
-    usage::block(
-        seed.harness,
-        last,
-        parser.ran(),
-        &configured,
-        ran_ms.0,
-        ran_ms.1,
-    )
+    usage::block(seed.harness, last, &ran, &configured, ran_ms.0, ran_ms.1)
 }
 
 fn structured_lines(stem: &Path) -> impl Iterator<Item = String> {

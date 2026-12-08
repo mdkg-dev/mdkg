@@ -121,7 +121,41 @@ pub(crate) fn format(call: &Call, req: &FormatRequest) -> Report<FormatData> {
             }
             nodes
         };
-        // Only `--write` reads the leases: it skips files others hold.
+        let mut store: Option<Store> = None;
+        // Only `--write` touches the coordinator store: probe schema first
+        // without writing and open a writable handle upfront only when an
+        // older store requires a policy-checked upgrade (including
+        // `--allow-store-upgrade`). A current-schema store stays read-only for
+        // ordinary tracked files (via `view::open` below) and opens a writer
+        // lazily only if a checked edit actually requires one. Report-only
+        // format stays completely store-free.
+        if req.write {
+            if call.read_only() {
+                return Err(crate::kernel::store_error(
+                    mdkg_coord_sqlite::StoreError::WritesForbidden,
+                    call.root(),
+                ));
+            }
+            if let Some(r) = repo.as_ref()
+                && let Ok(store_path) = mdkg_coord_sqlite::git::store_path(&r.top)
+                && store_path.exists()
+            {
+                let needs_writer = match mdkg_coord_sqlite::check_on_open(&store_path) {
+                    Ok(checked) => checked.upgrade.is_some(),
+                    Err(
+                        mdkg_coord_sqlite::StoreError::ReadRecoveryRequired(_)
+                        | mdkg_coord_sqlite::StoreError::ReadWouldCreate(_)
+                        | mdkg_coord_sqlite::StoreError::ReadIdleWal,
+                    ) => true,
+                    Err(_) => false,
+                };
+                if needs_writer {
+                    let opened = r.store_with_ttl(lease.clock.lease_ttl_ms)?;
+                    notices.extend(crate::store::upgrade_notices(&opened));
+                    store = Some(opened);
+                }
+            }
+        }
         let view = if req.write {
             crate::view::open(call, &mut notices)?
         } else {
@@ -149,7 +183,6 @@ pub(crate) fn format(call: &Call, req: &FormatRequest) -> Report<FormatData> {
         let mut files = Vec::new();
         let mut skipped = Vec::new();
         let mut authority_down = false;
-        let mut store: Option<Store> = None;
         let mut diagnostics = Vec::new();
         let fault = |step: &str| call.fault(step);
         let clock = || lease.clock.now_ms;
@@ -254,7 +287,9 @@ pub(crate) fn format(call: &Call, req: &FormatRequest) -> Report<FormatData> {
                     continue;
                 };
                 if store.is_none() {
-                    store = Some(r.store_with_ttl(lease.clock.lease_ttl_ms)?);
+                    let opened = r.store_with_ttl(lease.clock.lease_ttl_ms)?;
+                    notices.extend(crate::store::upgrade_notices(&opened));
+                    store = Some(opened);
                 }
                 let Some(store) = store.as_mut() else {
                     continue;

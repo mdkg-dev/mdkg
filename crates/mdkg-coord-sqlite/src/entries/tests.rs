@@ -10974,3 +10974,1302 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
         .expect("F1");
     assert_eq!(after, before, "refused cross-version repoint wrote nothing");
 }
+
+/// FB-2 R1 & R4: `entry fix` refusals across every refusal code leave the
+/// ledger sequence, entries, entry_events, log head, and `meta` marker
+/// strictly unchanged — including inside a direct `apply_in` transaction
+/// where `--path` is combined with a later failing check (`--commit` or
+/// `--supersede`).
+#[test]
+fn entry_fix_refusals_leave_ledger_and_meta_unchanged_atomically() {
+    use rusqlite::OptionalExtension;
+
+    let dir = Scratch::new("fb2-fix-atomic");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c3", vec!["src/b.rs"]);
+    env.paths.insert("a2", vec!["src/b.rs"]);
+    env.parents.insert("a2", Some("e1"));
+    for c in ["c2", "a2", "c3"] {
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+        env.trees
+            .insert((c, "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    }
+    env.tree_ids.insert("c2", "t2");
+    env.tree_ids.insert("a2", "t2");
+    env.tree_ids.insert("c3", "t3");
+
+    run_env(&mut s, &env, "rev", Reviewer, finding("Open one")).expect("F1");
+    run_env(&mut s, &env, "rev", Reviewer, finding("Will verify")).expect("F2");
+    run_env(&mut s, &env, "rev", Reviewer, finding("Will reopen")).expect("F3");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "add", "kind": "question", "title": "Not a finding"}),
+    )
+    .expect("Q1");
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2"}),
+    )
+    .expect("fix F2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F2", "at": "c3"}),
+    )
+    .expect("verify F2");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F3", "sha": "c2"}),
+    )
+    .expect("fix F3");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F3", "at": "c3"}),
+    )
+    .expect("reopen F3");
+
+    let node_a = node(NODE_A);
+    let snapshot = |s: &Store| {
+        let entries = s
+            .entries(&node_a.uuid, &Filter::default())
+            .expect("entries");
+        let upto = s.ledger_upto(&node_a.uuid).expect("upto");
+        let log_head = crate::log::head(&s.conn).expect("log head");
+        let narrowed: Option<String> = s
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [super::fixes::NARROWED_SCOPE_META],
+                |r| r.get(0),
+            )
+            .optional()
+            .expect("meta");
+        (entries, upto, log_head, narrowed)
+    };
+
+    // 1. Direct `apply_in` atomicity: `--path` + later refusal must NOT write
+    // `meta.narrowed_fix_scope` into the open transaction before returning Err.
+    for (label, actor, class, body, want_code) in [
+        (
+            "path + unknown commit",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"], "commits": ["deadbeef"]}),
+            "entry.unknown_commit",
+        ),
+        (
+            "path + supersede on open finding",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"], "supersede": true}),
+            "entry.bad_transition",
+        ),
+        (
+            "path + supersede by non-fixer",
+            "w2",
+            Worker,
+            json!({"op": "fix", "entry": "F3", "sha": "c2", "paths": ["src/a.rs"], "supersede": true}),
+            "entry.not_allowed",
+        ),
+        (
+            "path not changed by sha",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/untouched.rs"]}),
+            "entry.bad_op",
+        ),
+    ] {
+        let before = snapshot(&s);
+        let parsed = op(body);
+        {
+            let tx = s.conn.transaction().expect("raw tx");
+            let err = super::apply::apply_in(
+                &tx,
+                &Change {
+                    op: &parsed,
+                    actor,
+                    class,
+                    node: Some(&node_a),
+                    message: None,
+                    turn: None,
+                    now_ms: 10,
+                },
+                &env,
+            )
+            .expect_err(label);
+            assert_eq!(err.code(), Some(want_code), "{label}: {err:?}");
+            // Even BEFORE rolling back `tx`, `apply_in` must not have dirtied `meta`.
+            let marker: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [super::fixes::NARROWED_SCOPE_META],
+                    |r| r.get(0),
+                )
+                .optional()
+                .expect("meta in tx");
+            assert_eq!(marker, None, "{label}: apply_in wrote narrowed marker");
+        }
+        assert_eq!(snapshot(&s), before, "{label}: store changed");
+    }
+
+    // 2. Full negative matrix across Store::entry_apply_each (and entry_apply):
+    // every refusal code leaves sequence, entries, log head, and meta unchanged.
+    let cases: Vec<(&str, &str, Class, Value, &str)> = vec![
+        (
+            "reviewer class refused",
+            "rev",
+            Reviewer,
+            json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+            "entry.not_allowed",
+        ),
+        (
+            "other class refused",
+            "observer",
+            Other,
+            json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+            "entry.not_allowed",
+        ),
+        (
+            "non-fixer supersede refused",
+            "w2",
+            Worker,
+            json!({"op": "fix", "entry": "F3", "sha": "c2", "supersede": true}),
+            "entry.not_allowed",
+        ),
+        (
+            "non-fixer repoint refused",
+            "w2",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "a2", "repoint": "c2"}),
+            "entry.not_allowed",
+        ),
+        (
+            "non-finding entry refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "Q1", "sha": "c2"}),
+            "entry.bad_transition",
+        ),
+        (
+            "verified finding refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "c3"}),
+            "entry.bad_transition",
+        ),
+        (
+            "supersede on open finding refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "supersede": true}),
+            "entry.bad_transition",
+        ),
+        (
+            "repoint on open finding refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "a2", "repoint": "c2"}),
+            "entry.bad_transition",
+        ),
+        (
+            "repoint tree differs refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "c3", "repoint": "c2"}),
+            "entry.bad_transition",
+        ),
+        (
+            "repoint not a fix commit refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "a2", "repoint": "c1"}),
+            "entry.bad_transition",
+        ),
+        (
+            "repoint same commit refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "c2", "repoint": "c2"}),
+            "entry.bad_transition",
+        ),
+        (
+            "unknown primary sha refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "ff"}),
+            "entry.unknown_commit",
+        ),
+        (
+            "unknown additional commit refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["ff"]}),
+            "entry.unknown_commit",
+        ),
+        (
+            "unknown repoint sha refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "ff", "repoint": "c2"}),
+            "entry.unknown_commit",
+        ),
+        (
+            "path not changed by sha refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/missing.rs"]}),
+            "entry.bad_op",
+        ),
+        (
+            "repoint with commits refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "a2", "repoint": "c2", "commits": ["c3"]}),
+            "entry.bad_op",
+        ),
+        (
+            "repoint with paths refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "a2", "repoint": "c2", "paths": ["src/a.rs"]}),
+            "entry.bad_op",
+        ),
+        (
+            "repoint with supersede refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F2", "sha": "a2", "repoint": "c2", "supersede": true}),
+            "entry.bad_op",
+        ),
+        (
+            "unknown entry refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F99", "sha": "c2"}),
+            "entry.not_found",
+        ),
+        (
+            "unknown node refused",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "node": "unknown-node", "entry": "F1", "sha": "c2"}),
+            "node.not_found",
+        ),
+    ];
+
+    for (label, actor, class, body, want_code) in cases {
+        let before = snapshot(&s);
+        let parsed = op(body);
+        let change = Change {
+            op: &parsed,
+            actor,
+            class,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 11,
+        };
+        let mut outcomes = s.entry_apply_each(&[change], &env).expect("apply_each");
+        let err = outcomes.pop().expect("one outcome").expect_err(label);
+        assert_eq!(err.code(), Some(want_code), "{label}: {err:?}");
+        assert_eq!(snapshot(&s), before, "{label}: ledger mutated on refusal");
+    }
+
+    // Person inside a running turn (and an unclassed actor) are refused with
+    // `entry.not_allowed` and write nothing.
+    let mut classed = Classed::new();
+    classed.turning.push("human:alice");
+    let before = snapshot(&s);
+    let err = run_env(
+        &mut s,
+        &classed,
+        "human:alice",
+        Person,
+        json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+    )
+    .expect_err("person in turn");
+    assert_eq!(err.code(), Some("entry.not_allowed"));
+    assert_eq!(
+        snapshot(&s),
+        before,
+        "person-in-turn refusal mutated ledger"
+    );
+
+    classed.unclassed = true;
+    let before = snapshot(&s);
+    let err = run_env(
+        &mut s,
+        &classed,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+    )
+    .expect_err("unclassed actor");
+    assert_eq!(err.code(), Some("entry.not_allowed"));
+    assert_eq!(snapshot(&s), before, "unclassed refusal mutated ledger");
+}
+
+/// FB-2 R3: retrying an authorized `entry fix` with the exact same request
+/// is idempotent (at most one effective fix entry for that round and finding,
+/// zero additional events or log records), while any non-identical request on
+/// the fixed finding is refused with `entry.bad_transition` and zero writes.
+#[test]
+fn entry_fix_idempotent_retry_records_at_most_one_effective_fix() {
+    let dir = Scratch::new("fb2-fix-idempotent");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c3", vec!["src/b.rs"]);
+    env.paths.insert("e1", vec!["src/a.rs"]);
+    run_env(&mut s, &env, "rev", Reviewer, finding("Fix once")).expect("F1");
+    round(&mut s, "c1", "c3", "m1");
+
+    let fix_req = json!({
+        "op": "fix", "entry": "F1", "sha": "c2",
+        "commits": ["c3"], "paths": ["src/a.rs"],
+    });
+    let first = run_env(&mut s, &env, "wrk", Worker, fix_req.clone()).expect("first fix");
+    assert_eq!(first.changed.len(), 1);
+    assert_eq!(first.existing, None);
+
+    let node_a = node(NODE_A);
+    let history_before = s.entry_history(&node_a.uuid, "F1").expect("history");
+    let upto_before = s.ledger_upto(&node_a.uuid).expect("upto");
+    let log_before = crate::log::head(&s.conn).expect("log head");
+    let entry_before = load(&s.conn, &node_a.uuid, "F1")
+        .expect("load")
+        .expect("F1");
+
+    // Exact retry by the same authorized actor succeeds as an idempotent no-op.
+    let retry = run_env(&mut s, &env, "wrk", Worker, fix_req.clone()).expect("idempotent retry");
+    assert!(retry.changed.is_empty(), "retry must write nothing");
+    assert_eq!(
+        retry.existing.as_deref(),
+        Some(entry_before.path().as_str())
+    );
+    assert_eq!(
+        s.entry_history(&node_a.uuid, "F1").expect("history"),
+        history_before
+    );
+    assert_eq!(s.ledger_upto(&node_a.uuid).expect("upto"), upto_before);
+    assert_eq!(crate::log::head(&s.conn).expect("log head"), log_before);
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "F1")
+            .expect("load")
+            .expect("F1"),
+        entry_before
+    );
+
+    // Non-identical requests on the fixed finding are refused and write nothing.
+    for (label, actor, class, body, want_code) in [
+        (
+            "unauthorized retry",
+            "rev",
+            Reviewer,
+            fix_req.clone(),
+            "entry.not_allowed",
+        ),
+        (
+            "different actor",
+            "w2",
+            Worker,
+            fix_req.clone(),
+            "entry.bad_transition",
+        ),
+        (
+            "different primary sha",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c3", "commits": ["c3"], "paths": ["src/a.rs"]}),
+            "entry.bad_transition",
+        ),
+        (
+            "missing additional commit",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+            "entry.bad_transition",
+        ),
+        (
+            "missing declared path",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["c3"]}),
+            "entry.bad_transition",
+        ),
+        (
+            "different declared path",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["c3"], "paths": ["src/b.rs"]}),
+            "entry.bad_transition",
+        ),
+        (
+            "mismatched supersede flag",
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["c3"], "paths": ["src/a.rs"], "supersede": true}),
+            "entry.bad_transition",
+        ),
+    ] {
+        let err = run_env(&mut s, &env, actor, class, body).expect_err(label);
+        assert_eq!(err.code(), Some(want_code), "{label}: {err:?}");
+        assert_eq!(
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            upto_before,
+            "{label}"
+        );
+        assert_eq!(
+            crate::log::head(&s.conn).expect("log head"),
+            log_before,
+            "{label}"
+        );
+    }
+
+    // Reopen and supersede in round 2: retrying the supersede is idempotent,
+    // while retrying round 1's fix is refused.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen");
+    let sup_req = json!({
+        "op": "fix", "entry": "F1", "sha": "e1",
+        "paths": ["src/a.rs"], "supersede": true,
+    });
+    let sup = run_env(&mut s, &env, "wrk", Worker, sup_req.clone()).expect("supersede");
+    assert_eq!(sup.changed.len(), 1);
+    let upto_r2 = s.ledger_upto(&node_a.uuid).expect("upto r2");
+    let hist_r2 = s.entry_history(&node_a.uuid, "F1").expect("hist r2");
+    let sup_retry = run_env(&mut s, &env, "wrk", Worker, sup_req).expect("supersede retry");
+    assert!(sup_retry.changed.is_empty());
+    assert_eq!(s.ledger_upto(&node_a.uuid).expect("upto"), upto_r2);
+    assert_eq!(s.entry_history(&node_a.uuid, "F1").expect("hist"), hist_r2);
+    // Count effective fix/supersede events across the two rounds: exactly 2 (1 per round).
+    let fix_ops: Vec<&str> = hist_r2
+        .iter()
+        .filter(|ev| matches!(ev.op.as_str(), "fix" | "supersede"))
+        .map(|ev| ev.op.as_str())
+        .collect();
+    assert_eq!(fix_ops, vec!["fix", "supersede"]);
+    // Round 1's request no longer matches round 2's effective fix.
+    let err = run_env(&mut s, &env, "wrk", Worker, fix_req).expect_err("stale round 1 retry");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(s.ledger_upto(&node_a.uuid).expect("upto"), upto_r2);
+}
+
+/// FB-2 S-M1 (R3): a delayed retry of a prior fix or supersede commit cannot
+/// silently undo a reopen or strip `superseded_commits`, while a genuine new
+/// fix commit succeeds.
+#[test]
+fn entry_fix_stale_retry_cannot_undo_reopen() {
+    let dir = Scratch::new("fb2-stale-reopen");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("e2", Some("e1"));
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("e1", vec!["src/a.rs"]);
+    env.paths.insert("e2", vec!["src/a.rs"]);
+    run_env(&mut s, &env, "rev", Reviewer, finding("Reopened fix")).expect("F1");
+    round(&mut s, "c1", "c3", "m1");
+    let node_a = node(NODE_A);
+
+    let fix_c2 = json!({"op": "fix", "entry": "F1", "sha": "c2"});
+    run_env(&mut s, &env, "wrk", Worker, fix_c2.clone()).expect("fix c2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen 1");
+
+    // Ordinary replay while reopened must refuse with zero writes.
+    let before = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+        load(&s.conn, &node_a.uuid, "F1")
+            .expect("load")
+            .expect("F1"),
+    );
+    let err = run_env(&mut s, &env, "wrk", Worker, fix_c2.clone()).expect_err("stale fix c2");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+            load(&s.conn, &node_a.uuid, "F1")
+                .expect("load")
+                .expect("F1"),
+        ),
+        before
+    );
+
+    // Supersede with e1, then reopen again: neither prior c2 nor e1 (with or
+    // without `--supersede`) may undo the reopen or strip `superseded_commits`.
+    let sup_e1 = json!({"op": "fix", "entry": "F1", "sha": "e1", "supersede": true});
+    run_env(&mut s, &env, "wrk", Worker, sup_e1.clone()).expect("supersede e1");
+    round(&mut s, "c1", "e1", "m2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "e1"}),
+    )
+    .expect("reopen 2");
+    let before2 = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+        load(&s.conn, &node_a.uuid, "F1")
+            .expect("load")
+            .expect("F1"),
+    );
+    assert_eq!(before2.2.state, "reopened");
+    assert_eq!(before2.2.get_strs("superseded_commits"), vec![sha("c2")]);
+
+    for (label, req) in [
+        ("stale superseded c2", fix_c2),
+        (
+            "stale fix e1",
+            json!({"op": "fix", "entry": "F1", "sha": "e1"}),
+        ),
+        ("stale supersede e1", sup_e1),
+    ] {
+        let err = run_env(&mut s, &env, "wrk", Worker, req).expect_err(label);
+        assert_eq!(err.code(), Some("entry.bad_transition"), "{label}");
+        assert_eq!(
+            (
+                s.ledger_upto(&node_a.uuid).expect("upto"),
+                crate::log::head(&s.conn).expect("log"),
+                load(&s.conn, &node_a.uuid, "F1")
+                    .expect("load")
+                    .expect("F1"),
+            ),
+            before2,
+            "{label}: mutated ledger"
+        );
+    }
+
+    // A genuine new commit succeeds and transitions F1 back to `fixed`.
+    let applied = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "e2"}),
+    )
+    .expect("new fix e2");
+    assert_eq!(applied.changed.len(), 1);
+    let f1 = load(&s.conn, &node_a.uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "fixed");
+    assert_eq!(f1.get_strs("superseded_commits"), vec![sha("c2")]);
+}
+
+/// FB-2 S-M2 (R3): idempotent retry compares against the latest fix event's
+/// own requested `--path` arguments rather than inherited `fix_declared_paths`.
+#[test]
+fn entry_fix_idempotent_retry_tracks_latest_request_paths_not_inherited() {
+    let dir = Scratch::new("fb2-inherited-paths");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("e1", vec!["src/a.rs", "src/b.rs"]);
+    run_env(&mut s, &env, "rev", Reviewer, finding("Path scope")).expect("F1");
+    run_env(&mut s, &env, "rev", Reviewer, finding("Supersede path")).expect("F2");
+    round(&mut s, "c1", "c3", "m1");
+    let node_a = node(NODE_A);
+
+    // F1: fix at c2 with --path src/a.rs -> reopen -> fix at c2 AGAIN with a
+    // new secondary commit e1 and NO --path (so declared_paths(c2) stays
+    // non-empty while the latest fix event requested no paths).
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix F1 c2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen F1");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["e1"]}),
+    )
+    .expect("fix F1 c2+e1 without paths");
+
+    let before = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+        load(&s.conn, &node_a.uuid, "F1")
+            .expect("load")
+            .expect("F1"),
+    );
+    // Inherited scope on c2 survives on the finding.
+    assert_eq!(
+        before.2.data["fix_declared_paths"][sha("c2")],
+        json!(["src/a.rs"])
+    );
+
+    // Exact pathless retry on c2+e1 succeeds as an idempotent no-op.
+    let retry = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["e1"]}),
+    )
+    .expect("exact retry without paths");
+    assert!(retry.changed.is_empty());
+    assert_eq!(retry.existing.as_deref(), Some(before.2.path().as_str()));
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+            load(&s.conn, &node_a.uuid, "F1")
+                .expect("load")
+                .expect("F1"),
+        ),
+        before
+    );
+
+    // Retry passing the inherited `--path src/a.rs` must refuse with zero writes.
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["e1"], "paths": ["src/a.rs"]}),
+    )
+    .expect_err("mismatched path retry");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+            load(&s.conn, &node_a.uuid, "F1")
+                .expect("load")
+                .expect("F1"),
+        ),
+        before
+    );
+
+    // F2: fix at c2 with --path src/a.rs -> reopen -> supersede at c2 with NO --path.
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix F2 c2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F2", "at": "c3"}),
+    )
+    .expect("reopen F2");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2", "supersede": true}),
+    )
+    .expect("supersede F2 c2 without paths");
+    let before_f2 = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+    );
+    let sup_retry = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2", "supersede": true}),
+    )
+    .expect("exact supersede retry");
+    assert!(sup_retry.changed.is_empty());
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+        ),
+        before_f2
+    );
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2", "paths": ["src/a.rs"], "supersede": true}),
+    )
+    .expect_err("supersede path mismatch");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+        ),
+        before_f2
+    );
+}
+
+/// FB-2 S-m1: in `entry_apply_each`, a typed refusal rolls back only its
+/// savepoint while earlier/later valid rows commit, whereas a fatal non-coded
+/// store error aborts the entire batch including earlier successful rows.
+#[test]
+fn entry_apply_each_isolates_typed_refusals_and_aborts_on_fatal_store_error() {
+    let dir = Scratch::new("fb2-apply-each-batch");
+    let mut s = dir.store();
+    let env = Fake::new();
+    for title in ["F1", "F2", "F3", "F4", "F5"] {
+        run_env(&mut s, &env, "rev", Reviewer, finding(title)).expect(title);
+    }
+    let node_a = node(NODE_A);
+
+    // (a) Typed refusal AFTER an in-op SQLite write rolls back only row 2's
+    // savepoint (round V1 transition + log record disappear), while rows 1
+    // and 3 commit cleanly.
+    round(&mut s, "c1", "c3", "m1");
+    let v1_hist_before = s.entry_history(&node_a.uuid, "V1").expect("V1 hist");
+    let op1 = op(json!({"op": "fix", "entry": "F1", "sha": "c2"}));
+    // `review.complete` transitions V1 -> closed & logs `entry.change`, then
+    // refuses because scoped finding F2 is still `open`.
+    let op2 = op(json!({
+        "op": "review.complete",
+        "round": "V1",
+        "range": "c1..c3",
+        "verdict": "clean",
+        "confirm_fix_paths": ["F2:src/a.rs"],
+    }));
+    let op3 = op(json!({"op": "fix", "entry": "F3", "sha": "c2"}));
+    let batch1 = [
+        Change {
+            op: &op1,
+            actor: "wrk",
+            class: Worker,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 10,
+        },
+        Change {
+            op: &op2,
+            actor: "rev",
+            class: Reviewer,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 10,
+        },
+        Change {
+            op: &op3,
+            actor: "wrk",
+            class: Worker,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 10,
+        },
+    ];
+    let outcomes = s.entry_apply_each(&batch1, &env).expect("mixed batch");
+    assert_eq!(outcomes.len(), 3);
+    assert!(outcomes[0].is_ok());
+    assert_eq!(
+        outcomes[1].as_ref().expect_err("row 2").code(),
+        Some("entry.bad_transition")
+    );
+    assert!(outcomes[2].is_ok());
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "F1").unwrap().unwrap().state,
+        "fixed"
+    );
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "F2").unwrap().unwrap().state,
+        "open"
+    );
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "F3").unwrap().unwrap().state,
+        "fixed"
+    );
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "V1").unwrap().unwrap().state,
+        "requested",
+        "rolled-back review.complete must leave V1 requested"
+    );
+    assert_eq!(
+        s.entry_history(&node_a.uuid, "V1").expect("V1 hist after"),
+        v1_hist_before,
+        "rolled-back review.complete must leave zero history rows"
+    );
+    let complete_logs: i64 = s
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM log WHERE record LIKE '%\"review.complete\"%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("log count");
+    assert_eq!(
+        complete_logs, 0,
+        "rolled-back savepoint must leave zero review.complete log records"
+    );
+
+    // (b) Fatal non-coded SQLite error on row 2 aborts the entire batch,
+    // rolling back row 1's committed savepoint as well.
+    s.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_f5 BEFORE UPDATE ON entries
+             WHEN NEW.entry_id = 'F5'
+             BEGIN SELECT RAISE(ABORT, 'injected store failure'); END;",
+        )
+        .expect("trigger");
+    let before = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+    );
+    let op4 = op(json!({"op": "fix", "entry": "F4", "sha": "c2"}));
+    let op5 = op(json!({"op": "fix", "entry": "F5", "sha": "c2"}));
+    let batch2 = [
+        Change {
+            op: &op4,
+            actor: "wrk",
+            class: Worker,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 11,
+        },
+        Change {
+            op: &op5,
+            actor: "wrk",
+            class: Worker,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 11,
+        },
+    ];
+    let err = s
+        .entry_apply_each(&batch2, &env)
+        .expect_err("fatal store error aborts batch");
+    assert_eq!(
+        err.code(),
+        None,
+        "expected non-coded fatal store error: {err:?}"
+    );
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "F4").unwrap().unwrap().state,
+        "open",
+        "row 1 must be rolled back on fatal batch error"
+    );
+    assert_eq!(
+        load(&s.conn, &node_a.uuid, "F5").unwrap().unwrap().state,
+        "open"
+    );
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+        ),
+        before
+    );
+}
+
+/// FB-2 M1: pre-Fix-1 supersede events lacking `body.fix_paths` still carry
+/// their historical `fix_declared_paths` in `body.snapshot`; replaying an
+/// earlier scoped supersede after a later supersede cleared the finding's
+/// current `fix_declared_paths` must still be refused without stripping
+/// `superseded_commits`.
+#[test]
+fn entry_fix_legacy_event_without_fix_paths_cannot_undo_reopen() {
+    let dir = Scratch::new("fb2-legacy-snapshot-replay");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    // Chain c1 -> c2 -> e1 -> e2 -> c3 so one round covers all reopens.
+    env.parents.insert("e1", Some("c2"));
+    env.parents.insert("e2", Some("e1"));
+    env.parents.insert("c3", Some("e2"));
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("e1", vec!["src/a.rs"]);
+    env.paths.insert("e2", vec!["src/b.rs"]);
+    run_env(&mut s, &env, "rev", Reviewer, finding("Legacy replay")).expect("F1");
+    round(&mut s, "c1", "c3", "m1");
+    let node_a = node(NODE_A);
+
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+    )
+    .expect("fix c2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen 1");
+    let sup_e1 = json!({
+        "op": "fix", "entry": "F1", "sha": "e1",
+        "paths": ["src/a.rs"], "supersede": true,
+    });
+    run_env(&mut s, &env, "wrk", Worker, sup_e1.clone()).expect("supersede e1");
+
+    // Strip `body.fix_paths` from the supersede(e1) log row to simulate a
+    // pre-Fix-1 ledger record (retaining `body.snapshot.fix_declared_paths`).
+    let log_seq: i64 = s
+        .conn
+        .query_row(
+            "SELECT log_seq FROM entry_events WHERE node_uuid = ?1 AND entry_id = 'F1' AND op = 'supersede' ORDER BY seq DESC LIMIT 1",
+            rusqlite::params![node_a.uuid],
+            |r| r.get(0),
+        )
+        .expect("supersede log_seq");
+    let raw: String = s
+        .conn
+        .query_row("SELECT record FROM log WHERE seq = ?1", [log_seq], |r| {
+            r.get(0)
+        })
+        .expect("log record");
+    let mut rec: Value = serde_json::from_str(&raw).expect("parse log record");
+    rec["body"]
+        .as_object_mut()
+        .expect("body")
+        .remove("fix_paths");
+    assert_eq!(
+        rec["body"]["snapshot"]["fix_declared_paths"][sha("e1")],
+        json!(["src/a.rs"])
+    );
+    s.conn
+        .execute(
+            "UPDATE log SET record = ?1 WHERE seq = ?2",
+            rusqlite::params![rec.to_string(), log_seq],
+        )
+        .expect("rewrite legacy log record");
+
+    // Reopen, supersede with e2 (clearing current fix_declared_paths), reopen.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen 2");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "e2", "supersede": true}),
+    )
+    .expect("supersede e2");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen 3");
+
+    let before = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+        load(&s.conn, &node_a.uuid, "F1")
+            .expect("load")
+            .expect("F1"),
+    );
+    assert!(before.2.data.get("fix_declared_paths").is_none());
+    assert!(before.2.get_strs("superseded_commits").contains(&sha("e1")));
+
+    // Delayed replay of the legacy pre-Fix-1 supersede(e1, paths: ["src/a.rs"])
+    // must be refused with zero writes and keep e1 in `superseded_commits`.
+    let err = run_env(&mut s, &env, "wrk", Worker, sup_e1).expect_err("legacy stale replay");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(
+        (
+            s.ledger_upto(&node_a.uuid).expect("upto"),
+            crate::log::head(&s.conn).expect("log"),
+            load(&s.conn, &node_a.uuid, "F1")
+                .expect("load")
+                .expect("F1"),
+        ),
+        before
+    );
+}
+
+/// FB-2 M4: on a reopened multi-commit finding, an ordinary `fix` supplying a
+/// new valid path scope for one already-declared commit succeeds while
+/// retaining the other declared commits, whereas replaying a prior scope is
+/// refused.
+#[test]
+fn entry_fix_reopened_allows_deliberate_ordinary_rescope_preserving_other_commits() {
+    let dir = Scratch::new("fb2-ordinary-rescope");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c3", vec!["src/c.rs"]);
+    run_env(&mut s, &env, "rev", Reviewer, finding("Multi-commit")).expect("F1");
+    round(&mut s, "c1", "c3", "m1");
+    let node_a = node(NODE_A);
+
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "commits": ["c3"], "paths": ["src/a.rs"]}),
+    )
+    .expect("initial multi-commit fix");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen 1");
+
+    // Deliberate ordinary re-scope of c2 to src/b.rs must succeed and retain c3.
+    let rescoped = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/b.rs"]}),
+    )
+    .expect("ordinary re-scope of c2");
+    assert_eq!(rescoped.changed.len(), 1);
+    let f1 = load(&s.conn, &node_a.uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "fixed");
+    assert_eq!(f1.get_strs("fix_commits"), vec![sha("c2"), sha("c3")]);
+    assert_eq!(
+        f1.data["fix_declared_paths"][sha("c2")],
+        json!(["src/b.rs"])
+    );
+
+    // Reopen again: replaying the previous scope (src/b.rs) or empty-path c2 is refused.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c3"}),
+    )
+    .expect("reopen 2");
+    let before = (
+        s.ledger_upto(&node_a.uuid).expect("upto"),
+        crate::log::head(&s.conn).expect("log"),
+    );
+    for (label, req) in [
+        (
+            "replay current scope",
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/b.rs"]}),
+        ),
+        (
+            "replay pathless c2",
+            json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+        ),
+    ] {
+        let err = run_env(&mut s, &env, "wrk", Worker, req).expect_err(label);
+        assert_eq!(err.code(), Some("entry.bad_transition"), "{label}");
+        assert_eq!(
+            (
+                s.ledger_upto(&node_a.uuid).expect("upto"),
+                crate::log::head(&s.conn).expect("log"),
+            ),
+            before,
+            "{label}"
+        );
+    }
+}
+
+/// FB-2 F1/F3: `Store::open_fix_preflight` preserves `UpgradeRefused`,
+/// `UpgradeHeld`, and `UpgradeManaged` without mutating the store, and
+/// recovers a hot rollback journal on a `0o600` `RecoveryCopy` beside the
+/// store (cleaned up on drop) leaving live store + `-journal` byte-identical.
+#[test]
+fn open_fix_preflight_preserves_upgrade_policies_and_recovers_hot_journal_on_0600_copy() {
+    use crate::store::{StoreError, Upgrade};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Scratch::new("fb2-preflight-policies");
+    let db = dir.0.join("coord.sqlite");
+    let mut s = Store::open_with(&db, 100, Upgrade::Allow).expect("open");
+    let env = Fake::new();
+    run_env(&mut s, &env, "rev", Reviewer, finding("Policy check")).expect("F1");
+    drop(s);
+
+    // 1. Downgrade to Schema 8 and verify Refuse, Held, and Managed policies.
+    {
+        let raw = rusqlite::Connection::open(&db).expect("raw");
+        raw.execute_batch(
+            "DROP TABLE IF EXISTS session_boot_dispositions;
+             DROP INDEX IF EXISTS queue_items_due;
+             DROP INDEX IF EXISTS queue_items_due_all;
+             UPDATE meta SET value = '8' WHERE key = 'schema';
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .expect("downgrade");
+    }
+    let db_before = std::fs::read(&db).expect("read s8");
+    let recover_files = |d: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(d)
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".recover-"))
+            })
+            .collect()
+    };
+
+    assert!(matches!(
+        Store::open_fix_preflight(&db, 100, Upgrade::Refuse),
+        Err(StoreError::UpgradeRefused { .. })
+    ));
+    assert!(matches!(
+        Store::open_fix_preflight(&db, 100, Upgrade::Held),
+        Err(StoreError::UpgradeHeld { .. })
+    ));
+    let local_cfg = dir.0.join("config.local.json");
+    std::fs::write(&local_cfg, r#"{"coordination":{"store":{"managed":true}}}"#).expect("cfg");
+    assert!(matches!(
+        Store::open_fix_preflight(&db, 100, Upgrade::Standalone),
+        Err(StoreError::UpgradeManaged { .. })
+    ));
+    assert_eq!(std::fs::read(&db).expect("read s8 after"), db_before);
+    assert!(recover_files(&dir.0).is_empty());
+    std::fs::remove_file(&local_cfg).expect("rm cfg");
+
+    // 2. Restore Schema 9 and synthesize a real hot rollback journal.
+    let s = Store::open_with(&db, 100, Upgrade::Allow).expect("re-upgrade");
+    drop(s);
+    let src = dir.0.join("src.sqlite");
+    std::fs::copy(&db, &src).expect("copy src");
+    let writer = rusqlite::Connection::open(&src).expect("writer");
+    writer
+        .pragma_update(None, "journal_mode", "DELETE")
+        .expect("delete mode");
+    writer
+        .execute_batch("PRAGMA cache_size=1; BEGIN IMMEDIATE;")
+        .expect("begin");
+    for seq in 0..200_i64 {
+        writer
+            .execute(
+                "INSERT INTO events(seq, event) VALUES (?1, ?2)",
+                rusqlite::params![seq, "x".repeat(4000)],
+            )
+            .expect("spill");
+    }
+    let journal = dir.0.join("coord.sqlite-journal");
+    std::fs::copy(&src, &db).expect("copy crashed db");
+    std::fs::copy(dir.0.join("src.sqlite-journal"), &journal).expect("copy crashed journal");
+    writer.execute_batch("ROLLBACK;").expect("rollback");
+    drop(writer);
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(dir.0.join("coord.sqlite-wal"));
+    let _ = std::fs::remove_file(dir.0.join("coord.sqlite-shm"));
+
+    let hot_db_before = std::fs::read(&db).expect("read hot db");
+    let hot_journal_before = std::fs::read(&journal).expect("read hot journal");
+    assert!(!hot_journal_before.is_empty());
+    assert!(matches!(
+        Store::open_read_only(&db),
+        Err(StoreError::ReadRecoveryRequired(_))
+    ));
+
+    // Preflight opens on a `0o600` RecoveryCopy beside `db`, never mutating
+    // the live store, and removes the recovery copy on drop.
+    {
+        let pre = Store::open_fix_preflight(&db, 100, Upgrade::Standalone)
+            .expect("hot preflight")
+            .expect("some");
+        let copies = recover_files(&dir.0);
+        let main_copy = copies
+            .iter()
+            .find(|p| p.to_string_lossy().ends_with(".sqlite"))
+            .expect("recovery copy beside store");
+        let mode = std::fs::metadata(main_copy)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "recovery copy must be owner-only 0o600");
+        let node_a = node(NODE_A);
+        let parsed = op(json!({"op": "fix", "entry": "F1", "sha": "c2"}));
+        let ch = Change {
+            op: &parsed,
+            actor: "rev",
+            class: Reviewer,
+            node: Some(&node_a),
+            message: None,
+            turn: None,
+            now_ms: 20,
+        };
+        let outcomes = pre
+            .store
+            .entry_preflight_fix(&[ch], &env)
+            .expect("preflight")
+            .expect("refused");
+        assert_eq!(
+            outcomes[0].as_ref().expect_err("rev refused").code(),
+            Some("entry.not_allowed")
+        );
+    }
+    assert!(
+        recover_files(&dir.0).is_empty(),
+        "recovery copy must be removed after preflight drops"
+    );
+    assert_eq!(std::fs::read(&db).expect("hot db after"), hot_db_before);
+    assert_eq!(
+        std::fs::read(&journal).expect("hot journal after"),
+        hot_journal_before
+    );
+}

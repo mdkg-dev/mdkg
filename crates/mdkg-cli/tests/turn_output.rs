@@ -58,10 +58,17 @@ fn every_type_a_journal_holds_conforms() {
                 w.write(kind, data, false).expect("event");
             }
         }
+        for (kind, data) in parser.finish() {
+            w.write(kind, data, false).expect("event");
+        }
         w.ended("replied").expect("turn.ended");
         let events = journal::read(&dir, "cx", &id)
             .expect("read")
             .expect("journal");
+        assert!(
+            events.iter().any(|e| e.kind == "usage"),
+            "{harness:?} emitted no usage event"
+        );
         for event in events {
             let value = serde_json::to_value(&event).expect("event JSON");
             let found = errors(&schema, &value);

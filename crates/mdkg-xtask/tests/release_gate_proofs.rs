@@ -123,6 +123,10 @@ const CASES: &[(&str, Case)] = &[
         an_out_inside_the_tree_or_naming_an_input_is_refused,
     ),
     (
+        "a_binary_with_embedded_toolchain_paths_is_rejected",
+        a_binary_with_embedded_toolchain_paths_is_rejected,
+    ),
+    (
         "leaks_takes_exactly_one_corpus_source",
         leaks_takes_exactly_one_corpus_source,
     ),
@@ -130,7 +134,9 @@ const CASES: &[(&str, Case)] = &[
 
 fn main() -> ExitCode {
     let me = std::env::args_os().next().unwrap_or_default();
-    if Path::new(&me).file_name() == Some("mdkg".as_ref()) {
+    if std::env::var_os("MDKG_FAKE_SELF").is_some()
+        || Path::new(&me).file_name() == Some("mdkg".as_ref())
+    {
         return fake();
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -184,12 +190,14 @@ fn main() -> ExitCode {
 
 // ---- The fake candidate ----
 
+fn fake_self() -> PathBuf {
+    std::env::var_os("MDKG_FAKE_SELF")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_exe().unwrap())
+}
+
 fn beside(name: &str) -> String {
-    let dir = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let dir = fake_self().parent().unwrap().to_owned();
     std::fs::read_to_string(dir.join(name))
         .unwrap_or_default()
         .trim()
@@ -202,7 +210,7 @@ fn fake() -> ExitCode {
     let has = |word: &str| args.iter().any(|a| a == word);
     if args.first().map(String::as_str) == Some("--version") {
         if mode == "swap-on-version" {
-            let me = std::env::current_exe().unwrap();
+            let me = fake_self();
             std::fs::rename(me.with_file_name("replacement"), &me).unwrap();
         }
         println!(
@@ -245,11 +253,7 @@ fn fake_commit(mode: &str, pin: Option<&str>) -> ExitCode {
             let global = std::env::var_os("GIT_CONFIG_GLOBAL");
             match mode {
                 "pin-ignores-home" => {
-                    let empty = std::env::current_exe()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .join("empty-home");
+                    let empty = fake_self().parent().unwrap().join("empty-home");
                     git.env("HOME", &empty)
                         .env("XDG_CONFIG_HOME", empty.join(".config"));
                 }
@@ -438,10 +442,17 @@ impl World {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir(bin.join("empty-home")).unwrap();
         let fake = bin.join("mdkg");
-        // Cargo can relink the harness while its tests are running.
+        // Cargo can relink the harness while its tests are running. Keep the
+        // copied debug binary outside `bin/mdkg` and launch it through a tiny
+        // wrapper so `bin/mdkg` itself embeds no host `.cargo`/`.rustup` paths.
+        let harness = dir.join("harness-bin");
         let image =
             FAKE_IMAGE.get_or_init(|| std::fs::read(std::env::current_exe().unwrap()).unwrap());
-        std::fs::write(&fake, image).unwrap();
+        std::fs::write(&harness, image).unwrap();
+        std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let escaped = harness.to_str().unwrap().replace('\'', "'\\''");
+        let wrapper = format!("#!/bin/sh\nMDKG_FAKE_SELF=\"$0\" exec '{escaped}' \"$@\"\n");
+        std::fs::write(&fake, wrapper.as_bytes()).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(bin.join("fake.version"), "9.9.9").unwrap();
         std::fs::write(bin.join("fake.mode"), mode).unwrap();

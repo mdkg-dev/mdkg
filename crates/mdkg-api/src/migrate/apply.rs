@@ -238,7 +238,7 @@ impl Journal {
 
     pub fn load(folder_root: &Path) -> Result<Option<Self>, GraphError> {
         let path = Self::path(folder_root);
-        match fs::read(&path) {
+        match super::verify::read_regular_no_follow(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
                 failure(
                     Code::IoReadFailed,
@@ -286,13 +286,46 @@ pub struct Lock {
     _file: File,
 }
 
-pub fn lock(root: &Path) -> Result<Lock, GraphError> {
-    fs::create_dir_all(root).map_err(|e| step_failed("creating the migration folder", e))?;
-    let file = File::options()
+#[cfg(unix)]
+fn open_lock_file(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "migration lock path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(path: &Path) -> io::Result<File> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "migration lock path is a symbolic link or not a regular file",
+        ));
+    }
+    File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(root.join("lock"))
+        .open(path)
+}
+
+pub fn lock(root: &Path) -> Result<Lock, GraphError> {
+    fs::create_dir_all(root).map_err(|e| step_failed("creating the migration folder", e))?;
+    let file = open_lock_file(&root.join("lock"))
         .map_err(|e| step_failed("opening the migration lock", e))?;
     #[expect(
         clippy::disallowed_methods,
@@ -322,27 +355,32 @@ pub fn staging_for(graph_dir: &Path, plan: &str) -> PathBuf {
         .join(name)
 }
 
-/// Removes every folder's staging folder and its partial build, and their
-/// root when it's this migration's own (`<name>.migrate-<plan>`).
-fn remove_staging(journal: &Journal) -> io::Result<()> {
+/// Validates every folder's staging path against `top` and `journal.plan`
+/// before removing any staging folder, partial build, or sibling staging root.
+fn remove_staging(top: &Path, journal: &Journal) -> Result<(), GraphError> {
+    let mut verified = Vec::new();
     for f in journal.folders() {
-        for leftover in [f.staging.clone(), partial_of(&f.staging)] {
-            if fs::symlink_metadata(&leftover).is_ok() {
-                fs::remove_dir_all(&leftover)?;
+        verified.push(super::verify::verify_staging_path(top, &journal.plan, &f)?);
+    }
+    for (staging, root) in verified {
+        for leftover in [staging.clone(), partial_of(&staging), root] {
+            match fs::symlink_metadata(&leftover) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(failure(
+                        Code::MigrateStepFailed,
+                        format!(
+                            "the migration staging path {} is a symbolic link",
+                            leftover.display()
+                        ),
+                    ));
+                }
+                Ok(_) => {
+                    fs::remove_dir_all(&leftover)
+                        .map_err(|e| step_failed("removing the staging folder", e))?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(step_failed("inspecting the staging folder", e)),
             }
-        }
-        let name = f
-            .staging
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if let Some(root) = f.staging.parent()
-            && root.file_name().is_some_and(|n| {
-                n.to_string_lossy() == format!("{name}.migrate-{}", short(&journal.plan))
-            })
-            && fs::symlink_metadata(root).is_ok()
-        {
-            fs::remove_dir_all(root)?;
         }
     }
     Ok(())
@@ -394,7 +432,7 @@ pub fn marker(plan: &str) -> String {
 }
 
 /// Whether a folder's new graph is the one in place: its marker is.
-fn swapped(f: &Folder, plan: &str) -> bool {
+pub(super) fn swapped(f: &Folder, plan: &str) -> bool {
     fs::symlink_metadata(f.graph_dir.join(marker(plan))).is_ok()
 }
 
@@ -415,13 +453,18 @@ fn apply_files(dir: &Path, rel_prefix: &str, changes: &[&FileChange]) -> io::Res
             .ok_or_else(|| io::Error::other(format!("{} is outside the graph folder", c.path)))?;
         match c.action {
             Action::Write => {
-                write_in(
-                    dir,
-                    rel,
-                    c.content.as_deref().unwrap_or_default().as_bytes(),
-                )?;
+                let bytes = c
+                    .verify_content()
+                    .map_err(io::Error::other)?
+                    .ok_or_else(|| {
+                        io::Error::other(format!("{} is missing its content", c.path))
+                    })?;
+                write_in(dir, rel, bytes)?;
             }
-            Action::Delete => remove_in(dir, rel)?,
+            Action::Delete => {
+                c.verify_content().map_err(io::Error::other)?;
+                remove_in(dir, rel)?;
+            }
         }
     }
     Ok(())
@@ -568,6 +611,33 @@ fn store_restore(
             "the store holds this migration's import, but there's no snapshot to restore",
         ));
     };
+    let meta = fs::symlink_metadata(snapshot).map_err(|e| {
+        failure(
+            Code::MigrateStepFailed,
+            format!(
+                "the store snapshot {} can't be read: {e}",
+                snapshot.display()
+            ),
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(failure(
+            Code::MigrateStepFailed,
+            format!(
+                "the store snapshot {} is a symbolic link or not a regular file",
+                snapshot.display()
+            ),
+        ));
+    }
+    mdkg_coord_sqlite::check_restore_source(store, snapshot).map_err(|e| {
+        failure(
+            Code::MigrateStepFailed,
+            format!(
+                "the store snapshot {} cannot be restored: {e}",
+                snapshot.display()
+            ),
+        )
+    })?;
     if force {
         return Ok(Some(String::new()));
     }
@@ -756,6 +826,8 @@ pub fn advance(
 ) -> Result<(), GraphError> {
     let top = ctx.repo.top.clone();
     let plan = ctx.plan;
+    super::verify::verify_journal_paths(&top, folder_root, &ctx.store, plan, journal)?;
+    super::verify::verify_journal_commit(&top, plan, journal)?;
     let save =
         |j: &mut Journal, stage: Stage, after: &mut dyn FnMut(Stage) -> Result<(), GraphError>| {
             j.stage = stage;
@@ -791,20 +863,20 @@ pub fn advance(
     if journal.stage == Stage::Recorded {
         // 3. The commit, from objects only.
         if journal.commit.is_none() {
-            let edits: Vec<(String, Edit<'_>)> = plan
+            let mut edits: Vec<(String, Edit<'_>)> = Vec::new();
+            for c in plan
                 .files
                 .iter()
                 .chain(plan.patch.iter().filter(|_| journal.rewrite_refs))
-                .map(|c| {
-                    let edit = match c.action {
-                        Action::Write => {
-                            Edit::Write(c.content.as_deref().unwrap_or_default().as_bytes())
-                        }
-                        Action::Delete => Edit::Delete,
-                    };
-                    (c.path.clone(), edit)
-                })
-                .collect();
+            {
+                let edit = match c.verify_content().map_err(|why| {
+                    failure(Code::MigrateStepFailed, format!("the migration plan {why}"))
+                })? {
+                    Some(bytes) => Edit::Write(bytes),
+                    None => Edit::Delete,
+                };
+                edits.push((c.path.clone(), edit));
+            }
             let tree = gitops::edited_tree(&top, &journal.base, &edits).map_err(git_error)?;
             let message = commit_message(plan, journal.rewrite_refs);
             let commit =
@@ -822,7 +894,12 @@ pub fn advance(
         // the journal said so) is checked as it would have been. The first
         // folder, which holds the config, goes last: until it does, the
         // graph's config is still the old one.
-        let commit = journal.commit.clone().unwrap_or_default();
+        let commit = journal.commit.clone().ok_or_else(|| {
+            failure(
+                Code::MigrateStepFailed,
+                "the migration journal is missing its commit",
+            )
+        })?;
         let mark = marker(&journal.plan);
         let mut swaps = 0;
         for (i, f) in journal.folders().iter().enumerate().rev() {
@@ -846,6 +923,7 @@ pub fn advance(
             // comparison after the swap.
             let before = inventory(&f.graph_dir).map_err(|e| step_failed("reading .mdkg", e))?;
             unchanged_since_base(&top, &f.rel_prefix, &f.graph_dir, &changes)?;
+            super::verify::verify_backup_before_swap(f, &journal.copy_of(i), &before)?;
             publish_copy(&f.graph_dir, &f.staging, |staged| {
                 apply_files(staged, &f.rel_prefix, &changes)?;
                 let mut out = File::create(staged.join(&mark))?;
@@ -895,15 +973,26 @@ pub fn advance(
                     )
                     .with_hint("undo that change, then run the same --apply again, or roll back"));
                 }
-                replace_if(
-                    &path,
-                    c.content.as_deref().unwrap_or_default().as_bytes(),
-                    &c.before,
-                    ctx.faults,
-                )?;
+                let bytes = c
+                    .verify_content()
+                    .map_err(|why| {
+                        failure(Code::MigrateStepFailed, format!("the migration plan {why}"))
+                    })?
+                    .ok_or_else(|| {
+                        failure(
+                            Code::MigrateStepFailed,
+                            format!("the migration plan is missing content for {}", c.path),
+                        )
+                    })?;
+                replace_if(&path, bytes, &c.before, ctx.faults)?;
             }
         }
-        let commit = journal.commit.clone().unwrap_or_default();
+        let commit = journal.commit.clone().ok_or_else(|| {
+            failure(
+                Code::MigrateStepFailed,
+                "the migration journal is missing its commit",
+            )
+        })?;
         let head = gitops::head(&top).map_err(git_error)?;
         if head == journal.base {
             gitops::move_head(&top, &commit, &journal.base, "mdkg migrate").map_err(git_error)?;
@@ -914,7 +1003,12 @@ pub fn advance(
     }
     if journal.stage == Stage::Committed {
         // 6. Tidy up.
-        let commit = journal.commit.clone().unwrap_or_default();
+        let commit = journal.commit.clone().ok_or_else(|| {
+            failure(
+                Code::MigrateStepFailed,
+                "the migration journal is missing its commit",
+            )
+        })?;
         // The test hook: debug builds stage someone else's submodule pointer
         // just before the reset, as a concurrent `git add` might.
         if cfg!(debug_assertions)
@@ -943,7 +1037,7 @@ pub fn advance(
             .map_err(git_error)?;
         }
         gitops::reset_index(&top, &journal.base, &commit).map_err(git_error)?;
-        remove_staging(journal).map_err(|e| step_failed("removing the old .mdkg", e))?;
+        remove_staging(&top, journal)?;
         // Last: until here the markers tell a resume the swaps happened (and
         // HEAD names the commit from here on).
         for f in journal.folders() {
@@ -1143,6 +1237,12 @@ fn restore_needed(
         return Ok(false);
     }
     let Some(commit) = journal.commit.as_deref() else {
+        if swapped(f, &journal.plan) {
+            return Err(failure(
+                Code::MigrateStepFailed,
+                "the migrated graph is in place, but the migration journal is missing its commit",
+            ));
+        }
         return Ok(false);
     };
     let wrong = is(commit)?;
@@ -1167,24 +1267,29 @@ fn restore_needed(
     .with_hint("commit or undo it first, or pass --force to roll back anyway"))
 }
 
+fn archive_listing(dir: &Path) -> Result<Option<String>, GraphError> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => inventory(dir)
+            .map(Some)
+            .map_err(|e| step_failed("reading the archive folder", e)),
+    }
+}
+
 /// Refuses, `--force` too, to swap a folder's backup in over an `archive/`
 /// that isn't exactly the backup's: an archive's ignored payload (its
 /// `source/` copy, which `.gitignore` keeps out of git) added, removed or
 /// edited since the migration would be lost with the swap, and git holds no
-/// copy of it.
-fn archives_kept(f: &Folder, copy: &Path) -> Result<(), GraphError> {
+/// copy of it. Returns the verified backup archive listing.
+fn archives_kept(f: &Folder, copy: &Path) -> Result<Option<String>, GraphError> {
     // A missing copy is refused where it's used.
     if !copy.exists() {
-        return Ok(());
+        return Ok(None);
     }
-    let listing = |dir: &Path| match fs::symlink_metadata(dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        _ => inventory(dir).map(Some),
-    };
-    let read = |e| step_failed("reading the archive folder", e);
-    let live = listing(&f.graph_dir.join("archive")).map_err(read)?;
-    if live == listing(&copy.join("archive")).map_err(read)? {
-        return Ok(());
+    let live = archive_listing(&f.graph_dir.join("archive"))?;
+    let expected = archive_listing(&copy.join("archive"))?;
+    if live == expected {
+        return Ok(expected);
     }
     Err(failure(
         Code::MigrateDirty,
@@ -1258,7 +1363,7 @@ fn index_is_ours(top: &Path, journal: &Journal) -> Result<(), GraphError> {
 /// disagree, judged from the files on disk, not git's index: a file the
 /// commit has that's missing or different, or a file it doesn't have
 /// (staged or not). Ignored files and the swap marker don't count.
-fn tree_mismatches(
+pub(super) fn tree_mismatches(
     top: &Path,
     commit: &str,
     rel_prefix: &str,
@@ -1291,26 +1396,52 @@ fn tree_mismatches(
     let mut known = Vec::new();
     for p in present {
         match wanted.get(&p) {
-            Some(e) => known.push((p, e.oid.clone())),
+            Some(e) => known.push((p, e.oid.clone(), e.mode.clone())),
             None => wrong.push(p),
         }
     }
     let paths: Vec<String> = known
         .iter()
-        .map(|(p, _)| {
+        .map(|(p, _, _)| {
             dir.join(&p[rel_prefix.len()..])
                 .to_string_lossy()
                 .into_owned()
         })
         .collect();
     let oids = gitops::hash_paths(top, &paths).map_err(git_error)?;
-    for ((p, want), oid) in known.into_iter().zip(oids) {
-        if want != oid {
+    let check_mode = gitops::file_mode(top).map_err(git_error)?;
+    for (((p, want_oid, want_mode), oid), disk_path) in known.into_iter().zip(oids).zip(&paths) {
+        if want_oid != oid || !disk_mode_matches(Path::new(disk_path), &want_mode, check_mode)? {
             wrong.push(p);
         }
     }
     wrong.sort();
     Ok(wrong)
+}
+
+#[cfg(unix)]
+fn disk_mode_matches(path: &Path, git_mode: &str, check_mode: bool) -> Result<bool, GraphError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let meta = fs::symlink_metadata(path).map_err(|e| step_failed("reading .mdkg", e))?;
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    if !check_mode {
+        return Ok(matches!(git_mode, "100644" | "100755"));
+    }
+    let exec = meta.permissions().mode() & 0o100 != 0;
+    Ok(match git_mode {
+        "100755" => exec,
+        "100644" => !exec,
+        _ => false,
+    })
+}
+
+#[cfg(not(unix))]
+fn disk_mode_matches(path: &Path, git_mode: &str, _check_mode: bool) -> Result<bool, GraphError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| step_failed("reading .mdkg", e))?;
+    Ok(meta.is_file() && matches!(git_mode, "100644" | "100755"))
 }
 
 /// Every file under `dir` (links count as files), by path relative to it.
@@ -1385,6 +1516,71 @@ fn commit_message(plan: &Plan, rewrite_refs: bool) -> String {
     m
 }
 
+fn swap_back_folders(
+    journal: &Journal,
+    folders: &[Folder],
+    needed: &[bool],
+    wanted_invs: &[Option<String>],
+    wanted_archives: &[Option<String>],
+) -> Result<(), GraphError> {
+    let mut swapped_back = Vec::new();
+    for (i, f) in folders.iter().enumerate().filter(|(i, _)| needed[*i]) {
+        let copy = journal.copy_of(i);
+        let wanted = wanted_invs[i].as_deref().ok_or_else(|| {
+            failure(
+                Code::MigrateStepFailed,
+                format!("the backup copy {} was not verified", copy.display()),
+            )
+        })?;
+        let staged = fs::symlink_metadata(&f.staging).is_ok_and(|m| m.is_dir())
+            && inventory(&f.staging).map_err(|e| step_failed("reading the staging folder", e))?
+                == wanted;
+        if !staged {
+            publish_copy(&copy, &f.staging, |_| Ok(()))
+                .map_err(|e| step_failed("restoring .mdkg", e))?;
+            if inventory(&f.staging).map_err(|e| step_failed("reading the staging folder", e))?
+                != wanted
+            {
+                return Err(failure(
+                    Code::MigrateStepFailed,
+                    format!(
+                        "the restored staging copy {} changed before swap",
+                        f.staging.display()
+                    ),
+                ));
+            }
+        }
+        exchange(&f.graph_dir, &f.staging).map_err(|e| step_failed("swapping .mdkg back", e))?;
+        swapped_back.push(i);
+        // Re-verify the displaced archive before `remove_staging` can delete it:
+        // a concurrent edit or read error reverses every swap so nothing is lost.
+        let displaced_ok = match archive_listing(&f.staging.join("archive")) {
+            Ok(actual) if actual == wanted_archives[i] => Ok(()),
+            Ok(_) => Err(failure(
+                Code::MigrateDirty,
+                format!(
+                    "{}archive/ changed during rollback (ignored archive payloads count); \
+                     restored the live graph so nothing was lost",
+                    f.rel_prefix
+                ),
+            )
+            .with_hint(
+                "move the added or edited files out of the archive folder (or put back what was \
+                 removed), then roll back again; --force doesn't override this",
+            )),
+            Err(e) => Err(e),
+        };
+        if let Err(err) = displaced_ok {
+            for k in swapped_back.into_iter().rev() {
+                exchange(&folders[k].graph_dir, &folders[k].staging)
+                    .map_err(|e| step_failed("restoring live .mdkg after archive race", e))?;
+            }
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 /// Rolls a migration back, from any stage: the old `.mdkg` back in place,
 /// HEAD back to the base, the patch undone, the store restored.
 pub fn roll_back(
@@ -1401,6 +1597,8 @@ pub fn roll_back(
             "this migration was already rolled back",
         ));
     }
+    super::verify::verify_journal_paths(&top, folder_root, &ctx.store, plan, journal)?;
+    super::verify::verify_rollback_journal(&top, plan, journal)?;
     // Never once another branch has the migration commit, on every run (a
     // resumed one too), before the store is read: refused, it changes
     // nothing.
@@ -1437,46 +1635,37 @@ pub fn roll_back(
         if !force {
             index_is_ours(&top, journal)?;
         }
-        journal.stage = Stage::RollingBack;
-        journal.save(folder_root)?;
-        (ctx.after_stage)(Stage::RollingBack)?;
     } else if !force {
         index_is_ours(&top, journal)?;
     }
     // The old folder back in place, only where the new one was swapped in,
-    // and never over work done since (decided afresh on every run). The
-    // backup copy goes back exactly: a folder at the staging path is used
-    // only when it lists just as the copy does (the old folder, left there
-    // by a crash after the swap); else the copy is copied in afresh.
-    // Every folder is judged before any is swapped, so a refusal in one
-    // leaves them all as they were.
+    // and never over work done since (decided afresh on every run). Every
+    // backup copy is verified against the recorded pre-swap inventory and
+    // base commit tree before `RollingBack` is saved or any folder swaps.
     let folders = journal.folders();
     let mut needed = Vec::new();
+    let mut wanted_invs = Vec::new();
+    let mut wanted_archives = Vec::new();
     for (i, f) in folders.iter().enumerate() {
         let need = restore_needed(&top, journal, f, force)?;
-        if need {
-            archives_kept(f, &journal.copy_of(i))?;
-        }
+        let (wanted, archive) = if need {
+            let copy = journal.copy_of(i);
+            let inv = super::verify::verify_rollback_backup(&top, journal, f, &copy)?;
+            let expected_archive = archives_kept(f, &copy)?;
+            (Some(inv), expected_archive)
+        } else {
+            (None, None)
+        };
         needed.push(need);
+        wanted_invs.push(wanted);
+        wanted_archives.push(archive);
     }
-    for (i, f) in folders.iter().enumerate().filter(|(i, _)| needed[*i]) {
-        let copy = journal.copy_of(i);
-        if !copy.exists() {
-            return Err(failure(
-                Code::MigrateStepFailed,
-                format!("the backup copy {} is missing", copy.display()),
-            ));
-        }
-        let wanted = inventory(&copy).map_err(|e| step_failed("reading the backup copy", e))?;
-        let staged = f.staging.exists()
-            && inventory(&f.staging).map_err(|e| step_failed("reading the staging folder", e))?
-                == wanted;
-        if !staged {
-            publish_copy(&copy, &f.staging, |_| Ok(()))
-                .map_err(|e| step_failed("restoring .mdkg", e))?;
-        }
-        exchange(&f.graph_dir, &f.staging).map_err(|e| step_failed("swapping .mdkg back", e))?;
+    if journal.stage != Stage::RollingBack {
+        journal.stage = Stage::RollingBack;
+        journal.save(folder_root)?;
+        (ctx.after_stage)(Stage::RollingBack)?;
     }
+    swap_back_folders(journal, &folders, &needed, &wanted_invs, &wanted_archives)?;
     // The patch undone (its files inside the graph folders came back with them).
     for c in plan.patch.iter().filter(|c| !inside(&c.path, &folders)) {
         let path = top.join(&c.path);
@@ -1538,7 +1727,7 @@ pub fn roll_back(
             other => step_failed("restoring the coordinator store", other),
         })?;
     }
-    remove_staging(journal).map_err(|e| step_failed("removing the migrated .mdkg", e))?;
+    remove_staging(&top, journal)?;
     journal.stage = Stage::RolledBack;
     journal.save(folder_root)?;
     (ctx.after_stage)(Stage::RolledBack)?;

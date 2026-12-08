@@ -11,8 +11,10 @@
 //! `xtask check`'s test phase instead, with the rules file HEAD holds
 //! (`check::scan_built_mdkg`).
 
+pub mod binary;
 pub mod mcp;
 pub mod rules;
+pub mod tar_check;
 pub mod tree;
 
 use std::ffi::{OsStr, OsString};
@@ -177,8 +179,9 @@ pub fn scan_tree_only(
 /// The surface name of a binary's MCP answers.
 pub const MCP_SURFACE: &str = "mcp initialize+tools/list";
 
-/// The binary's MCP corpus, scanned.
-pub fn scan_bin(
+/// The binary's MCP corpus alone, scanned (used by `xtask check` on its
+/// unremapped debug build).
+pub fn scan_mcp(
     rules: &Rules,
     bin: &Path,
     path: &OsStr,
@@ -190,6 +193,20 @@ pub fn scan_bin(
         &format!("{} {MCP_SURFACE}", bin.display()),
         &corpus,
     ))
+}
+
+/// The binary's MCP corpus and its executable bytes (for embedded host /
+/// toolchain paths), scanned.
+pub fn scan_bin(
+    rules: &Rules,
+    bin: &Path,
+    path: &OsStr,
+    timeout: Duration,
+) -> Result<(), LeakError> {
+    let corpus = mcp::from_bin(bin, path, timeout)?;
+    let mut findings = corpus_findings(rules, &format!("{} {MCP_SURFACE}", bin.display()), &corpus);
+    findings.extend(binary::scan_file(rules, bin)?);
+    found(findings)
 }
 
 /// What `xtask leaks` scans besides the tree.
@@ -218,6 +235,7 @@ pub fn run(
                 &format!("{} {MCP_SURFACE}", bin.display()),
                 &corpus,
             ));
+            findings.extend(binary::scan_file(&rules, bin)?);
         }
         Extra::Corpus(file) => {
             let corpus = mcp::from_file(file)?;

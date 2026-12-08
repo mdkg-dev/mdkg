@@ -3,8 +3,10 @@
 Keep `mdkg` and your chosen harness on PATH. This graph lives on its graph
 ref, not in a checkout: there is no `.mdkg` folder to commit and no graph
 checkout to create. Run install to project the enabled integrations into
-the code checkout, and review and commit those files through your normal
-Git workflow. Then create the agent with `agents add`, which publishes its
+the code checkout: review and commit shared integration files through your
+normal Git workflow, while generated per-user hook files (such as a newly
+created `.claude/settings.local.json`) stay local and ignored via
+`.git/info/exclude`. Then create the agent with `agents add`, which publishes its
 definition to the graph ref, and launch it from the code checkout. For
 example, using Claude:
 
@@ -32,7 +34,7 @@ new mail; send the agent its task through mdkg mail. Use
 flowchart TD
     Init[mdkg init commits the graph to the graph ref] --> Review[Review config and choose projections]
     Review --> Install[mdkg install --enable selected projections]
-    Install --> Commit[Commit project integrations]
+    Install --> Commit[Commit shared integrations; keep local hooks excluded]
     Commit --> Define[mdkg agents add publishes the definition to the graph ref]
     Define --> Up[mdkg agents up from the code checkout]
     Up --> Mail[Work starts from eligible mail]

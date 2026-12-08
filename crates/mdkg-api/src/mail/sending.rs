@@ -244,22 +244,12 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
         )
         .with_hint("send the review request with `msg send --node <id> --range <base>..<sha>`"));
     }
-    let channel = match (&req.channel, &req.room) {
-        (Some(_), Some(_)) => {
-            return Err(usage(
-                Code::UsageInvalidArguments,
-                "`channel` and `room` can't be given together",
-            ));
-        }
-        (channel, room) => channel.as_deref().or(room.as_deref()),
-    };
+    let channel = check_target_conflict(
+        req.channel.as_deref(),
+        req.room.as_deref(),
+        req.to.is_some(),
+    )?;
     let mailboxes = req.to.as_deref().unwrap_or_default();
-    if channel.is_some() && req.to.is_some() {
-        return Err(usage(
-            Code::UsageInvalidArguments,
-            "`channel` and `to` can't be given together",
-        ));
-    }
     if channel.is_none() && mailboxes.is_empty() {
         return Err(usage(
             Code::UsageInvalidArguments,
@@ -277,7 +267,7 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
     if call.transport() == Transport::Mcp
         && let Some(room) = channel
     {
-        let mut opened = lease.store(&repo, &mut diagnostics)?;
+        let mut opened = write_store(call, &repo)?;
         if !super::reads::a_member_itself(call, &mut opened, room)? {
             return Err(usage(Code::ChannelNotMember, "not a member"));
         }
@@ -445,7 +435,7 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
     let config = repo.committed_config()?;
     // Who may withdraw is judged from the graph's classes, read under the
     // graph lock taken before the send's transaction.
-    let open_store = || lease.store(&repo, &mut Vec::new());
+    let open_store = || write_store(call, &repo);
     let inputs = crate::entries::ops::inputs(call, &open_store);
     let classes = match withdraw {
         Some(_) => Some(crate::entries::env::RepoEnv::new(&repo, &inputs)?),
@@ -453,7 +443,7 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
     };
     let mut store = match store {
         Some(store) => store,
-        None => lease.store(&repo, &mut diagnostics)?,
+        None => write_store(call, &repo)?,
     };
     store.set_ack_grace_days(ack_grace_days(&config)?);
     if person.is_some() {
@@ -582,12 +572,34 @@ impl SendRequest {
     /// here, in this process's folder, and the files gone from it. For a
     /// request a reach transport sends ([`crate::reach`]): the paths are
     /// this machine's, and a JSON request names no file.
-    pub fn inlined(mut self) -> Result<Self, GraphError> {
+    pub fn inlined(self) -> Result<Self, GraphError> {
+        self.inlined_for(None)
+    }
+
+    /// [`Self::inlined`], validating destination shape and recipients against
+    /// `own_graph` before reading `--text-file` / `--data-file` or stdin.
+    pub fn inlined_for(mut self, own_graph: Option<&str>) -> Result<Self, GraphError> {
+        if let Some(to) = &self.to {
+            to.iter().try_for_each(|m| check_recipient(m, own_graph))?;
+        }
+        let channel = check_target_conflict(
+            self.channel.as_deref(),
+            self.room.as_deref(),
+            self.to.is_some(),
+        )?;
+        if let Some(room) = channel {
+            check_room(room)?;
+        } else if self.to.as_deref().unwrap_or_default().is_empty() {
+            return Err(usage(
+                Code::UsageInvalidArguments,
+                "give `channel` or `to`: a send needs somewhere to go",
+            ));
+        }
         for f in std::mem::take(&mut self.text_files) {
-            self.text.push(super::read_input(&f, "--text-file")?);
+            self.text.push(read_text_input(&f, "--text-file")?);
         }
         for f in std::mem::take(&mut self.data_files) {
-            let text = super::read_input(&f, "--data-file")?;
+            let text = read_input(&f, "--data-file")?;
             self.data.push(serde_json::from_str(&text).map_err(|e| {
                 usage(
                     Code::UsageInvalidArguments,
@@ -599,24 +611,124 @@ impl SendRequest {
     }
 }
 
+/// Writable store for `StoreOpening::Handler` mail writes: preserves kernel
+/// store-error codes (`coord.store_too_new` / `coord.store_upgrade_needed`)
+/// and records upgrade notices on the call so they survive later errors.
+pub(super) fn write_store(call: &Call, repo: &Repo) -> Result<Store, GraphError> {
+    if let Some(error) = call.local_store_failure() {
+        return Err(error.clone());
+    }
+    super::reads::refuse_read_only(call)?;
+    let graph = call.graph()?;
+    crate::store::unreachable_store(graph.store()?)?;
+    let store = super::reads::opened(call, graph.open_store()?)?;
+    call.record_store_notices(&store);
+    Ok(repo.configure_store(store))
+}
+
+pub(super) fn check_target_conflict<'a>(
+    channel: Option<&'a str>,
+    room: Option<&'a str>,
+    has_to: bool,
+) -> Result<Option<&'a str>, GraphError> {
+    if channel.is_some() && room.is_some() {
+        return Err(usage(
+            Code::UsageInvalidArguments,
+            "`channel` and `room` can't be given together",
+        ));
+    }
+    let ch = channel.or(room);
+    if ch.is_some() && has_to {
+        return Err(usage(
+            Code::UsageInvalidArguments,
+            "`channel` and `to` can't be given together",
+        ));
+    }
+    Ok(ch)
+}
+
+fn read_io_err(flag: &str, e: impl std::fmt::Display) -> GraphError {
+    GraphError::failure(
+        Code::IoReadFailed,
+        format!("can't read the {flag} file: {e}"),
+    )
+}
+
+/// Reads raw UTF-8 bytes from `path` (`-` for stdin) verbatim.
+pub fn read_input(path: &std::path::Path, flag: &str) -> Result<String, GraphError> {
+    if path == std::path::Path::new("-") {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+            .map_err(|e| read_io_err(flag, e))?;
+        Ok(s)
+    } else {
+        std::fs::read_to_string(path).map_err(|e| read_io_err(flag, e))
+    }
+}
+
+/// Reads raw UTF-8 bytes for a `--text-file` (`-` for stdin, or a regular
+/// file) verbatim up to [`MAX_BODY`] bytes without template or shell
+/// expansion, refusing non-regular files without blocking.
+pub fn read_text_input(path: &std::path::Path, flag: &str) -> Result<String, GraphError> {
+    if path == std::path::Path::new("-") {
+        read_text_from(std::io::stdin().lock(), flag, MAX_BODY)
+    } else {
+        read_text_from(open_regular_text_file(path, flag)?, flag, MAX_BODY)
+    }
+}
+
+fn open_regular_text_file(path: &std::path::Path, flag: &str) -> Result<std::fs::File, GraphError> {
+    #[cfg(unix)]
+    let file =
+        {
+            use rustix::fs::{Mode, OFlags, open};
+            let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
+            std::fs::File::from(open(path, flags, Mode::empty()).map_err(|e| {
+                read_io_err(flag, std::io::Error::from_raw_os_error(e.raw_os_error()))
+            })?)
+        };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path).map_err(|e| read_io_err(flag, e))?;
+    if !file.metadata().map_err(|e| read_io_err(flag, e))?.is_file() {
+        return Err(read_io_err(flag, "not a regular file"));
+    }
+    Ok(file)
+}
+
+fn read_text_from(reader: impl std::io::Read, flag: &str, cap: u64) -> Result<String, GraphError> {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    reader
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| read_io_err(flag, e))?;
+    if buf.len() as u64 > cap {
+        return Err(usage(
+            Code::MsgTooLarge,
+            format!("the {flag} input is over the {cap}-byte cap"),
+        )
+        .with_hint("send a URL or a path instead of the content"));
+    }
+    String::from_utf8(buf).map_err(|e| read_io_err(flag, e.utf8_error()))
+}
+
 /// The request's parts, in the CLI's order: text (`text`, then each text
 /// file's), data (`data`, then each data file's), then URLs. A file is
 /// read here, after the send's other checks; a typed path is never quoted
 /// in an error, the flag is named instead.
 fn parts_of(call: &Call, req: &SendRequest) -> Result<Value, GraphError> {
-    let read = |path: &std::path::Path, flag: &str| -> Result<String, GraphError> {
-        super::read_input(&caller_file(call, &path.to_string_lossy())?, flag)
-    };
     let mut parts = Vec::new();
     for t in &req.text {
         parts.push(json!({"kind": "text", "text": t}));
     }
     for f in &req.text_files {
-        parts.push(json!({"kind": "text", "text": read(f, "--text-file")?}));
+        let resolved = caller_file_path(call, f)?;
+        parts.push(json!({"kind": "text", "text": read_text_input(&resolved, "--text-file")?}));
     }
     let mut data = req.data.clone();
     for f in &req.data_files {
-        let text = read(f, "--data-file")?;
+        let resolved = caller_file_path(call, f)?;
+        let text = read_input(&resolved, "--data-file")?;
         data.push(serde_json::from_str(&text).map_err(|e| {
             usage(
                 Code::UsageInvalidArguments,
@@ -637,10 +749,66 @@ fn parts_of(call: &Call, req: &SendRequest) -> Result<Value, GraphError> {
 /// caller's stdin) as it is, an absolute path as it is, and a relative
 /// one in the caller's own folder ([`Call::caller_path`]).
 pub(super) fn caller_file(call: &Call, path: &str) -> Result<std::path::PathBuf, GraphError> {
-    if path == "-" {
-        return Ok(path.into());
+    caller_file_path(call, std::path::Path::new(path))
+}
+
+fn caller_file_path(call: &Call, path: &std::path::Path) -> Result<std::path::PathBuf, GraphError> {
+    if path == std::path::Path::new("-") {
+        return Ok(path.to_path_buf());
     }
-    call.caller_path(path)
+    call.caller_path_buf(path)
+}
+
+/// Pure recipient/member preflight before graph binding or store open.
+pub fn preflight_recipients(
+    op_name: &str,
+    body: &Value,
+    actor: Option<&str>,
+) -> Result<(), GraphError> {
+    let Some(obj) = body.as_object() else {
+        return Ok(());
+    };
+    let check = |field: &str, f: fn(&str) -> Result<(), GraphError>| -> Result<(), GraphError> {
+        let items: Vec<&str> = match obj.get(field) {
+            Some(Value::String(s)) => s.split(',').collect(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .flat_map(|s| s.split(','))
+                .collect(),
+            _ => return Ok(()),
+        };
+        items.into_iter().try_for_each(f)
+    };
+    match op_name {
+        "msg.send" | "msg.forward" | "msg.import" => {
+            let has = |k: &str| obj.get(k).is_some_and(|v| !v.is_null());
+            let has_to = has("to");
+            if has_to {
+                check("to", |m| check_recipient(m, None))?;
+            }
+            check_target_conflict(
+                has("channel").then_some(""),
+                has("room").then_some(""),
+                has_to,
+            )?;
+            Ok(())
+        }
+        "msg.relay_in" => obj
+            .get("to")
+            .and_then(Value::as_str)
+            .map_or(Ok(()), super::check_new_mailbox),
+        "channel.create" | "channel.join" => {
+            check("member", super::check_new_mailbox)?;
+            if (op_name == "channel.create" || obj.get("member").is_none_or(Value::is_null))
+                && let Some(a) = actor
+            {
+                crate::actor::check_not_flag_shaped(a)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `pack_budget`: the message's parts, then a text part holding the first

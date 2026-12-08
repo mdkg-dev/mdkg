@@ -1867,7 +1867,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     assert!(v.to_string().contains("own changes"), "{v}");
     // Whitespace the frontmatter parser takes is the same version.
-    let spaced = shipped.replace("version: 0.7.7", "version :  0.7.7");
+    let spaced = shipped.replace("version: 0.7.8", "version :  0.7.8");
     assert_ne!(
         spaced, shipped,
         "the whitespace fixture must change the skill"
@@ -1876,7 +1876,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     let (_, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     // Another build's skill: bring in this build's.
-    let older = shipped.replace("version: 0.7.7", "version: 0.6.9");
+    let older = shipped.replace("version: 0.7.8", "version: 0.6.9");
     assert_ne!(older, shipped, "the version fixture must change the skill");
     std::fs::write(&skill, older).expect("write");
     let (_, v) = json(&dir, &["doctor", "--json"]);
@@ -3859,4 +3859,297 @@ fn skills_validate_warns_on_a_boundary_rule_no_review_skill_cites() {
         !codes(&v).contains(&"skill.rule_uncited".to_string()),
         "{v}"
     );
+}
+
+#[test]
+fn skills_validate_enforces_standard_yaml_on_canonical_and_mirrored_skills() {
+    let dir = temp("skills-yaml", true);
+    let (code, v) = json(&dir, &["init", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    declare(&dir, MIRRORS);
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+
+    // Shipped canonical and mirrored mdkg-workflow validate cleanly with 0 errors and 0 warnings.
+    let (code, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["errors"], 0, "{v}");
+    assert_eq!(v["data"]["warnings"], 0, "{v}");
+
+    // Quoted tags and description decode identically to plain strings in mdkg.
+    let (code, show) = json(&dir, &["skills", "show", "mdkg-workflow", "--json"]);
+    assert_eq!(code, 0, "{show}");
+    let tags: Vec<&str> = show["data"]["skill"]["tags"]
+        .as_array()
+        .expect("tags")
+        .iter()
+        .filter_map(|t| t.as_str())
+        .collect();
+    assert_eq!(tags, ["stage:plan", "stage:execute", "mdkg"]);
+    let desc = show["data"]["skill"]["description"]
+        .as_str()
+        .expect("description");
+    assert!(!desc.starts_with('"') && !desc.ends_with('"'), "{desc}");
+    assert!(desc.contains("whatever the agent: mdkg"), "{desc}");
+    let (code, listed) = json(&dir, &["skills", "list", "--tags", "stage:plan", "--json"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed["data"]["count"], 1, "{listed}");
+
+    // Canonical and both mirrored SKILL.md copies carry quoted description and quoted tags.
+    for rel in [
+        ".mdkg/skills/mdkg-workflow/SKILL.md",
+        ".agents/skills/mdkg-workflow/SKILL.md",
+        ".claude/skills/mdkg-workflow/SKILL.md",
+    ] {
+        let text = std::fs::read_to_string(dir.join(rel)).expect(rel);
+        assert!(
+            text.contains("description: \"Use for every task"),
+            "{rel} description must be quoted"
+        );
+        assert!(
+            text.contains("tags: [\"stage:plan\", \"stage:execute\", \"mdkg\"]"),
+            "{rel} tags must be quoted"
+        );
+    }
+
+    // Negative: unquoted `: ` in description fails validation (exit 2).
+    skill(
+        &dir,
+        "bad-colon",
+        "name: bad-colon\ndescription: Unquoted colon: breaks YAML parsers",
+    );
+    let (code, v) = json(&dir, &["skills", "validate", "bad-colon", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+
+    // Negative: unquoted `: ` inside a flow list fails validation (exit 2).
+    skill(
+        &dir,
+        "bad-list-map",
+        "name: bad-list-map\ndescription: Fine\ntags: [stage: plan]",
+    );
+    let (code, v) = json(&dir, &["skills", "validate", "bad-list-map", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+
+    // Negative: lone quote fails validation (exit 2).
+    skill(&dir, "bad-quote", "name: bad-quote\ndescription: \"");
+    let (code, v) = json(&dir, &["skills", "validate", "bad-quote", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+
+    // Negative: missing space after `:` fails validation (exit 2).
+    skill(&dir, "bad-space", "name:bad-space\ndescription: Fine");
+    let (code, v) = json(&dir, &["skills", "validate", "bad-space", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+
+    // Warning: unquoted `:` in flow-list item (older/strict YAML parsers such as macOS Psych).
+    skill(
+        &dir,
+        "psych-tag",
+        "name: psych-tag\ndescription: Fine\ntags: [stage:plan]",
+    );
+    let (code, v) = json(&dir, &["skills", "validate", "psych-tag", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["data"]["warnings"].as_u64().unwrap_or(0) >= 1,
+        "unquoted colon in flow list must warn: {v}"
+    );
+    assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+    assert!(
+        v.to_string().contains("macOS Ruby Psych"),
+        "warning should name older/strict YAML parsers such as macOS Ruby Psych: {v}"
+    );
+
+    // Negative (M2): leading indentation on a top-level mapping key fails validation (exit 2).
+    skill(
+        &dir,
+        "bad-indent",
+        "name: bad-indent\n description: Indented top-level key",
+    );
+    let (code, v) = json(&dir, &["skills", "validate", "bad-indent", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+
+    // Negative (M5 + m2): unquoted non-string YAML scalars (null, ~, bool, int, float)
+    // are rejected for string fields (name, description, version) with a clear YAML
+    // type message, while quoted string equivalents pass.
+    for (slug, fm, expect_type) in [
+        ("num-name", "name: 42\ndescription: Fine", "YAML number"),
+        (
+            "null-desc",
+            "name: null-desc\ndescription: null",
+            "YAML null",
+        ),
+        (
+            "tilde-desc",
+            "name: tilde-desc\ndescription: ~",
+            "YAML null",
+        ),
+        (
+            "bool-desc",
+            "name: bool-desc\ndescription: true",
+            "YAML boolean",
+        ),
+        (
+            "float-ver",
+            "name: float-ver\ndescription: Fine\nversion: 3.14",
+            "YAML number",
+        ),
+    ] {
+        skill(&dir, slug, fm);
+        let (code, v) = json(&dir, &["skills", "validate", slug, "--json"]);
+        assert_eq!(code, 2, "{slug} must fail validation: {v}");
+        assert!(codes(&v).contains(&"skill.invalid".to_string()), "{v}");
+        let text = v.to_string();
+        assert!(
+            text.contains(expect_type) && text.contains("wrap it in quotes"),
+            "{slug} should explain {expect_type}: {v}"
+        );
+    }
+    skill(
+        &dir,
+        "quoted-scalars",
+        "name: \"42\"\ndescription: \"null\"\nversion: \"3.14\"",
+    );
+    let (code, v) = json(&dir, &["skills", "validate", "quoted-scalars", "--json"]);
+    assert_eq!(code, 0, "quoted scalars must pass validation: {v}");
+    assert_eq!(v["data"]["errors"], 0, "{v}");
+
+    // Positive (M1 & M3): valid YAML constructs (quoted commas in flow lists,
+    // folded block scalar description, extension flow map, and quoted commas/
+    // escapes in scripts) validate cleanly and mirror with preserved exec bits.
+    let valid_dir = temp("skills-yaml-rich", true);
+    let (code, v) = json(&valid_dir, &["init", "--graph-only", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    declare(&valid_dir, MIRRORS);
+    skill(
+        &valid_dir,
+        "rich-yaml",
+        concat!(
+            "name: rich-yaml\n",
+            "description: >-\n",
+            "  First folded line\n",
+            "  second folded line\n",
+            "tags: [\"one,,two\", \"stage:plan\"]\n",
+            "scripts: [\"scripts/tool,one.sh\", \"scripts/it\\\"s.sh\"]\n",
+            "x-example.options: {limit: 3}",
+        ),
+    );
+    let scripts_dir = valid_dir.join(".mdkg/skills/rich-yaml/scripts");
+    std::fs::create_dir_all(&scripts_dir).expect("mkdir scripts");
+    for script_name in ["tool,one.sh", "it\"s.sh"] {
+        let p = scripts_dir.join(script_name);
+        std::fs::write(&p, "#!/bin/sh\necho ok\n").expect("write script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+    let (code, v) = json(&valid_dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = json(&valid_dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["errors"], 0, "{v}");
+    assert_eq!(v["data"]["warnings"], 0, "{v}");
+    let (code, show) = json(&valid_dir, &["skills", "show", "rich-yaml", "--json"]);
+    assert_eq!(code, 0, "{show}");
+    assert_eq!(
+        show["data"]["skill"]["description"],
+        "First folded line second folded line"
+    );
+    assert_eq!(
+        show["data"]["skill"]["tags"],
+        serde_json::json!(["one,,two", "stage:plan"])
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for mirror in [".agents/skills", ".claude/skills"] {
+            for script_name in ["tool,one.sh", "it\"s.sh"] {
+                let mirrored = valid_dir
+                    .join(mirror)
+                    .join("rich-yaml/scripts")
+                    .join(script_name);
+                let mode = std::fs::metadata(&mirrored)
+                    .expect("mirrored script")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    mode & 0o111,
+                    0o111,
+                    "{mirror} {script_name} must keep exec bit (mode {mode:o})"
+                );
+            }
+        }
+    }
+
+    // Upgrade compatibility (Opus R2 M1): an existing 0.7.4-0.7.7/pre-fix 0.7.8
+    // graph carrying the legacy unquoted-colon `mdkg-workflow/SKILL.md` still
+    // works with `skills show` and `skills list`, fails `skills validate` (exit 2)
+    // and `doctor --strict` (even at version 0.7.8), and heals cleanly via
+    // `skills add mdkg-workflow --replace`.
+    let legacy_dir = temp("skills-legacy-workflow", true);
+    let (code, v) = json(&legacy_dir, &["init", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let legacy_skill = concat!(
+        "---\n",
+        "name: mdkg-workflow\n",
+        "description: Use for every task in a project that uses mdkg (a `.mdkg/` folder, or `mdkg.graph.ref` set), whatever the agent: mdkg is the system of record.\n",
+        "tags: [stage:plan, stage:execute, mdkg]\n",
+        "version: 0.7.8\n",
+        "authors: [mdkg]\n",
+        "---\n\n",
+        "# mdkg workflow\n",
+    );
+    std::fs::write(
+        legacy_dir.join(".mdkg/skills/mdkg-workflow/SKILL.md"),
+        legacy_skill,
+    )
+    .expect("write legacy skill");
+
+    // (a) `skills show` and `skills list` remain backwards-compatible.
+    let (code, show) = json(&legacy_dir, &["skills", "show", "mdkg-workflow", "--json"]);
+    assert_eq!(code, 0, "legacy workflow skill must still show: {show}");
+    assert_eq!(show["data"]["skill"]["name"], "mdkg-workflow", "{show}");
+    let (code, list) = json(&legacy_dir, &["skills", "list", "--json"]);
+    assert_eq!(code, 0, "legacy workflow skill must still list: {list}");
+    assert_eq!(list["data"]["count"], 1, "{list}");
+
+    // (b) `skills validate` still enforces strict YAML (exit 2) with refresh hint.
+    let (code, val) = json(&legacy_dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 2, "legacy workflow skill must fail validate: {val}");
+    assert!(
+        val.to_string()
+            .contains("skills add mdkg-workflow --replace"),
+        "validate hint should point to refresh command: {val}"
+    );
+
+    // (c) `doctor` flags the legacy unquoted-colon header even when version matches.
+    let (code, doc) = json(&legacy_dir, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(
+        status_of(&doc, "agents"),
+        "warning",
+        "doctor must warn on legacy non-YAML mdkg-workflow even at matching version: {doc}"
+    );
+    let (code, _) = json(&legacy_dir, &["doctor", "--strict", "--json"]);
+    assert_eq!(code, 2, "doctor --strict must fail on legacy mdkg-workflow");
+
+    // (d) `skills add mdkg-workflow --replace` heals both validate and doctor.
+    let (code, rep) = json(
+        &legacy_dir,
+        &["skills", "add", "mdkg-workflow", "--replace", "--json"],
+    );
+    assert_eq!(code, 0, "{rep}");
+    let (code, val) = json(&legacy_dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 0, "{val}");
+    assert_eq!(val["data"]["errors"], 0, "{val}");
+    assert_eq!(val["data"]["warnings"], 0, "{val}");
+    let (code, doc) = json(&legacy_dir, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(status_of(&doc, "agents"), "ok", "{doc}");
 }

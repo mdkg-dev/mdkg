@@ -236,6 +236,38 @@ pub(super) fn a_malformed_receipt_is_rejected() {
     );
 }
 
+pub(super) fn a_binary_with_embedded_toolchain_paths_is_rejected() {
+    let cargo_fixture = format!(
+        "# {}\n",
+        ["", "Users", "alice", ".cargo", "registry", "src", "lib.rs"].join("/")
+    );
+    let rustup_fixture = format!(
+        "# {}\n",
+        ["", "home", "bob", ".rustup", "toolchains", "1.95.0", "lib"].join("/")
+    );
+    for (planted, rule) in [
+        (cargo_fixture.as_bytes(), "binary.embedded_cargo_path"),
+        (rustup_fixture.as_bytes(), "binary.embedded_rustup_path"),
+    ] {
+        let w = World::new("clean");
+        let mut bytes = std::fs::read(&w.fake).unwrap();
+        bytes.extend_from_slice(planted);
+        std::fs::write(&w.fake, bytes).unwrap();
+        let out = xtask(&[
+            "leaks",
+            "--rules",
+            &s(&w.rules),
+            "--tree",
+            &s(&w.tree),
+            "--bin",
+            &s(&w.fake),
+        ]);
+        refused(&out, "leaks.found", rule);
+        refused(&w.check(), "release_gate.leak", rule);
+        assert!(!w.receipt().exists(), "a failed check wrote a receipt");
+    }
+}
+
 pub(super) fn leaks_takes_exactly_one_corpus_source() {
     let w = World::new("clean");
     let base = ["leaks", "--rules", &s(&w.rules), "--tree", &s(&w.tree)].map(|a| a.to_owned());

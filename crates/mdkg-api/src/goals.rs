@@ -1571,7 +1571,7 @@ mod tests {
                 vec!["archived-peer's-$(touch pwned)-`id`-\\n"],
             ),
             (
-                "superseded, later-realign1116, archived-x",
+                "superseded, later-follow-up, archived-x",
                 "superseded",
                 vec!["superseded", "archived-x"],
             ),
@@ -1602,9 +1602,9 @@ mod tests {
         for tags in [
             "",
             "archivedness",
-            "later-realign1116",
+            "later-follow-up",
             "unfolded",
-            "cut075a-moved",
+            "deferred-moved",
         ] {
             let fx = Fixture::new(tags);
             let n = fx.node();

@@ -841,8 +841,7 @@ mod tests {
         // either side. On macOS, 20 runs including load gave medians of
         // 0.988 to 1.330, with follow-up measurements of 1.214 to 1.411.
         // The 1.60 limit clears both bands and stays below twice 0.988 (1.976).
-        // The Linux leg-image A/B (47c2302c and 9900bd0a) gave similar ratios
-        // at both revisions. See BUDGETLINUX, scratchpad/budget-ab/{runs,runs2}.tsv.
+        // Linux A/B measurements gave similar ratios across revisions.
         // In 26 quiet runs with a SQLite reference under 9.6 ms, medians were
         // 1.584 to 1.709. In 34 loaded runs they were 1.073 to 1.777. The 2.10
         // limit gives 18% headroom above 1.777 and stays below twice even the

@@ -107,7 +107,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -184,7 +184,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -249,7 +249,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -331,7 +331,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -385,7 +385,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -440,7 +440,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -495,7 +495,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -559,7 +559,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -619,7 +619,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -678,7 +678,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -732,7 +732,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -761,7 +761,7 @@ Approve graph.remote's destination for graph pushes (a person, outside any agent
 Usage: mdkg graph remote [OPTIONS] <COMMAND>
 
 Commands:
-  approve  Approve graph.remote's destination, so graph pushes may go there (G23). Shows the remote, its remoteRef and its effective fetch and push destinations, and pins them in <git common dir>/mdkg/graph/remote.json. Only a person runs it, outside any agent turn; configuration alone never pushes. Run it again after changing the remote's URL or remoteRef
+  approve  Approve graph.remote's destination, so graph pushes may go there. Shows the remote, its remoteRef and its effective fetch and push destinations, and pins them in <git common dir>/mdkg/graph/remote.json. Only a person runs it, outside any agent turn; configuration alone never pushes. Run it again after changing the remote's URL or remoteRef
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -785,7 +785,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -805,7 +805,7 @@ Global options:
 #### `mdkg graph remote approve`
 
 ```text
-Approve graph.remote's destination, so graph pushes may go there (G23). Shows the remote, its remoteRef and its effective fetch and push destinations, and pins them in <git common dir>/mdkg/graph/remote.json. Only a person runs it, outside any agent turn; configuration alone never pushes. Run it again after changing the remote's URL or remoteRef
+Approve graph.remote's destination, so graph pushes may go there. Shows the remote, its remoteRef and its effective fetch and push destinations, and pins them in <git common dir>/mdkg/graph/remote.json. Only a person runs it, outside any agent turn; configuration alone never pushes. Run it again after changing the remote's URL or remoteRef
 
 Usage: mdkg graph remote approve [OPTIONS]
 
@@ -836,7 +836,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -894,7 +894,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -947,7 +947,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1011,7 +1011,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1070,7 +1070,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1125,7 +1125,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1183,7 +1183,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1240,7 +1240,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1302,7 +1302,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1355,7 +1355,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1410,7 +1410,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1466,7 +1466,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1519,7 +1519,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1577,7 +1577,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1645,7 +1645,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1701,7 +1701,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1732,6 +1732,8 @@ Usage: mdkg session [OPTIONS] <COMMAND>
 Commands:
   list                    List the graph's agent sessions
   show                    Show one session and every turn it ran
+  turns                   One page of a session's turns, oldest first, and the cursor to read on from. Each turn is as the read found it: one paged while running doesn't come again when it ends (`session events` gives its end; `session show` reads it whole)
+  events                  One page of a session's transitions, oldest first, as the event stream names them, and the cursor to read on from
   boot                    Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
   clear-boot-disposition  Clear a session's pending durable boot disposition under the current incarnation
   open                    Open a session in `planned` (the same key opens the same session)
@@ -1760,7 +1762,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1827,7 +1829,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1884,7 +1886,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -1902,6 +1904,130 @@ Global options:
 
 Examples:
   mdkg session show <session-id> --json
+```
+
+#### `mdkg session turns`
+
+```text
+One page of a session's turns, oldest first, and the cursor to read on from. Each turn is as the read found it: one paged while running doesn't come again when it ends (`session events` gives its end; `session show` reads it whole)
+
+Usage: mdkg session turns [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --after <CURSOR>
+          Read on just after this cursor: the last page's `cursor`
+
+      --limit <N>
+          At most this many (1 to 1000; 100 by default)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session turns <session-id> --json
+  mdkg session turns <session-id> --after <cursor> --limit 50 --json
+```
+
+#### `mdkg session events`
+
+```text
+One page of a session's transitions, oldest first, as the event stream names them, and the cursor to read on from
+
+Usage: mdkg session events [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --after <CURSOR>
+          Read on just after this cursor: the last page's `cursor`
+
+      --limit <N>
+          At most this many (1 to 1000; 100 by default)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. With MDKG_REFUSE_STORE_UPGRADE set to anything but empty or `0`, this process (a command, `mdkg mcp` or `mdkg serve`) upgrades no store, with this or without it. The variable doesn't bind a host that links mdkg in process: its graph opens upgrade only under the host's own activation.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `agents status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session events <session-id> --json
+  mdkg session events <session-id> --after <cursor> --limit 50 --json
 ```
 
 #### `mdkg session boot`
@@ -1944,7 +2070,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2002,7 +2128,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2095,7 +2221,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2202,7 +2328,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2265,7 +2391,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2325,7 +2451,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2401,7 +2527,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2458,7 +2584,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2512,7 +2638,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2576,7 +2702,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2655,7 +2781,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2736,7 +2862,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2805,7 +2931,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2873,7 +2999,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2926,7 +3052,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -2998,7 +3124,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3052,7 +3178,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3106,7 +3232,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3160,7 +3286,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3222,7 +3348,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3286,7 +3412,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3338,7 +3464,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3389,7 +3515,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3443,7 +3569,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3507,7 +3633,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3567,7 +3693,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3624,7 +3750,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3681,7 +3807,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3759,7 +3885,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3820,7 +3946,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3877,7 +4003,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -3934,7 +4060,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4014,7 +4140,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4092,7 +4218,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4155,7 +4281,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4209,7 +4335,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4276,7 +4402,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4388,7 +4514,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4457,7 +4583,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4515,7 +4641,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4577,7 +4703,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4633,7 +4759,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4690,7 +4816,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4745,7 +4871,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4803,7 +4929,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4859,7 +4985,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4914,7 +5040,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -4969,7 +5095,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5027,7 +5153,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5086,7 +5212,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5151,7 +5277,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5217,7 +5343,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5270,7 +5396,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5327,7 +5453,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5385,7 +5511,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5439,7 +5565,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5507,7 +5633,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5573,7 +5699,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5630,7 +5756,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5689,7 +5815,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5738,7 +5864,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5817,7 +5943,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5892,7 +6018,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -5947,7 +6073,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6002,7 +6128,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6054,7 +6180,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6109,7 +6235,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6164,7 +6290,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6249,7 +6375,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6331,7 +6457,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6389,7 +6515,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6465,7 +6591,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6529,7 +6655,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6593,7 +6719,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6657,7 +6783,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6729,7 +6855,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6790,7 +6916,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6867,7 +6993,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6928,7 +7054,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -6986,7 +7112,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7044,7 +7170,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7117,7 +7243,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7175,7 +7301,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7233,7 +7359,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7288,7 +7414,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7343,7 +7469,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7398,7 +7524,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7453,7 +7579,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7511,7 +7637,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7581,7 +7707,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7630,7 +7756,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7688,7 +7814,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7737,7 +7863,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7792,7 +7918,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7856,7 +7982,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -7912,6 +8038,11 @@ Options:
       --heartbeat-secs <SECONDS>
           Send an `mdkg.stream.heartbeat` frame after this many seconds with nothing else sent. Absent or 0: no heartbeat, so an idle stream takes no timed wake; a reader of a local child sees its end by the child's exit or the pipe's close
 
+      --idle-wal <MODE>
+          On a coordinator store with neither a -wal nor a -shm beside it (an idle WAL), under --read-only: `wait` for events, reading the store under a shared lock and writing nothing, or `refuse` (the default) with `store.read_idle_wal`. With `wait`, msg watch runs under --read-only; not with --watch
+
+          [possible values: refuse, wait]
+
       --json
           Required: print one bare API event per line
 
@@ -7935,7 +8066,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8052,7 +8183,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8096,11 +8227,11 @@ Options:
       --from <FROM>
           Only mail from these senders: repeat the flag or separate them with commas (`--from a-mail,orchestrator`)
 
-      --after <AFTER>
-          Only mail after this cursor (the `cursor` a previous call returned). A cursor covers the mailboxes it was issued for: after taking a role, read once without `--after` to see the role's backlog
-
       --limit <LIMIT>
           At most this many messages (1 or more)
+
+      --after <AFTER>
+          Only mail after this cursor (the `cursor` a previous call returned). A cursor covers the mailboxes it was issued for: after taking a role, read once without `--after` to see the role's backlog
 
       --all
           Acked mail too
@@ -8137,7 +8268,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8200,7 +8331,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8258,7 +8389,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8318,7 +8449,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8338,7 +8469,9 @@ Global options:
 #### `mdkg msg wait`
 
 ```text
-Wait for mail; exits 6 if none arrives before the timeout
+Wait for mail; exits 6 if none arrives before the timeout.
+
+An unnamed marking wait is level-triggered and urgent-first (`handoff` and `question` ahead of other kinds): unacked matching mail returns immediately even at or below `--after`, with `cursor` floored at `--after`. Ack returned mail before re-arming; with `--limit`, MCP byte-trimming, or `--after` flooring, ack returned message ids explicitly rather than `msg ack --through <cursor>`. `--no-mark`, `--read-only`, and reading another person's mailbox stay edge-triggered (`seq > --after`, oldest first); a named `--watch` is edge-triggered from its resolved position (kept position, or resolved prefix when filters change, oldest first). Use a named `--watch` when you need an attempt token for `--disposition failed` / parking.
 
 Usage: mdkg msg wait [OPTIONS]
 
@@ -8358,11 +8491,11 @@ Options:
       --from <FROM>
           Only mail from these senders: repeat the flag or separate them with commas (`--from a-mail,orchestrator`)
 
-      --after <AFTER>
-          Only mail after this cursor (the `cursor` a previous call returned). A cursor covers the mailboxes it was issued for: after taking a role, read once without `--after` to see the role's backlog
-
       --limit <LIMIT>
           At most this many messages (1 or more)
+
+      --after <AFTER>
+          Cursor floor for unnamed marking waits (unacked mail at or below it still returns); edge-triggered cursor (`seq > --after`) for `--no-mark`, `--read-only`, and reading another person's mailbox; kept position for `--watch` before resolving its prefix. After taking a role, read once without `--after` to see the role's backlog
 
       --timeout <TIMEOUT>
           Give up after this many seconds (exit 6)
@@ -8410,7 +8543,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8490,7 +8623,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8567,7 +8700,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8643,7 +8776,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8720,7 +8853,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8797,7 +8930,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8878,7 +9011,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8934,7 +9067,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -8989,7 +9122,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9050,7 +9183,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9102,7 +9235,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9161,7 +9294,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9219,7 +9352,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9277,7 +9410,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9331,7 +9464,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9396,7 +9529,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9513,7 +9646,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9626,7 +9759,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9678,7 +9811,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9766,7 +9899,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9823,7 +9956,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9891,7 +10024,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -9960,7 +10093,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10026,7 +10159,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10091,7 +10224,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10148,7 +10281,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10201,7 +10334,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10257,7 +10390,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10321,7 +10454,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10374,7 +10507,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10426,7 +10559,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10484,7 +10617,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10551,7 +10684,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10606,7 +10739,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10661,7 +10794,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10716,7 +10849,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10771,7 +10904,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10862,7 +10995,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10922,7 +11055,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -10977,7 +11110,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11029,7 +11162,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11077,7 +11210,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11135,7 +11268,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11191,7 +11324,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11253,7 +11386,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11314,7 +11447,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11380,7 +11513,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11413,7 +11546,10 @@ Usage: mdkg migrate [OPTIONS] <--dry-run|--apply <HASH>|--rollback|--status>
 
 Options:
       --dry-run
-          Print the plan and its hash, and write the full plan for review; change nothing in the graph
+          Print the plan and its hash; write nothing unless --plan-out is given
+
+      --plan-out <DIR>
+          With --dry-run: export plan.json and any rewrite-refs.patch into a fresh or empty directory outside the checkout for review; default writes nothing
 
       --apply <HASH>
           Apply the plan with this hash (from --dry-run) in one commit, or finish one that stopped part way
@@ -11425,7 +11561,7 @@ Options:
           Show how far the last migration got
 
       --rewrite-refs
-          With --apply: also apply the patch to AGENTS.md, CLAUDE.md, skills and scripts that --dry-run wrote for review
+          With --apply: also apply the planned patch to AGENTS.md, CLAUDE.md, skills and scripts (exportable for review via `--dry-run --plan-out`)
 
       --force
           With --rollback: restore the store even though it changed since the migration (the changes since are lost)
@@ -11461,7 +11597,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11514,7 +11650,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11606,7 +11742,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11672,7 +11808,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11729,7 +11865,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11789,7 +11925,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11848,7 +11984,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11904,7 +12040,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -11963,7 +12099,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12018,7 +12154,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12076,7 +12212,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12143,7 +12279,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12202,7 +12338,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12258,7 +12394,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12315,7 +12451,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12373,7 +12509,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12434,7 +12570,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12495,7 +12631,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12560,7 +12696,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12608,7 +12744,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12658,7 +12794,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12708,7 +12844,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12781,7 +12917,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
@@ -12833,7 +12969,7 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 

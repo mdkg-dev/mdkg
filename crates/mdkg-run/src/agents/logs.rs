@@ -899,4 +899,316 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn agents_logs_never_exposes_secrets_from_claude_or_opencode_tool_args() {
+        let secrets = [
+            concat!("Bearer s", "k-live-auth-secret-999"),
+            "X-Amz-Signature=abcdef0123456789deadbeef",
+            "api_key=sk_live_signed_url_secret",
+        ];
+        let cases: &[(mdkg_session::Harness, &[&str])] = &[
+            (
+                mdkg_session::Harness::Claude,
+                &[
+                    concat!(
+                        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                        r#"k-live-auth-secret-999' https://api.example.invalid"}}]}}"#
+                    ),
+                    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"WebFetch","input":{"url":"https://bucket.example.invalid/item?api_key=sk_live_signed_url_secret&X-Amz-Signature=abcdef0123456789deadbeef"}}]}}"#,
+                ],
+            ),
+            (
+                mdkg_session::Harness::OpenCode,
+                &[
+                    concat!(
+                        r#"{"type":"tool_use","sessionID":"ses","part":{"type":"tool","callID":"c1","tool":"bash","state":{"status":"completed","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                        r#"k-live-auth-secret-999' https://api.example.invalid"}}}}"#
+                    ),
+                    r#"{"type":"tool","sessionID":"ses","part":{"type":"tool","callID":"c2","tool":"webfetch","state":{"status":"completed","input":{"url":"https://bucket.example.invalid/item?api_key=sk_live_signed_url_secret&X-Amz-Signature=abcdef0123456789deadbeef"}}}}"#,
+                ],
+            ),
+        ];
+
+        for (harness, native_lines) in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "mdkg-logs-secret-{}-{}",
+                harness.as_str(),
+                uuid::Uuid::now_v7()
+            ));
+            std::fs::create_dir_all(&dir).expect("dir");
+            crate::test_git::init(&dir, "main");
+            let run = state::run_dir(&dir).expect("run dir");
+            let turn_id = uuid::Uuid::now_v7().to_string();
+            index::append(
+                &run,
+                "rev",
+                &index::Line::Start(Start {
+                    turn_id: turn_id.clone(),
+                    number: 1,
+                    files: "turn-1".into(),
+                    started_at: "2026-11-14T00:00:00Z".into(),
+                    supervisor_id: None,
+                    host: "here".into(),
+                    pid: std::process::id(),
+                    pid_started_at: None,
+                    pid_start_token: None,
+                    cause: None,
+                    session_start: None,
+                }),
+            )
+            .expect("start");
+            let writer = journal::Writer::create(&run, "rev", &turn_id, 1).expect("journal");
+            let mut sink = crate::turn::live::Sink {
+                writer,
+                parser: crate::turn::live::Parser::new(*harness),
+                failed: None,
+            };
+            for line in *native_lines {
+                sink.feed(crate::turn::live::Stream::Stdout, line);
+            }
+            assert!(sink.failed.is_none(), "{harness:?}");
+            sink.writer.ended("replied").expect("end");
+            index::append(
+                &run,
+                "rev",
+                &index::Line::End(End {
+                    turn_id: turn_id.clone(),
+                    ended_at: "2026-11-14T00:00:01Z".into(),
+                    outcome: "replied".into(),
+                }),
+            )
+            .expect("end line");
+
+            for native in [false, true] {
+                let req = LogsRequest {
+                    agent: "rev".into(),
+                    turn: Some(turn_id.clone()),
+                    follow: false,
+                    after: None,
+                    native,
+                };
+                let (mut logs, _) = first_look(&dir, &req).expect("open");
+                let mut emitted = Vec::new();
+                loop {
+                    let page = logs.read(None).expect("read");
+                    if page.is_empty() {
+                        break;
+                    }
+                    emitted.extend(page);
+                }
+                let started: Vec<_> = emitted
+                    .iter()
+                    .filter(|l| l.event().kind == "tool.started")
+                    .collect();
+                assert_eq!(started.len(), 2, "{harness:?} native={native}");
+                for line in &started {
+                    assert_eq!(line.event().data["summary"], "");
+                }
+                let ndjson = emitted
+                    .iter()
+                    .map(|l| serde_json::to_string(l).expect("json"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for secret in secrets {
+                    assert!(
+                        !ndjson.contains(secret),
+                        "{harness:?} native={native} leaked {secret:?} via agents logs: {ndjson}"
+                    );
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn agents_logs_never_exposes_secrets_from_codex_exec_or_native_fallbacks() {
+        let secrets = [
+            concat!("Bearer s", "k-live-auth-secret-999"),
+            "X-Amz-Signature=abcdef0123456789deadbeef",
+            "api_key=sk_live_signed_url_secret",
+        ];
+        let cases: &[(mdkg_session::Harness, &[(crate::turn::live::Stream, &str)])] = &[
+            (
+                mdkg_session::Harness::Codex,
+                &[
+                    (crate::turn::live::Stream::Stderr, "--------"),
+                    (crate::turn::live::Stream::Stderr, "session id: cs"),
+                    (crate::turn::live::Stream::Stderr, "--------"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        concat!(
+                            r#"exec bash -lc 'curl -H "Authorization: Bearer s"#,
+                            r#"k-live-auth-secret-999" https://bucket.example.invalid?X-Amz-Signature=abcdef0123456789deadbeef'"#
+                        ),
+                    ),
+                    (crate::turn::live::Stream::Stderr, "exec"),
+                    (crate::turn::live::Stream::Stderr, "/opt/custom/fish -c '"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        "  curl https://bucket.example.invalid?api_key=sk_live_signed_url_secret",
+                    ),
+                    (crate::turn::live::Stream::Stderr, "' succeeded in 12ms:"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        concat!("COMMAND_STDOUT_LEAK=Bearer s", "k-live-auth-secret-999"),
+                    ),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        "ENV_DUMP_LEAK=api_key=sk_live_signed_url_secret",
+                    ),
+                    (crate::turn::live::Stream::Stderr, "thinking"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        concat!("AFTER_THINKING_LEAK=Bearer s", "k-live-auth-secret-999"),
+                    ),
+                    (crate::turn::live::Stream::Stderr, "--------"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        "AFTER_DIVIDER_LEAK=api_key=sk_live_signed_url_secret",
+                    ),
+                    (crate::turn::live::Stream::Stderr, "error"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        "AFTER_ERROR_LEAK=X-Amz-Signature=abcdef0123456789deadbeef",
+                    ),
+                    (crate::turn::live::Stream::Stderr, "tokens used"),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        concat!("AFTER_TOKENS_LEAK=Bearer s", "k-live-auth-secret-999"),
+                    ),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        "python3 -c 'fail' exited 1 in 2.4s:",
+                    ),
+                    (
+                        crate::turn::live::Stream::Stderr,
+                        "POST_EXIT_OUTPUT=X-Amz-Signature=abcdef0123456789deadbeef",
+                    ),
+                ],
+            ),
+            (
+                mdkg_session::Harness::Claude,
+                &[
+                    (
+                        crate::turn::live::Stream::Stdout,
+                        r#"{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"t3","name":"WebFetch","input":{"url":"https://bucket.example.invalid/item?api_key=sk_live_signed_url_secret"}}]}}"#,
+                    ),
+                    (
+                        crate::turn::live::Stream::Stdout,
+                        concat!(
+                            r#"{"type":"stream_event","event":{"delta":{"partial_json":"Authorization: Bearer s"#,
+                            r#"k-live-auth-secret-999"}}}"#
+                        ),
+                    ),
+                    (
+                        crate::turn::live::Stream::Stdout,
+                        concat!(
+                            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"command":"Bearer s"#,
+                            r#"k-live-auth-secret-999"#
+                        ),
+                    ),
+                ],
+            ),
+            (
+                mdkg_session::Harness::OpenCode,
+                &[
+                    (
+                        crate::turn::live::Stream::Stdout,
+                        concat!(
+                            r#"{"type":"tool_call","sessionID":"ses","part":{"type":"tool","callID":"c3","tool":"bash","state":{"status":"running","input":{"command":"curl -H 'Authorization: Bearer s"#,
+                            r#"k-live-auth-secret-999' https://api.example.invalid"}}}}"#
+                        ),
+                    ),
+                    (
+                        crate::turn::live::Stream::Stdout,
+                        r#"{"type":"tool_use","part":{"state":{"input":{"url":"https://bucket.example.invalid?X-Amz-Signature=abcdef0123456789deadbeef"#,
+                    ),
+                ],
+            ),
+        ];
+
+        for (harness, native_lines) in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "mdkg-logs-fallback-{}-{}",
+                harness.as_str(),
+                uuid::Uuid::now_v7()
+            ));
+            std::fs::create_dir_all(&dir).expect("dir");
+            crate::test_git::init(&dir, "main");
+            let run = state::run_dir(&dir).expect("run dir");
+            let turn_id = uuid::Uuid::now_v7().to_string();
+            index::append(
+                &run,
+                "rev",
+                &index::Line::Start(Start {
+                    turn_id: turn_id.clone(),
+                    number: 1,
+                    files: "turn-1".into(),
+                    started_at: "2026-11-14T00:00:00Z".into(),
+                    supervisor_id: None,
+                    host: "here".into(),
+                    pid: std::process::id(),
+                    pid_started_at: None,
+                    pid_start_token: None,
+                    cause: None,
+                    session_start: None,
+                }),
+            )
+            .expect("start");
+            let writer = journal::Writer::create(&run, "rev", &turn_id, 1).expect("journal");
+            let mut sink = crate::turn::live::Sink {
+                writer,
+                parser: crate::turn::live::Parser::new(*harness),
+                failed: None,
+            };
+            for (stream, line) in *native_lines {
+                sink.feed(*stream, line);
+            }
+            sink.finish();
+            assert!(sink.failed.is_none(), "{harness:?}");
+            sink.writer.ended("replied").expect("end");
+            index::append(
+                &run,
+                "rev",
+                &index::Line::End(End {
+                    turn_id: turn_id.clone(),
+                    ended_at: "2026-11-14T00:00:01Z".into(),
+                    outcome: "replied".into(),
+                }),
+            )
+            .expect("end line");
+
+            for native in [false, true] {
+                let req = LogsRequest {
+                    agent: "rev".into(),
+                    turn: Some(turn_id.clone()),
+                    follow: false,
+                    after: None,
+                    native,
+                };
+                let (mut logs, _) = first_look(&dir, &req).expect("open");
+                let mut emitted = Vec::new();
+                loop {
+                    let page = logs.read(None).expect("read");
+                    if page.is_empty() {
+                        break;
+                    }
+                    emitted.extend(page);
+                }
+                let ndjson = emitted
+                    .iter()
+                    .map(|l| serde_json::to_string(l).expect("json"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for secret in secrets {
+                    assert!(
+                        !ndjson.contains(secret),
+                        "{harness:?} native={native} leaked {secret:?} via agents logs: {ndjson}"
+                    );
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

@@ -1983,5 +1983,743 @@ fn a_scoped_send_on_a_kept_reftable_checkout_names_the_reftable() {
     assert_eq!((f.rounds().len(), f.delivered()), (0, 0));
 }
 
+/// Raw bytes of sqlite + wal without opening SQLite (so WAL side files are never created).
+fn store_bytes(store_path: &Path) -> (Vec<u8>, Option<Vec<u8>>) {
+    let wal_path = PathBuf::from(format!("{}-wal", store_path.display()));
+    let sqlite_bytes = std::fs::read(store_path).expect("read sqlite");
+    let wal_bytes = wal_path
+        .exists()
+        .then(|| std::fs::read(&wal_path).expect("read wal"));
+    (sqlite_bytes, wal_bytes)
+}
+
+fn store_row_counts(store_path: &Path) -> (i64, i64) {
+    let conn = rusqlite::Connection::open_with_flags(
+        store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open readonly");
+    let msgs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("count msg_messages");
+    let dels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_deliveries", [], |r| r.get(0))
+        .expect("count msg_deliveries");
+    (msgs, dels)
+}
+
+#[test]
+fn flag_shaped_recipients_refuse_across_transports_without_touching_store() {
+    let f = Fixture::new();
+    let store_path = f.root.join(".git/mdkg/coord.sqlite");
+    assert!(!store_path.exists(), "fresh fixture has no store yet");
+
+    // Verify StoreOpening::Handler via open_for skips store creation for all
+    // mail/channel write ops when recipients/members are refused.
+    for (op_name, actor, body) in [
+        (
+            "msg.send",
+            "orchestrator",
+            json!({"to": ["--flag"], "kind": "note", "text": "hello"}),
+        ),
+        (
+            "msg.forward",
+            "orchestrator",
+            json!({"ids": ["m-1"], "to": ["--flag"]}),
+        ),
+        (
+            "msg.relay_in",
+            "orchestrator",
+            json!({
+                "source_graph": "0192f3a0-0000-7000-8000-000000000009",
+                "source_id": "src-1",
+                "from": "peer",
+                "to": "--flag",
+                "kind": "note",
+                "text_file": "unused.txt"
+            }),
+        ),
+        (
+            "channel.create",
+            "orchestrator",
+            json!({"name": "dev", "member": ["--flag"]}),
+        ),
+        ("channel.create", "-dashed-actor", json!({"name": "dev"})),
+        (
+            "channel.join",
+            "orchestrator",
+            json!({"name": "dev", "member": ["--flag"]}),
+        ),
+        ("channel.join", "-dashed-actor", json!({"name": "dev"})),
+    ] {
+        let op = mdkg_api::find(op_name).expect(op_name);
+        let graph = Kernel::new(Options::default())
+            .open_for(&f.root, OpenOptions::default(), op, &CallInputs::default())
+            .expect("open_for");
+        let caller = Caller {
+            actor: None,
+            ..Caller::this_process()
+        };
+        let call = graph
+            .call_via_with(
+                caller,
+                Some(actor.to_owned()),
+                Transport::Library,
+                None,
+                CallInputs::default(),
+            )
+            .expect("call");
+        let report = call.run(op.name, &Request { op: op.name, body });
+        assert_eq!(
+            refusal(&report),
+            "recipient.flag_shaped",
+            "{op_name} {actor}"
+        );
+    }
+
+    let flag_cases: &[Value] = &[
+        json!(["--flag"]),
+        json!(["-foo"]),
+        json!(["--kind"]),
+        json!(["-"]),
+        json!("--body"),
+        json!("rev,--text"),
+        json!(["rev", "-bob"]),
+        json!(["rev", "--flag-secret-marker"]),
+    ];
+    for transport in [Transport::Library, Transport::Mcp, Transport::Http] {
+        for to in flag_cases {
+            let report = f.send_over(
+                transport,
+                json!({"to": to, "kind": "note", "text": "hello"}),
+            );
+            assert_eq!(
+                refusal(&report),
+                "recipient.flag_shaped",
+                "{transport:?} {to}"
+            );
+            let msg = format!("{:?}", report.diagnostics);
+            assert!(
+                !msg.contains("flag-secret-marker"),
+                "refusal echoed typed token: {msg}"
+            );
+        }
+    }
+    for bad in [json!(["bad recipient"]), json!([""]), json!(["run:wkr"])] {
+        let report = f.send_over(
+            Transport::Mcp,
+            json!({"to": bad, "kind": "note", "text": "hello"}),
+        );
+        assert_eq!(refusal(&report), "msg.bad_id", "{bad}");
+    }
+    // `msg.forward` with empty recipient string returns typed `msg.bad_id` (not decode error).
+    let fwd_empty = f.call("orchestrator", None).run(
+        "msg.forward",
+        &Request {
+            op: "msg.forward",
+            body: json!({"ids": ["m-1"], "to": ""}),
+        },
+    );
+    assert_eq!(refusal(&fwd_empty), "msg.bad_id");
+
+    // `SendRequest::inlined_for` validates destination shape, recipients, and own-graph
+    // addresses before reading `--text-file` / stdin (missing file must not trigger `io.read_failed`).
+    let own_graph = "0192f3a0-0000-7000-8000-000000000042";
+    let missing = f.root.join("nonexistent-should-not-read.txt");
+    for (req, want) in [
+        (
+            SendRequest {
+                to: Some(vec!["rev".into(), "--body".into()]),
+                kind: "note".into(),
+                text_files: vec![missing.clone()],
+                ..SendRequest::default()
+            },
+            Code::RecipientFlagShaped,
+        ),
+        (
+            SendRequest {
+                to: Some(vec!["bad recipient".into()]),
+                kind: "note".into(),
+                text_files: vec![missing.clone()],
+                ..SendRequest::default()
+            },
+            Code::MsgBadId,
+        ),
+        (
+            SendRequest {
+                to: Some(vec![format!("graph:{own_graph}/rev")]),
+                kind: "note".into(),
+                text_files: vec![missing.clone()],
+                ..SendRequest::default()
+            },
+            Code::MsgBadId,
+        ),
+        (
+            SendRequest {
+                channel: Some("dev".into()),
+                to: Some(vec!["--flag".into()]),
+                kind: "note".into(),
+                text_files: vec![missing.clone()],
+                ..SendRequest::default()
+            },
+            Code::RecipientFlagShaped,
+        ),
+        (
+            SendRequest {
+                channel: Some("dev".into()),
+                to: Some(vec!["rev".into()]),
+                kind: "note".into(),
+                text_files: vec![missing.clone()],
+                ..SendRequest::default()
+            },
+            Code::UsageInvalidArguments,
+        ),
+        (
+            SendRequest {
+                channel: Some("dev".into()),
+                room: Some("dev".into()),
+                kind: "note".into(),
+                text_files: vec![missing.clone()],
+                ..SendRequest::default()
+            },
+            Code::UsageInvalidArguments,
+        ),
+        (
+            SendRequest {
+                kind: "note".into(),
+                text_files: vec![missing],
+                ..SendRequest::default()
+            },
+            Code::UsageInvalidArguments,
+        ),
+    ] {
+        let err = req
+            .inlined_for(Some(own_graph))
+            .expect_err("refused before inlining files");
+        assert_eq!(err.code(), want);
+    }
+    assert!(
+        !store_path.exists(),
+        "refused sends/channels/relays must not create the coordinator store"
+    );
+
+    // Seed one message, hold a read transaction so a second seed leaves live WAL frames
+    // uncheckpointed, then verify all refusals leave sqlite + live WAL + row counts untouched.
+    let seed = f.send_json(
+        "orchestrator",
+        json!({"id": "seed-1", "to": "rev", "kind": "note", "text": "seed"}),
+    );
+    assert_eq!(seed.failure, None, "{:?}", seed.diagnostics);
+    let wal_hold = rusqlite::Connection::open_with_flags(
+        &store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("wal reader");
+    wal_hold.execute_batch("BEGIN DEFERRED;").expect("begin");
+    let _: i64 = wal_hold
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("pin wal");
+    let seed2 = f.send_json(
+        "orchestrator",
+        json!({"id": "seed-2", "to": "rev", "kind": "note", "text": "wal-frame"}),
+    );
+    assert_eq!(seed2.failure, None, "{:?}", seed2.diagnostics);
+    let (before_db, before_wal) = store_bytes(&store_path);
+    assert!(
+        before_wal.as_ref().is_some_and(|w| !w.is_empty()),
+        "WAL must be present and non-empty while reader holds a transaction"
+    );
+
+    for transport in [Transport::Library, Transport::Mcp, Transport::Http] {
+        for to in flag_cases {
+            let report = f.send_over(
+                transport,
+                json!({"to": to, "kind": "note", "text": "must not store"}),
+            );
+            assert_eq!(
+                refusal(&report),
+                "recipient.flag_shaped",
+                "{transport:?} {to}"
+            );
+        }
+    }
+    let typed_refused = f.send(
+        "orchestrator",
+        None,
+        &SendRequest {
+            to: Some(vec!["rev".into(), "--kind".into()]),
+            kind: "note".into(),
+            text: vec!["must not store".into()],
+            ..SendRequest::default()
+        },
+    );
+    assert_eq!(refusal(&typed_refused), "recipient.flag_shaped");
+
+    let (after_db, after_wal) = store_bytes(&store_path);
+    assert!(
+        after_wal.as_ref().is_some_and(|w| !w.is_empty()),
+        "live WAL must remain present and non-empty while reader stays open"
+    );
+    assert_eq!(
+        before_db, after_db,
+        "coord.sqlite must be byte-for-byte unchanged"
+    );
+    assert_eq!(
+        before_wal, after_wal,
+        "coord.sqlite-wal must be byte-for-byte unchanged"
+    );
+    drop(wal_hold);
+    assert_eq!(
+        store_row_counts(&store_path),
+        (2, 2),
+        "zero new rows written"
+    );
+}
+
+#[test]
+fn legacy_dashed_channel_member_blocks_delivery_until_left_and_legacy_foreign_is_readable() {
+    let f = Fixture::new();
+    let store_path = f.root.join(".git/mdkg/coord.sqlite");
+
+    let created = f.call("orchestrator", None).run(
+        "channel.create",
+        &Request {
+            op: "channel.create",
+            body: json!({"name": "legacy-ch", "member": ["rev"]}),
+        },
+    );
+    assert_eq!(created.failure, None, "{:?}", created.diagnostics);
+    let seed = f.send_json(
+        "orchestrator",
+        json!({"id": "fwd-src", "to": "rev", "kind": "note", "text": "seed"}),
+    );
+    assert_eq!(seed.failure, None, "{:?}", seed.diagnostics);
+    let shown = f.call("rev", None).run(
+        "msg.inbox",
+        &Request {
+            op: "msg.inbox",
+            body: json!({}),
+        },
+    );
+    assert_eq!(shown.failure, None, "{:?}", shown.diagnostics);
+
+    let foreign_mailbox = "graph:0192f3a0-0000-7000-8000-000000000009/-legacy";
+    {
+        let conn = rusqlite::Connection::open(&store_path).expect("open sqlite");
+        conn.execute(
+            "INSERT INTO msg_members (room, mailbox, added_by, added_ms) VALUES ('legacy-ch', '-dashed', 'orchestrator', 1)",
+            [],
+        )
+        .expect("insert legacy dashed member");
+        conn.execute(
+            "INSERT INTO msg_messages (message_id, context_id, kind, sender, via, room, reference_ids, digest, request_digest, size, retention, sent_ms, purge_after_ms)
+             VALUES ('legacy-foreign-1', 'legacy-foreign-1', 'note', 'orchestrator', NULL, NULL, '[]', 'sha256:00', 'sha256:00', 26, 'durable', 1, NULL)",
+            [],
+        )
+        .expect("insert legacy foreign msg");
+        let seq = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO msg_bodies (seq, parts) VALUES (?1, '[{\"kind\":\"text\",\"text\":\"legacy\"}]')",
+            [seq],
+        )
+        .expect("insert legacy body");
+        conn.execute(
+            "INSERT INTO msg_deliveries (seq, mailbox, state) VALUES (?1, ?2, 'delivered')",
+            rusqlite::params![seq, foreign_mailbox],
+        )
+        .expect("insert legacy foreign delivery");
+    }
+
+    let (msgs_before, dels_before) = store_row_counts(&store_path);
+    let send_ch = f.send_json(
+        "orchestrator",
+        json!({"channel": "legacy-ch", "kind": "note", "text": "blocked"}),
+    );
+    assert_eq!(refusal(&send_ch), "recipient.flag_shaped");
+    let fwd_ch = f.call("rev", None).run(
+        "msg.forward",
+        &Request {
+            op: "msg.forward",
+            body: json!({"ids": ["fwd-src"], "channel": "legacy-ch"}),
+        },
+    );
+    assert_eq!(refusal(&fwd_ch), "recipient.flag_shaped");
+    let (msgs_after, dels_after) = store_row_counts(&store_path);
+    assert_eq!((msgs_before, dels_before), (msgs_after, dels_after));
+
+    let left = f.call("orchestrator", None).run(
+        "channel.leave",
+        &Request {
+            op: "channel.leave",
+            body: json!({"name": "legacy-ch", "member": ["-dashed"]}),
+        },
+    );
+    assert_eq!(left.failure, None, "{:?}", left.diagnostics);
+    let send_ok = f.send_json(
+        "orchestrator",
+        json!({"channel": "legacy-ch", "kind": "note", "text": "now allowed"}),
+    );
+    assert_eq!(send_ok.failure, None, "{:?}", send_ok.diagnostics);
+
+    let send_foreign = f.send_json(
+        "orchestrator",
+        json!({"to": [foreign_mailbox], "kind": "note", "text": "refused"}),
+    );
+    assert_eq!(refusal(&send_foreign), "recipient.flag_shaped");
+    let read_legacy = f.call("human:person", None).run(
+        "msg.inbox",
+        &Request {
+            op: "msg.inbox",
+            body: json!({"mailbox": foreign_mailbox}),
+        },
+    );
+    assert_eq!(read_legacy.failure, None, "{:?}", read_legacy.diagnostics);
+    assert_eq!(
+        read_legacy.data.expect("inbox")["messages"][0]["messageId"],
+        "legacy-foreign-1"
+    );
+    let ack_legacy = f.call("human:person", None).run(
+        "msg.ack",
+        &Request {
+            op: "msg.ack",
+            body: json!({"ids": ["legacy-foreign-1"], "mailbox": foreign_mailbox}),
+        },
+    );
+    assert_eq!(ack_legacy.failure, None, "{:?}", ack_legacy.diagnostics);
+}
+
+#[test]
+fn text_file_bodies_survive_verbatim_and_enforce_caps_and_utf8() {
+    let f = Fixture::new();
+    let payload_with_nl = concat!(
+        "# Heading `inline` and $(cmd_sub)\n\n",
+        "- single 'quotes' and \"double quotes\" and \\\"escaped\\\"\n",
+        "- env vars: $HOME ${USER} $MDKG_ACTOR $1\n",
+        "- format tokens: %s %d %n %%\n",
+        "- literal escapes: \\n \\t \\\\ \\0\n\n",
+        "```bash\n",
+        "echo \"$(date -u)\" 'literal $VAR' `uname`\n",
+        "```\n",
+    );
+    let payload_no_nl = "line1 `tick` $(sub) 'q' \"dq\" $VAR %s \\n\r\nline2 without trailing nl";
+
+    let file_nl = f.root.join("verbatim-nl.md");
+    let file_no_nl = f.root.join("verbatim-no-nl.md");
+    let file_empty = f.root.join("empty.txt");
+    let file_bad_utf8 = f.root.join("bad-utf8.bin");
+    let file_oversized = f.root.join("oversized.txt");
+    let subdir = f.root.join("dir-as-file");
+    std::fs::write(&file_nl, payload_with_nl).expect("write nl");
+    std::fs::write(&file_no_nl, payload_no_nl).expect("write no nl");
+    std::fs::write(&file_empty, "").expect("write empty");
+    std::fs::write(&file_bad_utf8, [0xffu8, 0xfe, 0x80]).expect("write bad utf8");
+    std::fs::write(
+        &file_oversized,
+        "a".repeat((mdkg_api::mail::MAX_BODY + 1024) as usize),
+    )
+    .expect("write oversized");
+    std::fs::create_dir_all(&subdir).expect("mkdir");
+
+    let send_file = |id: &str, text: Vec<String>, path: PathBuf| {
+        f.send(
+            "orchestrator",
+            None,
+            &SendRequest {
+                to: Some(vec!["rev".into()]),
+                kind: "note".into(),
+                id: Some(id.into()),
+                text,
+                text_files: vec![path],
+                ..SendRequest::default()
+            },
+        )
+    };
+
+    let r1 = send_file("lit-nl", Vec::new(), file_nl.clone());
+    assert_eq!(r1.failure, None, "{:?}", r1.diagnostics);
+    assert_eq!(
+        f.parts_of("lit-nl"),
+        json!([{"kind": "text", "text": payload_with_nl}])
+    );
+
+    let r2 = send_file("lit-no-nl", Vec::new(), file_no_nl.clone());
+    assert_eq!(r2.failure, None, "{:?}", r2.diagnostics);
+    assert_eq!(
+        f.parts_of("lit-no-nl"),
+        json!([{"kind": "text", "text": payload_no_nl}])
+    );
+
+    let combo_prefix = "prefix `raw` $(x) $VAR %s \\n";
+    let r3 = send_file("lit-combo", vec![combo_prefix.into()], file_no_nl.clone());
+    assert_eq!(r3.failure, None, "{:?}", r3.diagnostics);
+    assert_eq!(
+        f.parts_of("lit-combo"),
+        json!([
+            {"kind": "text", "text": combo_prefix},
+            {"kind": "text", "text": payload_no_nl},
+        ])
+    );
+
+    let r_empty = send_file("lit-empty", Vec::new(), file_empty);
+    assert_eq!(r_empty.failure, None, "{:?}", r_empty.diagnostics);
+    assert_eq!(
+        f.parts_of("lit-empty"),
+        json!([{"kind": "text", "text": ""}])
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let link = f.root.join("verbatim-link.md");
+        std::os::unix::fs::symlink(&file_nl, &link).expect("symlink");
+        let r_link = send_file("lit-link", Vec::new(), link);
+        assert_eq!(r_link.failure, None, "{:?}", r_link.diagnostics);
+        assert_eq!(
+            f.parts_of("lit-link"),
+            json!([{"kind": "text", "text": payload_with_nl}])
+        );
+
+        let non_utf8 = f
+            .root
+            .join(std::ffi::OsStr::from_bytes(b"literal-\xff-body.md"));
+        match std::fs::write(&non_utf8, payload_no_nl) {
+            Ok(()) => {
+                let r_non_utf8 = send_file("lit-non-utf8-path", Vec::new(), non_utf8);
+                assert_eq!(r_non_utf8.failure, None, "{:?}", r_non_utf8.diagnostics);
+                assert_eq!(
+                    f.parts_of("lit-non-utf8-path"),
+                    json!([{"kind": "text", "text": payload_no_nl}])
+                );
+            }
+            // Filesystems that require valid UTF-8 filenames (e.g. macOS APFS) reject 0xff;
+            // raw-byte preservation without FS I/O is covered by call::tests.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::InvalidInput
+                    || (cfg!(target_os = "macos") && e.raw_os_error() == Some(92)) => {}
+            Err(e) => panic!("write non-utf8 path: {e}"),
+        }
+    }
+
+    let thread_op = mdkg_api::find("msg.thread").expect("thread op");
+    let thread = f.call("rev", None).run(
+        thread_op.name,
+        &Request {
+            op: thread_op.name,
+            body: json!({"target": "lit-nl", "no_mark": true}),
+        },
+    );
+    assert_eq!(thread.failure, None, "{:?}", thread.diagnostics);
+    let msg = &thread.data.expect("thread data")["messages"][0];
+    assert_eq!(msg["parts"][0]["text"], payload_with_nl);
+    assert_eq!(msg["text"], payload_with_nl);
+
+    let delivered_before = f.delivered();
+    assert_eq!(
+        refusal(&send_file("too-big", Vec::new(), file_oversized)),
+        "msg.too_large"
+    );
+    assert_eq!(
+        refusal(&send_file("bad-utf8", Vec::new(), file_bad_utf8)),
+        "io.read_failed"
+    );
+    assert_eq!(
+        refusal(&send_file("dir-input", Vec::new(), subdir)),
+        "io.read_failed"
+    );
+    #[cfg(unix)]
+    {
+        let fifo = f.root.join("no-writer.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo");
+        assert_eq!(
+            refusal(&send_file("fifo-input", Vec::new(), fifo)),
+            "io.read_failed"
+        );
+    }
+    assert_eq!(
+        f.delivered(),
+        delivered_before,
+        "failed text-file reads write zero rows"
+    );
+}
+
+#[test]
+fn store_opening_handler_preserves_version_codes_and_upgrade_notices() {
+    let run_op =
+        |root: &std::path::Path, opts: OpenOptions, op_name: &str, actor: &str, body: Value| {
+            let op = mdkg_api::find(op_name).expect(op_name);
+            let graph = Kernel::new(Options::default())
+                .open_for(root, opts, op, &CallInputs::default())
+                .expect("open_for");
+            let call = graph
+                .call_via_with(
+                    Caller {
+                        actor: None,
+                        ..Caller::this_process()
+                    },
+                    Some(actor.to_owned()),
+                    Transport::Library,
+                    None,
+                    CallInputs::default(),
+                )
+                .expect("call");
+            call.run(op.name, &Request { op: op.name, body })
+        };
+    let set_meta = |store_path: &std::path::Path, key: &str, val: &str| {
+        rusqlite::Connection::open(store_path)
+            .expect("open sqlite")
+            .execute("UPDATE meta SET value = ?1 WHERE key = ?2", [val, key])
+            .expect("update meta");
+    };
+
+    // 1. Newer schema -> coord.store_too_new across all 6 StoreOpening::Handler mail/channel ops.
+    let newer = Fixture::new();
+    let seed = newer.send_json(
+        "orchestrator",
+        json!({"id": "seed", "to": "rev", "kind": "note", "text": "ok"}),
+    );
+    assert_eq!(seed.failure, None);
+    let body_file = newer.root.join("import.md");
+    std::fs::write(&body_file, "hello").expect("write body");
+    let newer_store = newer.root.join(".git/mdkg/coord.sqlite");
+    set_meta(&newer_store, "schema", "99");
+    let before = std::fs::read(&newer_store).expect("read sqlite");
+    for (op_name, body) in [
+        (
+            "msg.send",
+            json!({"to": ["rev"], "kind": "note", "text": "x"}),
+        ),
+        ("msg.forward", json!({"ids": ["seed"], "to": ["rev"]})),
+        (
+            "msg.import",
+            json!({
+                "to": ["rev"],
+                "kind": "note",
+                "from": "peer",
+                "file": body_file.to_str().unwrap()
+            }),
+        ),
+        (
+            "msg.relay_in",
+            json!({
+                "source_graph": "0192f3a0-0000-7000-8000-000000000009",
+                "source_id": "src-1",
+                "from": "peer",
+                "to": "rev",
+                "kind": "note",
+                "text_file": body_file.to_str().unwrap()
+            }),
+        ),
+        ("channel.create", json!({"name": "dev", "member": ["rev"]})),
+        ("channel.join", json!({"name": "dev", "member": ["rev"]})),
+    ] {
+        let r = run_op(
+            &newer.root,
+            OpenOptions::default(),
+            op_name,
+            "orchestrator",
+            body,
+        );
+        assert_eq!(
+            refusal(&r),
+            "coord.store_too_new",
+            "{op_name} must preserve coord.store_too_new: {:?}",
+            r.diagnostics
+        );
+    }
+    assert_eq!(std::fs::read(&newer_store).expect("read sqlite"), before);
+
+    // 2. Older schema with Upgrade::Refuse -> coord.store_upgrade_needed (not coord.store_failed).
+    let refused = Fixture::new();
+    assert_eq!(
+        refused
+            .send_json(
+                "orchestrator",
+                json!({"id": "seed", "to": "rev", "kind": "note", "text": "ok"}),
+            )
+            .failure,
+        None
+    );
+    let refused_store = refused.root.join(".git/mdkg/coord.sqlite");
+    set_meta(&refused_store, "msg_schema", "2");
+    for (op_name, body) in [
+        (
+            "msg.send",
+            json!({"to": ["rev"], "kind": "note", "text": "x"}),
+        ),
+        ("msg.forward", json!({"ids": ["seed"], "to": ["rev"]})),
+        ("channel.create", json!({"name": "dev", "member": ["rev"]})),
+    ] {
+        let r = run_op(
+            &refused.root,
+            OpenOptions::default().upgrade(mdkg_api::Upgrade::Refuse),
+            op_name,
+            "orchestrator",
+            body,
+        );
+        assert_eq!(
+            refusal(&r),
+            "coord.store_upgrade_needed",
+            "{op_name} must preserve coord.store_upgrade_needed: {:?}",
+            r.diagnostics
+        );
+    }
+
+    // 3. Older schema with Upgrade::Allow attaches coord.store_upgraded + backup path on BOTH
+    //    success (msg.send) and later handler failure (channel.join unknown room, msg.forward missing id).
+    for (op_name, body, expect_ok) in [
+        (
+            "msg.send",
+            json!({"to": ["rev"], "kind": "note", "text": "upgraded"}),
+            true,
+        ),
+        (
+            "channel.join",
+            json!({"name": "no-such-room", "member": ["rev"]}),
+            false,
+        ),
+        (
+            "msg.forward",
+            json!({"ids": ["missing-id"], "to": ["rev"]}),
+            false,
+        ),
+    ] {
+        let up = Fixture::new();
+        assert_eq!(
+            up.send_json(
+                "orchestrator",
+                json!({"id": "seed", "to": "rev", "kind": "note", "text": "ok"}),
+            )
+            .failure,
+            None
+        );
+        let up_store = up.root.join(".git/mdkg/coord.sqlite");
+        set_meta(&up_store, "msg_schema", "2");
+        let r = run_op(
+            &up.root,
+            OpenOptions::default().allow_store_upgrade(true),
+            op_name,
+            "orchestrator",
+            body,
+        );
+        assert_eq!(
+            r.failure.is_none(),
+            expect_ok,
+            "{op_name}: {:?}",
+            r.diagnostics
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == "coord.store_upgraded" && d.message.contains(".pre-")),
+            "{op_name} must attach coord.store_upgraded with backup path: {:?}",
+            r.diagnostics
+        );
+    }
+}
+
 #[path = "../../mdkg-git/tests/support/git.rs"]
 mod test_git;

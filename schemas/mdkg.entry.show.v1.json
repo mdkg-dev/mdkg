@@ -192,7 +192,7 @@
           "$ref": "#/$defs/Verified"
         },
         "attested": {
-          "description": "A finding's, or an unmet requirement's, latest attestation by one\nwho may fix it, that every fix commit is in its head `sha` (K6,\nK6c): never a verify, nor a requirement met.",
+          "description": "A finding's, or an unmet requirement's, latest attestation by one\nwho may fix it, that every fix commit is in its head `sha`: never a\nverify, nor a requirement met.",
           "$ref": "#/$defs/Attested"
         },
         "recorded": {
@@ -880,6 +880,7 @@
         "api.cursor_reset",
         "api.cursor_foreign",
         "api.cursor_expired",
+        "api.idle_wal_unsupported",
         "usage.empty_query",
         "usage.bad_limit",
         "usage.unsupported_type",
@@ -1046,6 +1047,7 @@
         "msg.id_reused",
         "msg.no_recipients",
         "msg.recipient_unknown",
+        "recipient.flag_shaped",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",

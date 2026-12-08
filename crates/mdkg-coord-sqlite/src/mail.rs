@@ -34,12 +34,15 @@ use crate::store::{Store, StoreError};
 
 pub mod answered;
 mod fault;
+mod inbox;
+mod page;
 mod park;
 mod retention;
 pub use fault::{
     CLEAR_RECORD, FAULT_SCHEMA, FAULT_SENDER, FaultCleared, FaultOut, FaultSent, FaultTally,
     fault_rows_read,
 };
+use page::page_of;
 pub(crate) use park::PARK_SCHEMA;
 pub use park::{Failed, Fence, PARK_SCHEMA_ID, PARK_SENDER};
 pub use retention::Retention;
@@ -271,6 +274,8 @@ pub struct Message {
     pub deliveries: Vec<Delivery>,
     /// Coordinator-stamped provenance, never taken from a body part.
     pub decision: Option<Value>,
+    /// Node IDs in binding order on thread and channel pages.
+    pub nodes: Vec<String>,
 }
 
 impl Message {
@@ -322,6 +327,12 @@ pub struct InboxQuery {
     /// Leave out deliveries parked after repeated failures
     /// ([`Store::fail_delivery`]): what a wait reads.
     pub unparked: bool,
+    /// Level-triggered unacked wait: surface unacked deliveries regardless
+    /// of `after`, flooring returned `cursor` at `after`.
+    pub level_unacked: bool,
+    /// Order `handoff` and `question` messages ahead of other kinds,
+    /// keeping `seq ASC` within each group.
+    pub prioritize_urgent: bool,
 }
 
 /// A message as a listing showed it, for [`Store::mark_shown`]: the
@@ -422,6 +433,8 @@ pub enum MailError {
     /// part of. Uniform, and names neither.
     NotInConversation,
     NoRecipients,
+    /// A recipient or channel member begins with `-` (looks like a CLI flag).
+    FlagShapedRecipient,
     /// A sender that isn't `mdkg:` used a reserved `fault.` id, as the
     /// message id or as a new conversation (A26).
     ReservedId,
@@ -431,61 +444,6 @@ pub enum MailError {
     Store(StoreError),
     /// The send's flow (A23 to A25) was refused.
     Ledger(LedgerError),
-}
-
-impl std::fmt::Display for MailError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::IdReused(id) => write!(f, "message id {id} is taken by a different message"),
-            Self::UnknownRoom(r) => write!(f, "no channel {r}"),
-            Self::UnknownMessage(id) => write!(f, "no message {id}"),
-            Self::UnknownContext(c) => write!(f, "no message or context {c}"),
-            Self::RoomExists(r) => write!(f, "channel {r} already exists"),
-            Self::NotMember { room, actor } => {
-                write!(f, "{actor} isn't a member of channel {room}")
-            }
-            Self::Absent { room, mailbox } => {
-                write!(f, "{mailbox} isn't a member of channel {room}")
-            }
-            Self::HumanMember(m) => write!(f, "only {m} can remove {m} from a channel"),
-            Self::MailboxNotHeld { .. } => write!(f, "you don't hold that mailbox"),
-            Self::NotHolder(id) => write!(f, "none of your mailboxes received {id}"),
-            Self::NotShown(id) => write!(f, "{id} hasn't been shown to you yet"),
-            Self::Cancelled => write!(f, "the call was cancelled, so nothing was written"),
-            Self::Fenced => write!(
-                f,
-                "the attempt's watch holder was displaced, so nothing was written"
-            ),
-            Self::NoRecipients => write!(f, "the message has no recipients"),
-            Self::NotInConversation => write!(f, "that conversation isn't one you're part of"),
-            Self::ReservedId => write!(f, "fault.* message ids are reserved to mdkg"),
-            Self::Integrity(id) => {
-                write!(f, "message {id} is under a fault's id but isn't that fault")
-            }
-            Self::Store(e) => write!(f, "{e}"),
-            Self::Ledger(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for MailError {}
-
-impl From<rusqlite::Error> for MailError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Store(StoreError::Sqlite(e))
-    }
-}
-
-impl From<serde_json::Error> for MailError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Store(StoreError::Json(e))
-    }
-}
-
-impl From<StoreError> for MailError {
-    fn from(e: StoreError) -> Self {
-        Self::Store(e)
-    }
 }
 
 /// The digest of a send request: everything the sender asked for, in
@@ -838,32 +796,6 @@ pub struct Page {
     pub newest: bool,
 }
 
-/// One page of messages whose `column` (context_id or room) is `value`,
-/// oldest first.
-fn page_of(
-    tx: &Transaction<'_>,
-    column: &str,
-    value: &str,
-    page: Page,
-) -> Result<Vec<Message>, MailError> {
-    let order = if page.newest { "DESC" } else { "ASC" };
-    let sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
-         WHERE m.{column} = ?1 AND m.seq > ?3 ORDER BY m.seq {order} LIMIT ?2"
-    );
-    let mut stmt = tx.prepare(&sql)?;
-    let cap = page
-        .limit
-        .map_or(-1, |l| i64::try_from(l).unwrap_or(i64::MAX));
-    let mut messages =
-        heads(&mut stmt.query(params![value, cap, sql_ms(page.after.unwrap_or(0))])?)?;
-    hydrate(tx, &mut messages)?;
-    if page.newest {
-        messages.reverse();
-    }
-    Ok(messages)
-}
-
 fn members_of(conn: &Connection, room: &str) -> Result<Vec<String>, MailError> {
     let mut stmt =
         conn.prepare("SELECT mailbox FROM msg_members WHERE room = ?1 ORDER BY mailbox")?;
@@ -897,41 +829,6 @@ pub(crate) const ANSWER_REFS_SQL: &str =
       AND EXISTS (SELECT 1 FROM msg_deliveries recipient
           WHERE recipient.seq = original.seq
             AND (recipient.mailbox = reply.sender OR recipient.mailbox = reply.via))";
-
-// The answer set is evaluated once per statement, not once per delivery.
-// Filter kinds in SQL before considering answers; ordinary inboxes skip it.
-// A wait's thread, reply and signal predicates (?6 to ?8) are in the same
-// SQL, so a page only ever counts mail they match: an unmatched message
-// never takes a page's place ahead of a later match. With `unparked`, a
-// delivery parked after repeated failures is left out too.
-fn inbox_select(unparked: bool) -> String {
-    let parked = if unparked {
-        "AND NOT EXISTS (SELECT 1 FROM msg_parked p WHERE p.mailbox = d.mailbox AND p.seq = d.seq)"
-    } else {
-        ""
-    };
-    format!(
-        "SELECT DISTINCT d.seq, m.kind, m.room IS NOT NULL, m.sender
-        FROM msg_deliveries d JOIN msg_messages m ON m.seq = d.seq
-        WHERE d.mailbox = ?1 AND d.seq > ?2 AND (?3 OR d.state = 'delivered')
-          AND (?4 IS NULL OR m.room = ?4)
-          AND (NOT ?5 OR (m.kind IN ('question', 'decision') AND m.message_id NOT IN (
-              SELECT message_id FROM ({ANSWER_REFS_SQL})
-          )))
-          AND (?6 IS NULL OR m.context_id = ?6)
-          AND (?7 IS NULL OR EXISTS (SELECT 1 FROM json_each(m.reference_ids) r
-                                     WHERE r.type = 'text' AND r.value = ?7))
-          AND (?8 IS NULL OR m.kind = 'note' AND EXISTS (
-              SELECT 1 FROM msg_bodies b, json_each(b.parts) part
-              WHERE b.seq = m.seq
-                AND json_type(part.value, '$.data.payload') IS NOT NULL
-                AND json_extract(part.value, '$.kind') = 'data'
-                AND json_type(part.value, '$.data.name') = 'text'
-                AND json_extract(part.value, '$.data.name') = ?8
-                AND json_type(part.value, '$.data.version') = 'integer'))
-          {parked}"
-    )
-}
 
 // A channel's default context contains unrelated posts. Follow only the
 // triggering message's explicit ancestors and descendants, across contexts.
@@ -974,6 +871,7 @@ pub(crate) fn message_head(r: &rusqlite::Row<'_>) -> Result<Message, MailError> 
         sent_ms: ms(r.get(11)?),
         deliveries: Vec::new(),
         decision: None,
+        nodes: Vec::new(),
     })
 }
 
@@ -1025,7 +923,7 @@ pub(crate) fn hydrate(conn: &Connection, messages: &mut [Message]) -> Result<(),
 }
 
 /// Every row of a [`MESSAGE_COLUMNS`] query as a message head ([`message_head`]).
-fn heads(rows: &mut rusqlite::Rows<'_>) -> Result<Vec<Message>, MailError> {
+pub(super) fn heads(rows: &mut rusqlite::Rows<'_>) -> Result<Vec<Message>, MailError> {
     let mut messages = Vec::new();
     while let Some(r) = rows.next()? {
         messages.push(message_head(r)?);
@@ -1386,6 +1284,9 @@ fn send_in(
         && message_by_id(tx, c)?.is_some_and(|m| m.context_id != *c)
     {
         return Err(MailError::NotInConversation);
+    }
+    if recipients.iter().any(|m| m.starts_with('-')) {
+        return Err(MailError::FlagShapedRecipient);
     }
     let recipients: BTreeSet<String> = recipients
         .into_iter()
@@ -1891,92 +1792,6 @@ impl Store {
         Ok(found)
     }
 
-    fn inbox_from_resolved(
-        &mut self,
-        q: &InboxQuery,
-        senders: &[String],
-        reader: Option<(&str, Option<&str>)>,
-        unanswered: bool,
-        clock: impl FnOnce() -> u64,
-    ) -> Result<(Inbox, Vec<String>), MailError> {
-        let ttl = self.ttl;
-        let pure = self.pure_reads;
-        let tx = self.read_tx()?;
-        let mut q = q.clone();
-        // The lock may have waited past a role deadline. Bind time only once
-        // the snapshot is acquired, never to the caller's earlier attempt.
-        q.now_ms = clock();
-        if let Some((actor, mailbox)) = reader {
-            q.mailboxes = read_mailboxes_on(&tx, ttl, actor, mailbox, q.now_ms)?;
-        }
-        Self::purge_before_read(&tx, pure, q.now_ms)?;
-        let after = q.after.unwrap_or(0);
-        let mut seqs: Vec<u64> = Vec::new();
-        {
-            let mut stmt = tx.prepare(&inbox_select(q.unparked))?;
-            for mailbox in &q.mailboxes {
-                let rows = stmt.query_map(
-                    params![
-                        mailbox,
-                        sql_ms(after),
-                        q.all,
-                        q.room,
-                        unanswered,
-                        q.thread,
-                        q.reply_to,
-                        q.signal
-                    ],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?;
-                for row in rows {
-                    let (seq, kind, in_room, sender): (i64, String, bool, String) = row?;
-                    let wanted = |kinds: &[String]| kinds.is_empty() || kinds.contains(&kind);
-                    let kind_wanted = if q.kinds.is_empty() {
-                        kind != "receipt"
-                    } else {
-                        q.kinds.contains(&kind)
-                    };
-                    let from = senders.is_empty() || senders.contains(&sender);
-                    if from && kind_wanted && (!in_room || wanted(&q.room_kinds)) {
-                        seqs.push(ms(seq));
-                    }
-                }
-            }
-        }
-        seqs.sort_unstable();
-        seqs.dedup();
-        let more = q.limit.is_some_and(|l| seqs.len() > l);
-        if let Some(limit) = q.limit {
-            seqs.truncate(limit);
-        }
-        // The listed messages in one read, and their acked sets in one
-        // more ([`hydrate`]), however many there are.
-        let mut messages = if seqs.is_empty() {
-            Vec::new()
-        } else {
-            let sql = format!(
-                "SELECT {MESSAGE_COLUMNS} FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
-                 WHERE m.seq IN (SELECT value FROM json_each(?1)) ORDER BY m.seq"
-            );
-            let listed = Value::from(seqs.clone()).to_string();
-            heads(&mut tx.prepare(&sql)?.query(params![listed])?)?
-        };
-        hydrate(&tx, &mut messages)?;
-        Self::mask_after_read(&tx, pure, &mut messages, q.now_ms)?;
-        let event_cursor = crate::events::head_in(&tx)?.encode();
-        tx.commit()?;
-        let cursor = seqs.last().copied().unwrap_or(after);
-        Ok((
-            Inbox {
-                messages,
-                event_cursor,
-                cursor,
-                more,
-            },
-            q.mailboxes,
-        ))
-    }
-
     /// Acks the deliveries of `ids` to any of `mailboxes`, as `actor`.
     /// Mailbox [`ROLE_MAILBOX`] is acked only by its own actor or the live
     /// holder of [`ROLE_MAILBOX_ROLE`], checked once the write lock is held,
@@ -2296,18 +2111,17 @@ impl Store {
             }
             None => typed.to_string(),
         };
-        let id_or_context = resolved.as_str();
-        let context = match message_by_id(&tx, id_or_context)? {
-            Some(m) => m.context_id,
-            None => id_or_context.to_string(),
-        };
-        // Unknown only when nothing at all is in it, not when a page is empty.
-        if !tx
-            .prepare("SELECT 1 FROM msg_messages WHERE context_id = ?1")?
-            .exists(params![context])?
-        {
-            return Err(MailError::UnknownContext(id_or_context.to_string()));
-        }
+        // A message id takes precedence over a context id. Only the page
+        // needs bodies and deliveries.
+        let context = tx
+            .query_row(
+                "SELECT COALESCE(
+                    (SELECT context_id FROM msg_messages WHERE message_id = ?1),
+                    (SELECT context_id FROM msg_messages WHERE context_id = ?1 LIMIT 1))",
+                [&resolved],
+                |r| r.get::<_, Option<String>>(0),
+            )?
+            .ok_or(MailError::UnknownContext(resolved))?;
         let mut messages = page_of(&tx, "context_id", &context, page)?;
         Self::mask_after_read(&tx, pure, &mut messages, now_ms)?;
         let cursor = crate::events::head_in(&tx)?.encode();
@@ -2855,6 +2669,104 @@ mod snapshot_clock_tests {
     thread_local! {
         static LOCK_ATTEMPT: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
     }
+
+    #[test]
+    fn thread_and_channel_pages_read_node_links_once_inside_the_snapshot() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        use std::sync::Mutex;
+
+        let dir = super::snapshot_temp::dir("mail-node-page");
+        let mut store =
+            Store::open_with(&dir.join("coord.sqlite"), 1_000, crate::Upgrade::Allow).unwrap();
+        store.room_create("review", "reader", &[], 1).expect("room");
+        store
+            .conn
+            .execute_batch(
+                "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<102)
+                 INSERT INTO msg_messages(message_id, context_id, kind, sender, room,
+                     reference_ids, digest, request_digest, size, retention, sent_ms)
+                 SELECT 'item-'||n, 'conversation', 'note', 'writer', 'review',
+                     '[]', '', '', 0, 'durable', n FROM numbers;
+                 INSERT INTO msg_links(seq, node_uuid, node_id, entry) VALUES
+                     (2, 'outside', 'task-outside', ''),
+                     (3, 'z', 'task-z', ''),
+                     (3, 'a', 'task-a', ''),
+                     (3, 'entry', 'task-entry', 'F1');",
+            )
+            .expect("message and binding fixtures");
+        store.set_pure_reads();
+        // The authorizer counts preparations. Disable caching so a statement
+        // repeated across a page would be counted on each use.
+        store.conn.set_prepared_statement_cache_capacity(0);
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let captured = actions.clone();
+        store
+            .conn
+            .authorizer(Some(move |context: AuthContext<'_>| {
+                let action = match context.action {
+                    AuthAction::Transaction {
+                        operation: TransactionOperation::Begin,
+                    } => "begin",
+                    AuthAction::Transaction { .. } => "end",
+                    AuthAction::Read {
+                        table_name: "msg_links",
+                        column_name: "node_id",
+                    } => "nodes",
+                    _ => return Authorization::Allow,
+                };
+                captured.lock().unwrap().push(action);
+                Authorization::Allow
+            }))
+            .expect("authorizer");
+
+        for limit in [1, 100] {
+            let page = Page {
+                limit: Some(limit),
+                newest: true,
+                ..Page::default()
+            };
+            for scope in ["thread", "channel", "member"] {
+                let messages = match scope {
+                    "thread" => {
+                        store
+                            .thread_with_cursor("conversation", page, 103)
+                            .unwrap()
+                            .1
+                    }
+                    "channel" => {
+                        store
+                            .channel_messages_with_cursor("review", page, || 103)
+                            .unwrap()
+                            .0
+                    }
+                    _ => {
+                        store
+                            .member_room_messages_for_actor_with_cursor(
+                                "review",
+                                "reader",
+                                page,
+                                || 103,
+                            )
+                            .unwrap()
+                            .0
+                    }
+                };
+                assert_eq!(messages.len(), limit);
+                assert_eq!(
+                    std::mem::take(&mut *actions.lock().unwrap()),
+                    ["begin", "nodes", "end"],
+                    "{scope}, {limit} messages",
+                );
+                if limit == 100 {
+                    assert_eq!(messages[0].seq, 3);
+                    assert_eq!(messages[0].nodes, ["task-z", "task-a"]);
+                    assert!(messages[1].nodes.is_empty());
+                }
+                assert!(messages.last().unwrap().nodes.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn a_full_database_rolls_back_send_and_shown_and_recovers_with_the_same_id() {
         let dir = super::snapshot_temp::dir("mail-capacity");
@@ -3106,6 +3018,87 @@ mod snapshot_clock_tests {
             read_result.unwrap();
         }
     }
+
+    #[test]
+    fn inbox_and_thread_pages_read_ack_times_once() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let dir = super::snapshot_temp::dir("mail-ack-page");
+        let mut store =
+            Store::open_with(&dir.join("coord.sqlite"), 1_000, crate::Upgrade::Allow).unwrap();
+        store.conn.execute_batch(
+            "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<100)
+             INSERT INTO msg_messages(message_id, context_id, kind, sender,
+                 reference_ids, digest, request_digest, size, retention, sent_ms)
+             SELECT 'item-'||n, 'conversation', 'note', 'writer',
+                 '[]', '', '', 0, 'durable', n FROM numbers;
+             INSERT INTO msg_deliveries(seq, mailbox, state, acked_by, acked_ms)
+             SELECT seq, 'reader', 'acked', 'reader', 1000+seq FROM msg_messages;",
+        ).expect("message and ack fixtures");
+        store.set_pure_reads();
+        // Count preparations even when the same statement is used repeatedly.
+        store.conn.set_prepared_statement_cache_capacity(0);
+        let reads = Arc::new(AtomicU64::new(0));
+        let captured = reads.clone();
+        store
+            .conn
+            .authorizer(Some(move |context: AuthContext<'_>| {
+                if matches!(
+                    context.action,
+                    AuthAction::Read {
+                        table_name: "msg_deliveries",
+                        column_name: "acked_ms",
+                    }
+                ) {
+                    captured.fetch_add(1, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }))
+            .expect("authorizer");
+
+        let check_page = |messages: &[Message], limit| {
+            assert_eq!(messages.len(), limit);
+            for message in messages {
+                assert_eq!(message.deliveries[0].acked_ms, Some(1_000 + message.seq));
+            }
+        };
+        for limit in [1, 100] {
+            let page = Page {
+                limit: Some(limit),
+                ..Page::default()
+            };
+            for target in ["conversation", "item-1"] {
+                let (context, messages, _) = store
+                    .thread_with_cursor(target, page, 2_000)
+                    .expect("thread");
+                assert_eq!(context, "conversation");
+                assert_eq!(
+                    reads.swap(0, Ordering::Relaxed),
+                    1,
+                    "thread opened by {target}, {limit} messages"
+                );
+                check_page(&messages, limit);
+            }
+            let inbox = store
+                .inbox(&InboxQuery {
+                    mailboxes: vec!["reader".into()],
+                    all: true,
+                    limit: Some(limit),
+                    now_ms: 2_000,
+                    ..InboxQuery::default()
+                })
+                .expect("inbox");
+            assert_eq!(
+                reads.swap(0, Ordering::Relaxed),
+                1,
+                "inbox, {limit} messages"
+            );
+            check_page(&inbox.messages, limit);
+        }
+        let message = store.message("item-1", 2_000).expect("one message by id");
+        assert_eq!(message.deliveries[0].acked_ms, Some(1_001));
+        assert_eq!(reads.load(Ordering::Relaxed), 1, "one message by id");
+    }
 }
 
 #[cfg(test)]
@@ -3125,17 +3118,19 @@ mod pending_cost_tests {
                 CASE WHEN x%10=1 AND x>1 THEN json_array('item-'||(x-1)) ELSE '[]' END,
                 '', '', 0, 'durable', x FROM n;
             INSERT INTO msg_deliveries(seq,mailbox,state) SELECT seq,'reader','acked' FROM msg_messages;").unwrap();
-        let mut stmt = conn.prepare(&inbox_select(false)).unwrap();
+        let mut stmt = conn
+            .prepare(&inbox::inbox_select(false, false, false))
+            .unwrap();
         let mut rows = stmt
             .query(params![
                 "reader",
+                None::<&str>,
+                true,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
                 0,
-                true,
-                None::<&str>,
-                true,
-                None::<&str>,
-                None::<&str>,
-                None::<&str>
+                true
             ])
             .unwrap();
         let mut count = 0;

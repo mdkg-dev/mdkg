@@ -67,12 +67,12 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
             // Typed: its file paths have no JSON form. A routed checkout
             // (REACH1) reads its files here and sends their contents as
             // JSON, keeping a lost answer's `outcome: unknown`.
-            let r = match send_request(a) {
-                req if crate::remote::route_for(op).is_some() => match req.inlined() {
+            let r = match (send_request(a), crate::remote::route_for(op)) {
+                (req, Some(route)) => match req.inlined_for(Some(&route.graph_id)) {
                     Ok(req) => run(op, &req, global),
                     Err(e) => Report::failed(e),
                 },
-                req => as_json(typed_call::<_, mdkg_api::mail::SendData>(
+                (req, None) => as_json(typed_call::<_, mdkg_api::mail::SendData>(
                     op,
                     req,
                     global.clone(),
@@ -113,7 +113,7 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
                 channel_kind: f.room_kind.clone(),
                 room_kind: Vec::new(),
                 from: f.from.clone(),
-                after: f.after,
+                after: a.after,
                 limit: f.limit,
                 all: a.all,
                 no_mark: a.no_mark,
@@ -122,6 +122,7 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
                 // marks it itself.
                 defer_mark: a.defer_mark || marks,
                 lease_requests: a.lease_requests,
+                no_reminders: a.no_reminders,
             };
             let r = typed::<InboxData>(op, run(op, &req, global));
             let listed = listed(r.data.iter().flat_map(|d| &d.messages));
@@ -143,7 +144,7 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
                 channel_kind: f.room_kind.clone(),
                 room_kind: Vec::new(),
                 from: f.from.clone(),
-                after: f.after,
+                after: a.after,
                 limit: f.limit,
                 timeout: Some(a.timeout),
                 watch: a.watch.clone(),

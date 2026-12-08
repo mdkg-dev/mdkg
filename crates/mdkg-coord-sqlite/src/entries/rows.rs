@@ -143,6 +143,11 @@ pub(super) struct Step<'a> {
     /// The commit it was checked at: a verify's, reopen's or req's `at`.
     pub(super) at_sha: Option<String>,
     pub(super) note: Option<String>,
+    /// The exact `--path` arguments given on an explicit `fix`/`supersede` op
+    /// (`Some(vec![])` when none were passed), kept in the `entry.change` log
+    /// body so idempotent retry matching never confuses inherited scope with
+    /// the latest request's own arguments.
+    pub(super) fix_paths: Option<Vec<String>>,
 }
 
 /// Writes one transition's `entry_events` row and its log record, and
@@ -187,10 +192,13 @@ pub(super) fn record(
             }),
         ),
     };
-    let body = match body {
+    let mut body = match body {
         Value::Object(m) => m,
         _ => Map::new(),
     };
+    if let Some(fix_paths) = step.fix_paths {
+        body.insert("fix_paths".into(), json!(fix_paths));
+    }
     let (log_seq, _) = crate::log::append(tx, c.actor, kind, subject, body)?;
     tx.execute(
         "INSERT INTO entry_events (node_uuid, entry_id, op, from_state, to_state, actor, at_ms,
@@ -322,5 +330,6 @@ pub(super) fn plain<'a>(op: &'a str, note: Option<String>) -> Step<'a> {
         sha: None,
         at_sha: None,
         note,
+        fix_paths: None,
     }
 }

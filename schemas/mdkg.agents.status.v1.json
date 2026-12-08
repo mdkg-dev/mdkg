@@ -353,7 +353,7 @@
           "type": "string"
         },
         "code_base": {
-          "description": "A worker's branch against mainRef (ref mode, G15): absent when\nthere's no mainRef here, or no worktree yet.",
+          "description": "A worker's branch against mainRef (ref mode): absent when\nthere's no mainRef here, or no worktree yet.",
           "anyOf": [
             {
               "$ref": "#/$defs/CodeBase"
@@ -2458,6 +2458,7 @@
         "api.cursor_reset",
         "api.cursor_foreign",
         "api.cursor_expired",
+        "api.idle_wal_unsupported",
         "usage.empty_query",
         "usage.bad_limit",
         "usage.unsupported_type",
@@ -2624,6 +2625,7 @@
         "msg.id_reused",
         "msg.no_recipients",
         "msg.recipient_unknown",
+        "recipient.flag_shaped",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",

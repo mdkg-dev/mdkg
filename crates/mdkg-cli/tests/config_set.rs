@@ -1837,3 +1837,31 @@ fn the_config_writer_upgrades_the_store_only_when_its_host_allows() {
         );
     }
 }
+
+/// `config set mail.unacked_alert_secs` accepts `null`, `0`, and `1..=604800`,
+/// and refuses invalid values with `config.invalid` without echoing raw input.
+#[test]
+fn mail_unacked_alert_secs_config_set_validates_and_sanitizes_errors() {
+    let s = Scratch::new();
+    s.checkout_mode();
+    for ok_val in ["60", "0", "null", "604800", "900"] {
+        let (code, out) = s.mdkg(&["config", "set", "mail.unacked_alert_secs", ok_val, "--json"]);
+        assert_eq!(code, 0, "{ok_val}: {out}");
+    }
+    let secret = "SECRET_MAIL_CFG_VALUE";
+    for bad_val in ["-1", "604801", "1.5", "true", &format!(r#""{secret}""#)] {
+        let (code, out) = s.mdkg(&[
+            "config",
+            "set",
+            "mail.unacked_alert_secs",
+            bad_val,
+            "--json",
+        ]);
+        assert_ne!(code, 0, "{bad_val}: {out}");
+        assert_eq!(out["diagnostics"][0]["code"], "config.invalid", "{out}");
+        assert!(
+            !out.to_string().contains(secret),
+            "invalid config error echoed raw input: {out}"
+        );
+    }
+}

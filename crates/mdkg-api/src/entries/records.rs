@@ -190,8 +190,8 @@ pub struct EntryRecord {
     #[schemars(with = "Verified")]
     pub verified: Option<Verified>,
     /// A finding's, or an unmet requirement's, latest attestation by one
-    /// who may fix it, that every fix commit is in its head `sha` (K6,
-    /// K6c): never a verify, nor a requirement met.
+    /// who may fix it, that every fix commit is in its head `sha`: never a
+    /// verify, nor a requirement met.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Attested")]
     pub attested: Option<Attested>,

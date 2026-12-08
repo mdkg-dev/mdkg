@@ -521,7 +521,7 @@ fn kernel_live_stop_audit_preserves_layout_refusals_through_decide() {
     stop.session = Some("s-2".into());
     assert_eq!(builtins::decide(&stop, &host).decision, Verdict::BlockStop);
 
-    // A damaged record is rewritten (KAUDITREC D1): each session it held
+    // A damaged record is rewritten: each session it held
     // is told the refusal once more, then neither a retry nor a later Stop
     // that doesn't say it follows a block (OpenCode's) blocks again.
     let record = fx.0.join(".git/mdkg/hooks/audited/lane-a.json");

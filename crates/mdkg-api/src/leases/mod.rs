@@ -11,6 +11,7 @@ pub mod changeset;
 mod checkout;
 pub mod claim;
 pub mod engine;
+mod expire;
 pub mod graph;
 pub mod holds;
 pub mod inputs;

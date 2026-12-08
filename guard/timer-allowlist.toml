@@ -217,7 +217,7 @@ expires = 2026-12-17
 [[site]]
 file = "crates/mdkg-session/src/bounded.rs"
 functions = { collect_bounded_output = 2, stop = 2 }
-reason = "waits on a bounded command (the launcher's git, the harness's helpers) to exit or pass its limit, and on one being stopped; split from turn.rs's row when the runner moved (C13B); its deadline bounds the TERM grace"
+reason = "waits on a bounded command (the launcher's git, the harness's helpers) to exit or pass its limit, and on one being stopped; split from turn.rs's row when the runner moved; its deadline bounds the TERM grace"
 owner = "task-0192f3a4-0000-7000-8000-00000000a004"
 expires = 2026-12-17
 

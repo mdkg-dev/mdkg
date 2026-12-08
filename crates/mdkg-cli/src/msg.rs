@@ -71,6 +71,18 @@ pub enum MsgCommand {
     /// Compute the current mail digest without marking any message shown.
     Digest(DigestArgs),
     /// Wait for mail; exits 6 if none arrives before the timeout.
+    ///
+    /// An unnamed marking wait is level-triggered and urgent-first (`handoff`
+    /// and `question` ahead of other kinds): unacked matching mail returns
+    /// immediately even at or below `--after`, with `cursor` floored at
+    /// `--after`. Ack returned mail before re-arming; with `--limit`, MCP
+    /// byte-trimming, or `--after` flooring, ack returned message ids
+    /// explicitly rather than `msg ack --through <cursor>`. `--no-mark`,
+    /// `--read-only`, and reading another person's mailbox stay edge-triggered
+    /// (`seq > --after`, oldest first); a named `--watch` is edge-triggered
+    /// from its resolved position (kept position, or resolved prefix when
+    /// filters change, oldest first). Use a named `--watch` when you need an
+    /// attempt token for `--disposition failed` / parking.
     #[command(after_help = examples!("msg wait --timeout 300", "msg wait --after 42 --json", "msg wait --watch mail --after 42 --json", "msg wait --watch mail --done --json"))]
     Wait(WaitArgs),
     /// Ack messages delivered to you.
@@ -210,7 +222,7 @@ pub struct Target {
     #[arg(long = "room", hide = true, conflicts_with_all = ["to", "room"])]
     legacy_room: Option<String>,
     /// Send to these mailboxes (comma-separated or repeated).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     to: Vec<String>,
 }
 
@@ -352,11 +364,6 @@ pub struct Filters {
     /// commas (`--from a-mail,orchestrator`).
     #[arg(long, value_delimiter = ',')]
     from: Vec<String>,
-    /// Only mail after this cursor (the `cursor` a previous call returned).
-    /// A cursor covers the mailboxes it was issued for: after taking a role,
-    /// read once without `--after` to see the role's backlog.
-    #[arg(long)]
-    after: Option<u64>,
     /// At most this many messages (1 or more).
     #[arg(long, allow_negative_numbers = true)]
     limit: Option<i64>,
@@ -366,6 +373,11 @@ pub struct Filters {
 pub struct InboxArgs {
     #[command(flatten)]
     filters: Filters,
+    /// Only mail after this cursor (the `cursor` a previous call returned).
+    /// A cursor covers the mailboxes it was issued for: after taking a role,
+    /// read once without `--after` to see the role's backlog.
+    #[arg(long)]
+    after: Option<u64>,
     /// Acked mail too.
     #[arg(long)]
     all: bool,
@@ -376,7 +388,7 @@ pub struct InboxArgs {
     /// writes shown marks and purges due bodies); with `--lease-requests`
     /// a stale lease request may still open a writer to send its reminder.
     #[arg(long)]
-    no_mark: bool,
+    pub(crate) no_mark: bool,
     /// Record that exactly these messages reached you, each as
     /// `<seq>/<digest>/<id>` from a `--no-mark` listing, so you may ack
     /// them; list nothing. For a reader that delivers only some of what it
@@ -395,6 +407,9 @@ pub struct InboxArgs {
     /// them).
     #[arg(long)]
     lease_requests: bool,
+    /// For dry-run previews: list lease requests without delivering reminders.
+    #[arg(long, hide = true)]
+    no_reminders: bool,
     /// Print JSON.
     #[arg(long)]
     json: bool,
@@ -467,6 +482,13 @@ pub struct ListArgs {
 pub struct WaitArgs {
     #[command(flatten)]
     filters: Filters,
+    /// Cursor floor for unnamed marking waits (unacked mail at or below it
+    /// still returns); edge-triggered cursor (`seq > --after`) for `--no-mark`,
+    /// `--read-only`, and reading another person's mailbox; kept position for
+    /// `--watch` before resolving its prefix. After taking a role, read once
+    /// without `--after` to see the role's backlog.
+    #[arg(long)]
+    after: Option<u64>,
     /// Give up after this many seconds (exit 6).
     #[arg(long, default_value_t = 600)]
     timeout: u64,
@@ -480,7 +502,7 @@ pub struct WaitArgs {
     /// arms the watch stays with the process that ran them while it runs
     /// (a server's, when the command is served), until --done.
     #[arg(long, value_name = "NAME")]
-    watch: Option<String>,
+    pub(crate) watch: Option<String>,
     /// With --watch: complete the watch instead of waiting, releasing the
     /// lease this process (or the server serving it) keeps between arms,
     /// so the next waiter takes it at once.
@@ -498,7 +520,7 @@ pub struct WaitArgs {
     signal: Option<String>,
     /// List without counting as shown (see `inbox --no-mark`).
     #[arg(long)]
-    no_mark: bool,
+    pub(crate) no_mark: bool,
     /// For the MCP server: list without marking, which it does itself
     /// once its reply is out. Unlike --no-mark the read is a normal one,
     /// so bodies past their retention are purged.
@@ -609,7 +631,7 @@ pub struct ThreadArgs {
     member: bool,
     /// List without counting as shown (see `inbox --no-mark`).
     #[arg(long)]
-    no_mark: bool,
+    pub(crate) no_mark: bool,
     /// For the MCP server: list without marking, which it does itself
     /// once its reply is out. Unlike --no-mark the read is a normal one,
     /// so bodies past their retention are purged.
@@ -657,7 +679,7 @@ pub struct RoomArgs {
     /// The channel's name: lowercase letters, digits, `.`, `_` and `-`.
     name: String,
     /// Mailboxes to add or remove instead of (for create: besides) you.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     member: Vec<String>,
     /// Print JSON.
     #[arg(long)]
@@ -818,6 +840,9 @@ fn print_message(m: &MessageRecord) {
         .collect();
     if !pending.is_empty() {
         println!("  unacked by {}", pending.join(", "));
+    }
+    if let Some(age) = m.overdue_age_secs {
+        println!("  overdue unacked: {age}s");
     }
     match &m.parts {
         None => println!("  (body purged; {} {} bytes)", m.digest, m.size),
@@ -1053,6 +1078,55 @@ fn print_channels(d: &Value) {
                 members.join(", ")
             );
         }
+    }
+}
+
+/// Pure recipient/member preflight before ref-mode binding or store open.
+pub(crate) fn preflight_cli_recipients(
+    command: &crate::Command,
+    checkout: &std::path::Path,
+    actor_flag: Option<&str>,
+    caller_actor: Option<&str>,
+) -> Result<(), GraphError> {
+    use crate::Command::{Channel, Msg, Room};
+    match command {
+        Msg(MsgCommand::Send(a)) => a
+            .target
+            .to
+            .iter()
+            .try_for_each(|m| check_recipient(m, None)),
+        Msg(MsgCommand::Forward(a)) => a
+            .target
+            .to
+            .iter()
+            .try_for_each(|m| check_recipient(m, None)),
+        Msg(MsgCommand::Import(a)) => a
+            .target
+            .to
+            .iter()
+            .try_for_each(|m| check_recipient(m, None)),
+        Msg(MsgCommand::RelayIn(a)) => check_new_mailbox(&a.to),
+        Channel(RoomCommand::Create(a) | RoomCommand::Join(a))
+        | Room(RoomCommand::Create(a) | RoomCommand::Join(a)) => {
+            if matches!(
+                command,
+                Channel(RoomCommand::Create(_)) | Room(RoomCommand::Create(_))
+            ) || a.member.is_empty()
+            {
+                let effective = mdkg_ops::caller::named(actor_flag, caller_actor)
+                    .map(|(a, _)| a)
+                    .or_else(|| {
+                        crate::coord::Repo::open(checkout)
+                            .ok()
+                            .map(|r| r.actor(actor_flag.map(str::to_owned)))
+                    });
+                if let Some(actor) = effective.as_deref() {
+                    mdkg_api::actor::check_not_flag_shaped(actor)?;
+                }
+            }
+            a.member.iter().try_for_each(|m| check_new_mailbox(m))
+        }
+        _ => Ok(()),
     }
 }
 

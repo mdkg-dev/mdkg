@@ -70,6 +70,11 @@ pub struct CallInputs {
     /// client goes away or serve stops, and MCP cancels at the client's
     /// request. With `None` (the default), the wait has no external cancel.
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Optional deadline for a call that waits before returning readiness
+    /// (such as K8's idle-WAL watch open loop, N4). When the deadline passes
+    /// before readiness, the open returns `api.draining`. `None` (the default)
+    /// waits until ready or cancelled.
+    pub deadline: Option<std::time::Instant>,
     /// Whether the interface builds this call right after opening its
     /// graph, with nothing between: the call then takes what the open's
     /// store check found instead of checking the store again, as each
@@ -525,7 +530,11 @@ impl Call {
     /// this process's. A relative path from a caller whose folder isn't
     /// known names nothing, and is refused.
     pub(crate) fn caller_path(&self, path: &str) -> Result<PathBuf, GraphError> {
-        let path = Path::new(path);
+        self.caller_path_buf(Path::new(path))
+    }
+
+    /// [`Self::caller_path`] preserving raw OS path bytes (never lossy UTF-8).
+    pub(crate) fn caller_path_buf(&self, path: &Path) -> Result<PathBuf, GraphError> {
         if path.is_absolute() {
             return Ok(path.to_path_buf());
         }
@@ -846,6 +855,18 @@ impl Call {
         let graph = self.graph()?;
         let snap = self.take_snapshot(graph.store()?);
         graph.open_store_for_read(snap)
+    }
+
+    /// Runs `read` on a scoped read-only store without creating, upgrading,
+    /// recovering, or adding WAL/SHM side files to a cold store (`Ok(None)`
+    /// when absent).
+    pub(crate) fn with_read_only_store<T>(
+        &self,
+        read: impl FnMut(&mut Store) -> Result<T, GraphError>,
+    ) -> Result<Option<T>, GraphError> {
+        let graph = self.graph()?;
+        let snap = self.take_snapshot(graph.store()?);
+        graph.with_store_for_read(snap, read)
     }
 
     /// [`run`](Self::run) for a linked host that holds the typed request
@@ -1188,5 +1209,30 @@ mod tests {
         for name in ["msg.send", "goal.current", "node.new"] {
             assert!(!is_ledger(op(name)), "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn caller_path_buf_preserves_non_utf8_bytes_without_fs_io() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::path::{Path, PathBuf};
+        let base = PathBuf::from(OsStr::from_bytes(b"/tmp/caller-\xfe-dir"));
+        let rel = Path::new(OsStr::from_bytes(b"sub/literal-\xff-body.md"));
+        let caller = crate::Caller {
+            cwd: Some(base.clone()),
+            ..crate::Caller::this_process()
+        };
+        let call = crate::Kernel::new(crate::Options::default())
+            .at(Path::new("."), crate::OpenOptions::default())
+            .unwrap()
+            .call(caller)
+            .unwrap();
+        let resolved = call.caller_path_buf(rel).unwrap();
+        assert_eq!(resolved, base.join(rel));
+        assert_eq!(
+            resolved.file_name().unwrap().as_bytes(),
+            b"literal-\xff-body.md"
+        );
     }
 }

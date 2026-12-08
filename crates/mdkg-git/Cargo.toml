@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-git"
-version = "0.7.7"
+version = "0.7.8"
 description = "Shared memory and traffic control for coding agents. Hardened Git commands and trusted worktree primitives. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,7 @@ readme = "README.md"
 # The one shell-word quoting for the SSH and merge-driver commands it
 # writes (P2HELPERS, D3, 2026-11-21). No default features: no id
 # minting, no file reads.
-mdkg-format = { path = "../mdkg-format", version = "0.7.7", default-features = false }
+mdkg-format = { path = "../mdkg-format", version = "0.7.8", default-features = false }
 # Safe NOFOLLOW/NONBLOCK flags for bounded ref-storage config snapshots.
 rustix = { workspace = true, features = ["process"] }
 gix = { workspace = true }

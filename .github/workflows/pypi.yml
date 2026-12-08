@@ -66,6 +66,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      - name: Configure compiler path remapping
+        shell: bash
+        run: |
+          # Broad-to-specific order: rustc and gcc/clang apply the last matching prefix.
+          # Pinned maturin-action mounts the checkout at $GITHUB_WORKSPACE on Linux.
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "RUSTFLAGS=--remap-path-prefix=/root=/build --remap-path-prefix=${HOME}=/build --remap-path-prefix=/io=/workspace --remap-path-prefix=${GITHUB_WORKSPACE}=/workspace --remap-path-prefix=/root/.cargo=/cargo --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/root/.rustup=/rustup --remap-path-prefix=/usr/local/rustup=/rustup" >> "$GITHUB_ENV"
+            echo "CFLAGS=-ffile-prefix-map=/root=/build -ffile-prefix-map=${HOME}=/build -ffile-prefix-map=/io=/workspace -ffile-prefix-map=${GITHUB_WORKSPACE}=/workspace -ffile-prefix-map=/root/.cargo=/cargo -ffile-prefix-map=/usr/local/cargo=/cargo -ffile-prefix-map=/root/.rustup=/rustup -ffile-prefix-map=/usr/local/rustup=/rustup" >> "$GITHUB_ENV"
+          else
+            CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+            RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+            SYSROOT_DIR="$(rustc --print sysroot)"
+            echo "RUSTFLAGS=--remap-path-prefix=${HOME}=/build --remap-path-prefix=${GITHUB_WORKSPACE}=/workspace --remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup --remap-path-prefix=${SYSROOT_DIR}=/rustup" >> "$GITHUB_ENV"
+            echo "CFLAGS=-ffile-prefix-map=${HOME}=/build -ffile-prefix-map=${GITHUB_WORKSPACE}=/workspace -ffile-prefix-map=${CARGO_HOME_DIR}=/cargo -ffile-prefix-map=${RUSTUP_HOME_DIR}=/rustup -ffile-prefix-map=${SYSROOT_DIR}=/rustup" >> "$GITHUB_ENV"
+          fi
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           target: ${{ matrix.target }}
@@ -120,6 +135,7 @@ jobs:
               *"; no FIDO2 in this build: "*) echo "::error::${wheels[0]}: a macOS wheel must keep FIDO2: $line"; exit 1 ;;
             esac
           fi
+          python3 -c 'import re, sys; data = open(sys.argv[1], "rb").read(); ws = sys.argv[2].encode("utf-8"); pats = [rb"(?:/Users/|/home/)[^\x00-\x20/]+/\.(?:cargo|rustup)(?:/|$|[\x00-\x20])", rb"/root/\.(?:cargo|rustup)(?:/|$|[\x00-\x20])", rb"/usr/local/(?:cargo|rustup)(?:/|$|[\x00-\x20])", rb"/io/crates/"]; hits = sum(len(re.findall(p, data)) for p in pats) + (data.count(ws) if ws else 0); sys.exit(f"::error::{sys.argv[1]} embeds {hits} host/container/checkout path(s)") if hits else None' "$bin" "$GITHUB_WORKSPACE"
       # A wheel carries no shared libraries beside the binary: auditwheel
       # would copy in any the binary links outside the manylinux allow-list.
       # One that THIRD_PARTY_NOTICES.md doesn't list (none is) fails the

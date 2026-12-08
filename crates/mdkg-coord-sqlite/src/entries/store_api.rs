@@ -1,7 +1,7 @@
 //! The [`Store`]'s ledger methods: the transactions every interface
 //! reaches the ledger through.
 
-use super::apply::apply_in;
+use super::apply::{apply_in, preflight_fix_in};
 use super::fixes::record_trailer_fixes;
 use super::gate::{
     Containment, Filter, Gate, NodeEntries, NodeSet, OpenCounts, decisions_in_force, evaluate_gate,
@@ -330,38 +330,123 @@ impl Store {
         Ok(matches!(class, Class::Person | Class::Coordinator))
     }
 
+    /// Toggle `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` on this handle so closing a
+    /// non-writing or refused connection never checkpoints an existing WAL.
+    pub fn set_no_ckpt_on_close(&self, on: bool) -> Result<(), crate::store::StoreError> {
+        self.conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            on,
+        )?;
+        Ok(())
+    }
+
+    /// Open `path` for read-only `entry fix` preflight without mutating the
+    /// live store. Supported older schemas (when `upgrade` permits) and hot
+    /// journals open on a hardened [`crate::store::RecoveryCopy`] beside the
+    /// store (`0o600`, under `with_source_gate`, never copying `-shm`), removed
+    /// on drop, while refused upgrade policies keep their exact typed refusal.
+    pub fn open_fix_preflight(
+        path: &std::path::Path,
+        ttl: u64,
+        upgrade: crate::store::Upgrade,
+    ) -> Result<Option<FixPreflight>, crate::store::StoreError> {
+        use crate::store::{StoreError, Upgrade};
+        match Self::open_read_only(path) {
+            Ok(opt) => Ok(opt.map(FixPreflight::direct)),
+            Err(
+                e @ (StoreError::ReadUpgradeRequired { .. } | StoreError::ReadRecoveryRequired(_)),
+            ) if !crate::store_writes_forbidden() => {
+                if let StoreError::ReadUpgradeRequired { from, to } = e {
+                    let managed = matches!(upgrade, Upgrade::Standalone)
+                        && crate::managed::store_managed(path)?;
+                    if let Some(refusal) = upgrade.refusal(managed, from, to) {
+                        return Err(refusal);
+                    }
+                }
+                let copy = crate::store::copy_for_recovery(path)?;
+                let store = Self::open_checked(&copy.0, ttl, upgrade, None)?;
+                if let Some(bak) = store.backup() {
+                    crate::store::remove_copy(bak);
+                }
+                Ok(Some(FixPreflight {
+                    store,
+                    _copy: Some(copy),
+                }))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Read-only preflight for `fix` ops: `Ok(Some(..))` when every op is
+    /// refused or an idempotent no-op; `Ok(None)` when a write is needed.
+    pub fn entry_preflight_fix(
+        &self,
+        changes: &[Change<'_>],
+        env: &dyn Env,
+    ) -> Result<Option<Vec<Result<Applied, EntryError>>>, EntryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        crate::store::check_mail_schema(&tx)?;
+        let mut out = Vec::with_capacity(changes.len());
+        for c in changes {
+            match preflight_fix_in(&tx, c, env) {
+                Ok(Some(a)) => out.push(Ok(a)),
+                Ok(None) => return Ok(None),
+                Err(e) if e.code().is_none() => return Err(e),
+                Err(e) => out.push(Err(e)),
+            }
+        }
+        Ok(Some(out))
+    }
+
     pub fn entry_apply(&mut self, c: &Change<'_>, env: &dyn Env) -> Result<Applied, EntryError> {
         let tx = self.entry_tx()?;
-        let applied = apply_in(&tx, c, env)?;
-        tx.commit()?;
-        Ok(applied)
+        let res = apply_in(&tx, c, env);
+        let wrote = res.as_ref().is_ok_and(|a| !a.changed.is_empty());
+        if wrote {
+            tx.commit()?;
+        } else {
+            drop(tx);
+        }
+        self.set_no_ckpt_on_close(!wrote)?;
+        res
     }
 
     /// Applies ops in order, in one transaction. A refused op doesn't stop
     /// the others and leaves nothing behind (each runs in a savepoint), as
-    /// a ledger block's lines do.
+    /// a ledger block's lines do. Rolls back if nothing mutated the ledger.
     pub fn entry_apply_each(
         &mut self,
         changes: &[Change<'_>],
         env: &dyn Env,
     ) -> Result<Vec<Result<Applied, EntryError>>, EntryError> {
         let mut tx = self.entry_tx()?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(changes.len());
+        let mut wrote = false;
         for c in changes {
             let sp = tx.savepoint()?;
-            let result = apply_in(&sp, c, env);
-            match result {
+            match apply_in(&sp, c, env) {
                 Ok(a) => {
-                    sp.commit()?;
+                    if !a.changed.is_empty() {
+                        sp.commit()?;
+                        wrote = true;
+                    }
                     out.push(Ok(a));
                 }
-                Err(e) => {
+                Err(e) if e.code().is_none() => {
                     drop(sp);
-                    out.push(Err(e));
+                    drop(tx);
+                    self.set_no_ckpt_on_close(true)?;
+                    return Err(e);
                 }
+                Err(e) => out.push(Err(e)),
             }
         }
-        tx.commit()?;
+        if wrote {
+            tx.commit()?;
+        } else {
+            drop(tx);
+        }
+        self.set_no_ckpt_on_close(!wrote)?;
         Ok(out)
     }
 
@@ -373,12 +458,17 @@ impl Store {
         env: &dyn Env,
     ) -> Result<Vec<Applied>, EntryError> {
         let tx = self.entry_tx()?;
-        let mut out = Vec::new();
-        for c in changes {
-            out.push(apply_in(&tx, c, env)?);
+        let res: Result<Vec<_>, _> = changes.iter().map(|c| apply_in(&tx, c, env)).collect();
+        let wrote = res
+            .as_ref()
+            .is_ok_and(|o| o.iter().any(|a| !a.changed.is_empty()));
+        if wrote {
+            tx.commit()?;
+        } else {
+            drop(tx);
         }
-        tx.commit()?;
-        Ok(out)
+        self.set_no_ckpt_on_close(!wrote)?;
+        res
     }
 
     /// One entry.
@@ -869,5 +959,25 @@ impl Store {
             &tx,
             starts,
         )
+    }
+}
+
+/// Read-only (or recovery-copied) store handle for `entry fix` preflight.
+pub struct FixPreflight {
+    pub store: Store,
+    _copy: Option<crate::store::RecoveryCopy>,
+}
+
+impl std::fmt::Debug for FixPreflight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixPreflight")
+            .field("recovery_copy", &self._copy.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FixPreflight {
+    pub fn direct(store: Store) -> Self {
+        Self { store, _copy: None }
     }
 }

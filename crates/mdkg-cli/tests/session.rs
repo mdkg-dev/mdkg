@@ -1288,3 +1288,121 @@ fn session_boot_dispositions_cli_roundtrip_crash_recovery_and_atomicity() {
     let remaining = f.ok(&["session", "list", "--boot-dispositions"]);
     assert_eq!(remaining["sessions"], serde_json::json!([]), "{remaining}");
 }
+
+impl Fixture {
+    /// Ends `id`'s open turn: it waits for an answer.
+    fn wait(&self, inc: u64, id: &str) -> Value {
+        let inc = inc.to_string();
+        self.ok(&[
+            "session",
+            "transition",
+            id,
+            "--to",
+            "waiting",
+            "--reason",
+            "answer",
+            "--incarnation",
+            &inc,
+        ])
+    }
+
+    /// Runs one whole turn of `id`, numbered `turn`.
+    fn turn(&self, inc: u64, id: &str, turn: u64) {
+        self.start(inc, id, &format!("launch-{turn}"));
+        self.running(inc, id, turn);
+        self.wait(inc, id);
+    }
+
+    /// Every page of `session <what>` from `after`, two at a time: each
+    /// row's `key`, and the last cursor.
+    fn pages(
+        &self,
+        what: &str,
+        id: &str,
+        after: Option<String>,
+        key: &str,
+    ) -> (Vec<Value>, String) {
+        let (mut rows, mut at) = (Vec::new(), after);
+        loop {
+            let mut args = vec!["session", what, id, "--limit", "2"];
+            if let Some(c) = &at {
+                args.extend(["--after", c.as_str()]);
+            }
+            let d = self.ok(&args);
+            assert_eq!(d["session"], id, "{d}");
+            let page = d[what].as_array().expect("rows").clone();
+            assert!(page.len() <= 2, "{d}");
+            rows.extend(page.iter().map(|r| r[key].clone()));
+            at = d["cursor"].as_str().map(Into::into);
+            if d["more"] == false {
+                return (rows, at.expect("a cursor"));
+            }
+        }
+    }
+}
+
+/// `session turns` and `session events` page through one session from a
+/// cursor, across processes (each command is one), exactly once each,
+/// and refuse a bad limit or cursor with a typed code.
+#[test]
+fn session_turns_and_events_page_from_a_cursor_across_processes() {
+    let f = Fixture::new();
+    let inc = f.boot("boot-a")["incarnation"].as_u64().unwrap();
+    let a = f.open(inc, "a", None);
+    let b = f.open(inc, "b", None);
+
+    // An empty session: no turns, no cursor.
+    let empty = f.ok(&["session", "turns", &a]);
+    assert_eq!(empty["turns"], serde_json::json!([]), "{empty}");
+    assert!(empty.get("cursor").is_none(), "{empty}");
+    assert_eq!(empty["more"], false, "{empty}");
+
+    for n in 1..=3 {
+        f.turn(inc, &a, n);
+        f.turn(inc, &b, n);
+    }
+    let (turns, turn_at) = f.pages("turns", &a, None, "turn");
+    assert_eq!(turns, [1, 2, 3].map(Value::from));
+    let (events, event_at) = f.pages("events", &a, None, "type");
+    assert_eq!(events.len(), 10, "{events:?}");
+    assert_eq!(events[0], "mdkg.session.planned");
+    assert_eq!(events[1], "mdkg.session.starting");
+
+    // Appended since: on the next page, once.
+    f.turn(inc, &a, 4);
+    let (more, _) = f.pages("turns", &a, Some(turn_at.clone()), "turn");
+    assert_eq!(more, [Value::from(4)]);
+    let (more, last) = f.pages("events", &a, Some(event_at), "type");
+    assert_eq!(
+        more,
+        [
+            "mdkg.session.starting",
+            "mdkg.session.running",
+            "mdkg.session.waiting"
+        ]
+    );
+    let none = f.ok(&["session", "events", &a, "--after", &last]);
+    assert_eq!(none["events"], serde_json::json!([]), "{none}");
+    assert_eq!(none["cursor"], last.as_str(), "{none}");
+
+    // Refusals, each with its code.
+    for limit in ["0", "1001"] {
+        let (v, exit) = f.run(&["session", "turns", &a, "--limit", limit]);
+        assert_eq!(code(&v), "usage.invalid_arguments", "{v}");
+        assert_ne!(exit, 0);
+    }
+    let other = f.ok(&["session", "turns", &b, "--limit", "1"])["cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (v, _) = f.run(&["session", "turns", &a, "--after", &other]);
+    assert_eq!(code(&v), "api.cursor_foreign", "{v}");
+    let (v, _) = f.run(&["session", "events", &a, "--after", "not-a-cursor"]);
+    assert_eq!(code(&v), "api.bad_cursor", "{v}");
+    let (head, tail) = turn_at.split_at(turn_at.len() - 1);
+    let tampered = format!("{head}{}", if tail == "0" { "1" } else { "0" });
+    let (v, _) = f.run(&["session", "turns", &a, "--after", &tampered]);
+    assert_eq!(code(&v), "api.cursor_reset", "{v}");
+    let (v, _) = f.run(&["session", "events", "01a1e500-0000-7000-8000-00000000dead"]);
+    assert_eq!(code(&v), "session.not_found", "{v}");
+}

@@ -1,6 +1,7 @@
 //! A finding's fixes and their verifies: fix records, `Fixes:` trailers
 //! and the checks that a fix is still present at the head verified.
 
+use super::op::Action;
 use super::rounds::{Round, node_rounds, present_rounds, rounds_now, walk_base};
 use super::rows::{Step, bad_transition, load, load_all, plain, transition};
 use super::{
@@ -176,15 +177,15 @@ fn scope_holds(e: &Entry, from: &str, to: &str, env: &dyn Env) -> Result<bool, E
     Ok(true)
 }
 
-/// Declares `paths` as the ones fix commit `sha` fixes finding `e` by
-/// (`entry fix --path`), each one `sha` changed, else refused. Nothing when
-/// `paths` is empty.
+/// Checks that `paths` are all changed by `sha`, and when `write` is true
+/// persists `fix_declared_paths` and the `narrowed_fix_scope` meta marker.
 pub(super) fn declare_paths(
     tx: &Connection,
     e: &mut Entry,
     sha: &str,
     paths: &[String],
     env: &dyn Env,
+    write: bool,
 ) -> Result<(), EntryError> {
     if paths.is_empty() {
         return Ok(());
@@ -198,6 +199,10 @@ pub(super) fn declare_paths(
             commit: Some(sha.to_string()),
         });
     }
+    if !write {
+        return Ok(());
+    }
+    mark_narrowed(tx)?;
     let mut declared = match e.data.get("fix_declared_paths") {
         Some(Value::Object(m)) => m.clone(),
         _ => serde_json::Map::new(),
@@ -205,7 +210,149 @@ pub(super) fn declare_paths(
     declared.insert(sha.to_string(), json!(paths));
     e.data
         .insert("fix_declared_paths".into(), Value::Object(declared));
-    mark_narrowed(tx)
+    Ok(())
+}
+
+type FixEvent = (String, String, Option<String>, Option<String>);
+
+fn log_strs(record: Option<&str>, ptr: &str) -> Option<Vec<String>> {
+    let val: Value = serde_json::from_str(record?).ok()?;
+    let arr = val.pointer(ptr)?.as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
+    )
+}
+
+pub(super) fn resolve_fix_commits(
+    env: &dyn Env,
+    sha: &str,
+    commits: &[String],
+) -> Result<(String, Vec<String>), EntryError> {
+    let sha = env.commit(sha)?;
+    let mut named = vec![sha.clone()];
+    for commit in commits {
+        let full = env.commit(commit)?;
+        if !named.contains(&full) {
+            named.push(full);
+        }
+    }
+    Ok((sha, named))
+}
+
+fn fix_events(tx: &Connection, e: &Entry, limit: i64) -> Result<Vec<FixEvent>, EntryError> {
+    let mut stmt = tx.prepare(
+        "SELECT ev.op, ev.actor, ev.sha, l.record FROM entry_events ev \
+         LEFT JOIN log l ON l.seq = ev.log_seq \
+         WHERE ev.node_uuid = ?1 AND ev.entry_id = ?2 \
+           AND ev.op IN ('fix', 'supersede', 'repoint') ORDER BY ev.seq DESC LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![e.node.uuid, e.id, limit], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn event_matches(
+    (op, actor, ev_sha, rec): &FixEvent,
+    c: &Change<'_>,
+    sha: &str,
+    named: &[String],
+    e: &Entry,
+) -> bool {
+    let Action::Fix {
+        supersede, paths, ..
+    } = &c.op.action
+    else {
+        return false;
+    };
+    let rec_paths: BTreeSet<String> = match rec.as_deref() {
+        Some(r) => log_strs(Some(r), "/body/fix_paths")
+            .or_else(|| log_strs(Some(r), &format!("/body/snapshot/fix_declared_paths/{sha}")))
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        None => declared_paths(e, sha),
+    };
+    let rec_commits = log_strs(rec.as_deref(), "/body/snapshot/fix/commits")
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| ev_sha.clone().into_iter().collect());
+    op == if *supersede { "supersede" } else { "fix" }
+        && actor == c.actor
+        && ev_sha.as_deref() == Some(sha)
+        && rec_commits == named
+        && rec_paths == paths.iter().cloned().collect()
+}
+
+pub(super) fn repeated_fix(
+    tx: &Connection,
+    e: &Entry,
+    c: &Change<'_>,
+    env: &dyn Env,
+) -> Result<Option<String>, EntryError> {
+    let Action::Fix { sha, commits, .. } = &c.op.action else {
+        return Ok(None);
+    };
+    let Some(fix) = e.data.get("fix").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let Some(sha0) = fix.get("sha").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if fix.get("by").and_then(Value::as_str) != Some(c.actor) || fix.get("from").is_some() {
+        return Ok(None);
+    }
+    let (sha, named) = match resolve_fix_commits(env, sha, commits) {
+        Ok(pair) if pair.0 == sha0 => pair,
+        Ok(_) | Err(EntryError::UnknownCommit(_)) => return Ok(None),
+        Err(other) => return Err(other),
+    };
+    let ok = fix_events(tx, e, 1)?
+        .first()
+        .is_some_and(|ev| event_matches(ev, c, &sha, &named, e));
+    Ok(ok.then(|| e.path()))
+}
+
+pub(super) fn stale_reopen_fix(
+    tx: &Connection,
+    e: &Entry,
+    sha: &str,
+    named: &[String],
+    declared: &[String],
+    c: &Change<'_>,
+) -> Result<bool, EntryError> {
+    let Action::Fix {
+        supersede, paths, ..
+    } = &c.op.action
+    else {
+        return Ok(false);
+    };
+    if e.state != "reopened" {
+        return Ok(false);
+    }
+    let gone = e.get_strs("superseded_commits");
+    let all_known = named
+        .iter()
+        .all(|cm| declared.contains(cm) || gone.contains(cm));
+    let wanted: BTreeSet<String> = paths.iter().cloned().collect();
+    if !*supersede {
+        let rescoping = !paths.is_empty()
+            && named.iter().all(|cm| !gone.contains(cm))
+            && declared_paths(e, sha) != wanted;
+        return Ok(all_known
+            && (!rescoping
+                || fix_events(tx, e, -1)?
+                    .iter()
+                    .any(|ev| event_matches(ev, c, sha, named, e))));
+    }
+    Ok(
+        (all_known && declared == named && declared_paths(e, sha) == wanted)
+            || fix_events(tx, e, -1)?
+                .iter()
+                .any(|ev| event_matches(ev, c, sha, named, e)),
+    )
 }
 
 /// Records finding `e` (open or reopened) fixed at `sha`, declaring
@@ -261,8 +408,13 @@ pub(super) fn fixed_at(
     e.data.insert("fix".into(), fix);
     e.data.insert("fix_commits".into(), json!(declared));
     e.data.insert("fixers".into(), json!(fixers));
+    let fix_paths = match &c.op.action {
+        Action::Fix { paths, .. } if trailer.is_none() => Some(paths.clone()),
+        _ => None,
+    };
     let step = Step {
         sha: Some(sha),
+        fix_paths,
         ..plain(op_name, None)
     };
     transition(tx, e, "fixed", step, c)
@@ -270,13 +422,8 @@ pub(super) fn fixed_at(
 
 /// Re-points fixed or verified finding `e`'s fix commit `from` to `to`, for
 /// one of its fixers, a coordinator or a person, when the two commits have
-/// the same tree, as an amend that changed only a commit's identity leaves
-/// them: `to` takes `from`'s place in its fix, its fix commits and its
-/// verification's, and `from` is listed in `superseded_commits`, out of every
-/// check. Its state stays, and no round opens; `repoints` records both
-/// commits and the tree. Commits whose trees differ are refused
-/// ([`EntryError::RepointRefused`]), as is a `from` the finding never
-/// declared. Writes nothing when refused.
+/// the same tree. When `write` is false (preflight), runs every check and
+/// returns `Ok(None)` without mutating `e` or writing to the store.
 pub(super) fn repoint(
     tx: &Connection,
     e: &mut Entry,
@@ -284,7 +431,8 @@ pub(super) fn repoint(
     to: &str,
     c: &Change<'_>,
     env: &dyn Env,
-) -> Result<Changed, EntryError> {
+    write: bool,
+) -> Result<Option<Changed>, EntryError> {
     if !matches!(e.state.as_str(), "fixed" | "verified") {
         return Err(bad_transition(e, "repoint"));
     }
@@ -321,13 +469,6 @@ pub(super) fn repoint(
     if !scope_holds(e, &from, &to, env)? {
         return Err(refused(REPOINT_SCOPE, None));
     }
-    let declared_from = declared_paths(e, &from);
-    if !declared_from.is_empty()
-        && let Some(Value::Object(d)) = e.data.get_mut("fix_declared_paths")
-        && let Some(paths) = d.remove(&from)
-    {
-        d.insert(to.clone(), paths);
-    }
     // `to` in `from`'s place, once.
     let swap = |list: Vec<String>| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -347,6 +488,33 @@ pub(super) fn repoint(
             .map(str::to_string)
             .collect()
     };
+    // An unscoped verification's evidence is its fix commits' paths: read
+    // before preflight returns so unavailable commit trees refuse read-only.
+    let rebuilt_paths = if e.state == "verified" && !watched(e) {
+        e.data
+            .get("verified")
+            .and_then(|v| v.get("fix_paths").map(|_| strs(v.get("fix_commits"))))
+            .map(|commits| {
+                let mut paths = BTreeSet::new();
+                for commit in swap(commits) {
+                    paths.extend(env.commit_paths(&commit)?.0);
+                }
+                Ok::<_, EntryError>(paths)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    if !write {
+        return Ok(None);
+    }
+    let declared_from = declared_paths(e, &from);
+    if !declared_from.is_empty()
+        && let Some(Value::Object(d)) = e.data.get_mut("fix_declared_paths")
+        && let Some(paths) = d.remove(&from)
+    {
+        d.insert(to.clone(), paths);
+    }
     if let Some(Value::Object(fix)) = e.data.get_mut("fix") {
         if fix.get("sha").and_then(Value::as_str) == Some(from.as_str()) {
             fix.insert("sha".into(), json!(to));
@@ -354,27 +522,13 @@ pub(super) fn repoint(
         let commits = swap(strs(fix.get("commits")));
         fix.insert("commits".into(), json!(commits));
     }
-    if let Some(Value::Object(verified)) = e.data.get_mut("verified")
-        && verified.contains_key("fix_commits")
-    {
-        let commits = swap(strs(verified.get("fix_commits")));
-        verified.insert("fix_commits".into(), json!(commits));
-    }
-    // An unscoped verification's evidence is its fix commits' paths: read
-    // again for `to`, which may change others.
-    if e.state == "verified" && !watched(e) {
-        let commits = e
-            .data
-            .get("verified")
-            .and_then(|v| v.get("fix_paths").map(|_| strs(v.get("fix_commits"))));
-        if let Some(commits) = commits {
-            let mut paths = BTreeSet::new();
-            for commit in &commits {
-                paths.extend(env.commit_paths(commit)?.0);
-            }
-            if let Some(Value::Object(verified)) = e.data.get_mut("verified") {
-                verified.insert("fix_paths".into(), json!(paths));
-            }
+    if let Some(Value::Object(verified)) = e.data.get_mut("verified") {
+        if verified.contains_key("fix_commits") {
+            let commits = swap(strs(verified.get("fix_commits")));
+            verified.insert("fix_commits".into(), json!(commits));
+        }
+        if let Some(paths) = rebuilt_paths {
+            verified.insert("fix_paths".into(), json!(paths));
         }
     }
     e.data.insert("fix_commits".into(), json!(swap(declared)));
@@ -399,7 +553,7 @@ pub(super) fn repoint(
         sha: Some(to),
         ..plain("repoint", None)
     };
-    transition(tx, e, &state, step, c)
+    Ok(Some(transition(tx, e, &state, step, c)?))
 }
 
 /// The fixes `fixes` (a range's `Fixes:` trailers for `node`, by finding

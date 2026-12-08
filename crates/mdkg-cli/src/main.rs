@@ -119,7 +119,7 @@ struct Cli {
     /// Eligible commands are `status`, `agents status`, `holds --actor`,
     /// `show`, `list`, `search`, `goal next`, `context show`, `entry standing`,
     /// `orient`, `handover --dry-run`, `store verify`, `main contains`,
-    /// `main receipt`, `main wave --dry-run`,
+    /// `main receipt`, `main wave --dry-run`, `session turns`, `session events`,
     /// `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`,
     /// `msg thread` and `events wait`. Other commands are refused with `store.read_only`
     /// (exit 1).
@@ -1616,20 +1616,18 @@ fn main() -> ExitCode {
     // through, and waits for it a bounded time once its config is read (a
     // reload re-exec meets one; coordination.agents.sync_lock_wait_s).
     // Every other freeze refuses here, before any config parse.
-    use mdkg_api::graph_repair::{WriteGate as G, lock_writer_gate, require_writable_gate};
+    use mdkg_api::graph_repair::{WriteGate as G, lock_writer_gate};
     let gate = match &cli.command {
         Command::Agents(agents::AgentsCommand::Up(_)) => G::MidCommit,
         Command::Context(context::ContextCommand::Render { check: false, .. }) => G::ContextRender,
         _ => G::Standard,
     };
-    if dispatch::writes_graph(&cli.command)
-        && let Err(e) = require_writable_gate(&root, coord::git_config_files().as_deref(), gate)
-    {
-        // A hand-made graph checkout: init also names `init --setup`.
-        let e = match &cli.command {
-            Command::Init(a) => mdkg_api::init::layout_hint(&root, &a.request(), e),
-            _ => e,
-        };
+    if let Err(e) = dispatch::check_graph_write_gate(
+        &cli.command,
+        &root,
+        coord::git_config_files().as_deref(),
+        gate,
+    ) {
         let exit = e.exit_code();
         return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
     }
@@ -1812,12 +1810,25 @@ fn main() -> ExitCode {
     // dispatched with the checkout, after the bind below has refreshed the
     // cache and replayed any pending intent as it does for every command.
     let checkout = root.clone();
+    if let Err(e) = msg::preflight_cli_recipients(
+        &cli.command,
+        &checkout,
+        cli.actor.as_deref(),
+        caller().actor.as_deref(),
+    ) {
+        return early_failure(
+            cli.command.name(),
+            cli.command.json(),
+            *e.diagnostic,
+            e.kind.exit_code(),
+        );
+    }
     let root = if dispatch::skips_binding(&cli.command) {
         root
     } else {
-        // A `--read-only` read writes nothing in the clone: no refresh, no
-        // replay. Status never replays an intent.
-        let bound = if cli.read_only {
+        // A `--read-only` read or preview/dry-run writes nothing in the clone:
+        // no refresh, no replay. Status never replays an intent.
+        let bound = if cli.read_only || dispatch::non_writing_graph_bind(&cli.command) {
             coord::graph_git::bind_read_only(
                 &root,
                 matches!(&cli.command, Command::Goal(GoalCommand::Next { .. })),

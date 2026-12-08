@@ -2000,6 +2000,39 @@ fn a_node_file_moved_in_the_checkout_is_still_its_own_work() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
+#[test]
+fn thread_json_includes_exact_ack_ms_only_for_the_acked_recipient() {
+    let f = Fixture::new("Body.\n");
+    let run = |actor, args: &[&str], now| {
+        let (code, envelope) = f.run_with(actor, args, &[("MDKG_NOW_MS", now)]);
+        assert_eq!(code, 0, "{envelope:#}");
+        envelope["data"].clone()
+    };
+    run(
+        "orchestrator",
+        &[
+            "msg", "send", "--to", "rev", "--to", "wrk", "--kind", "note", "--id", "ack-test",
+            "--text", "Review",
+        ],
+        "1700000000000",
+    );
+    run("rev", &["msg", "inbox"], "1700000000001");
+    run("rev", &["msg", "ack", "ack-test"], "1700000000137");
+    let data = run(
+        "rev",
+        &["msg", "thread", "ack-test", "--no-mark"],
+        "1700000000200",
+    );
+    let deliveries = data["messages"][0]["deliveries"]
+        .as_array()
+        .expect("deliveries");
+    assert_eq!(deliveries.len(), 2, "{data}");
+    assert_eq!(deliveries[0]["mailbox"], "rev");
+    assert_eq!(deliveries[0]["ackedMs"], 1_700_000_000_137_u64);
+    assert_eq!(deliveries[1]["mailbox"], "wrk");
+    assert!(deliveries[1].get("ackedMs").is_none(), "{data}");
+}
+
 /// An entry op runs in process on the CLI's own clock, so a clock the caller
 /// pins dates the entry as it did when the op ran in the CLI.
 #[test]
@@ -5320,6 +5353,59 @@ fn typed_list_and_show_print_what_the_store_records_gave() {
     ] {
         assert!(keys.contains(key), "no entry holds {key}: {keys:?}");
     }
+}
+
+#[test]
+fn msg_thread_json_includes_bound_nodes_in_order() {
+    let f = Fixture::new("# Overview\n\nTest.\n");
+    f.add_other_node();
+    f.ok(
+        "orchestrator",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "rev",
+            "--kind",
+            "note",
+            "--id",
+            "bound",
+            "--text",
+            "Review both tasks",
+            "--node",
+            OTHER,
+            "--node",
+            NODE,
+            "--node",
+            OTHER,
+        ],
+    );
+    f.ok(
+        "rev",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "orchestrator",
+            "--kind",
+            "note",
+            "--id",
+            "unbound",
+            "--reply-to",
+            "bound",
+            "--text",
+            "Seen",
+        ],
+    );
+
+    let data = f.ok("rev", &["msg", "thread", "bound", "--no-mark"]);
+    let [bound, unbound] = data["messages"].as_array().expect("messages").as_slice() else {
+        panic!("expected two messages: {data}");
+    };
+    assert_eq!(bound["messageId"], "bound");
+    assert_eq!(bound["nodes"], json!([OTHER, NODE]));
+    assert_eq!(unbound["messageId"], "unbound");
+    assert!(unbound.get("nodes").is_none(), "{unbound}");
 }
 
 #[test]
@@ -9243,7 +9329,7 @@ fn an_archived_folded_or_superseded_task_is_offered_only_once_reopened() {
         ),
         (
             "task-0192f3a4-0000-7000-8000-00000000c117",
-            "superseded, later-realign1116",
+            "superseded, later-follow-up",
             "superseded",
         ),
     ];
@@ -10817,4 +10903,1251 @@ fn a_shallow_verification_interval_excludes_a_landed_edit_older_than_the_boundar
     let (f, boundary, _, _) = receipted_verification_interval(true);
     fs::write(f.repo.join(".git/shallow"), format!("{boundary}\n")).expect("shallow before fix");
     assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+}
+
+/// Captures raw coordinator store bytes (main file + any WAL payload)
+/// alongside the node's ledger entries and entry histories for strict
+/// byte-for-byte invariance assertions on refused or no-op `entry fix` calls.
+fn store_and_ledger_snapshot(
+    f: &Fixture,
+    entries: &[&str],
+) -> (Vec<u8>, Vec<u8>, Value, Vec<Value>, u64) {
+    let db = f.repo.join(".git/mdkg/coord.sqlite");
+    let wal = f.repo.join(".git/mdkg/coord.sqlite-wal");
+    let main_bytes = fs::read(&db).expect("read coord.sqlite");
+    let wal_bytes = if wal.exists() {
+        fs::read(&wal).expect("read wal")
+    } else {
+        Vec::new()
+    };
+    let list = f.ok("rev", &["entry", "list", NODE]);
+    let shows = entries
+        .iter()
+        .map(|id| f.ok("rev", &["entry", "show", NODE, id]))
+        .collect();
+    let store = mdkg_coord_sqlite::Store::open_read_only(&db)
+        .expect("ro store")
+        .expect("store exists");
+    let node_link = mdkg_coord_sqlite::ledger::NodeLink::of(NODE).expect("node link");
+    let upto = store.ledger_upto(&node_link.uuid).expect("ledger upto");
+    (main_bytes, wal_bytes, list, shows, upto)
+}
+
+/// FB-2 R1, R2, R4: every `entry fix` refusal category exits non-zero, emits
+/// its typed error code (in JSON and text modes), and leaves the coordinator
+/// store byte-for-byte unchanged with zero new or modified ledger entries.
+#[test]
+fn entry_fix_refusals_exit_nonzero_emit_typed_code_and_leave_store_unchanged() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Open finding",
+        ],
+    );
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Fixed finding",
+        ],
+    );
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Verified finding",
+        ],
+    );
+    f.ok(
+        "wrk",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "question",
+            "--title",
+            "Not a finding",
+        ],
+    );
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let fix2 = f.commit("src/b.rs", "fix2\n");
+    let later = f.commit("src/c.rs", "later\n");
+    f.open_round(&base, &later, "m1");
+    f.ok("wrk", &["entry", "fix", NODE, "F2", "--sha", &fix1]);
+    f.ok("wrk", &["entry", "fix", NODE, "F3", "--sha", &fix1]);
+    f.ok("rev", &["entry", "verify", NODE, "F3", "--at", &later]);
+    let tracked = ["F1", "F2", "F3", "Q1"];
+
+    // 1. Authorization, precondition, commit/path, validation, and not-found
+    // refusals in `--json` mode.
+    let unknown_sha = "0123456789abcdef0123456789abcdef01234567";
+    type FixRefusalCase<'a> = (
+        &'a str,
+        &'a str,
+        Vec<&'a str>,
+        &'a [(&'a str, &'a str)],
+        i32,
+        &'a str,
+    );
+    let cases: Vec<FixRefusalCase<'_>> = vec![
+        (
+            "reviewer authorization refusal",
+            "rev",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1],
+            &[],
+            5,
+            "entry.not_allowed",
+        ),
+        (
+            "unlisted other actor refusal",
+            "observer",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1],
+            &[],
+            5,
+            "entry.not_allowed",
+        ),
+        (
+            "person inside turn refusal",
+            "human:alice",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1],
+            &[("MDKG_RUN_TURN", "turn-live")],
+            5,
+            "entry.not_allowed",
+        ),
+        (
+            "non-finding entry precondition refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "Q1", "--sha", &fix1],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "fixed finding with different sha refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "F2", "--sha", &fix2],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "verified finding refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "F3", "--sha", &fix2],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "supersede on open finding with path refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F1",
+                "--sha",
+                &fix1,
+                "--path",
+                "src/a.rs",
+                "--supersede",
+            ],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "repoint tree differs refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F2",
+                "--sha",
+                &fix2,
+                "--repoint",
+                &fix1,
+            ],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "repoint same commit refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F2",
+                "--sha",
+                &fix1,
+                "--repoint",
+                &fix1,
+            ],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "repoint non-fix commit refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F2",
+                "--sha",
+                &fix2,
+                "--repoint",
+                &base,
+            ],
+            &[],
+            5,
+            "entry.bad_transition",
+        ),
+        (
+            "unknown primary sha refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "F1", "--sha", unknown_sha],
+            &[],
+            1,
+            "entry.unknown_commit",
+        ),
+        (
+            "valid path + unknown extra commit refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F1",
+                "--sha",
+                &fix1,
+                "--path",
+                "src/a.rs",
+                "--commit",
+                unknown_sha,
+            ],
+            &[],
+            1,
+            "entry.unknown_commit",
+        ),
+        (
+            "path not changed by sha refusal",
+            "wrk",
+            vec![
+                "entry", "fix", NODE, "F1", "--sha", &fix1, "--path", "src/b.rs",
+            ],
+            &[],
+            1,
+            "entry.bad_op",
+        ),
+        (
+            "missing sha validation refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "F1"],
+            &[],
+            1,
+            "entry.bad_op",
+        ),
+        (
+            "disallowed flag validation refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1, "--text", "no"],
+            &[],
+            1,
+            "entry.bad_op",
+        ),
+        (
+            "repoint combined with commit validation refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F2",
+                "--sha",
+                &fix2,
+                "--repoint",
+                &fix1,
+                "--commit",
+                &later,
+            ],
+            &[],
+            1,
+            "entry.bad_op",
+        ),
+        (
+            "invalid path syntax validation refusal",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F1",
+                "--sha",
+                &fix1,
+                "--path",
+                "/abs/path.rs",
+            ],
+            &[],
+            1,
+            "entry.bad_op",
+        ),
+        (
+            "unknown entry not-found refusal",
+            "wrk",
+            vec!["entry", "fix", NODE, "F99", "--sha", &fix1],
+            &[],
+            3,
+            "entry.not_found",
+        ),
+        (
+            "unknown node not-found refusal",
+            "wrk",
+            vec!["entry", "fix", "task-missing-node", "F1", "--sha", &fix1],
+            &[],
+            3,
+            "node.not_found",
+        ),
+    ];
+
+    for (label, actor, args, vars, want_exit, want_code) in cases {
+        let before = store_and_ledger_snapshot(&f, &tracked);
+        let (exit, envelope) = f.run_with(actor, &args, vars);
+        assert_eq!(exit, want_exit, "{label}: {envelope:#}");
+        assert_eq!(envelope["ok"], false, "{label}: {envelope:#}");
+        let got_code = envelope["diagnostics"]
+            .as_array()
+            .and_then(|d| d.iter().find(|d| d["severity"] == "error"))
+            .and_then(|d| d["code"].as_str())
+            .unwrap_or_default();
+        assert_eq!(got_code, want_code, "{label}: {envelope:#}");
+        let after = store_and_ledger_snapshot(&f, &tracked);
+        assert_eq!(after.4, before.4, "{label}: ledger seq changed");
+        assert_eq!(after.2, before.2, "{label}: entry list changed");
+        assert_eq!(after.3, before.3, "{label}: entry show/history changed");
+        assert_eq!(after.0, before.0, "{label}: coord.sqlite bytes changed");
+        assert_eq!(after.1, before.1, "{label}: coord.sqlite-wal bytes changed");
+    }
+
+    // 2. Text mode (without `--json`): exits non-zero, emits typed code on
+    // stderr, prints nothing claiming a change on stdout, and keeps store
+    // byte-for-byte unchanged.
+    let before = store_and_ledger_snapshot(&f, &tracked);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let out = f
+        .env(&mut cmd)
+        .current_dir(&f.repo)
+        .args([
+            "--root",
+            f.repo.to_str().expect("root"),
+            "--as",
+            "rev",
+            "entry",
+            "fix",
+            NODE,
+            "F1",
+            "--sha",
+            &fix1,
+        ])
+        .output()
+        .expect("mdkg text mode");
+    assert_eq!(out.status.code(), Some(5));
+    assert!(
+        out.stdout.is_empty(),
+        "refused text output must not print success: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("entry.not_allowed"),
+        "expected typed code on stderr: {stderr}"
+    );
+    let after = store_and_ledger_snapshot(&f, &tracked);
+    assert_eq!(after, before, "text-mode refusal mutated store");
+}
+
+/// FB-2 R3: retrying an authorized `entry fix` through the CLI with the same
+/// idempotent request (full or short SHA, normal fix or `--supersede`) leaves
+/// at most one effective fix entry per round and finding and keeps the store
+/// byte-for-byte unchanged on retry.
+#[test]
+fn entry_fix_idempotent_retry_cli_preserves_single_effective_fix() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Retryable finding",
+        ],
+    );
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let fix1_extra = f.commit("src/b.rs", "fix1-extra\n");
+    let short1 = &fix1[..10];
+    let short_extra = &fix1_extra[..10];
+
+    let first = f.ok(
+        "wrk",
+        &[
+            "entry",
+            "fix",
+            NODE,
+            "F1",
+            "--sha",
+            short1,
+            "--commit",
+            short_extra,
+            "--path",
+            "src/a.rs",
+        ],
+    );
+    assert_eq!(
+        first["results"][0]["changed"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let before = store_and_ledger_snapshot(&f, &["F1"]);
+
+    // Retrying with the full SHA (same idempotent request) succeeds with zero changes.
+    let retry = f.ok(
+        "wrk",
+        &[
+            "entry",
+            "fix",
+            NODE,
+            "F1",
+            "--sha",
+            &fix1,
+            "--commit",
+            &fix1_extra,
+            "--path",
+            "src/a.rs",
+        ],
+    );
+    assert_eq!(retry["results"][0]["ok"], true, "{retry:#}");
+    assert_eq!(retry["results"][0]["changed"], json!([]), "{retry:#}");
+    assert_eq!(
+        retry["results"][0]["existing"],
+        json!(format!("{NODE}#F1")),
+        "{retry:#}"
+    );
+    let after = store_and_ledger_snapshot(&f, &["F1"]);
+    assert_eq!(after, before, "idempotent retry must not modify store");
+
+    // Verify history still has exactly one `fix` event.
+    let history = after.3[0]["history"].as_array().expect("history");
+    let fix_count = history.iter().filter(|ev| ev["op"] == "fix").count();
+    assert_eq!(fix_count, 1, "{history:#?}");
+
+    // Reopen in round 2, supersede, and retry `--supersede` verbatim.
+    f.open_round(&base, &fix1_extra, "m1");
+    f.ok("rev", &["entry", "reopen", NODE, "F1", "--at", &fix1_extra]);
+    let fix2 = f.commit("src/a.rs", "fix2\n");
+    f.ok(
+        "wrk",
+        &[
+            "entry",
+            "fix",
+            NODE,
+            "F1",
+            "--sha",
+            &fix2,
+            "--path",
+            "src/a.rs",
+            "--supersede",
+        ],
+    );
+    let before_sup = store_and_ledger_snapshot(&f, &["F1"]);
+    let sup_retry = f.ok(
+        "wrk",
+        &[
+            "entry",
+            "fix",
+            NODE,
+            "F1",
+            "--sha",
+            &fix2[..10],
+            "--path",
+            "src/a.rs",
+            "--supersede",
+        ],
+    );
+    assert_eq!(sup_retry["results"][0]["changed"], json!([]));
+    assert_eq!(
+        sup_retry["results"][0]["existing"],
+        json!(format!("{NODE}#F1"))
+    );
+    let after_sup = store_and_ledger_snapshot(&f, &["F1"]);
+    assert_eq!(
+        after_sup, before_sup,
+        "idempotent supersede retry modified store"
+    );
+    let sup_history = after_sup.3[0]["history"].as_array().expect("history");
+    let ops: Vec<&str> = sup_history
+        .iter()
+        .filter_map(|ev| ev["op"].as_str())
+        .collect();
+    assert_eq!(ops, vec!["open", "fix", "reopen", "supersede"]);
+}
+
+fn error_code(envelope: &Value) -> &str {
+    envelope["diagnostics"]
+        .as_array()
+        .and_then(|d| d.iter().find(|d| d["severity"] == "error"))
+        .and_then(|d| d["code"].as_str())
+        .unwrap_or_default()
+}
+
+/// FB-2 S-B1 (R1): `entry fix` against an absent store fails closed with
+/// `entry.not_found` (or `entry.bad_op` for bad repoint flags) WITHOUT
+/// creating `coord.sqlite` or sidecars.
+#[test]
+fn entry_fix_absent_store_refuses_without_creating_store() {
+    let f = Fixture::new("Body.\n");
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let store = f.repo.join(".git/mdkg/coord.sqlite");
+    let wal = f.repo.join(".git/mdkg/coord.sqlite-wal");
+    let shm = f.repo.join(".git/mdkg/coord.sqlite-shm");
+    assert!(!store.exists(), "fixture must start with no store");
+
+    for (label, args, want_exit, want_code) in [
+        (
+            "absent store not found",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1],
+            3,
+            "entry.not_found",
+        ),
+        (
+            "absent store bad repoint combo",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F1",
+                "--sha",
+                &fix1,
+                "--repoint",
+                &fix1,
+                "--commit",
+                &fix1,
+            ],
+            1,
+            "entry.bad_op",
+        ),
+    ] {
+        let (code, env) = f.run("wrk", &args);
+        assert_eq!(code, want_exit, "{label}: {env:#}");
+        assert_eq!(env["ok"], false, "{label}: {env:#}");
+        assert_eq!(error_code(&env), want_code, "{label}: {env:#}");
+        assert!(!store.exists(), "{label}: created coord.sqlite");
+        assert!(!wal.exists(), "{label}: created coord.sqlite-wal");
+        assert!(!shm.exists(), "{label}: created coord.sqlite-shm");
+    }
+
+    // m3: absent-store all-fix `entry update` batch with a missing per-row
+    // `node` and relative `entry` must report `node.not_found` for the row's
+    // node (not `entry.not_found` on the outer node) and create no store.
+    let ops_file = f.dir.join("absent-fix-ops.jsonl");
+    let missing_node = "task-0192f3a4-0000-7000-8000-000000009999";
+    fs::write(
+        &ops_file,
+        format!(
+            "{}\n",
+            json!({"op": "fix", "node": missing_node, "entry": "F1", "sha": fix1})
+        ),
+    )
+    .expect("write ops file");
+    let (code, env) = f.run(
+        "wrk",
+        &[
+            "entry",
+            "update",
+            NODE,
+            "--op-file",
+            ops_file.to_str().expect("ops file"),
+        ],
+    );
+    assert_eq!(code, 0, "entry update returns per-row envelope: {env:#}");
+    assert_eq!(env["ok"], true, "{env:#}");
+    assert_eq!(env["data"]["results"][0]["ok"], false, "{env:#}");
+    assert_eq!(
+        env["data"]["results"][0]["code"], "node.not_found",
+        "{env:#}"
+    );
+    assert!(!store.exists(), "absent batch created coord.sqlite");
+    assert!(!wal.exists(), "absent batch created coord.sqlite-wal");
+    assert!(!shm.exists(), "absent batch created coord.sqlite-shm");
+}
+
+/// FB-2 S-B1 (R1): refused `entry fix` and idempotent retries against a
+/// current store with committed, uncheckpointed WAL frames leave BOTH
+/// `coord.sqlite` AND `coord.sqlite-wal` byte-for-byte identical (never
+/// triggering checkpoint-on-close).
+#[test]
+fn entry_fix_refusal_and_retry_leave_uncheckpointed_wal_byte_identical() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Open finding",
+        ],
+    );
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Already fixed",
+        ],
+    );
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Verified multi-commit finding",
+        ],
+    );
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let fix2 = f.commit("src/b.rs", "fix2\n");
+    // Same tree as `fix1` (created via `commit-tree`) for a repoint attempt
+    // whose extra commit `fix2` has an unavailable tree (B1 late refusal).
+    let fix1_tree = f.git(&["rev-parse", &format!("{fix1}^{{tree}}")]);
+    let fix1_repoint = f.git(&[
+        "commit-tree",
+        &fix1_tree,
+        "-p",
+        &base,
+        "-m",
+        &format!("amended fix1\n\nTask: {NODE}"),
+    ]);
+    f.open_round(&base, &fix2, "m1");
+    f.ok("wrk", &["entry", "fix", NODE, "F2", "--sha", &fix1]);
+    f.ok(
+        "wrk",
+        &[
+            "entry", "fix", NODE, "F3", "--sha", &fix1, "--commit", &fix2,
+        ],
+    );
+    f.ok("rev", &["entry", "verify", NODE, "F3", "--at", &fix2]);
+    // Remove `fix2`'s tree object so `repoint` of F3 fails with `entry.git`
+    // while rebuilding unscoped verification paths.
+    let fix2_tree = f.git(&["rev-parse", &format!("{fix2}^{{tree}}")]);
+    let fix2_tree_obj = f
+        .repo
+        .join(".git/objects")
+        .join(&fix2_tree[..2])
+        .join(&fix2_tree[2..]);
+    fs::remove_file(&fix2_tree_obj).expect("remove fix2 tree object");
+
+    // Leave committed, uncheckpointed frames in `coord.sqlite-wal` with no
+    // lingering open connection when the CLI runs.
+    let store_path = f.repo.join(".git/mdkg/coord.sqlite");
+    let wal_path = f.repo.join(".git/mdkg/coord.sqlite-wal");
+    {
+        let conn = rusqlite::Connection::open(&store_path).expect("open sqlite");
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .expect("no ckpt on close");
+        conn.pragma_update(None, "wal_autocheckpoint", 0)
+            .expect("disable autocheckpoint");
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('fb2_wal_probe', '1')",
+            [],
+        )
+        .expect("write committed wal frame");
+    }
+    let db_before = fs::read(&store_path).expect("read db");
+    let wal_before = fs::read(&wal_path).expect("read wal");
+    assert!(
+        !wal_before.is_empty(),
+        "setup must leave committed uncheckpointed WAL frames on disk"
+    );
+
+    let unknown_sha = "0123456789abcdef0123456789abcdef01234567";
+    for (label, actor, args, want_exit, want_code) in [
+        (
+            "reviewer refused",
+            "rev",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1],
+            5,
+            Some("entry.not_allowed"),
+        ),
+        (
+            "unknown commit refused",
+            "wrk",
+            vec!["entry", "fix", NODE, "F1", "--sha", unknown_sha],
+            1,
+            Some("entry.unknown_commit"),
+        ),
+        (
+            "bad transition refused",
+            "wrk",
+            vec!["entry", "fix", NODE, "F2", "--sha", &fix2],
+            5,
+            Some("entry.bad_transition"),
+        ),
+        (
+            "late repoint verification-path git refusal (B1)",
+            "wrk",
+            vec![
+                "entry",
+                "fix",
+                NODE,
+                "F3",
+                "--sha",
+                &fix1_repoint,
+                "--repoint",
+                &fix1,
+            ],
+            4,
+            Some("entry.git"),
+        ),
+        (
+            "idempotent retry no-op",
+            "wrk",
+            vec!["entry", "fix", NODE, "F2", "--sha", &fix1],
+            0,
+            None,
+        ),
+    ] {
+        let (code, env) = f.run(actor, &args);
+        assert_eq!(code, want_exit, "{label}: {env:#}");
+        if let Some(err_code) = want_code {
+            assert_eq!(error_code(&env), err_code, "{label}: {env:#}");
+        } else {
+            assert_eq!(env["ok"], true, "{label}: {env:#}");
+            assert_eq!(env["data"]["results"][0]["changed"], json!([]), "{label}");
+        }
+        assert_eq!(
+            fs::read(&store_path).expect("read db after"),
+            db_before,
+            "{label}: coord.sqlite bytes changed"
+        );
+        assert_eq!(
+            fs::read(&wal_path).expect("read wal after"),
+            wal_before,
+            "{label}: coord.sqlite-wal bytes changed (WAL was checkpointed or mutated)"
+        );
+    }
+}
+
+/// FB-2 S-M1 (R3): delayed replay of a prior fix or supersede commit while a
+/// finding is `reopened` refuses with `entry.bad_transition`, leaves the store
+/// unchanged, and preserves `superseded_commits`.
+#[test]
+fn entry_fix_stale_retry_cannot_undo_reopen_cli() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Reopen guard",
+        ],
+    );
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let fix2 = f.commit("src/a.rs", "fix2\n");
+    let fix3 = f.commit("src/a.rs", "fix3\n");
+    f.open_round(&base, &fix2, "m1");
+
+    f.ok("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    f.ok("rev", &["entry", "reopen", NODE, "F1", "--at", &fix2]);
+    let before1 = store_and_ledger_snapshot(&f, &["F1"]);
+    let (code, env) = f.run("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    assert_eq!(code, 5, "{env:#}");
+    assert_eq!(error_code(&env), "entry.bad_transition", "{env:#}");
+    assert_eq!(store_and_ledger_snapshot(&f, &["F1"]), before1);
+
+    // Supersede with fix2, reopen again, then replay old fix1 / fix2 / supersede fix2.
+    f.ok(
+        "wrk",
+        &["entry", "fix", NODE, "F1", "--sha", &fix2, "--supersede"],
+    );
+    f.ok("rev", &["entry", "reopen", NODE, "F1", "--at", &fix2]);
+    let before2 = store_and_ledger_snapshot(&f, &["F1"]);
+    assert_eq!(before2.3[0]["entry"]["state"], "reopened");
+    assert_eq!(
+        before2.3[0]["entry"]["superseded_commits"],
+        json!([fix1.clone()])
+    );
+
+    for (label, args) in [
+        (
+            "stale superseded fix1",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix1],
+        ),
+        (
+            "stale fix2",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix2],
+        ),
+        (
+            "stale supersede fix2",
+            vec!["entry", "fix", NODE, "F1", "--sha", &fix2, "--supersede"],
+        ),
+    ] {
+        let (code, env) = f.run("wrk", &args);
+        assert_eq!(code, 5, "{label}: {env:#}");
+        assert_eq!(error_code(&env), "entry.bad_transition", "{label}: {env:#}");
+        assert_eq!(store_and_ledger_snapshot(&f, &["F1"]), before2, "{label}");
+    }
+
+    // Genuine new commit succeeds and preserves `superseded_commits`.
+    let fixed = f.ok("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix3]);
+    assert_eq!(
+        fixed["results"][0]["changed"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let shown = f.ok("wrk", &["entry", "show", NODE, "F1"]);
+    assert_eq!(shown["entry"]["state"], "fixed");
+    assert_eq!(shown["entry"]["superseded_commits"], json!([fix1]));
+}
+
+/// FB-2 S-M2 (R3): fixing with `--path p`, reopening, then fixing at a new SHA
+/// without `--path` allows an exact retry without `--path` (0 writes) and
+/// refuses a retry carrying the inherited `--path p` (0 writes).
+#[test]
+fn entry_fix_inherited_paths_idempotent_retry_cli() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Inherited path scope",
+        ],
+    );
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let fix2 = f.commit("src/a.rs", "fix2\n");
+    f.open_round(&base, &fix2, "m1");
+
+    f.ok(
+        "wrk",
+        &[
+            "entry", "fix", NODE, "F1", "--sha", &fix1, "--path", "src/a.rs",
+        ],
+    );
+    f.ok("rev", &["entry", "reopen", NODE, "F1", "--at", &fix2]);
+    // Re-fix with primary SHA `fix1` again + new secondary commit `fix2` and
+    // NO `--path`: `fix1`'s inherited verification scope survives while the
+    // latest fix event itself requested no paths (m1).
+    f.ok(
+        "wrk",
+        &[
+            "entry", "fix", NODE, "F1", "--sha", &fix1, "--commit", &fix2,
+        ],
+    );
+
+    let before = store_and_ledger_snapshot(&f, &["F1"]);
+    // Exact pathless retry succeeds with zero writes.
+    let retry = f.ok(
+        "wrk",
+        &[
+            "entry", "fix", NODE, "F1", "--sha", &fix1, "--commit", &fix2,
+        ],
+    );
+    assert_eq!(retry["results"][0]["changed"], json!([]));
+    assert_eq!(retry["results"][0]["existing"], json!(format!("{NODE}#F1")));
+    assert_eq!(store_and_ledger_snapshot(&f, &["F1"]), before);
+
+    // Retry passing the inherited `--path src/a.rs` refuses with zero writes.
+    let (code, env) = f.run(
+        "wrk",
+        &[
+            "entry", "fix", NODE, "F1", "--sha", &fix1, "--commit", &fix2, "--path", "src/a.rs",
+        ],
+    );
+    assert_eq!(code, 5, "{env:#}");
+    assert_eq!(error_code(&env), "entry.bad_transition", "{env:#}");
+    assert_eq!(store_and_ledger_snapshot(&f, &["F1"]), before);
+}
+
+/// FB-2 S-M3 (R4): `node.ambiguous` and `entry.git` CLI negative fixtures both
+/// exit non-zero with exact typed error codes and leave ledger sequence,
+/// entries, and store bytes unchanged.
+#[test]
+fn entry_fix_ambiguous_node_and_git_failure_refusals_leave_store_unchanged() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Ambiguous and git refusal",
+        ],
+    );
+    // Add a second node sharing the prefix of NODE to trigger `node.ambiguous`.
+    let twin = "task-0192f3a4-0000-7000-8000-00000000c105";
+    fs::write(
+        f.repo.join(".mdkg/work/task-twin.md"),
+        format!(
+            "---\nid: {twin}\ntype: task\ntitle: Twin fixture\nstatus: todo\n\
+             created: 2026-10-29T00:00:00.000Z\nupdated: 2026-10-29T00:00:00.000Z\n---\nBody.\n"
+        ),
+    )
+    .expect("twin node");
+    f.git(&["add", ".mdkg/work/task-twin.md"]);
+    f.git(&["commit", "-qm", "twin node"]);
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+
+    // 1. `node.ambiguous` refusal.
+    let before = store_and_ledger_snapshot(&f, &["F1"]);
+    let (code, env) = f.run(
+        "wrk",
+        &[
+            "entry",
+            "fix",
+            "task-0192f3a4-0000-7000-8000-00000000c10",
+            "F1",
+            "--sha",
+            &fix1,
+        ],
+    );
+    assert_ne!(code, 0, "node.ambiguous must exit non-zero: {env:#}");
+    assert_eq!(env["ok"], false, "{env:#}");
+    assert_eq!(error_code(&env), "node.ambiguous", "{env:#}");
+    assert_eq!(
+        store_and_ledger_snapshot(&f, &["F1"]),
+        before,
+        "node.ambiguous mutated store"
+    );
+
+    // 2. `entry.git` refusal when reading `fix1`'s changed paths fails on a
+    // missing tree object (while the commit object itself still resolves).
+    let fix1_tree = f.git(&["rev-parse", &format!("{fix1}^{{tree}}")]);
+    let tree_obj = f
+        .repo
+        .join(".git/objects")
+        .join(&fix1_tree[..2])
+        .join(&fix1_tree[2..]);
+    fs::remove_file(&tree_obj).expect("remove fix1 tree object");
+
+    let before_git = store_and_ledger_snapshot(&f, &["F1"]);
+    let (code, env) = f.run(
+        "wrk",
+        &[
+            "entry", "fix", NODE, "F1", "--sha", &fix1, "--path", "src/a.rs",
+        ],
+    );
+    assert_ne!(code, 0, "entry.git must exit non-zero: {env:#}");
+    assert_eq!(env["ok"], false, "{env:#}");
+    assert_eq!(error_code(&env), "entry.git", "{env:#}");
+    assert_eq!(
+        store_and_ledger_snapshot(&f, &["F1"]),
+        before_git,
+        "entry.git mutated store"
+    );
+}
+
+/// FB-2 M2: `entry fix` against a supported older schema preserves the
+/// caller's upgrade policy:
+/// 1. Refused upgrades (`MDKG_REFUSE_STORE_UPGRADE=1`) emit the policy-specific
+///    `store.upgrade_refused` error (not `coord.store_failed`) and leave the
+///    store byte-for-byte unchanged.
+/// 2. Allowed upgrades + a refused `entry fix` emit the entry refusal while
+///    leaving the older-schema store byte-for-byte unchanged (no upgrade, no
+///    backup created).
+/// 3. Allowed upgrades + a valid `entry fix` upgrade the store copy-first and
+///    record the fix.
+#[test]
+fn entry_fix_preserves_store_upgrade_policy_and_leaves_older_store_unchanged_on_refusal() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Upgrade policy fixture",
+        ],
+    );
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let store_path = f.repo.join(".git/mdkg/coord.sqlite");
+    let store_dir = store_path.parent().expect("store dir");
+
+    // Downgrade cleanly to a genuine Schema "8" store.
+    {
+        let raw = rusqlite::Connection::open(&store_path).expect("open sqlite");
+        raw.execute_batch(
+            "DROP TABLE IF EXISTS session_boot_dispositions;
+             DROP INDEX IF EXISTS queue_items_due;
+             DROP INDEX IF EXISTS queue_items_due_all;
+             UPDATE meta SET value = '8' WHERE key = 'schema';
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .expect("downgrade to schema 8");
+    }
+    let db_before = fs::read(&store_path).expect("read schema 8 db");
+    let backups = |dir: &Path| -> Vec<String> {
+        fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                n.starts_with("coord.sqlite.") || n.contains("backup") || n.contains(".recover-")
+            })
+            .collect()
+    };
+    assert!(backups(store_dir).is_empty());
+
+    // 1. Refused upgrade policy (`MDKG_REFUSE_STORE_UPGRADE=1` -> Held) reports
+    // `store.upgrade_refused` and leaves bytes untouched.
+    let (code, env) = f.run_with(
+        "wrk",
+        &["entry", "fix", NODE, "F1", "--sha", &fix1],
+        &[("MDKG_REFUSE_STORE_UPGRADE", "1")],
+    );
+    assert_ne!(code, 0, "refused upgrade must exit non-zero: {env:#}");
+    assert_eq!(error_code(&env), "store.upgrade_refused", "{env:#}");
+    assert_eq!(fs::read(&store_path).expect("read db"), db_before);
+    assert!(backups(store_dir).is_empty());
+
+    // 1b. Managed store policy (`config.local.json` -> Managed) reports
+    // `store.upgrade_refused` and leaves bytes untouched.
+    let local_cfg = store_dir.join("config.local.json");
+    fs::write(&local_cfg, r#"{"coordination":{"store":{"managed":true}}}"#).expect("local cfg");
+    let (code, env) = f.run("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    assert_ne!(code, 0, "managed upgrade must exit non-zero: {env:#}");
+    assert_eq!(error_code(&env), "store.upgrade_refused", "{env:#}");
+    assert_eq!(fs::read(&store_path).expect("read db"), db_before);
+    assert!(backups(store_dir).is_empty());
+    fs::remove_file(&local_cfg).expect("rm local cfg");
+
+    // 2. Allowed upgrade + refused `entry fix` emits `entry.not_allowed` and
+    // leaves the live Schema "8" store byte-for-byte unchanged with zero backups
+    // or leftover recovery copies.
+    let (code, env) = f.run("rev", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    assert_eq!(code, 5, "refused fix on schema 8: {env:#}");
+    assert_eq!(error_code(&env), "entry.not_allowed", "{env:#}");
+    assert_eq!(
+        fs::read(&store_path).expect("read db"),
+        db_before,
+        "refused fix must not upgrade or mutate schema 8 store"
+    );
+    assert!(
+        backups(store_dir).is_empty(),
+        "refused fix must not leave backup or recovery copy files"
+    );
+
+    // 2b (F2). All-fix refused `entry update --op-file` batch on Schema "8"
+    // uses the same read-only preflight and leaves the store byte-identical.
+    let ops_file = f.dir.join("s8-fix-batch.jsonl");
+    fs::write(
+        &ops_file,
+        format!("{}\n", json!({"op": "fix", "entry": "F1", "sha": fix1})),
+    )
+    .expect("write ops");
+    let (code, env) = f.run(
+        "rev",
+        &[
+            "entry",
+            "update",
+            NODE,
+            "--op-file",
+            ops_file.to_str().expect("ops"),
+        ],
+    );
+    assert_eq!(code, 0, "entry update envelope: {env:#}");
+    assert_eq!(env["data"]["results"][0]["ok"], false, "{env:#}");
+    assert_eq!(
+        env["data"]["results"][0]["code"], "entry.not_allowed",
+        "{env:#}"
+    );
+    assert_eq!(
+        fs::read(&store_path).expect("read db"),
+        db_before,
+        "refused all-fix entry update must not upgrade or mutate schema 8 store"
+    );
+    assert!(
+        backups(store_dir).is_empty(),
+        "refused all-fix entry update must not leave backup or recovery copy files"
+    );
+
+    // 3. Allowed upgrade + valid `entry fix` upgrades copy-first and fixes F1.
+    let data = f.ok("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    assert_eq!(
+        data["results"][0]["changed"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let shown = f.ok("wrk", &["entry", "show", NODE, "F1"]);
+    assert_eq!(shown["entry"]["state"], "fixed");
+    let schema_after: String = rusqlite::Connection::open(&store_path)
+        .expect("open upgraded")
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .expect("schema");
+    assert_eq!(schema_after, "9");
+}
+
+/// FB-2 F3: against a live store with a hot rollback journal
+/// (`ReadRecoveryRequired`), refused `entry fix` and all-fix `entry update`
+/// preflight on a hardened `RecoveryCopy`, leave both live `coord.sqlite` and
+/// `coord.sqlite-journal` byte-for-byte identical, and clean up the recovery
+/// copy; a subsequent valid `entry fix` recovers the live store and fixes F1.
+#[test]
+fn entry_fix_hot_journal_refusal_leaves_live_store_and_journal_byte_identical() {
+    let f = Fixture::new("Body.\n");
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Hot journal fixture",
+        ],
+    );
+    let fix1 = f.commit("src/a.rs", "fix1\n");
+    let store_path = f.repo.join(".git/mdkg/coord.sqlite");
+    let journal_path = f.repo.join(".git/mdkg/coord.sqlite-journal");
+    let store_dir = store_path.parent().expect("store dir");
+
+    // Synthesize a genuine hot rollback journal on `coord.sqlite`.
+    let src = f.dir.join("hot-src.sqlite");
+    fs::copy(&store_path, &src).expect("copy src");
+    let writer = rusqlite::Connection::open(&src).expect("writer");
+    writer
+        .pragma_update(None, "journal_mode", "DELETE")
+        .expect("delete mode");
+    writer
+        .execute_batch("PRAGMA cache_size=1; BEGIN IMMEDIATE;")
+        .expect("begin");
+    for seq in 0..200_i64 {
+        writer
+            .execute(
+                "INSERT INTO events(seq, event) VALUES (?1, ?2)",
+                rusqlite::params![seq, "x".repeat(4000)],
+            )
+            .expect("spill");
+    }
+    fs::copy(&src, &store_path).expect("copy hot db");
+    fs::copy(f.dir.join("hot-src.sqlite-journal"), &journal_path).expect("copy hot journal");
+    writer.execute_batch("ROLLBACK;").expect("rollback");
+    drop(writer);
+    let _ = fs::remove_file(f.repo.join(".git/mdkg/coord.sqlite-wal"));
+    let _ = fs::remove_file(f.repo.join(".git/mdkg/coord.sqlite-shm"));
+
+    let db_before = fs::read(&store_path).expect("hot db");
+    let journal_before = fs::read(&journal_path).expect("hot journal");
+    assert!(!journal_before.is_empty());
+    assert!(matches!(
+        mdkg_coord_sqlite::Store::open_read_only(&store_path),
+        Err(mdkg_coord_sqlite::StoreError::ReadRecoveryRequired(_))
+    ));
+    let leftover_recover = || -> Vec<String> {
+        fs::read_dir(store_dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".recover-"))
+            .collect()
+    };
+
+    // 1. Refused `entry fix` leaves live store + hot journal byte-identical.
+    let (code, env) = f.run("rev", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    assert_eq!(code, 5, "refused fix on hot journal: {env:#}");
+    assert_eq!(error_code(&env), "entry.not_allowed", "{env:#}");
+    assert_eq!(fs::read(&store_path).expect("db"), db_before);
+    assert_eq!(fs::read(&journal_path).expect("journal"), journal_before);
+    assert!(leftover_recover().is_empty());
+
+    // 2. Refused all-fix `entry update` batch leaves live store + hot journal byte-identical.
+    let ops_file = f.dir.join("hot-fix-batch.jsonl");
+    fs::write(
+        &ops_file,
+        format!("{}\n", json!({"op": "fix", "entry": "F1", "sha": fix1})),
+    )
+    .expect("write ops");
+    let (code, env) = f.run(
+        "rev",
+        &[
+            "entry",
+            "update",
+            NODE,
+            "--op-file",
+            ops_file.to_str().expect("ops"),
+        ],
+    );
+    assert_eq!(code, 0, "entry update envelope: {env:#}");
+    assert_eq!(
+        env["data"]["results"][0]["code"], "entry.not_allowed",
+        "{env:#}"
+    );
+    assert_eq!(fs::read(&store_path).expect("db"), db_before);
+    assert_eq!(fs::read(&journal_path).expect("journal"), journal_before);
+    assert!(leftover_recover().is_empty());
+
+    // 3. Valid `entry fix` recovers the live store and records F1 fixed.
+    let data = f.ok("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix1]);
+    assert_eq!(
+        data["results"][0]["changed"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let shown = f.ok("wrk", &["entry", "show", NODE, "F1"]);
+    assert_eq!(shown["entry"]["state"], "fixed");
+    assert!(leftover_recover().is_empty());
 }

@@ -577,7 +577,7 @@ pub struct GuardData {
     pub base: Option<BaseData>,
 }
 
-/// `--base`'s reading of the branch (GUARDDECISION): the trusted main
+/// `--base`'s reading of the branch: the trusted main
 /// ref, the commits whose `DECISION:` lines approve growth and the kinds
 /// they approve, and the main commits whose growth isn't the branch's.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

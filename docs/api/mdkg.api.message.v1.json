@@ -92,6 +92,15 @@
             "null"
           ]
         },
+        "ackedMs": {
+          "description": "This delivery's acknowledgement time in milliseconds since the Unix epoch.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "outcome": {
           "type": [
             "string",
@@ -279,6 +288,15 @@
               "type": "null"
             }
           ]
+        },
+        "overdueAgeSecs": {
+          "description": "Age in seconds at read time when an unacked `handoff` or `question` delivery to the reader exceeds `mail.unacked_alert_secs`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [

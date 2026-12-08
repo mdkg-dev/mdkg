@@ -297,15 +297,13 @@ impl Cache {
         // Only the new leaf is made, private: the temporary folder it's in
         // may be reached through a link (macOS's /tmp), which a check of
         // every folder above would refuse.
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            fs::DirBuilder::new().mode(0o700).create(into)?;
-        }
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(into)?;
         let blobs = wanted
             .iter()
-            .map(|(path, (mode, oid, _))| (path.clone(), oid.clone(), mode.clone()))
+            .map(|(p, (m, o, _))| (p.clone(), o.clone(), m.clone()))
             .collect();
-        scratch.write_blobs(&mut Manifest::default(), blobs)?;
+        let write = scratch.write_blobs(&mut Manifest::default(), blobs);
+        write.inspect_err(|_| drop(discard_materialized(into)))?;
         // Its graph reads keep the clone's local work.
         crate::store_work::materialized_from(into, &self.common);
         Ok(scratch)

@@ -257,9 +257,9 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
         return GraphError::usage(Code::StoreReadOnly, e.to_string()).with_hint(
             "run it without --read-only to let it write. The flag accepts `status`, `agents status`, \
              `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, \
-             `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, \
-             `msg answered`, `msg digest`, `msg wait` and `msg thread`. A coordinator read can still \
-             be refused if SQLite needs to create its `-wal` or `-shm` files",
+             `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, \
+             `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. \
+             A coordinator read can still be refused if SQLite needs to create its `-wal` or `-shm` files",
         );
     }
     if matches!(e, mdkg_coord_sqlite::StoreError::UpgradeHeld { .. }) {

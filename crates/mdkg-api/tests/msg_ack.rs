@@ -12,9 +12,9 @@ use mdkg_api::{CallInputs, Caller, Kernel, OpenOptions, Options, Report, Request
 use serde_json::{Value, json};
 
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000001";
+const SENT_MS: u64 = 1_700_000_000_000;
 
-/// A git repository holding a format 0.7 graph with three agents,
-/// committed on main.
+/// A git repository holding a format 0.7 graph with agents, committed on main.
 struct Fixture {
     root: PathBuf,
 }
@@ -33,7 +33,7 @@ impl Fixture {
             })
             .to_string(),
         );
-        for name in ["w1", "w2", "w3"] {
+        for name in ["w1", "w2", "w3", "w4"] {
             write(
                 &format!(".mdkg/agents/{name}.json"),
                 &json!({
@@ -121,6 +121,30 @@ impl Fixture {
         let op = mdkg_api::find("msg.ack").expect("ack's row");
         self.call(actor, transport)
             .run(op.name, &Request { op: op.name, body })
+    }
+
+    fn run_at(
+        &self,
+        actor: &str,
+        transport: Transport,
+        now_ms: u64,
+        op: &'static str,
+        body: Value,
+    ) -> Value {
+        thread_local! {
+            static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        NOW.set(now_ms);
+        let mut options = Options::default();
+        options.clock = || NOW.get();
+        let report = Kernel::new(options)
+            .open(&self.root, OpenOptions::default())
+            .expect("graph")
+            .call_via(Caller::this_process(), Some(actor.into()), transport, None)
+            .expect("call")
+            .run(op, &Request { op, body });
+        assert_eq!(report.failure, None, "{op}: {:?}", report.diagnostics);
+        report.data.expect("data")
     }
 }
 
@@ -566,24 +590,141 @@ fn an_ack_is_the_same_on_every_interface() {
     assert!(f.read("w1").is_empty(), "every ack landed");
 }
 
+#[test]
+fn shared_mail_reads_preserve_subsecond_ack_times_per_recipient() {
+    let f = Fixture::new();
+    let library = Transport::Library;
+    f.run_at(
+        "w4",
+        library,
+        SENT_MS,
+        "channel.create",
+        json!({"name": "ack-test", "member": ["w1", "w2", "w3"]}),
+    );
+    f.run_at(
+        "w4",
+        library,
+        SENT_MS,
+        "msg.send",
+        json!({"channel": "ack-test", "kind": "note", "id": "m-exact", "text": "note"}),
+    );
+    for (actor, offset) in [("w1", 123), ("w2", 456)] {
+        f.run_at(actor, library, SENT_MS + 1, "msg.inbox", json!({}));
+        f.run_at(
+            actor,
+            library,
+            SENT_MS + offset,
+            "msg.ack",
+            json!({"ids": ["m-exact"]}),
+        );
+    }
+    let check = |data: Value| {
+        let deliveries = data["messages"][0]["deliveries"]
+            .as_array()
+            .expect("deliveries");
+        let expected = [("w1", Some(123)), ("w2", Some(456)), ("w3", None)];
+        assert_eq!(deliveries.len(), expected.len(), "{data}");
+        for (delivery, (mailbox, offset)) in deliveries.iter().zip(expected) {
+            assert_eq!(delivery["mailbox"], mailbox);
+            assert_eq!(
+                delivery.get("ackedMs").cloned(),
+                offset.map(|ms| json!(SENT_MS + ms)),
+                "{delivery}"
+            );
+        }
+    };
+    for transport in [library, Transport::Http, Transport::Mcp] {
+        check(f.run_at(
+            "w1",
+            transport,
+            SENT_MS + 900,
+            "msg.thread",
+            json!({"channel": "ack-test"}),
+        ));
+        check(f.run_at(
+            "w1",
+            transport,
+            SENT_MS + 900,
+            "msg.inbox",
+            json!({"all": true}),
+        ));
+    }
+    check(f.run_at(
+        "w4",
+        library,
+        SENT_MS + 900,
+        "msg.list",
+        json!({"mine": true}),
+    ));
+}
+
+#[test]
+fn legacy_null_ack_time_omits_acked_ms() {
+    let f = Fixture::new();
+    f.send("w2", "w1", "m-legacy");
+    f.read("w1");
+    assert_eq!(f.ack("w1", &ids(&["m-legacy"])).failure, None);
+    let updated = rusqlite::Connection::open(f.store())
+        .expect("store")
+        .execute(
+            "UPDATE msg_deliveries SET acked_ms = NULL WHERE mailbox = 'w1'",
+            [],
+        )
+        .expect("legacy ack");
+    assert_eq!(updated, 1);
+    let data = f
+        .ran::<Value>(
+            "w1",
+            "msg.thread",
+            &json!({"target": "m-legacy", "no_mark": true}),
+        )
+        .data
+        .expect("thread");
+    let legacy = &data["messages"][0]["deliveries"][0];
+    assert_eq!(legacy["mailbox"], "w1");
+    assert_eq!(legacy["state"], "acked");
+    assert!(legacy.get("ackedMs").is_none(), "{legacy}");
+}
+
 /// Acking again is a no-op: the same answer, nothing new acked or purged.
 #[test]
-fn a_repeat_ack_is_a_no_op() {
+fn a_repeat_ack_keeps_the_first_acked_ms() {
     let f = Fixture::new();
-    f.send("w2", "w1", "m-1");
-    f.read("w1");
-    let req = AckRequest {
-        outcome: Some("done".into()),
-        ..ids(&["m-1"])
+    let run =
+        |actor, offset, op, body| f.run_at(actor, Transport::Library, SENT_MS + offset, op, body);
+    run(
+        "w2",
+        0,
+        "msg.send",
+        json!({"to": ["w1"], "kind": "note", "id": "m-1", "text": "note"}),
+    );
+    run("w1", 1, "msg.inbox", json!({}));
+    let ack = |offset| {
+        run(
+            "w1",
+            offset,
+            "msg.ack",
+            json!({"outcome": "done", "ids": ["m-1"]}),
+        )
     };
-    let first = f.ack("w1", &req).data.expect("first");
-    let again = f.ack("w1", &req);
-    assert_eq!(again.failure, None, "{:?}", again.diagnostics);
-    let again = again.data.expect("again");
-    assert_eq!(first.acked.len(), 1);
-    assert_eq!(again.acked.len(), 1);
-    assert_eq!(again.acked[0].message_id, "m-1");
-    assert!(again.purged.is_empty());
+    let first = ack(123);
+    let again = ack(789);
+    assert_eq!(
+        first["acked"],
+        json!([{"messageId": "m-1", "mailbox": "w1"}])
+    );
+    assert_eq!(again["acked"], first["acked"]);
+    assert_eq!(again["purged"], json!([]));
+    let data = run(
+        "w1",
+        900,
+        "msg.thread",
+        json!({"target": "m-1", "no_mark": true}),
+    );
+    assert_eq!(
+        data["messages"][0]["deliveries"][0]["ackedMs"],
+        SENT_MS + 123
+    );
 }
 
 /// An unknown id, a malformed one and mail never shown keep their codes.

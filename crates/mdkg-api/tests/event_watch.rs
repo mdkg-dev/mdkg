@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use mdkg_api::events::{self, EventWatch, StreamEvent, WatchRefusal, WatchRequest};
+use mdkg_api::events::{self, EventWatch, IdleWal, StreamEvent, WatchRefusal, WatchRequest};
 use mdkg_api::{
     CallInputs, Caller, Code, ErrorKind, Item, Kernel, OpenOptions, Options, Subscription,
     Transport, Upgrade,
@@ -31,7 +31,13 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn empty(name: &str) -> Self {
-        let dir = Path::new("/tmp").join(format!(
+        Self::empty_under(Path::new("/tmp"), name)
+    }
+
+    /// [`Fixture::empty`] under `base`: the temporary folder for a test
+    /// that doesn't need the doorbell's socket paths to fit.
+    fn empty_under(base: &Path, name: &str) -> Self {
+        let dir = base.join(format!(
             "mdkg-api-evw-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -44,7 +50,11 @@ impl Fixture {
     }
 
     fn new(name: &str) -> Self {
-        let fx = Self::empty(name);
+        Self::new_under(Path::new("/tmp"), name)
+    }
+
+    fn new_under(base: &Path, name: &str) -> Self {
+        let fx = Self::empty_under(base, name);
         let dir = &fx.0;
         std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
         std::fs::write(
@@ -193,6 +203,11 @@ fn subscribe(
         queue: watch.queue,
         watch: watch.name.clone(),
         heartbeat_secs: None,
+        idle_wal: if watch.idle_wal {
+            IdleWal::Wait
+        } else {
+            IdleWal::Refuse
+        },
     };
     call.stream_as::<_, StreamEvent, WatchRefusal>("msg.watch", request)
 }
@@ -1363,5 +1378,247 @@ fn main() {
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// Whether the store's `-wal` and `-shm` are there.
+fn sides(store: &Path) -> (bool, bool) {
+    let side = |end: &str| {
+        let mut p = store.as_os_str().to_owned();
+        p.push(end);
+        PathBuf::from(p).exists()
+    };
+    (side("-wal"), side("-shm"))
+}
+
+fn idle_wait() -> EventWatch {
+    EventWatch {
+        idle_wal: true,
+        ..sent()
+    }
+}
+
+/// A normal scoped
+/// `Kernel::open_for(..., OpenOptions::default().read_only(true), msg.watch)`
+/// (with no special OpenOptions boolean) refuses `idle_wal=wait` with
+/// `api.idle_wal_unsupported` BEFORE reading the store or taking a read mark
+/// on BOTH an idle scoped graph and an active scoped graph. Without the mode
+/// (`idle_wal=refuse`), an idle scoped graph still fails with
+/// `store.read_idle_wal`.
+#[test]
+fn k8_a_scoped_read_only_graph_refuses_idle_wal_wait() {
+    let opens = mdkg_coord_sqlite::read_only_opens_on_this_thread;
+    let spec = mdkg_api::find("msg.watch").unwrap();
+    let open_call = |root: &Path| {
+        let graph = Kernel::new(Options::default())
+            .open_for(
+                root,
+                OpenOptions::default().read_only(true),
+                spec,
+                &CallInputs::default(),
+            )
+            .unwrap();
+        graph
+            .call(mdkg_api::Caller {
+                actor: Some("rules".into()),
+                ..mdkg_api::Caller::this_process()
+            })
+            .unwrap()
+    };
+
+    // 1. Idle scoped graph: normal open_for + idle_wal=wait refuses with
+    // api.idle_wal_unsupported and performs ZERO store opens.
+    let fx_idle = Fixture::new_under(&std::env::temp_dir(), "k8-scoped-idle");
+    assert_eq!(sides(&fx_idle.store()), (false, false), "an idle WAL");
+    let before_opens = opens();
+    let call = open_call(&fx_idle.0);
+    let refused = subscribe(&call, &idle_wait()).unwrap_err();
+    assert_eq!(
+        refused.diagnostics[0].code,
+        Code::ApiIdleWalUnsupported,
+        "{refused:?}"
+    );
+    assert_eq!(
+        opens() - before_opens,
+        0,
+        "scoped refusal must precede any store open on an idle graph"
+    );
+    assert_eq!(sides(&fx_idle.store()), (false, false), "nothing created");
+
+    // Default (`idle_wal=refuse`) on an idle scoped graph still returns
+    // `store.read_idle_wal` unchanged.
+    let refused_default = subscribe(&call, &sent()).unwrap_err();
+    assert_eq!(
+        refused_default.diagnostics[0].code,
+        Code::StoreReadIdleWal,
+        "{refused_default:?}"
+    );
+    assert_eq!(sides(&fx_idle.store()), (false, false));
+
+    // 2. Active scoped graph (held by a writer, sides present): normal
+    // open_for + idle_wal=wait STILL refuses with api.idle_wal_unsupported
+    // and performs ZERO store opens (no read mark taken!).
+    let fx_active = Fixture::new_under(&std::env::temp_dir(), "k8-scoped-active");
+    let _holder = mdkg_coord_sqlite::Store::open(&fx_active.store(), 1000).unwrap();
+    assert_eq!(sides(&fx_active.store()), (true, true), "an active WAL");
+    let before_opens = opens();
+    let call_active = open_call(&fx_active.0);
+    let refused_active = subscribe(&call_active, &idle_wait()).unwrap_err();
+    assert_eq!(
+        refused_active.diagnostics[0].code,
+        Code::ApiIdleWalUnsupported,
+        "{refused_active:?}"
+    );
+    assert_eq!(
+        opens() - before_opens,
+        0,
+        "scoped refusal must precede any store open/read-mark on an active graph"
+    );
+}
+
+/// With store writes allowed the mode changes nothing: the watch follows
+/// as any watch does.
+#[test]
+fn k8_a_writable_graph_ignores_idle_wal_wait() {
+    let fx = Fixture::new_under(&std::env::temp_dir(), "k8-writable");
+    let call = fx.call();
+    let mut sub = subscribe(&call, &idle_wait()).unwrap();
+    assert!(drain(&mut sub, IDLE).is_empty());
+    fx.send("k1", "lane-a");
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["k1"]);
+}
+
+/// A named watch with the mode is refused before it arms, so the store
+/// keeps no position for it.
+#[test]
+fn k8_a_named_watch_with_idle_wal_wait_is_refused_before_arming() {
+    let fx = Fixture::new_under(&std::env::temp_dir(), "k8-named");
+    let call = fx.call();
+    let watch = EventWatch {
+        name: Some("k8".into()),
+        ..idle_wait()
+    };
+    let refused = subscribe(&call, &watch).unwrap_err();
+    assert_eq!(refused.diagnostics[0].code, Code::UsageInvalidArguments);
+    assert!(
+        refused.diagnostics[0].message.contains("strict read"),
+        "{refused:?}"
+    );
+    // No position was kept: the same name without the mode starts fresh at
+    // the head, and a message sent before it isn't read.
+    fx.send("before", "lane-a");
+    let mut plain = subscribe(&call, &named("k8")).unwrap();
+    assert!(drain(&mut plain, IDLE).is_empty());
+}
+
+/// Named-watch preflight regression: switching `msg.watch` to
+/// `StoreOpening::Handler` must NOT let an ordinary named watch (`idle_wal`
+/// omitted) reach writable `GraphState::open_store()` on an older-schema or
+/// hot-journal store before failing the read-only preflight.
+#[test]
+fn k8_named_watch_preflight_refuses_older_schema_and_hot_journal_before_arming() {
+    let spec = mdkg_api::find("msg.watch").unwrap();
+    let open_call = |root: &Path| {
+        let graph = Kernel::new(Options::default())
+            .open_for(
+                root,
+                OpenOptions::default().allow_store_upgrade(true),
+                spec,
+                &CallInputs::default(),
+            )
+            .unwrap();
+        graph
+            .call(mdkg_api::Caller {
+                actor: Some("rules".into()),
+                ..mdkg_api::Caller::this_process()
+            })
+            .unwrap()
+    };
+
+    // 1. Older mail schema: even with `allow_store_upgrade(true)`, the
+    // read-only preflight must refuse BEFORE `arm()` can reach writable
+    // `open_store()` and upgrade the store.
+    let fx_old = Fixture::new_under(&std::env::temp_dir(), "k8-named-old-schema");
+    {
+        let conn = rusqlite::Connection::open(fx_old.store()).unwrap();
+        conn.execute("UPDATE meta SET value = '4' WHERE key = 'msg_schema'", [])
+            .unwrap();
+    }
+    let call_old = open_call(&fx_old.0);
+    let refused_old = subscribe(&call_old, &named("w1")).unwrap_err();
+    assert_eq!(
+        refused_old.diagnostics[0].code,
+        Code::CoordStoreFailed,
+        "{refused_old:?}"
+    );
+    assert!(
+        refused_old.diagnostics[0]
+            .message
+            .contains("needs an upgrade"),
+        "{refused_old:?}"
+    );
+    {
+        let conn = rusqlite::Connection::open_with_flags(
+            fx_old.store(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let ver: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'msg_schema'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            ver, "4",
+            "older schema store must remain untouched (not upgraded by arm())"
+        );
+    }
+
+    // 2. Hot rollback journal: read-only preflight must refuse BEFORE `arm()`
+    // can reach writable `open_store()` and recover the journal.
+    let fx_hot = Fixture::new_under(&std::env::temp_dir(), "k8-named-hot-journal");
+    let path = fx_hot.store();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE;")
+        .unwrap();
+    for seq in 100..300 {
+        writer
+            .execute(
+                "INSERT INTO events(seq,event) VALUES (?1,?2)",
+                rusqlite::params![seq, "x".repeat(4000)],
+            )
+            .unwrap();
+    }
+    let journal = path.with_file_name("coord.sqlite-journal");
+    let db_before = std::fs::read(&path).unwrap();
+    let journal_before = std::fs::read(&journal).unwrap();
+    writer.execute_batch("ROLLBACK;").unwrap();
+    drop(writer);
+    std::fs::write(&path, &db_before).unwrap();
+    std::fs::write(&journal, &journal_before).unwrap();
+
+    let call_hot = open_call(&fx_hot.0);
+    let refused_hot = subscribe(&call_hot, &named("w1")).unwrap_err();
+    assert_eq!(
+        refused_hot.diagnostics[0].code,
+        Code::CoordStoreFailed,
+        "{refused_hot:?}"
+    );
+    assert!(
+        refused_hot.diagnostics[0]
+            .message
+            .contains("journal recovery"),
+        "{refused_hot:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        db_before,
+        "hot-journal store must remain untouched (not recovered by arm())"
+    );
+    assert_eq!(
+        std::fs::read(&journal).unwrap(),
+        journal_before,
+        "hot journal file must remain untouched"
     );
 }

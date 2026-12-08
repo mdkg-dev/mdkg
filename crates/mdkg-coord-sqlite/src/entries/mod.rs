@@ -51,6 +51,7 @@ mod rules;
 pub mod section;
 pub mod settle;
 mod store_api;
+pub use store_api::FixPreflight;
 #[cfg(test)]
 mod tests;
 pub mod withdraw;
@@ -825,10 +826,10 @@ pub trait Env {
     fn definitions(&self, _actor: &str) -> Result<Option<(Class, Vec<String>)>, EntryError> {
         Ok(None)
     }
-    /// Whether `actor` is inside a launcher turn. For an agent: its D6
+    /// Whether `actor` is inside a launcher turn. For an agent: its durable
     /// progress record holds a turn that started and hasn't ended, or this
     /// process is that agent's turn. For a `human:*` actor: this process is
-    /// marked as some turn's (`MDKG_RUN_TURN`, or the D6 record of the
+    /// marked as some turn's (`MDKG_RUN_TURN`, or the progress record of the
     /// agent `MDKG_ACTOR` names). A coordinator-class op through the CLI or
     /// MCP gets only the actor's own class then, and a person op is
     /// refused: inside a turn an agent acts only through its ledger block.

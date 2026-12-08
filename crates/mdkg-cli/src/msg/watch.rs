@@ -8,9 +8,9 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use mdkg_api::OpSpec;
-use mdkg_api::events::{self, StreamEvent, WatchRefusal, WatchRequest};
+use mdkg_api::events::{self, IdleWal, StreamEvent, WatchRefusal, WatchRequest};
 use mdkg_format::{Code, Diagnostic};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -58,9 +58,23 @@ pub struct WatchArgs {
     /// child's exit or the pipe's close.
     #[arg(long, value_name = "SECONDS")]
     heartbeat_secs: Option<u64>,
+    /// On a coordinator store with neither a -wal nor a -shm beside it (an
+    /// idle WAL), under --read-only: `wait` for events, reading the store
+    /// under a shared lock and writing nothing, or `refuse` (the default)
+    /// with `store.read_idle_wal`. With `wait`, msg watch runs under
+    /// --read-only; not with --watch.
+    #[arg(long, value_enum, value_name = "MODE")]
+    idle_wal: Option<IdleWalArg>,
     /// Required: print one bare API event per line.
     #[arg(long)]
     pub json: bool,
+}
+
+/// `--idle-wal`'s values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum IdleWalArg {
+    Refuse,
+    Wait,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -83,7 +97,17 @@ impl WatchArgs {
             queue: self.queue,
             watch: self.watch.clone(),
             heartbeat_secs: self.heartbeat_secs,
+            idle_wal: match self.idle_wal {
+                Some(IdleWalArg::Wait) => IdleWal::Wait,
+                _ => IdleWal::Refuse,
+            },
         }
+    }
+
+    /// Whether this watch runs under --read-only (K8): only with
+    /// `--idle-wal wait`, whose kernel open refuses a named watch itself.
+    pub(crate) fn read_only_eligible(&self) -> bool {
+        self.idle_wal == Some(IdleWalArg::Wait)
     }
 }
 

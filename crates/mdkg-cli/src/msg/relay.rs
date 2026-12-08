@@ -21,7 +21,7 @@ pub struct RelayInArgs {
     #[arg(long, value_name = "ACTOR")]
     pub(super) from: String,
     /// The local mailbox it goes to.
-    #[arg(long, value_name = "MAILBOX")]
+    #[arg(long, value_name = "MAILBOX", allow_hyphen_values = true)]
     pub(super) to: String,
     /// The kind it was sent as. `receipt` and `fault` arrive as `note`,
     /// with the original kind recorded; `decision` is refused.

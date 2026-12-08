@@ -266,7 +266,9 @@ pub(crate) fn admit(
     let mut not_answered = Vec::new();
     let mut inbox: Inbox = Inbox::default();
     for _ in 0..10 {
-        inbox = if opts.digest_budget.is_some() {
+        inbox = if opts.dry_run {
+            mail.preview_inbox_after(&name, None, opts.limit)?
+        } else if opts.digest_budget.is_some() {
             mail.digest_inbox_after(&name, None, opts.limit)?
         } else {
             mail.inbox(&name, opts.limit)?
@@ -391,7 +393,11 @@ pub(crate) fn admit(
             } else {
                 PAGE
             };
-            let page = mail.inbox_after(&name, after, limit)?;
+            let page = if opts.dry_run {
+                mail.preview_inbox_after(&name, after, limit)?
+            } else {
+                mail.inbox_after(&name, after, limit)?
+            };
             if let Some(watch) = lifecycle.watch.as_mut() {
                 watch.observe_mail(page.cursor)?;
             }

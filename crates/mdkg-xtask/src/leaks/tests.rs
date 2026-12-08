@@ -580,3 +580,491 @@ fn corpus_tool_lists_require_complete_structures() {
         .is_ok()
     );
 }
+
+#[test]
+fn binary_scan_catches_embedded_toolchain_and_home_paths() {
+    let mut r = rules();
+    let alice_home = ["", "Users", "alice", ""].join("/");
+    r.rules.push(Rule {
+        id: "home-alice".into(),
+        kind: Kind::Prefix,
+        pattern: alice_home.clone(),
+        case_insensitive: false,
+        normalize_escapes: false,
+    });
+
+    // Clean remapped paths pass.
+    let clean = b"\x7fELF\x00/cargo/registry/src/foo.rs\x00/rustup/toolchains/1.95.0/lib\x00/workspace/crates/mdkg/src/main.rs\x00/build/src/x.rs\x00";
+    assert!(binary::scan_bytes(&r, "mdkg (binary)", clean).is_empty());
+
+    // Embedded Cargo registry paths under macOS or Linux home roots fail.
+    let cargo_mac = format!(
+        "\0{}\0",
+        ["", "Users", "bob", ".cargo", "registry", "src", "foo.rs"].join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            cargo_mac.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_CARGO]
+    );
+    let cargo_linux = format!(
+        "\0{}\0",
+        ["", "home", "ci-user", ".cargo", "registry", "src", "foo.rs"].join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            cargo_linux.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_CARGO]
+    );
+
+    // Embedded Rustup toolchain paths fail.
+    let rustup_mac = format!(
+        "\0{}\0",
+        ["", "Users", "bob", ".rustup", "toolchains", "1.95.0", "lib"].join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            rustup_mac.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_RUSTUP]
+    );
+    let rustup_linux = format!(
+        "\0{}\0",
+        [
+            "",
+            "home",
+            "ci-user",
+            ".rustup",
+            "toolchains",
+            "1.95.0",
+            "lib"
+        ]
+        .join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            rustup_linux.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_RUSTUP]
+    );
+
+    // Absolute-path private rules catch non-toolchain workspace paths too.
+    let workspace_home = format!("\0{alice_home}git/project/src/main.rs\0");
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            workspace_home.as_bytes()
+        )),
+        ["home-alice"]
+    );
+
+    // UTF-8 usernames under macOS and Linux home roots are caught.
+    let utf8_mac = format!(
+        "\0{}\0",
+        ["", "Users", "josé", ".cargo", "registry", "src", "lib.rs"].join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            utf8_mac.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_CARGO]
+    );
+    let utf8_linux = format!(
+        "\0{}\0",
+        ["", "home", "用户", ".rustup", "toolchains", "1.95.0"].join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            utf8_linux.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_RUSTUP]
+    );
+
+    // Windows case variants and mixed `/` + `\` separators are caught.
+    let win_case = format!(
+        "\0C:{}\0",
+        ["", "USERS", "Bob", ".CARGO", "registry", "src", "lib.rs"].join("\\")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            win_case.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_CARGO]
+    );
+    let win_mixed = format!(
+        "\0C:/{}/{}\\{}/toolchains/1.95.0\0",
+        "users", "Bob", ".rustup"
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            win_mixed.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_RUSTUP]
+    );
+
+    // Sibling names like `.cargo-backup` or `.rustup_old` are not falsely flagged.
+    let cargo_backup = format!(
+        "\0{}\0",
+        ["", "Users", "bob", ".cargo-backup", "file.txt"].join("/")
+    );
+    assert!(
+        binary::scan_bytes(&r, "mdkg (binary)", cargo_backup.as_bytes()).is_empty(),
+        "sibling .cargo-backup must not trigger"
+    );
+    let rustup_old = format!(
+        "\0{}\0",
+        ["", "home", "ci-user", ".rustup_old", "file.txt"].join("/")
+    );
+    assert!(
+        binary::scan_bytes(&r, "mdkg (binary)", rustup_old.as_bytes()).is_empty(),
+        "sibling .rustup_old must not trigger"
+    );
+
+    // Spaces and apostrophes in profile usernames are caught; whitespace-only is ignored.
+    let win_space = format!(
+        "\0C:{}\0",
+        ["", "Users", "Jane Doe", ".cargo", "registry", "src"].join("\\")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            win_space.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_CARGO]
+    );
+    let apos_user = format!(
+        "\0{}\0",
+        ["", "Users", "O'Connor", ".rustup", "toolchains"].join("/")
+    );
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            apos_user.as_bytes()
+        )),
+        [binary::RULE_EMBEDDED_RUSTUP]
+    );
+    let blank_user = format!(
+        "\0{}\0",
+        ["", "Users", "   ", ".cargo", "registry"].join("/")
+    );
+    assert!(binary::scan_bytes(&r, "mdkg (binary)", blank_user.as_bytes()).is_empty());
+
+    // Configured short private path rules (< 10 bytes) are still matched.
+    r.rules.push(Rule {
+        id: "short-private-root".into(),
+        kind: Kind::Prefix,
+        pattern: "/opt/acme".into(),
+        case_insensitive: false,
+        normalize_escapes: false,
+    });
+    assert_eq!(
+        ids(&binary::scan_bytes(
+            &r,
+            "mdkg (binary)",
+            b"\x00/opt/acme\x00"
+        )),
+        ["short-private-root"]
+    );
+}
+
+fn make_tar_header(
+    name: &str,
+    uid: u64,
+    gid: u64,
+    size: usize,
+    typeflag: u8,
+    uname: &str,
+    gname: &str,
+) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[108..116].copy_from_slice(format!("{uid:07o}\0").as_bytes());
+    h[116..124].copy_from_slice(format!("{gid:07o}\0").as_bytes());
+    h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[148..156].copy_from_slice(b"        ");
+    h[156] = typeflag;
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    h[265..265 + uname.len()].copy_from_slice(uname.as_bytes());
+    h[297..297 + gname.len()].copy_from_slice(gname.as_bytes());
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    h
+}
+
+fn make_tar(entries: &[([u8; 512], &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (hdr, body) in entries {
+        out.extend_from_slice(hdr);
+        out.extend_from_slice(body);
+        let rem = body.len() % 512;
+        if rem != 0 {
+            out.resize(out.len() + (512 - rem), 0);
+        }
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn tar_ownership_check_accepts_root_and_rejects_non_root_and_pax_leaks() {
+    let clean = make_tar(&[
+        (
+            make_tar_header("a.txt", 0, 0, 3, b'0', "root", "root"),
+            b"hi\n",
+        ),
+        (make_tar_header("b.txt", 0, 0, 0, b'0', "", ""), b""),
+    ]);
+    assert_eq!(tar_check::scan_tar_bytes("ok.tar", &clean), Ok(Vec::new()));
+
+    // Non-zero uid/gid or non-root uname/gname are rejected.
+    for (uid, gid, uname, gname) in [
+        (501, 0, "root", "root"),
+        (0, 20, "root", "root"),
+        (0, 0, "alice", "root"),
+        (0, 0, "root", "staff"),
+    ] {
+        let bad = make_tar(&[(
+            make_tar_header("a.txt", uid, gid, 0, b'0', uname, gname),
+            b"",
+        )]);
+        let found = tar_check::scan_tar_bytes("bad.tar", &bad).expect("parses");
+        assert_eq!(
+            ids(&found),
+            [tar_check::RULE_NON_ROOT_OWNER],
+            "{uid}:{gid} {uname}/{gname}"
+        );
+    }
+
+    // PAX extended headers carrying a leaked uname are rejected even when the ustar header is 0:0.
+    let pax_body = b"13 uname=bob\n";
+    let pax_bad = make_tar(&[
+        (
+            make_tar_header("pax", 0, 0, pax_body.len(), b'x', "root", "root"),
+            pax_body,
+        ),
+        (make_tar_header("a.txt", 0, 0, 0, b'0', "root", "root"), b""),
+    ]);
+    let found = tar_check::scan_tar_bytes("pax.tar", &pax_bad).expect("parses");
+    assert_eq!(ids(&found), [tar_check::RULE_NON_ROOT_OWNER]);
+
+    // PAX `x` size override: ustar header says size=0, PAX sets size=1024 with a
+    // zeroed payload that would fool a naive parser into stopping early before
+    // reaching a hidden non-root member.
+    let pax_size_x = b"13 size=1024\n";
+    let zeros_1024 = [0u8; 1024];
+    let pax_x_hidden = make_tar(&[
+        (
+            make_tar_header("pax", 0, 0, pax_size_x.len(), b'x', "root", "root"),
+            pax_size_x,
+        ),
+        (
+            make_tar_header("big.bin", 0, 0, 0, b'0', "root", "root"),
+            &zeros_1024,
+        ),
+        (
+            make_tar_header("hidden.txt", 501, 20, 0, b'0', "alice", "staff"),
+            b"",
+        ),
+    ]);
+    let found = tar_check::scan_tar_bytes("pax-size-x.tar", &pax_x_hidden).expect("parses");
+    assert_eq!(ids(&found), [tar_check::RULE_NON_ROOT_OWNER]);
+
+    // PAX `g` global size override advances past payload to catch hidden member.
+    let pax_size_g = b"12 size=512\n";
+    let zeros_512 = [0u8; 512];
+    let pax_g_hidden = make_tar(&[
+        (
+            make_tar_header("paxg", 0, 0, pax_size_g.len(), b'g', "root", "root"),
+            pax_size_g,
+        ),
+        (
+            make_tar_header("first.bin", 0, 0, 0, b'0', "root", "root"),
+            &zeros_512,
+        ),
+        (
+            make_tar_header("hidden.bin", 501, 0, 0, b'0', "alice", "root"),
+            &zeros_512,
+        ),
+    ]);
+    let found = tar_check::scan_tar_bytes("pax-size-g.tar", &pax_g_hidden).expect("parses");
+    assert_eq!(ids(&found), [tar_check::RULE_NON_ROOT_OWNER]);
+
+    // Local PAX `x` `size=` deletion overrides global `g` `size=1024` and reverts
+    // to the member's fixed header size (0), catching the immediately following member.
+    let pax_size_clear = b"8 size=\n";
+    let pax_clear_hidden = make_tar(&[
+        (
+            make_tar_header("paxg", 0, 0, pax_size_x.len(), b'g', "root", "root"),
+            pax_size_x,
+        ),
+        (
+            make_tar_header("paxx", 0, 0, pax_size_clear.len(), b'x', "root", "root"),
+            pax_size_clear,
+        ),
+        (
+            make_tar_header("empty.txt", 0, 0, 0, b'0', "root", "root"),
+            b"",
+        ),
+        (
+            make_tar_header("leaked.txt", 501, 0, 0, b'0', "alice", "root"),
+            &zeros_1024,
+        ),
+    ]);
+    let found = tar_check::scan_tar_bytes("pax-size-clear.tar", &pax_clear_hidden).expect("parses");
+    assert_eq!(ids(&found), [tar_check::RULE_NON_ROOT_OWNER]);
+
+    // PAX decimal uid/gid accepts numeric zero forms (`00`, `000`) and fails closed on non-digits.
+    let pax_zero_uid = b"9 uid=00\n11 gid=000\n";
+    let pax_zero_ok = make_tar(&[
+        (
+            make_tar_header("pax", 0, 0, pax_zero_uid.len(), b'x', "root", "root"),
+            pax_zero_uid,
+        ),
+        (make_tar_header("a.txt", 0, 0, 0, b'0', "root", "root"), b""),
+    ]);
+    assert_eq!(
+        tar_check::scan_tar_bytes("pax-zero.tar", &pax_zero_ok),
+        Ok(Vec::new())
+    );
+
+    // Malformed PAX records, empty PAX payloads, non-UTF-8 keys, and non-decimal uid/gid fail closed.
+    for (tf, bad_pax, want) in [
+        (b'x', b"".as_slice(), "empty PAX"),
+        (b'g', b"".as_slice(), "empty PAX"),
+        (b'x', b"12 uname=bob\n".as_slice(), "trailing newline"),
+        (b'x', b"13 uname:bob\n".as_slice(), "missing '='"),
+        (b'x', b"12 uname=bob".as_slice(), "trailing newline"),
+        (b'x', b"08 =val\n".as_slice(), "invalid PAX record length"),
+        (b'x', b"10 \xff\xfe=val\n".as_slice(), "non-UTF-8"),
+        (b'x', b"11 uid=abc\n".as_slice(), "invalid PAX uid"),
+    ] {
+        let tar = make_tar(&[
+            (
+                make_tar_header("pax", 0, 0, bad_pax.len(), tf, "root", "root"),
+                bad_pax,
+            ),
+            (make_tar_header("a.txt", 0, 0, 0, b'0', "root", "root"), b""),
+        ]);
+        let err = tar_check::scan_tar_bytes("malformed-pax.tar", &tar)
+            .expect_err("malformed PAX must fail closed");
+        assert_eq!(
+            err.code(),
+            "leaks.unreadable",
+            "tf={} {bad_pax:?}",
+            tf as char
+        );
+        assert!(
+            err.to_string().contains(want),
+            "tf={} {bad_pax:?}: want {want:?} in {err}",
+            tf as char
+        );
+    }
+
+    // Premature EOF (0 or 1 trailing zero blocks instead of 2) fails closed.
+    let one_entry = make_tar(&[(make_tar_header("a.txt", 0, 0, 0, b'0', "root", "root"), b"")]);
+    assert_eq!(
+        tar_check::scan_tar_bytes("no-eoa.tar", &one_entry[..512])
+            .expect_err("0 zero blocks must fail")
+            .code(),
+        "leaks.unreadable"
+    );
+    assert_eq!(
+        tar_check::scan_tar_bytes("one-zero-eoa.tar", &one_entry[..1024])
+            .expect_err("1 zero block must fail")
+            .code(),
+        "leaks.unreadable"
+    );
+
+    // Orphan metadata headers (`L`, `K`, `x`) at end of archive fail closed.
+    for (tf, payload) in [
+        (b'L', b"long-name.txt\0".as_slice()),
+        (b'K', b"long-link.txt\0".as_slice()),
+        (b'x', b"14 path=a.txt\n".as_slice()),
+    ] {
+        let orphan = make_tar(&[(
+            make_tar_header("meta", 0, 0, payload.len(), tf, "root", "root"),
+            payload,
+        )]);
+        assert_eq!(
+            tar_check::scan_tar_bytes("orphan.tar", &orphan)
+                .expect_err("orphan metadata header must fail")
+                .code(),
+            "leaks.unreadable",
+            "typeflag {}",
+            tf as char
+        );
+    }
+
+    // Oversized GNU base-256 size field (value >= 2^64) fails closed instead of wrapping.
+    let mut big_hdr = make_tar_header("huge.bin", 0, 0, 0, b'0', "root", "root");
+    big_hdr[124..136].copy_from_slice(&[0x80, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0]);
+    big_hdr[148..156].copy_from_slice(b"        ");
+    let sum: u32 = big_hdr.iter().map(|&b| u32::from(b)).sum();
+    big_hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let big_tar = make_tar(&[(big_hdr, b"")]);
+    assert_eq!(
+        tar_check::scan_tar_bytes("overflow.tar", &big_tar)
+            .expect_err("oversized base-256 size must fail")
+            .code(),
+        "leaks.unreadable"
+    );
+
+    // Corrupt archives fail closed.
+    assert_eq!(
+        tar_check::scan_tar_bytes("bad.tar", b"not a tar")
+            .expect_err("corrupt")
+            .code(),
+        "leaks.unreadable"
+    );
+
+    // Unpinned all-ASCII `.tar` archive must fail closed as unpinned (never scanned as text).
+    let tmp = folder();
+    let ascii_tar = make_tar(&[(
+        make_tar_header("a.txt", 501, 20, 3, b'0', "alice", "staff"),
+        b"hi\n",
+    )]);
+    assert!(
+        std::str::from_utf8(&ascii_tar).is_ok(),
+        "fixture is valid UTF-8 so text fallback would otherwise accept it"
+    );
+    put(&tmp.path, "data/unpinned.tar", &ascii_tar);
+    assert_eq!(
+        scan_tree(&rules(), &tmp.path, None)
+            .expect_err("unpinned ASCII tar must fail closed")
+            .code(),
+        "leaks.unpinned_binary"
+    );
+
+    // Pinned fixture in the workspace passes tar ownership check end-to-end.
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fixture_rel = "crates/mdkg-git/tests/gitparity/fixtures/repositories.tar.gz";
+    let fixture_bytes = fs::read(repo_root.join(fixture_rel)).expect("read repositories.tar.gz");
+    assert_eq!(
+        tar_check::scan_archive(fixture_rel, &fixture_bytes),
+        Ok(Vec::new())
+    );
+}

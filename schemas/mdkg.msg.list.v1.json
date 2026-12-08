@@ -233,6 +233,15 @@
               "type": "null"
             }
           ]
+        },
+        "overdueAgeSecs": {
+          "description": "Age in seconds at read time when an unacked `handoff` or `question`\ndelivery to the reader exceeds `mail.unacked_alert_secs`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -367,6 +376,15 @@
             "string",
             "null"
           ]
+        },
+        "ackedMs": {
+          "description": "This delivery's acknowledgement time in milliseconds since the Unix epoch.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         },
         "outcome": {
           "type": [
@@ -568,6 +586,7 @@
         "api.cursor_reset",
         "api.cursor_foreign",
         "api.cursor_expired",
+        "api.idle_wal_unsupported",
         "usage.empty_query",
         "usage.bad_limit",
         "usage.unsupported_type",
@@ -734,6 +753,7 @@
         "msg.id_reused",
         "msg.no_recipients",
         "msg.recipient_unknown",
+        "recipient.flag_shaped",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",

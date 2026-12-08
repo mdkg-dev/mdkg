@@ -4651,10 +4651,29 @@ fn a_claim_of_several_that_fails_after_its_first_grant_holds_nothing() {
     }
     // A later target the checks refuse inside the transaction (a folder
     // over src/lib.rs, held before this call): the first target's grant
-    // is rolled back with it.
+    // is rolled back with it, leaving the journal and log heads unchanged.
     fs::write(wa.join("top.rs"), "// top\n").expect("top");
+    let store = repo.join(".git/mdkg/coord.sqlite");
+    let heads = || -> (i64, i64) {
+        let conn = rusqlite::Connection::open(&store).expect("store");
+        let j: i64 = conn
+            .query_row("SELECT coalesce(max(seq), 0) FROM journal", [], |r| {
+                r.get(0)
+            })
+            .expect("journal head");
+        let l: i64 = conn
+            .query_row("SELECT coalesce(max(seq), 0) FROM log", [], |r| r.get(0))
+            .expect("log head");
+        (j, l)
+    };
+    let heads_before = heads();
     let (code, out) = run(&wa, "a", 5, &["claim", "top.rs", "src/"]);
     assert_eq!(code, 5, "{out}");
+    assert_eq!(
+        heads(),
+        heads_before,
+        "mid-transaction rollback must leave journal and log heads unchanged"
+    );
     let d = &out["diagnostics"][0];
     assert!(
         d["message"]
@@ -4674,7 +4693,6 @@ fn a_claim_of_several_that_fails_after_its_first_grant_holds_nothing() {
     assert!(status_lease(&out, "src/one.rs").is_null(), "{out}");
     assert!(status_lease(&out, "top.rs").is_null(), "{out}");
     assert!(status_lease(&out, "src").is_null(), "{out}");
-    let store = repo.join(".git/mdkg/coord.sqlite");
     // The second grant's write fails, and so would any release: only one
     // transaction for the whole claim leaves nothing behind.
     rusqlite::Connection::open(&store)

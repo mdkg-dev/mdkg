@@ -776,15 +776,27 @@ pub fn preview_skill_mirrors(
     projections: &Projections,
     keep: &dyn Fn(&Path) -> bool,
 ) -> Result<SkillPreview, RunError> {
+    let mut graph = skill_md::Graph::at(source);
+    preview_skill_mirrors_with_graph(source, root, projections, keep, &mut graph)
+}
+
+/// [`preview_skill_mirrors`] filling `<!-- mdkg:include ... -->` from `graph`
+/// (e.g. a committed graph tip in read-only `doctor` runs).
+pub fn preview_skill_mirrors_with_graph(
+    source: &Path,
+    root: &Path,
+    projections: &Projections,
+    keep: &dyn Fn(&Path) -> bool,
+    graph: &mut skill_md::Graph,
+) -> Result<SkillPreview, RunError> {
     let mut notes = Vec::new();
     let mirrors = projections.mirrors();
-    let mut graph = skill_md::Graph::at(source);
     let mut plan = skills(
         source,
         root,
         &mut notes,
         &mirrors,
-        &mut graph,
+        graph,
         skill_md::Origin::Own,
     )?;
     managed_lists(source, root, &mut plan, &mirrors)?;

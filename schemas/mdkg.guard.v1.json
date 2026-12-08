@@ -147,7 +147,7 @@
       ]
     },
     "BaseData": {
-      "description": "`--base`'s reading of the branch (GUARDDECISION): the trusted main\nref, the commits whose `DECISION:` lines approve growth and the kinds\nthey approve, and the main commits whose growth isn't the branch's.",
+      "description": "`--base`'s reading of the branch: the trusted main\nref, the commits whose `DECISION:` lines approve growth and the kinds\nthey approve, and the main commits whose growth isn't the branch's.",
       "type": "object",
       "properties": {
         "commit": {
@@ -277,6 +277,7 @@
         "api.cursor_reset",
         "api.cursor_foreign",
         "api.cursor_expired",
+        "api.idle_wal_unsupported",
         "usage.empty_query",
         "usage.bad_limit",
         "usage.unsupported_type",
@@ -443,6 +444,7 @@
         "msg.id_reused",
         "msg.no_recipients",
         "msg.recipient_unknown",
+        "recipient.flag_shaped",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",

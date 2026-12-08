@@ -3421,7 +3421,8 @@ fn mcp_inbox_takes_several_kinds_and_ack_takes_numbers() {
     let acked = envelope(&server.call("ack", json!({ "ids": [format!("#{n}")] })));
     assert_eq!(acked["ok"], true, "{acked}");
     assert!(acked.to_string().contains("k-q"), "{acked}");
-    // room_kind filters room mail only: these are direct, so all count.
+    // room_kind filters room mail only: these are direct, so all count
+    // (unnamed marking inbox_wait orders handoff/question ahead of note).
     let waited = envelope(&server.call(
         "inbox_wait",
         json!({ "room_kind": "question", "timeout": 0 }),
@@ -3432,7 +3433,7 @@ fn mcp_inbox_takes_several_kinds_and_ack_takes_numbers() {
         .iter()
         .filter_map(|m| m["messageId"].as_str())
         .collect();
-    assert_eq!(got, vec!["k-n", "k-h"], "{waited}");
+    assert_eq!(got, vec!["k-h", "k-n"], "{waited}");
 }
 
 /// The `traceparent` in the body of each `lease.claim` record for
@@ -4435,4 +4436,190 @@ fn install_registers_the_mcp_actor_and_the_server_starts_as_it() {
         );
         assert_eq!(claims_as(&mut server), "alice");
     }
+}
+
+#[test]
+fn mcp_flag_shaped_recipients_refuse_without_opening_or_mutating_store() {
+    let repo = repo();
+    let store_path = repo.0.join(".git/mdkg/coord.sqlite");
+    assert!(!store_path.exists(), "fresh repo has no store yet");
+
+    let mut server = server_in(&repo.0, &["--as", "alice"], None);
+    let _ = instructions(&mut server);
+    let call_tool = |server: &mut Server, tool: &str, args: Value| {
+        let res = server.request("tools/call", json!({"name": tool, "arguments": args}))["result"]
+            .clone();
+        envelope(&res)
+    };
+    for (tool, args) in [
+        (
+            "channel_post",
+            json!({"to": ["--flag"], "kind": "note", "text": "hi"}),
+        ),
+        (
+            "channel_post",
+            json!({"to": "bob,-flag", "kind": "note", "text": "hi"}),
+        ),
+        (
+            "channel_post",
+            json!({"channel": "dev", "to": ["--flag"], "kind": "note", "text": "hi"}),
+        ),
+        ("msg_forward", json!({"ids": ["seed-1"], "to": ["--flag"]})),
+        (
+            "channel_create",
+            json!({"name": "dev", "member": ["--flag"]}),
+        ),
+        ("channel_join", json!({"name": "dev", "member": ["-bob"]})),
+    ] {
+        let env = call_tool(&mut server, tool, args);
+        assert_eq!(env["ok"], false, "{tool}: {env}");
+        assert_eq!(
+            env["diagnostics"][0]["code"], "recipient.flag_shaped",
+            "{tool}: {env}"
+        );
+    }
+    let conflict = call_tool(
+        &mut server,
+        "channel_post",
+        json!({"channel": "dev", "to": ["bob"], "kind": "note", "text": "hi"}),
+    );
+    assert_eq!(
+        conflict["diagnostics"][0]["code"], "usage.invalid_arguments",
+        "conflicting channel+to must refuse before opening store: {conflict}"
+    );
+    assert!(
+        !store_path.exists(),
+        "refused MCP calls must not create coord.sqlite"
+    );
+
+    // Seed one message over MCP, hold a read transaction so a second seed leaves live WAL frames
+    // uncheckpointed, then verify refused calls leave sqlite + live WAL + counts untouched.
+    let seeded = call_tool(
+        &mut server,
+        "channel_post",
+        json!({"to": ["bob"], "kind": "note", "id": "mcp-seed", "text": "ok"}),
+    );
+    assert_eq!(seeded["ok"], true, "{seeded}");
+    let wal_hold = rusqlite::Connection::open_with_flags(
+        &store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("wal reader");
+    wal_hold.execute_batch("BEGIN DEFERRED;").expect("begin");
+    let _: i64 = wal_hold
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("pin wal");
+    let seeded2 = call_tool(
+        &mut server,
+        "channel_post",
+        json!({"to": ["bob"], "kind": "note", "id": "mcp-seed-2", "text": "wal-frame"}),
+    );
+    assert_eq!(seeded2["ok"], true, "{seeded2}");
+    let wal_path = std::path::PathBuf::from(format!("{}-wal", store_path.display()));
+    let bytes = || {
+        (
+            fs::read(&store_path).expect("read sqlite"),
+            fs::read(&wal_path).expect("read live wal"),
+        )
+    };
+    let before = bytes();
+    assert!(!before.1.is_empty(), "live WAL must be non-empty");
+    for (tool, args) in [
+        (
+            "channel_post",
+            json!({"to": ["--flag"], "kind": "note", "text": "blocked"}),
+        ),
+        (
+            "channel_post",
+            json!({"channel": "dev", "to": ["--flag"], "kind": "note", "text": "blocked"}),
+        ),
+        (
+            "msg_forward",
+            json!({"ids": ["mcp-seed"], "to": ["--body"]}),
+        ),
+    ] {
+        let env = call_tool(&mut server, tool, args);
+        assert_eq!(
+            env["diagnostics"][0]["code"], "recipient.flag_shaped",
+            "{tool}: {env}"
+        );
+    }
+    let after = bytes();
+    assert!(!after.1.is_empty(), "live WAL must remain non-empty");
+    assert_eq!(
+        after, before,
+        "refused MCP calls must not mutate store or live WAL"
+    );
+    drop(wal_hold);
+    let conn = rusqlite::Connection::open_with_flags(
+        &store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("readonly");
+    let msgs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_messages", [], |r| r.get(0))
+        .expect("msgs");
+    let dels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM msg_deliveries", [], |r| r.get(0))
+        .expect("dels");
+    assert_eq!((msgs, dels), (2, 2));
+}
+
+/// FB-1 over MCP: unnamed marking `inbox_wait` is level-triggered (surfaces
+/// unacked mail at/below `after` with cursor floored at `after`) and orders
+/// `handoff`/`question` ahead of `note`, while a named `watch` stays strictly
+/// edge-triggered (`seq > after`, `seq ASC`).
+#[test]
+fn mcp_inbox_wait_level_triggered_urgent_first_and_named_watch_edge() {
+    let repo = repo();
+    for (id, kind) in [("n-1", "note"), ("h-2", "handoff"), ("n-3", "note")] {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args([
+                "--as", "agent-y", "msg", "send", "--to", "agent-x", "--kind", kind, "--id", id,
+                "--text", id, "--json",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("send");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let mut server = Server::start(&repo.0);
+    // Unnamed inbox_wait with after=5 still surfaces unacked [h-2, n-1, n-3]
+    // and floors cursor at 5.
+    let waited = envelope(&server.call("inbox_wait", json!({ "after": 5, "timeout": 0 })));
+    assert_eq!(waited["ok"], true, "{waited}");
+    let got: Vec<&str> = waited["data"]["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|m| m["messageId"].as_str())
+        .collect();
+    assert_eq!(got, vec!["h-2", "n-1", "n-3"], "{waited}");
+    assert_eq!(waited["data"]["cursor"], 5, "{waited}");
+    assert!(
+        waited["data"].get("trimCursorFloor").is_none(),
+        "internal trimCursorFloor must be stripped from MCP reply: {waited}"
+    );
+
+    // Named watch stays edge-triggered (seq ASC, seq > after).
+    let named = envelope(&server.call(
+        "inbox_wait",
+        json!({ "watch": "edge-w", "after": 1, "timeout": 0 }),
+    ));
+    assert_eq!(named["ok"], true, "{named}");
+    let got_named: Vec<&str> = named["data"]["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|m| m["messageId"].as_str())
+        .collect();
+    assert_eq!(got_named, vec!["h-2", "n-3"], "{named}");
+    assert_eq!(named["data"]["cursor"], 3, "{named}");
 }

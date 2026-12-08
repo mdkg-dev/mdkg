@@ -4,6 +4,7 @@
 mod temp;
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::PathBuf;
 
 use mdkg_coord::{Command, Error, LeaseId, Outcome, Scope};
@@ -1681,4 +1682,272 @@ fn clear_boot_disposition_advances_log_head_and_fences_restore_if_head() {
         matches!(&err, StoreError::Restore(m) if m.contains("head moved")),
         "expected restore_if_head refusal after clear, got {err:?}"
     );
+}
+
+#[test]
+fn execute_with_chain_persists_coordinator_snapshot_once_per_transaction() {
+    let dir = Scratch::new("chain-single-snapshot");
+    let mut store = allowing(&dir.db(), 100).expect("open store");
+    let mut ids = std::collections::BTreeSet::new();
+    for i in 0..5 {
+        let Outcome::Lease { lease } = store
+            .execute(&claim("a", &format!("src/f{i}.rs"), 10))
+            .expect("claim")
+        else {
+            panic!("expected lease");
+        };
+        ids.insert(lease);
+    }
+    let conn = rusqlite::Connection::open(dir.db()).expect("sqlite");
+    conn.execute_batch(
+        "CREATE TABLE state_writes (n INTEGER NOT NULL);
+         INSERT INTO state_writes VALUES (0);
+         CREATE TRIGGER count_state_insert AFTER INSERT ON state
+         BEGIN UPDATE state_writes SET n = n + 1; END;
+         CREATE TRIGGER count_state_update AFTER UPDATE ON state
+         BEGIN UPDATE state_writes SET n = n + 1; END;",
+    )
+    .expect("triggers");
+    let journal_before: i64 = conn
+        .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+        .expect("journal before");
+    let log_before: i64 = conn
+        .query_row("SELECT count(*) FROM log", [], |r| r.get(0))
+        .expect("log before");
+
+    let mut rest = ids.into_iter();
+    let first = rest.next().expect("first lease");
+    let chain = store
+        .execute_with_chain(
+            |_| {
+                Ok(Command::Expire {
+                    lease: first,
+                    now: 500,
+                })
+            },
+            |_, last| {
+                if last.error().is_some() {
+                    return None;
+                }
+                rest.next().map(|lease| Command::Expire { lease, now: 500 })
+            },
+            None,
+        )
+        .expect("expire chain");
+    assert!(chain.recorded);
+    assert_eq!(chain.outcomes.len(), 5);
+
+    let state_writes: i64 = conn
+        .query_row("SELECT n FROM state_writes", [], |r| r.get(0))
+        .expect("state_writes");
+    let journal_after: i64 = conn
+        .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+        .expect("journal after");
+    let log_after: i64 = conn
+        .query_row("SELECT count(*) FROM log", [], |r| r.get(0))
+        .expect("log after");
+    assert_eq!(
+        state_writes, 1,
+        "coordinator snapshot must be persisted once per chain transaction, not once per lease"
+    );
+    assert_eq!(journal_after - journal_before, 5);
+    assert_eq!(log_after - log_before, 5);
+    store
+        .verify()
+        .expect("snapshot matches full journal replay");
+}
+
+#[test]
+fn execute_with_optional_chain_none_rolls_back_without_writing() {
+    let dir = Scratch::new("chain-optional-none");
+    let mut store = allowing(&dir.db(), 100).expect("open store");
+    store
+        .execute(&claim("a", "src/x.rs", 10))
+        .expect("seed claim");
+
+    let conn = rusqlite::Connection::open(dir.db()).expect("sqlite");
+    let journal_before: i64 = conn
+        .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+        .expect("journal before");
+    let log_before: i64 = conn
+        .query_row("SELECT count(*) FROM log", [], |r| r.get(0))
+        .expect("log before");
+    let events_before: i64 = conn
+        .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+        .expect("events before");
+
+    let outcome = store
+        .execute_with_optional_chain(|_| Ok(None), |_, _| unreachable!(), None)
+        .expect("optional chain ok");
+    assert!(outcome.is_none());
+
+    let journal_after: i64 = conn
+        .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+        .expect("journal after");
+    let log_after: i64 = conn
+        .query_row("SELECT count(*) FROM log", [], |r| r.get(0))
+        .expect("log after");
+    let events_after: i64 = conn
+        .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+        .expect("events after");
+    assert_eq!(journal_after, journal_before);
+    assert_eq!(log_after, log_before);
+    assert_eq!(events_after, events_before);
+    store
+        .verify()
+        .expect("snapshot matches full journal replay");
+}
+
+#[test]
+fn cold_schema8_wal_refusal_and_probes_create_no_sidecars() {
+    let dir = Scratch::new("cold-s8-no-sidecars");
+    let mut store = allowing(&dir.db(), 100).expect("seed store");
+    store
+        .execute(&claim("a", "src/x.rs", 10))
+        .expect("seed claim");
+    drop(store);
+
+    // Downgrade to schema 8 and checkpoint/close cleanly so -wal and -shm are absent.
+    {
+        let raw = rusqlite::Connection::open(dir.db()).expect("sqlite");
+        raw.execute_batch(
+            "DROP TABLE IF EXISTS session_boot_dispositions;
+             DROP INDEX IF EXISTS queue_items_due;
+             DROP INDEX IF EXISTS queue_items_due_all;
+             UPDATE meta SET value = '8' WHERE key = 'schema';
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .expect("downgrade");
+    }
+    let wal = dir.db().with_file_name("coord.sqlite-wal");
+    let shm = dir.db().with_file_name("coord.sqlite-shm");
+    assert!(!wal.exists(), "precondition: cold store has no -wal");
+    assert!(!shm.exists(), "precondition: cold store has no -shm");
+    let before_bytes = fs::read(dir.db()).expect("read primary");
+
+    // 1. Upgrade::Refuse leaves primary DB byte-identical and creates no sidecars or backups.
+    match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
+        Err(StoreError::UpgradeRefused { from, to }) => {
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+        }
+        other => panic!("expected UpgradeRefused, got {other:?}"),
+    }
+    assert!(!wal.exists(), "Upgrade::Refuse must not create -wal");
+    assert!(!shm.exists(), "Upgrade::Refuse must not create -shm");
+    assert_eq!(fs::read(dir.db()).expect("primary"), before_bytes);
+    assert!(copies_of(&dir.db()).is_empty());
+
+    // 2. Upgrade::Held leaves primary DB byte-identical and creates no sidecars.
+    match Store::open_with(&dir.db(), 100, Upgrade::Held) {
+        Err(StoreError::UpgradeHeld { from, to }) => {
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+        }
+        other => panic!("expected UpgradeHeld, got {other:?}"),
+    }
+    assert!(!wal.exists(), "Upgrade::Held must not create -wal");
+    assert!(!shm.exists(), "Upgrade::Held must not create -shm");
+    assert_eq!(fs::read(dir.db()).expect("primary"), before_bytes);
+    assert!(copies_of(&dir.db()).is_empty());
+
+    // 3. Managed store under Upgrade::Standalone leaves primary DB byte-identical and creates no sidecars.
+    let local_cfg = dir.db().with_file_name("config.local.json");
+    fs::write(&local_cfg, r#"{"coordination":{"store":{"managed":true}}}"#).expect("managed cfg");
+    match Store::open_with(&dir.db(), 100, Upgrade::Standalone) {
+        Err(StoreError::UpgradeManaged { from, to }) => {
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+        }
+        other => panic!("expected UpgradeManaged, got {other:?}"),
+    }
+    assert!(!wal.exists(), "UpgradeManaged must not create -wal");
+    assert!(!shm.exists(), "UpgradeManaged must not create -shm");
+    assert_eq!(fs::read(dir.db()).expect("primary"), before_bytes);
+    assert!(copies_of(&dir.db()).is_empty());
+
+    // 4. check_on_open, stored_label, with_raw_read_only, and open_read_only refusal create no sidecars.
+    let checked = mdkg_coord_sqlite::check_on_open(&dir.db()).expect("check_on_open");
+    assert_eq!(checked.label.as_deref(), Some("8+msg5"));
+    assert_eq!(
+        checked.upgrade,
+        Some(("8+msg5".to_string(), "9+msg5".to_string()))
+    );
+    assert!(!wal.exists(), "check_on_open must not create -wal");
+    assert!(!shm.exists(), "check_on_open must not create -shm");
+
+    assert_eq!(
+        mdkg_coord_sqlite::stored_label(&dir.db()).expect("stored_label"),
+        Some("8+msg5".to_string())
+    );
+    assert!(!wal.exists(), "stored_label must not create -wal");
+    assert!(!shm.exists(), "stored_label must not create -shm");
+
+    let probed = Store::with_raw_read_only(&dir.db(), |conn| {
+        let s: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })?;
+        Ok(s)
+    })
+    .expect("with_raw_read_only");
+    assert_eq!(probed.as_deref(), Some("8"));
+    assert!(!wal.exists(), "with_raw_read_only must not create -wal");
+    assert!(!shm.exists(), "with_raw_read_only must not create -shm");
+
+    match Store::open_read_only(&dir.db()) {
+        Err(StoreError::ReadUpgradeRequired { from, to }) => {
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+        }
+        other => panic!("expected ReadUpgradeRequired, got {other:?}"),
+    }
+    assert!(!wal.exists(), "open_read_only refusal must not create -wal");
+    assert!(!shm.exists(), "open_read_only refusal must not create -shm");
+    assert_eq!(fs::read(dir.db()).expect("primary"), before_bytes);
+
+    // 5. Concurrent cold-store probes serialize without creating sidecars.
+    let db_path = dir.db();
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let p = db_path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..5 {
+                    match i % 4 {
+                        0 => {
+                            let c = mdkg_coord_sqlite::check_on_open(&p).expect("check");
+                            assert_eq!(c.label.as_deref(), Some("8+msg5"));
+                        }
+                        1 => {
+                            assert_eq!(
+                                mdkg_coord_sqlite::stored_label(&p)
+                                    .expect("label")
+                                    .as_deref(),
+                                Some("8+msg5")
+                            );
+                        }
+                        2 => {
+                            let s = Store::with_raw_read_only(&p, |conn| {
+                                let v: String = conn.query_row(
+                                    "SELECT value FROM meta WHERE key = 'schema'",
+                                    [],
+                                    |r| r.get(0),
+                                )?;
+                                Ok(v)
+                            })
+                            .expect("raw");
+                            assert_eq!(s.as_deref(), Some("8"));
+                        }
+                        _ => {
+                            assert!(matches!(
+                                Store::open_with(&p, 100, Upgrade::Refuse),
+                                Err(StoreError::UpgradeRefused { .. })
+                            ));
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().expect("thread");
+    }
+    assert!(!wal.exists(), "concurrent probes must not create -wal");
+    assert!(!shm.exists(), "concurrent probes must not create -shm");
+    assert_eq!(fs::read(dir.db()).expect("primary"), before_bytes);
 }

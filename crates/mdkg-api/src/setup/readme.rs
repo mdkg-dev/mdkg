@@ -1,0 +1,277 @@
+//! Disposable ref-mode projection snapshot and stock `.mdkg/README.md`
+//! conversion helpers for `setup`.
+
+use std::path::{Path, PathBuf};
+
+use mdkg_format::program::BIN;
+use mdkg_graph::GraphError;
+
+use super::{Setup, Source, git_some, io, refused};
+
+/// Private, disposable view of the selected commit's projection inputs.
+/// No shared cache, ref or configuration is changed for setup preflight or
+/// read-only `doctor` checks.
+pub(crate) struct ProjectionSource(pub(super) PathBuf, pub(super) Vec<PathBuf>);
+
+impl Drop for ProjectionSource {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+impl ProjectionSource {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn read(top: &Path, tip: &str) -> Result<Self, GraphError> {
+        use std::io::Write as _;
+        // This process's own scratch folder (TMPDIR), never the caller's:
+        // a private folder it writes and removes, not an input.
+        let path =
+            std::env::temp_dir().join(format!("mdkg-install-preview-{}", uuid::Uuid::now_v7()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(io)?;
+        let mut source = Self(path, Vec::new());
+        let mut objects = mdkg_git::ObjectReader::open(top).map_err(io)?;
+        let mut stack = vec![(format!("{tip}:.mdkg"), PathBuf::from(".mdkg"), 0usize)];
+        let mut bytes = 0u64;
+        let mut entries = 0usize;
+        while let Some((oid, prefix, depth)) = stack.pop() {
+            if depth > 128 || bytes >= mdkg_graph::cache::MAX_REFRESH_BYTES {
+                return Err(refused(
+                    "install.unmergeable",
+                    "projection source exceeds its preview limit",
+                ));
+            }
+            let (info, children) = objects
+                .tree(
+                    &oid,
+                    (4 << 20).min(mdkg_graph::cache::MAX_REFRESH_BYTES - bytes),
+                )
+                .map_err(io)?
+                .ok_or_else(|| {
+                    refused("install.unmergeable", "projection source tree is missing")
+                })?;
+            bytes += info.size;
+            for child in children {
+                entries += 1;
+                if entries > 100_000 {
+                    return Err(refused(
+                        "install.unmergeable",
+                        "projection source has too many entries",
+                    ));
+                }
+                let name = std::str::from_utf8(&child.name).map_err(|_| {
+                    refused("install.unmergeable", "projection source name is not UTF-8")
+                })?;
+                if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0'])
+                {
+                    return Err(refused(
+                        "install.unmergeable",
+                        "projection source has an invalid name",
+                    ));
+                }
+                if depth == 0 && !matches!(name, "config.json" | "README.md" | "skills" | "hooks") {
+                    continue;
+                }
+                let rel = prefix.join(name);
+                if rel.as_os_str().len() > 4096 {
+                    return Err(refused(
+                        "install.unmergeable",
+                        "projection source path is too long",
+                    ));
+                }
+                match child.mode.as_str() {
+                    "40000" => stack.push((child.oid, rel, depth + 1)),
+                    "100644" | "100755" => {
+                        let cap = mdkg_graph::cache::MAX_FILE_BYTES
+                            .min(mdkg_graph::cache::MAX_REFRESH_BYTES.saturating_sub(bytes));
+                        let (info, data) = objects
+                            .contents(&child.oid, cap)
+                            .map_err(io)?
+                            .ok_or_else(|| {
+                                refused("install.unmergeable", "projection source blob is missing")
+                            })?;
+                        if info.kind != "blob" {
+                            return Err(refused(
+                                "install.unmergeable",
+                                "projection source is not a blob",
+                            ));
+                        }
+                        bytes += info.size;
+                        let out = source.0.join(rel);
+                        if let Some(parent) = out.parent() {
+                            std::fs::create_dir_all(parent).map_err(io)?;
+                        }
+                        let mut file = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&out)
+                            .map_err(io)?;
+                        file.write_all(&data).map_err(io)?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt as _;
+                            let mode = if child.mode == "100755" { 0o555 } else { 0o444 };
+                            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                                .map_err(io)?;
+                        }
+                    }
+                    // Omitted by the real cache, but not absent from Git.
+                    _ => source.1.push(rel),
+                }
+            }
+        }
+        Ok(source)
+    }
+}
+
+/// What conversion or adoption in ref mode should do with `.mdkg/README.md` on
+/// the graph ref: replace an unchanged stock guide (when creating the ref),
+/// note a stock ref guide written for a different setup, flag a customized
+/// guide for review, or leave it as-is.
+pub(super) enum ReadmeUpdate {
+    Replace(String),
+    SetupMismatch { guide_is_professional: bool },
+    Customized,
+    Keep,
+}
+
+impl ReadmeUpdate {
+    pub(super) fn replacement(&self) -> Option<&str> {
+        match self {
+            Self::Replace(guide) => Some(guide.as_str()),
+            Self::SetupMismatch { .. } | Self::Customized | Self::Keep => None,
+        }
+    }
+}
+
+pub(super) fn read_blob_text(top: &Path, rev: &str, path: &str) -> Option<String> {
+    let mut objects = mdkg_git::ObjectReader::open(top).ok()?;
+    let spec = format!("{rev}:{path}");
+    let (info, bytes) = objects.contents(&spec, 1 << 20).ok()??;
+    if info.kind != "blob" {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+pub(super) fn classify_readme(top: &Path, rev: &str, setup: Setup) -> ReadmeUpdate {
+    let Some(text) = read_blob_text(top, rev, crate::init::README_PATH) else {
+        return ReadmeUpdate::Keep;
+    };
+    let normalized = text.replace("\r\n", "\n");
+    let target = crate::init::ref_readme_for(Some(setup));
+    if normalized == target {
+        return ReadmeUpdate::Keep;
+    }
+    if crate::init::is_stock_checkout_readme(&normalized) {
+        return ReadmeUpdate::Replace(target);
+    }
+    if let Some(kind) = crate::init::stock_ref_guide(&normalized) {
+        let guide_is_professional = kind == crate::init::StockRefGuide::Professional;
+        let setup_is_professional = setup == Setup::Professional;
+        if guide_is_professional != setup_is_professional {
+            return ReadmeUpdate::SetupMismatch {
+                guide_is_professional,
+            };
+        }
+        return ReadmeUpdate::Keep;
+    }
+    ReadmeUpdate::Customized
+}
+
+/// Whether `commit` on the graph ref differs from `HEAD` under `paths` solely
+/// by replacing an unchanged stock checkout README (current or prior release)
+/// with a stock ref-mode README.
+pub(super) fn stock_readme_diff_matches(
+    top: &Path,
+    commit: &str,
+    paths: &[String],
+    head_has_stock_readme: bool,
+) -> bool {
+    if !head_has_stock_readme {
+        return false;
+    }
+    let mut diff = vec!["diff-tree", "-r", "-z", "--name-only", "HEAD", commit, "--"];
+    diff.extend(paths.iter().map(String::as_str));
+    let Some(out) = git_some(top, &diff) else {
+        return false;
+    };
+    let changed: Vec<&str> = out.split('\0').filter(|s| !s.is_empty()).collect();
+    if changed != [crate::init::README_PATH] {
+        return false;
+    }
+    read_blob_text(top, commit, crate::init::README_PATH)
+        .is_some_and(|t| crate::init::is_stock_ref_readme(&t))
+}
+
+pub(super) fn readme_note(
+    src: &Source,
+    update: &ReadmeUpdate,
+    existing_is_none: bool,
+    name: &str,
+    setup: Setup,
+) -> Option<String> {
+    let target_desc = match src {
+        Source::Adopt { from, .. } => format!("adopted {from}"),
+        Source::Keep(_) => format!("kept {name}"),
+        Source::Create(_) | Source::Init => name.to_owned(),
+    };
+    match (src, update) {
+        (Source::Create(_), ReadmeUpdate::Replace(_)) => Some(format!(
+            "{} on {name} updated to the ref-mode guide ({})",
+            crate::init::README_PATH,
+            setup.name()
+        )),
+        (Source::Keep(_) | Source::Adopt { .. }, ReadmeUpdate::Replace(_)) => Some(format!(
+            "{} on {target_desc} still holds the checkout-mode guide; review it for ref mode \
+             (`{BIN} install` refreshes mirrors instead of `{BIN} skills sync`, and there is no \
+             `.worktrees/graph` checkout)",
+            crate::init::README_PATH
+        )),
+        (
+            Source::Keep(_) | Source::Adopt { .. },
+            ReadmeUpdate::SetupMismatch {
+                guide_is_professional,
+            },
+        ) => Some(if *guide_is_professional {
+            format!(
+                "{} on {target_desc} holds the professional ref-mode guide (local-only \
+                 integrations), while this clone uses {} setup; review its integration guidance \
+                 if needed",
+                crate::init::README_PATH,
+                setup.name()
+            )
+        } else {
+            format!(
+                "{} on {target_desc} holds the local/personal ref-mode guide (committing shared \
+                 integrations), while this clone uses professional setup (all projected \
+                 integrations stay local via `.git/info/exclude`); review its integration \
+                 guidance if needed",
+                crate::init::README_PATH
+            )
+        }),
+        (Source::Create(_), ReadmeUpdate::Customized) if existing_is_none => Some(format!(
+            "{} was customized, so conversion kept it on {name}; review it for ref mode \
+             (`{BIN} install` refreshes mirrors instead of `{BIN} skills sync`, and there is no \
+             `.worktrees/graph` checkout)",
+            crate::init::README_PATH
+        )),
+        (Source::Keep(_) | Source::Adopt { .. }, ReadmeUpdate::Customized) if existing_is_none => {
+            Some(format!(
+                "{} on {target_desc} is customized; review it for ref mode (`{BIN} install` \
+                 refreshes mirrors instead of `{BIN} skills sync`, and there is no \
+                 `.worktrees/graph` checkout)",
+                crate::init::README_PATH
+            ))
+        }
+        _ => None,
+    }
+}

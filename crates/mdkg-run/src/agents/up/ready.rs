@@ -303,6 +303,15 @@ pub(super) fn ready(
     // every other freeze was refused before the config was read.
     let sync_waited = match graph_ref {
         Some(_) => None,
+        None if a.dry_run => {
+            if let Some(warning) = mdkg_api::graph_repair::inspect_writable(
+                &repo.root,
+                (host.lease_inputs)(None).git_config_files.as_deref(),
+            )? {
+                show.err(&format!("warning: {}", terminal_safe(&warning)));
+            }
+            None
+        }
         None => {
             let bound = sync_lock_wait(&snapshot.effective.values)?;
             match mdkg_api::graph_repair::wait_writable(
@@ -421,12 +430,26 @@ pub(super) fn ready(
                 && !known(&dir).contains(name)
                 && !receiver::route::actors(&common).contains(name)
                 && supervise::progress::actors(&dir).is_ok_and(|saved| !saved.contains(name))
-                && repo
-                    .store_with_ttl((host.ttl_ms)())
-                    .ok()
-                    .inspect(|store| host.notify_upgrades(mdkg_api::store::upgrade_notices(store)))
-                    .and_then(|store| store.unacked(std::slice::from_ref(name)).ok())
-                    .is_some_and(|unacked| unacked.is_empty())
+                && if a.dry_run {
+                    match mdkg_api::store::store_path(&repo.top)
+                        .ok()
+                        .and_then(|p| mdkg_api::store::Store::has_unacked_read_only(&p, name).ok())
+                    {
+                        Some(Some(has_unacked)) => !has_unacked,
+                        // Absent store has zero unacked mail; dry-run must not create it.
+                        Some(None) => true,
+                        // Unreadable or needs upgrade: counts as something waiting.
+                        None => false,
+                    }
+                } else {
+                    repo.store_with_ttl((host.ttl_ms)())
+                        .ok()
+                        .inspect(|store| {
+                            host.notify_upgrades(mdkg_api::store::upgrade_notices(store))
+                        })
+                        .and_then(|store| store.unacked(std::slice::from_ref(name)).ok())
+                        .is_some_and(|unacked| unacked.is_empty())
+                }
             {
                 return Err(unknown_agent(name));
             }
@@ -623,8 +646,8 @@ pub(super) fn ready(
             };
             opts.timeout = p.policy.timeout.or(opts.timeout);
             opts.require_headless = true;
-            // Ref mode: workers follow mainRef by notes before each turn
-            // (G15); `follow: "merge"` is 0.7.2's, and says so.
+            // Ref mode: workers follow mainRef by notes before each turn;
+            // `follow: "merge"` is 0.7.2's, and says so.
             if let Some(graph) = &graph_ref
                 && let Some(main) = &graph.main_ref_base
             {

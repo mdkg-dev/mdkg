@@ -2316,7 +2316,6 @@ fn oversized_generated_scope_doc_over_1mib_is_recognized_and_cleaned() {
     assert!(!dir.join("tag-huge.md").exists());
 }
 
-/// Regression test for N2 MAJOR-1:
 /// `context pin --by human:<name> --ruling "..."` (including `--priority safety`),
 /// `context unpin --ruling "..."`, and `context prune --ruling "..."` pass the
 /// `Ruling` trailer cleanly in both ref mode (`init --setup local`) and checkout
@@ -2627,7 +2626,6 @@ fn ruling_trailer_works_in_ref_mode_and_checkout_mode_including_safety_and_prune
     }
 }
 
-/// Regression test for N2 MAJOR-2:
 /// In checkout mode after `mdkg install --enable agents-md` creates and
 /// registers `.worktrees/graph`:
 /// - `mdkg context render` inside `.worktrees/graph` skips `AGENTS.md`.
@@ -2781,7 +2779,7 @@ fn checkout_mode_install_agents_md_render_works_from_primary_and_skips_in_graph_
     );
     assert_eq!(
         code, 0,
-        "MAJOR-2: render in primary checkout must succeed: {primary_render}"
+        "render in primary checkout must succeed: {primary_render}"
     );
     assert_eq!(
         fs::read(&tally).expect("tally"),

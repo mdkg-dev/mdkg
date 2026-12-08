@@ -1,4 +1,4 @@
-//! The launcher's graph sync in `agents up` (G13, answer (b)). The
+//! The launcher's graph sync in `agents up`. The
 //! launcher owns the schedule: the startup pull, the cadence and which
 //! sync is due, on its [`Timer`]; the kernel runs each due sync once
 //! ([`graph_sync::run_once`]).
@@ -9,7 +9,7 @@ use mdkg_api::graph_sync::{self, Destination, Due, GraphRef, Timer, Who};
 
 use crate::output;
 
-/// The launcher's graph sync (G13, answer (b): in `agents up`): a pull at
+/// The launcher's graph sync in `agents up`: a pull at
 /// start and every `pullInterval`, a push `pushDelay` after the last local
 /// graph change, coalesced. Background syncs go only to an approved,
 /// unchanged destination (the engine refuses anything else), never run

@@ -487,7 +487,11 @@ fn ref_install(
     mdkg_api::leases::graph::unbind();
     if choice.checkout_mode {
         let notes = setup::checkout_mode(&top, &git::main_ref(&top), choice.dry_run);
-        (host.bind)(&top).ok();
+        if choice.dry_run {
+            (host.bind_read_only)(&top).ok();
+        } else {
+            (host.bind)(&top).ok();
+        }
         let mut notes = notes?;
         notes.extend(unusable);
         notes.extend(unbound);
@@ -510,7 +514,11 @@ fn ref_install(
             preview_setup_projections(source, non_regular, &top, listed, setup, choice, &undo)
         },
     );
-    (host.bind)(&top).ok();
+    if choice.dry_run {
+        (host.bind_read_only)(&top).ok();
+    } else {
+        (host.bind)(&top).ok();
+    }
     let done = done?;
     // Setup previews deliberately return graph=false because they did
     // not create or adopt a ref. An already configured, readable graph
@@ -675,7 +683,11 @@ fn projections(
             )
         })
     };
-    let cache = bound((host.bind)(top)?)?;
+    let cache = bound(if choice.dry_run {
+        (host.bind_read_only)(top)?
+    } else {
+        (host.bind)(top)?
+    })?;
     let repo = (host.open)(&cache)?;
     let undo = install_undo_dir(&repo)?;
     if !(choice.dry_run && record::records_stale(top, &undo)) {

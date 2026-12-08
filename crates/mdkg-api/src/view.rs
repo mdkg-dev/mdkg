@@ -383,26 +383,24 @@ pub fn open(
         ttl_ms: graph.lease_ttl_ms,
         now_ms: call.now_ms(),
     };
-    let (place, store) = match graph.mode {
+    let place = match graph.mode {
         crate::kernel::Mode::Checkout => {
             let Some(place) = store_place(call.files()?, at)? else {
                 return Ok(None);
             };
-            let Some(store) = call.open_store_for_read()? else {
-                return Ok(None);
-            };
-            (place, store)
+            place
         }
-        crate::kernel::Mode::Ref => {
-            let Some(store) = call.open_store_for_read()? else {
-                return Ok(None);
-            };
-            (ref_place(call)?, store)
-        }
+        crate::kernel::Mode::Ref => ref_place(call)?,
     };
-    graph
-        .guarded(|| view_of(place, &store, at.now_ms))
-        .map(Some)
+    let Some((state, ledger)) = call.with_read_only_store(|store| {
+        let state = store.coordinator().map_err(crate::store::store_error)?;
+        let ledger = store.ledger_reads().ok();
+        Ok((state, ledger))
+    })?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(View::new(place, state, ledger, at.now_ms)))
 }
 
 /// A graph-ref graph's place, from the call's bound files and its
@@ -452,8 +450,8 @@ pub fn effective_or_warn(
             let mut d = *e.diagnostic;
             d.severity = mdkg_format::Severity::Warning;
             // A read-only read skipped a store it couldn't read without
-            // writing: the skipped write is the read-only switch's
-            // (RULINGS1118); the message keeps the reason.
+            // writing: the skipped write is reported as `store.read_only`;
+            // the message keeps the reason.
             if matches!(
                 d.code,
                 mdkg_format::Code::StoreReadWouldCreate | mdkg_format::Code::StoreReadIdleWal

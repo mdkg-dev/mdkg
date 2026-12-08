@@ -698,8 +698,7 @@ pub fn create(
     let content = with_body(render(&template, &ctx)?, spec.body.as_deref())?;
     let rel = format!(".mdkg/{folder}/{alias}-{}.md", slugify(&spec.title));
     let path = repo.root.join(&rel);
-    // A dangling link is there too, and is never written through (RC1
-    // audit SEC8).
+    // A dangling link is there too, and is never written through.
     if std::fs::symlink_metadata(&path).is_ok() {
         return Err(GraphError::failure(
             Code::NodeExists,

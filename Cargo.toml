@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 # Crates that take `version.workspace = true` (mdkg-session) read it here; a
 # release bump changes it with every crate's own version.
-version = "0.7.7"
+version = "0.7.8"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/mdkg-dev/mdkg"
@@ -86,6 +86,11 @@ dbg_macro = "warn"
 disallowed_methods = "deny"
 todo = "warn"
 unwrap_used = "warn"
+
+# Strip debuginfo from release binaries (panic backtrace symbols stay;
+# compiler path remapping in release workflows strips embedded host paths).
+[profile.release]
+strip = "debuginfo"
 
 # The profile cargo-dist builds release artifacts with (dist-workspace.toml).
 [profile.dist]
