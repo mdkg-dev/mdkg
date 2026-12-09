@@ -1086,3 +1086,169 @@ fn probe_idle_wal_or_live_retries_when_concurrent_writer_wakes_cold_wal() {
         assert_eq!(live_calls, 1, "torn_err={torn_err}");
     }
 }
+
+#[test]
+fn probe_waits_for_a_writer_between_its_side_files_and_refuses_a_half_pair_left_behind() {
+    // A writer opening the idle store has made its -wal, not yet its -shm.
+    let f = Fixture::idle(1);
+    let path = f.path();
+    std::fs::File::create(side_path(&path, "-wal")).unwrap();
+    assert_eq!(f.sides(), [true, false]);
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let writer_path = path.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let conn = rusqlite::Connection::open(&writer_path).unwrap();
+        let _: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        done_rx.recv().ok();
+    });
+    // Live: read once the writer had both side files.
+    let outcome = probe_idle_wal_or_live(&path, |_, _| Ok("immutable"), |_, _, _| Ok("live"))
+        .expect("a writer's half pair is waited for, not refused");
+    assert!(matches!(outcome, ProbeOutcome::Handled("live")));
+    done_tx.send(()).unwrap();
+    writer.join().unwrap();
+
+    // One a stopped writer left: still refused, and nothing created.
+    let f = Fixture::idle(1);
+    let path = f.path();
+    std::fs::File::create(side_path(&path, "-wal")).unwrap();
+    let started = Instant::now();
+    let refused = probe_idle_wal_or_live(&path, |_, _| Ok(()), |_, _, _| Ok(()));
+    assert!(
+        matches!(refused, Err(StoreError::ReadWouldCreate("-shm"))),
+        "{:?}",
+        refused.err()
+    );
+    assert!(started.elapsed() >= HALF_PAIR_WAIT);
+    assert_eq!(f.sides(), [true, false]);
+}
+
+/// Holds SQLite's EXCLUSIVE lock on the store at `path` from another
+/// connection until the returned sender is used or dropped; `then` runs
+/// on the holder's thread once it closed its connection.
+fn hold_lock(
+    path: &Path,
+    then: impl FnOnce() + Send + 'static,
+) -> (std::thread::JoinHandle<()>, mpsc::Sender<()>) {
+    let (locked_tx, locked) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let path = path.to_path_buf();
+    let holder = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        locked_tx.send(()).unwrap();
+        released.recv().ok();
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+        then();
+    });
+    locked.recv().unwrap();
+    (holder, release)
+}
+
+/// R6 F4: under the caller's read deadline a probe stops waiting for a
+/// held lock, or for the in-process gate another thread holds, by that
+/// deadline, and answers busy; one already past looks once.
+#[test]
+fn a_probe_waits_for_a_held_lock_or_gate_only_to_the_callers_deadline() {
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let probe = |within: Duration| {
+        let started = Instant::now();
+        let probed = crate::with_read_deadline(Some(started + within), || {
+            probe_idle_wal_or_live(&path, |_, _| Ok(()), |_, _, _| Ok(()))
+        });
+        let took = started.elapsed();
+        match probed {
+            Err(e) => assert!(e.is_contended(), "{e}"),
+            Ok(_) => panic!("read through a held lock"),
+        }
+        assert!(took >= within, "{took:?}");
+        assert!(took < within + Duration::from_millis(500), "{took:?}");
+    };
+    let (holder, release) = hold_lock(&path, || {});
+    probe(Duration::from_millis(300));
+    probe(Duration::ZERO);
+    drop(release);
+    holder.join().unwrap();
+
+    let (held_tx, held) = mpsc::channel();
+    let (go_tx, go) = mpsc::channel::<()>();
+    let gated = path.clone();
+    let holder = std::thread::spawn(move || {
+        crate::snapshot::with_source_gate_held(&gated, |_| {
+            held_tx.send(()).unwrap();
+            go.recv().ok();
+        })
+        .unwrap();
+    });
+    held.recv().unwrap();
+    probe(Duration::from_millis(300));
+    drop(go_tx);
+    holder.join().unwrap();
+    assert_eq!(f.sides(), [false, false]);
+}
+
+/// R6 F5: a half pair first seen after the probe spent its own half-pair
+/// wait on contention gets that wait from when it appeared: a writer
+/// making its side files then is read, not refused. The writer's steps run
+/// while the probe waits between looks, so it sees the held lock, then the
+/// half pair, then the pair, and nothing idle between.
+#[test]
+fn a_half_pair_first_seen_after_contention_is_waited_for_from_then() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let wal = side_path(&path, "-wal");
+    let (walled_tx, walled) = mpsc::channel::<()>();
+    // A writer opening the store: its -wal as the lock goes, ...
+    let (holder, release) = hold_lock(&path, move || {
+        std::fs::File::create(&wal).unwrap();
+        walled_tx.send(()).unwrap();
+    });
+    let (open_tx, open_rx) = mpsc::channel::<()>();
+    let (opened_tx, opened) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let writer_path = path.clone();
+    // ... and its -shm once the probe saw the half pair.
+    let writer = std::thread::spawn(move || {
+        if open_rx.recv().is_err() {
+            return;
+        }
+        let conn = rusqlite::Connection::open(&writer_path).unwrap();
+        let _: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        opened_tx.send(()).unwrap();
+        done_rx.recv().ok();
+    });
+    let started = Instant::now();
+    trace::on(trace::Point::Contended, move || {
+        let held = started + HALF_PAIR_WAIT + Duration::from_millis(300);
+        std::thread::sleep(held.saturating_duration_since(Instant::now()));
+        drop(release);
+        walled.recv().unwrap();
+    });
+    let saw_half = Rc::new(Cell::new(false));
+    let saw = Rc::clone(&saw_half);
+    trace::on(trace::Point::HalfPair, move || {
+        saw.set(true);
+        open_tx.send(()).unwrap();
+        opened.recv().unwrap();
+    });
+    let outcome = probe_idle_wal_or_live(&path, |_, _| Ok("immutable"), |_, _, _| Ok("live"));
+    assert!(saw_half.get(), "the probe saw the half pair");
+    assert!(
+        matches!(outcome, Ok(ProbeOutcome::Handled("live"))),
+        "{:?}",
+        outcome.err()
+    );
+    done_tx.send(()).unwrap();
+    writer.join().unwrap();
+    holder.join().unwrap();
+}

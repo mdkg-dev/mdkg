@@ -47,6 +47,8 @@ pub mod wake;
 pub mod watch_cursor;
 pub mod wave_receipt;
 
+pub use idle_look::with_read_deadline;
+
 pub use activity::{
     ActivityCursor, ActivitySnapshot, Completion, LeaseClaim, completions_for_receipt,
 };

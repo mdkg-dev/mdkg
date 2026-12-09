@@ -194,7 +194,9 @@ fn ref_mode_readme_describes_ref_mode() {
     // The integration recipe, as written, mirrors the skills from the
     // graph ref (`skills sync` would remove them here).
     let integrations = guide
-        .split_once("For all integrations together:\n\n```sh\n")
+        .split_once(
+            "For all harness integrations together (every row above but `hooks:git`):\n\n```sh\n",
+        )
         .expect("integration recipe")
         .1
         .split_once("\n```")
@@ -280,6 +282,7 @@ fn ref_mode_readme_describes_ref_mode() {
         &bare_skills,
         "set -eu\ngit commit -q --allow-empty -m code\ngit config mdkg.graph.ref refs/heads/mdkg-sync\n\
          mdkg init --work local --graph-only\n\
+         git show refs/heads/mdkg-sync:.mdkg/README.md > graph-only-guide\n\
          if git cat-file -e refs/heads/mdkg-sync:.mdkg/skills/mdkg-workflow/SKILL.md; then exit 1; fi\n\
          mdkg skills add mdkg-workflow --json\n\
          git cat-file -e refs/heads/mdkg-sync:.mdkg/skills/mdkg-workflow/SKILL.md\n\
@@ -289,6 +292,23 @@ fn ref_mode_readme_describes_ref_mode() {
     );
     assert!(ok, "{output}");
     assert!(output.contains("\"action\": \"created\""), "{output}");
+    // Its guide adds the workflow skill before it shows it, and names
+    // both shipped skills with both adds.
+    let graph_only = fs::read_to_string(bare_skills.join("graph-only-guide")).expect("guide");
+    let lead = graph_only.split_once("\n\n").expect("title").1;
+    assert!(
+        lead.starts_with("Agents: this graph started without the skills init ships. Add the\n"),
+        "{graph_only}"
+    );
+    assert!(
+        graph_only.find("`mdkg skills add mdkg-workflow`") < graph_only.find("skills show"),
+        "{graph_only}"
+    );
+    assert!(
+        graph_only
+            .contains("mdkg skills add mdkg-workflow\nmdkg skills add mdkg-capability-advisor\n"),
+        "{graph_only}"
+    );
     let commands = setup_example(&guide);
     assert!(
         commands

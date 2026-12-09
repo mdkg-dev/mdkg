@@ -79,7 +79,7 @@ fn the_rules_file_parses_strictly() {
         ),
         (
             "[[rule]]\nid = \"a\"\nkind = \"regex\"\npattern = \"p\"\ncase_insensitive = false\nnormalize_escapes = false\n",
-            "neither",
+            "not \"exact\", \"prefix\" or \"substring\"",
         ),
         (
             "[[rule]]\nid = \"a\"\nkind = \"exact\"\npattern = \"\"\ncase_insensitive = false\nnormalize_escapes = false\n",
@@ -261,7 +261,12 @@ fn a_folder_walk_reads_text_pins_binaries_and_refuses_links() {
     let Err(LeakError::Found(found)) = scan_tree(&rules, root, None) else {
         panic!("a codeword entry name passed");
     };
-    assert_eq!(found[0].surface, "QXZ-dir/file.txt (entry name)");
+    assert_eq!(found[0].surface, "[redacted]/file.txt (entry name)");
+    assert!(
+        !found[0].to_string().contains("QXZ-"),
+        "finding leaked matched entry name: {}",
+        found[0]
+    );
     fs::remove_dir_all(root.join("QXZ-dir")).expect("rm");
 
     put(root, "data/blob.bin", &[0xff, 0xfe, 0x00, 0x02]);
@@ -510,6 +515,40 @@ fn real_rules_detect_every_seed_and_accept_a_fresh_uuid() {
                 let (first, rest) = rule.pattern.split_at(at);
                 plant(&format!(r"{first}\n{rest}"));
             }
+            if rule.pattern.is_ascii() && rule.pattern.len() >= 4 {
+                let hex: String = rule
+                    .pattern
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                plant(&hex);
+                let pct: String = rule
+                    .pattern
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("%{b:02x}"))
+                    .collect();
+                plant(&pct);
+                plant(&encode_b64(rule.pattern.as_bytes()));
+            }
+        }
+        if rule.case_insensitive
+            && rule.pattern.is_ascii()
+            && rule.pattern.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            let title = format!(
+                "{}{}",
+                rule.pattern[..1].to_ascii_uppercase(),
+                &rule.pattern[1..]
+            );
+            let camel = format!("linked{title}Host");
+            let hits = rules.scan("planted camel seed", None, &camel);
+            assert!(
+                ids(&hits).contains(&rule.id.as_str()),
+                "missed camelCase for rule {}",
+                rule.id
+            );
         }
     }
 
@@ -1067,4 +1106,442 @@ fn tar_ownership_check_accepts_root_and_rejects_non_root_and_pax_leaks() {
         tar_check::scan_archive(fixture_rel, &fixture_bytes),
         Ok(Vec::new())
     );
+}
+
+fn encode_b64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[test]
+fn camel_case_unicode_fold_and_substring_rules_match_strict_boundaries() {
+    let custom = parse(
+        r#"
+[[rule]]
+id = "word-exact"
+kind = "exact"
+pattern = "kestrel"
+case_insensitive = true
+normalize_escapes = false
+
+[[rule]]
+id = "compound-sub"
+kind = "substring"
+pattern = "kestrel-host"
+case_insensitive = true
+normalize_escapes = false
+
+[[rule]]
+id = "word-ending-i"
+kind = "exact"
+pattern = "pluri"
+case_insensitive = true
+normalize_escapes = false
+"#,
+    )
+    .expect("custom rules");
+
+    let hit = |text: &str| custom.scan("f", None, text);
+    // CamelCase and acronym word boundaries match.
+    for positive in [
+        "kestrel",
+        "Kestrel",
+        "KESTREL",
+        "linkedKestrel",
+        "kestrelHost",
+        "linkedKESTRELHost",
+        "KESTRELBus",
+        "HTMLKestrel",
+        "aKEstrel",
+        "aKESTREL-HOSTx",
+        "7\u{212a}E\u{17f}TREL-HO\u{17f}Tx",
+        "\u{212a}estrel",
+        "ke\u{17f}trel",
+        "x\u{130}kestrel",
+        "Plur\u{130}",
+        "Plur\u{131}",
+    ] {
+        assert!(!hit(positive).is_empty(), "expected hit for {positive:?}");
+    }
+    // Embedded/non-camelCase neighbors must not match.
+    for negative in [
+        "kestrelbus",
+        "Kestrelbus",
+        "KESTRELBUS",
+        "linkedKestrelbus",
+        "5Kestrel",
+        "kestrel5",
+        "AKEstrel",
+        "HTMLKESTREL",
+        "KESTRELH",
+        "plur\u{130}Host",
+        "plur\u{131}Host",
+        "linkedPlur\u{130}Host",
+        "PLURIH\u{130}",
+    ] {
+        assert!(
+            hit(negative).is_empty(),
+            "unexpected hit for {negative:?}: {:?}",
+            hit(negative)
+        );
+    }
+}
+
+#[test]
+fn percent_backslash_hex_base64_and_wrapped_payloads_are_detected() {
+    let custom = parse(
+        r#"
+[[rule]]
+id = "synth-word"
+kind = "exact"
+pattern = "zorblax"
+case_insensitive = true
+normalize_escapes = true
+
+[[rule]]
+id = "synth-sub"
+kind = "substring"
+pattern = "zorblaxhandle"
+case_insensitive = true
+normalize_escapes = true
+"#,
+    )
+    .expect("custom rules");
+
+    let hex = "7a6f72626c6178"; // "zorblax"
+    let b64 = encode_b64(b"human:zorblax"); // standard base64
+    let b64_unpadded = b64.trim_end_matches('=');
+    let url_b64 = encode_b64(b"\xff\xfdhuman:zorblax")
+        .replace('+', "-")
+        .replace('/', "_");
+    let sub_b64 = encode_b64(b"xxzorblaxhandley");
+    let camel_b64 = encode_b64(b"approvedByZorblax");
+
+    for positive in [
+        "%7a%6f%72%62%6c%61%78".to_owned(),
+        "%257a%256f%2572%2562%256c%2561%2578".to_owned(),
+        r"\x7a\x6f\x72\x62\x6c\x61\x78".to_owned(),
+        r"\u007aorblax".to_owned(),
+        r"\172orblax".to_owned(),
+        hex.to_ascii_uppercase(),
+        format!("0000000a{hex}00000005"),
+        b64.clone(),
+        b64_unpadded.to_owned(),
+        format!("actor-{b64}"),
+        format!("actor_{b64_unpadded}"),
+        format!("path/{b64_unpadded}/file"),
+        url_b64,
+        sub_b64,
+        camel_b64,
+        format!("%61{}", &b64[1..]),
+    ] {
+        let found = custom.scan("src/x.rs", None, &positive);
+        assert!(!found.is_empty(), "missed encoded input {positive:?}");
+    }
+
+    // Benign encoded words (word-continued or unrelated) must pass.
+    let benign_hex = "7a6f72626c61786573"; // "zorblaxes"
+    let benign_b64 = encode_b64(b"zorblaxes");
+    let benign_alice = encode_b64(b"human:alice");
+    for negative in [
+        benign_hex.to_owned(),
+        benign_b64.clone(),
+        format!("actor-{benign_b64}"),
+        benign_alice,
+        r"\u007aorblaxes".to_owned(),
+    ] {
+        let found = custom.scan("src/x.rs", None, &negative);
+        assert!(
+            found.is_empty(),
+            "false positive on benign encoded {negative:?}: {found:?}"
+        );
+    }
+
+    // Wrapped 64-col and 76-col Base64 blocks: leaking fold caught on opening
+    // line even without framing; benign word-completing fold passes only inside
+    // explicit PEM or MIME framing (M6).
+    for width in [64, 76] {
+        let lead = "ICAg".repeat((width - 12) / 4);
+        let leak_block = format!("{lead}{}", encode_b64(b" zorblax."));
+        let (l_left, l_right) = leak_block.split_at(width);
+        let wrapped_leak = format!("intro\n{l_left}\n\t{l_right}\n");
+        let found = custom.scan("wrapped.txt", None, &wrapped_leak);
+        assert_eq!(ids(&found), ["synth-word"], "width {width}");
+        assert_eq!(found[0].line, 2, "opening line for width {width}");
+
+        let safe_block = format!("{lead}{}", encode_b64(b" zorblaxes."));
+        let (s_left, s_right) = safe_block.split_at(width);
+        let pem_safe = format!("-----BEGIN DATA-----\n{s_left}\n{s_right}\n-----END DATA-----\n");
+        assert!(
+            custom.scan("wrapped.pem", None, &pem_safe).is_empty(),
+            "PEM benign fold false positive at width {width}"
+        );
+        let mime_safe = format!(
+            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{s_left}\n{s_right}\n"
+        );
+        assert!(
+            custom.scan("wrapped.eml", None, &mime_safe).is_empty(),
+            "MIME benign fold false positive at width {width}"
+        );
+    }
+
+    // M6: Without explicit PEM or MIME framing, an adjacent line whose decoded
+    // prefix would turn row 1's standalone payload into a benign word must NOT
+    // suppress row 1's finding.
+    let pad_prefix = "ICAg".repeat(13); // 52 b64 chars -> 39 spaces
+    let row1 = format!("{pad_prefix}{}", encode_b64(b" zorblax ")); // 64 b64 chars -> ends with " zorblax "
+    let row1_tight = format!("{}{}", "ICAg".repeat(13), encode_b64(b"  zorblax")); // 64 b64 chars -> ends with "  zorblax"
+    let row2_suffix = encode_b64(b"es are benign"); // starts with "es"
+    assert_eq!(row1.len(), 64);
+    assert_eq!(row1_tight.len(), 64);
+    let unframed = format!("intro\n{row1_tight}\n{row2_suffix}\n");
+    let found = custom.scan("records.txt", None, &unframed);
+    assert_eq!(ids(&found), ["synth-word"]);
+    assert_eq!(found[0].line, 2);
+
+    // Digest or binary line before standalone Base64 preserves the second-line match.
+    for prev in [
+        format!("{}0000", "a5b0".repeat(15)),
+        format!("{}a100", "a5b0".repeat(15)),
+        "a100".repeat(16),
+        format!("{}Li54", "/wAh".repeat(15)),
+    ] {
+        let after_digest = format!("{prev}\n{}", encode_b64(b"zorblax"));
+        let found = custom.scan("digest.txt", None, &after_digest);
+        assert_eq!(ids(&found), ["synth-word"], "{prev}");
+        assert_eq!(found[0].line, 2, "{prev}");
+    }
+}
+
+#[test]
+fn multiline_escaped_splits_are_caught_with_exact_opening_line() {
+    let r = rules();
+    for payload in [
+        "\"\\x7a\\x6f\" +\n\"\\x72\\x62\\x6c\\x61\\x78\"",
+        "\"%7a%6f\",\n\"%72%62%6c%61%78\"",
+        "\"\\u007aor\\\n    blax\"",
+        "\"\\x7a\\x6f\"\n    \"\\x72\\x62\\x6c\\x61\\x78\"",
+        "\"\\172\\x6f\" +\n\"rbl\"\n+\n\"ax\"",
+    ] {
+        let text = format!("// clean intro\nlet s = {payload};\n");
+        let found = r.scan("src/x.rs", Some("src/x.rs"), &text);
+        assert_eq!(ids(&found), ["synthetic-name"], "{payload:?}");
+        assert_eq!(found[0].line, 2, "opening line for {payload:?}");
+    }
+}
+
+#[test]
+fn surface_sanitization_redacts_direct_encoded_and_cross_segment_rule_hits() {
+    let mut r = rules();
+    r.rules.push(Rule {
+        id: "cross-seg".into(),
+        kind: Kind::Substring,
+        pattern: "alpha/beta".into(),
+        case_insensitive: false,
+        normalize_escapes: false,
+    });
+    let b64 = encode_b64(b"zorblax");
+    let encoded_path = format!("dir/actor-{b64}.txt");
+    let found = r.scan(&format!("{encoded_path} (entry name)"), None, &encoded_path);
+    assert_eq!(ids(&found), ["synthetic-name"]);
+    assert_eq!(found[0].surface, "dir/[redacted] (entry name)");
+    assert!(!found[0].to_string().contains(&b64));
+
+    let cross = "alpha/beta/file.txt";
+    let found = r.scan(&format!("{cross} (entry name)"), None, cross);
+    assert_eq!(ids(&found), ["cross-seg"]);
+    assert_eq!(found[0].surface, "[redacted] (entry name)");
+    assert!(!found[0].to_string().contains("alpha/beta"));
+}
+
+#[test]
+fn sparse_folded_deltas_avoid_allocation_for_ordinary_utf8_and_map_shrinking_folds() {
+    let (folded_plain, deltas_plain) = super::rules::build_folded("café — §1 🚀");
+    assert_eq!(folded_plain, "café — §1 🚀");
+    assert!(
+        deltas_plain.is_empty(),
+        "ordinary UTF-8 must not allocate per-byte offset tables"
+    );
+
+    let custom = parse(
+        "[[rule]]\nid = \"k\"\nkind = \"exact\"\npattern = \"kestrel\"\ncase_insensitive = true\nnormalize_escapes = false\n",
+    )
+    .expect("rule");
+    let text = "café \u{212a}e\u{17f}trel \u{130}\u{131} \u{212a}estrel";
+    let folded = super::rules::Folded::new(text);
+    let spans = custom.rules[0].spans_in(&folded);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(&text[spans[0].0..spans[0].1], "\u{212a}e\u{17f}trel");
+    assert_eq!(&text[spans[1].0..spans[1].1], "\u{212a}estrel");
+}
+
+#[test]
+fn encoded_hits_honor_exact_line_allows_and_track_usage() {
+    let tmp = folder();
+    let root = tmp.path.as_path();
+    let blob = [0xff_u8, 0xfe, 0x00, 0x01];
+    let mut r = pinned(&blob);
+    let pct_line = "encoded = \"%7a%6f%72%62%6c%61%78\"";
+    let b64_line = format!("token = \"{}\"", encode_b64(b"human:zorblax"));
+    let plain_and_pct = "Copyright (c) 2026 Zorblax 100%20";
+    r.allows.push(Allow {
+        path: "encoded.txt".into(),
+        text: pct_line.into(),
+        reason: "fixture allow for percent-encoded line".into(),
+        owner: "fixture".into(),
+    });
+    r.allows.push(Allow {
+        path: "encoded.txt".into(),
+        text: b64_line.clone(),
+        reason: "fixture allow for base64-encoded line".into(),
+        owner: "fixture".into(),
+    });
+    r.allows.push(Allow {
+        path: "plain_pct.txt".into(),
+        text: plain_and_pct.into(),
+        reason: "fixture allow for plain hit with unrelated percent escape".into(),
+        owner: "fixture".into(),
+    });
+
+    put(root, "NOTICE", b"Copyright (c) 2026 Zorblax\n");
+    put(root, "data/blob.bin", &blob);
+    put(
+        root,
+        "encoded.txt",
+        format!("{pct_line}\n{b64_line}\n").as_bytes(),
+    );
+    put(
+        root,
+        "plain_pct.txt",
+        format!("{plain_and_pct}\n").as_bytes(),
+    );
+    // All allows (including encoded ones) are excused and marked used (not stale).
+    assert!(scan_folder_strict(&r, root).is_ok());
+
+    // A second unexcused occurrence on a different line still fails.
+    put(
+        root,
+        "encoded.txt",
+        format!("{pct_line}\n{b64_line}\n{pct_line}\n").as_bytes(),
+    );
+    let Err(LeakError::Found(found)) = scan_folder_strict(&r, root) else {
+        panic!("second occurrence of allowed encoded line must fail");
+    };
+    assert_eq!(ids(&found), ["synthetic-name"]);
+    assert_eq!(found[0].line, 3);
+
+    // Two encoded hits on the same allowed line also fail (one hit per rule per allow).
+    let two_hits = format!("{pct_line} {pct_line}");
+    r.allows.push(Allow {
+        path: "two.txt".into(),
+        text: two_hits.clone(),
+        reason: "fixture".into(),
+        owner: "fixture".into(),
+    });
+    let found = r.scan("two.txt", Some("two.txt"), &two_hits);
+    assert_eq!(ids(&found), ["synthetic-name"]);
+}
+
+#[test]
+fn encoded_and_direct_matching_share_one_line_splitter() {
+    let starts = rules::line_starts("a\rb\r\nc\nd\r");
+    assert_eq!(starts, [0, 2, 5, 7, 9]);
+    assert_eq!(
+        rules::line_texts("a\rb\r\nc\nd\r", &starts),
+        ["a\r", "b\r", "c", "d\r", ""]
+    );
+
+    // An unallowed encoded payload on the line after an allowed one is
+    // refused on its own line, whatever ends the allowed line: a bare `\r`
+    // must not fold it into the allowed line's exception.
+    let encoded = "%7a%6f%72%62%6c%61%78";
+    let mut r = rules();
+    r.allows.push(Allow {
+        path: "after.txt".into(),
+        text: "an allowed placeholder line".into(),
+        reason: "fixture".into(),
+        owner: "fixture".into(),
+    });
+    for end in ["\r", "\r\n", "\n"] {
+        let text = format!("an allowed placeholder line{end}path = \"{encoded}\"\n");
+        let found = r.scan("after.txt", Some("after.txt"), &text);
+        assert_eq!(ids(&found), ["synthetic-name"], "{end:?}");
+        assert_eq!(found[0].line, 2, "{end:?}");
+    }
+
+    // An allowed encoded line after a bare `\r` keeps its own line number,
+    // so it still matches its exception (and marks it used).
+    let allowed = format!("path = \"{encoded}\"");
+    let mut r = rules();
+    r.allows.push(Allow {
+        path: "allowed.txt".into(),
+        text: allowed.clone(),
+        reason: "fixture".into(),
+        owner: "fixture".into(),
+    });
+    let at = r.allows.len() - 1;
+    for end in ["\r", "\r\n", "\n"] {
+        let text = format!("// clean intro{end}{allowed}\n");
+        let mut used = vec![false; r.allows.len()];
+        let found = r.scan_tracking("allowed.txt", Some("allowed.txt"), &text, &mut used);
+        assert!(found.is_empty(), "{end:?}: {found:?}");
+        assert!(used[at], "{end:?}");
+        // A second, unallowed copy is still refused on its own line.
+        let text = format!("// clean intro{end}{allowed}{end}{allowed}\n");
+        let found = r.scan("allowed.txt", Some("allowed.txt"), &text);
+        assert_eq!(ids(&found), ["synthetic-name"], "{end:?}");
+        assert_eq!(found[0].line, 3, "{end:?}");
+    }
+}
+
+#[test]
+fn unpinned_nul_files_and_stale_allows_are_refused() {
+    let tmp = folder();
+    let root = tmp.path.as_path();
+    let blob = [0xff_u8, 0xfe, 0x00, 0x01];
+    let rules = pinned(&blob);
+    put(root, "README.md", b"clean words\n");
+    put(root, "data/blob.bin", &blob);
+
+    // Missing NOTICE means the `[[allow]]` row matched nothing -> strict folder scan fails.
+    let err = scan_folder_strict(&rules, root).expect_err("unused allow must fail strict scan");
+    assert_eq!(err.code(), "leaks.stale_allow");
+    assert!(err.to_string().contains("NOTICE"), "{err}");
+
+    // Adding the exact allowed line satisfies strict scan.
+    put(root, "NOTICE", b"Copyright (c) 2026 Zorblax\n");
+    assert!(scan_folder_strict(&rules, root).is_ok());
+
+    // Early NUL and late NUL (> 8 KiB) in otherwise-ASCII files are refused as unpinned binaries.
+    for (name, bytes) in [
+        ("early.bin", b"\0clean".to_vec()),
+        (
+            "late.txt",
+            [b"clean".as_slice(), &[b' '; 9000], b"\0"].concat(),
+        ),
+    ] {
+        put(root, name, &bytes);
+        let err = scan_folder_strict(&rules, root).expect_err(name);
+        assert_eq!(err.code(), "leaks.unpinned_binary", "{name}: {err}");
+        fs::remove_file(root.join(name)).expect("rm");
+    }
 }

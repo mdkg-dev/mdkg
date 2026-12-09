@@ -50,7 +50,8 @@ pub fn scan(rules: &Rules, root: &Path, head: Option<&str>) -> Result<Vec<Findin
     } else if head.is_some() {
         Err(unreadable(root, "not a Git checkout"))
     } else {
-        scan_open_folder(rules, &top).map(|(found, _)| found)
+        let mut used_allows = vec![false; rules.allows.len()];
+        scan_open_folder(rules, &top, &mut used_allows).map(|(found, _)| found)
     }
 }
 
@@ -59,7 +60,35 @@ pub fn scan_folder(
     rules: &Rules,
     root: &Path,
 ) -> Result<(Vec<Finding>, BTreeSet<Vec<u8>>), LeakError> {
-    scan_open_folder(rules, &open_folder(root)?)
+    let mut used_allows = vec![false; rules.allows.len()];
+    scan_open_folder(rules, &open_folder(root)?, &mut used_allows)
+}
+
+/// The result of scanning a plain folder with allow-usage tracking.
+#[derive(Debug)]
+pub struct FolderScan {
+    pub findings: Vec<Finding>,
+    pub paths: BTreeSet<Vec<u8>>,
+    pub stale_allows: Vec<String>,
+}
+
+/// Walks a plain folder, returning the findings, file inventory, and any
+/// `[[allow]]` entry paths that matched nothing during the scan.
+pub fn scan_folder_with_allows(rules: &Rules, root: &Path) -> Result<FolderScan, LeakError> {
+    let mut used_allows = vec![false; rules.allows.len()];
+    let (findings, paths) = scan_open_folder(rules, &open_folder(root)?, &mut used_allows)?;
+    let stale_allows = rules
+        .allows
+        .iter()
+        .zip(used_allows)
+        .filter(|&(_, used)| !used)
+        .map(|(allow, _)| allow.path.clone())
+        .collect();
+    Ok(FolderScan {
+        findings,
+        paths,
+        stale_allows,
+    })
 }
 
 fn open_folder(root: &Path) -> Result<Folder, LeakError> {
@@ -83,10 +112,11 @@ fn open_folder(root: &Path) -> Result<Folder, LeakError> {
 fn scan_open_folder(
     rules: &Rules,
     top: &Folder,
+    used_allows: &mut [bool],
 ) -> Result<(Vec<Finding>, BTreeSet<Vec<u8>>), LeakError> {
     let mut found = Vec::new();
     let mut paths = BTreeSet::new();
-    walk(rules, top, "", &mut found, &mut paths)?;
+    walk(rules, top, "", &mut found, &mut paths, used_allows)?;
     Ok((found, paths))
 }
 
@@ -123,6 +153,7 @@ fn committed(
         .ok_or_else(|| unreadable(root, "HEAD names no commit"))?,
     };
     let where_ = root.display().to_string();
+    let mut used_allows = vec![false; rules.allows.len()];
     for entry in strict(mdkg_api::git_env::tree_entries(root, &head), &where_)? {
         let path = String::from_utf8(entry.path)
             .map_err(|_| unreadable(root, "a committed path isn't UTF-8"))?;
@@ -132,7 +163,7 @@ fn committed(
             _ => {}
         }
         let bytes = strict(mdkg_api::git_env::blob(root, &entry.oid, MAX_FILE), &path)?;
-        file(rules, &path, &bytes, found)?;
+        file(rules, &path, &bytes, found, &mut used_allows)?;
     }
     Ok(())
 }
@@ -150,6 +181,7 @@ fn walk(
     rel: &str,
     found: &mut Vec<Finding>,
     paths: &mut BTreeSet<Vec<u8>>,
+    used_allows: &mut [bool],
 ) -> Result<(), LeakError> {
     let here = |why: String| LeakError::Unreadable {
         surface: if rel.is_empty() {
@@ -175,7 +207,7 @@ fn walk(
             Kind::Dir => {
                 let child = at::child(folder, &name).map_err(|e| here(e.to_string()))?;
                 let files_before = paths.len();
-                walk(rules, &child, &path, found, paths)?;
+                walk(rules, &child, &path, found, paths, used_allows)?;
                 if paths.len() == files_before {
                     found.extend(rules.scan(&format!("{path} (entry name)"), None, &path));
                 }
@@ -194,7 +226,7 @@ fn walk(
                         why: format!("over {MAX_FILE} bytes"),
                     });
                 }
-                file(rules, &path, &bytes, found)?;
+                file(rules, &path, &bytes, found, used_allows)?;
                 paths.insert(path.into_bytes());
             }
             Kind::Link => return Err(special(&path, "a symbolic link")),
@@ -210,6 +242,7 @@ fn file(
     path: &str,
     bytes: &[u8],
     found: &mut Vec<Finding>,
+    used_allows: &mut [bool],
 ) -> Result<(), LeakError> {
     found.extend(rules.scan(&format!("{path} (entry name)"), None, path));
     if super::tar_check::is_tar_archive(path) {
@@ -235,11 +268,11 @@ fn file(
         return Ok(());
     }
     match std::str::from_utf8(bytes) {
-        Ok(text) => {
-            found.extend(rules.scan(path, Some(path), text));
+        Ok(text) if !text.contains('\0') => {
+            found.extend(rules.scan_tracking(path, Some(path), text, used_allows));
             Ok(())
         }
-        Err(_) => Err(LeakError::Unpinned {
+        _ => Err(LeakError::Unpinned {
             path: path.to_owned(),
         }),
     }

@@ -877,9 +877,10 @@ fn unchanged_refusal(image: &Path, expected: Refusal) {
 fn nested_source_gate_blocking_does_not_deadlock_on_a_b_a() {
     let a = Fixture::new();
     let b = Fixture::new();
-    let res = with_source_gate_blocking(&a.source, |_| {
-        with_source_gate_blocking(&b.source, |_| {
-            let nested = with_source_gate_blocking(&a.source, |_| Ok::<(), std::io::Error>(()));
+    let res = with_source_gate_blocking(&a.source, None, |_| {
+        with_source_gate_blocking(&b.source, None, |_| {
+            let nested =
+                with_source_gate_blocking(&a.source, None, |_| Ok::<(), std::io::Error>(()));
             let err =
                 nested.expect_err("A -> B -> A must return WouldBlock instead of deadlocking");
             assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
@@ -887,4 +888,32 @@ fn nested_source_gate_blocking_does_not_deadlock_on_a_b_a() {
         })
     });
     assert!(res.is_ok(), "{res:?}");
+}
+
+/// R6 F10: the gate's deadline is told apart from a filesystem's own
+/// `TimedOut`, which a probe surfaces instead of reading it as contention.
+#[test]
+fn a_gate_deadline_is_told_apart_from_a_filesystem_timeout() {
+    let f = Fixture::new();
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (go_tx, go) = std::sync::mpsc::channel::<()>();
+    let source = f.source.clone();
+    let holder = std::thread::spawn(move || {
+        with_source_gate_held(&source, |_| {
+            held_tx.send(()).unwrap();
+            go.recv().ok();
+        })
+        .unwrap();
+    });
+    held.recv().unwrap();
+    let timed_out = with_source_gate_blocking(&f.source, Some(Instant::now()), |_| ())
+        .expect_err("another thread holds the gate");
+    drop(go_tx);
+    holder.join().unwrap();
+    assert_eq!(timed_out.kind(), io::ErrorKind::TimedOut);
+    assert!(gate_timed_out(&timed_out));
+    assert!(!gate_timed_out(&io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the filesystem timed out"
+    )));
 }

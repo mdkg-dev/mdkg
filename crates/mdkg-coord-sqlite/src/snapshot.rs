@@ -180,9 +180,11 @@ pub(crate) fn with_source_gate_held<T>(
 /// Blocking counterpart to [`with_source_gate_held`] for concurrent
 /// non-writing cold-store probes: serializes threads on the in-process
 /// `RwLock` without polling or sleeping, while failing fast on same-thread
-/// re-entry so it cannot self-deadlock.
+/// re-entry so it cannot self-deadlock. With a `deadline`, it polls for the
+/// gate until then and fails with [`io::ErrorKind::TimedOut`] ([`gate_timed_out`]).
 pub(crate) fn with_source_gate_blocking<T>(
     path: &Path,
+    deadline: Option<std::time::Instant>,
     look: impl FnOnce(Identity) -> T,
 ) -> io::Result<T> {
     struct Mark(Option<Identity>);
@@ -203,11 +205,54 @@ pub(crate) fn with_source_gate_blocking<T>(
     // thread already holds any source gate.
     let _held = if prev.is_some() {
         gate.try_write().map_err(|_| busy_gate())?
+    } else if let Some(deadline) = deadline {
+        // Polls through the crate's uncounted waiter, at a millisecond:
+        // another thread holds the gate for one look only.
+        let tick = std::time::Duration::from_millis(1);
+        let waited = crate::wake::Waiter::polling("source_gate_busy")
+            .uncounted()
+            .with_poll_bounds(tick, tick)
+            .wait_for_rung(deadline, None, &mut |_| {}, || {
+                Ok::<_, std::convert::Infallible>(match gate.try_write() {
+                    Ok(held) => Some(held),
+                    Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+                    Err(std::sync::TryLockError::WouldBlock) => None,
+                })
+            });
+        match waited {
+            Ok(crate::wake::Waited::Found(held)) => held,
+            Ok(
+                crate::wake::Waited::Deadline
+                | crate::wake::Waited::Stopped
+                | crate::wake::Waited::Stale,
+            ) => return Err(io::Error::new(io::ErrorKind::TimedOut, GateDeadline)),
+            Err(never) => match never {},
+        }
     } else {
         gate.write().unwrap_or_else(|e| e.into_inner())
     };
     let _mark = Mark(HELD.with(|held| held.replace(Some(id))));
     Ok(look(id))
+}
+
+/// [`with_source_gate_blocking`]'s deadline passing while another look held
+/// the gate: a `TimedOut` told apart from the filesystem's own
+/// ([`gate_timed_out`]).
+#[derive(Debug)]
+struct GateDeadline;
+
+impl std::fmt::Display for GateDeadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another look held the coordinator store's gate past the read's deadline")
+    }
+}
+
+impl std::error::Error for GateDeadline {}
+
+/// Whether `e` is [`with_source_gate_blocking`]'s deadline, not an I/O
+/// error of its own.
+pub(crate) fn gate_timed_out(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<GateDeadline>())
 }
 
 /// Whether the store at `path` (or its nearest existing ancestor when

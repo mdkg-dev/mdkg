@@ -918,7 +918,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Start a graph here: config, setup README and the mdkg-workflow skill.
+    /// Start a graph here: config, setup README and the shipped skills.
     ///
     /// Also registers the `mdkg-node` merge driver in the local Git config
     /// when run in a Git repository. Enable integrations with `install

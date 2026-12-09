@@ -26,8 +26,15 @@ graph. Read this guide there with `git show refs/heads/mdkg-sync:.mdkg/README.md
 (or the ref `git config mdkg.graph.ref` names).
 
 `mdkg agents up` starts all configured agents. The default policy waits for
-new mail; send the agent its task through mdkg mail. Use
-`mdkg agents up worker --once` for a manual pass that exits afterward.
+new mail; send the agent its task through mdkg mail. For a manual pass that
+exits afterward, send and launch as two different actors (both default to
+this checkout's folder name):
+
+```sh
+mdkg msg send --as lead --to worker --kind handoff --text "Start on the next task"
+mdkg agents up worker --once --as launcher
+```
+
 `mdkg agents status` shows configured agents and their state.
 
 ```mermaid

@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-affected"
-version = "0.7.8"
+version = "0.7.9"
 description = "Change-aware test selection: the tests a change between two commits needs, for the repository's check runner (`xtask check --affected`). Internal to mdkg, no stable API"
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,10 @@ readme = "README.md"
 publish = false
 
 [dependencies]
-mdkg-format = { path = "../mdkg-format", version = "0.7.8" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.9" }
 # Reads commits' objects in process.
-mdkg-git = { path = "../mdkg-git", version = "0.7.8" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.8" }
+mdkg-git = { path = "../mdkg-git", version = "0.7.9" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.9" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,5 +1,125 @@
 # Changelog
 
+## 0.7.9
+
+### Upgrading from 0.7.8
+
+- **No coordinator store migration.** The coordinator store stays at
+  `schema 9+msg5`, with no new table, column or index, so 0.7.8 and
+  0.7.9 processes share a store with no upgrade step and no snapshot.
+- **Add the new shipped skill to an existing graph.** `mdkg init` now
+  seeds `mdkg-capability-advisor` beside `mdkg-workflow`. A graph
+  started before 0.7.9 gets it with `mdkg skills add
+  mdkg-capability-advisor`; in ref mode that publishes it on the graph
+  ref, and `mdkg install` then mirrors it.
+- **Refresh `mdkg-workflow` and projections where installed.** Run
+  `mdkg skills add mdkg-workflow --replace` to update the bundled skill
+  to 0.7.9 (re-apply any local project additions afterward; `mdkg
+  doctor` reports the older version until you do), then run `mdkg
+  install` to refresh mirrors and projections.
+- **Rust API users: update struct literals.** `PackData`, `PackSource`,
+  `SearchData` and `ShowData` in `mdkg-api` gained fields for pointer-read
+  receipts, so code that builds them with struct literals or destructures
+  them exhaustively needs updating. `derived::source_texts` is no longer
+  public. The JSON schemas only add fields.
+
+### New
+
+- **A second shipped skill: `mdkg-capability-advisor`.** It helps an
+  agent match a planning goal or a recurring friction to a built-in mdkg
+  capability (pointer nodes to outside sources, scoped context pins,
+  budgeted packs, guard checks, batched entry updates, skill validation
+  and mirrors) before writing a one-off script or pasting files into a
+  prompt. `mdkg init` seeds it with `mdkg-workflow` (`--graph-only`
+  seeds neither), `mdkg skills add` accepts either slug, and both
+  skills' frontmatter parses as strict YAML with no `skills validate`
+  warnings. Recovery from an interrupted `init` recognizes each shipped
+  skill.
+- **Pointer-node search hits are tagged as untrusted source text.** A
+  `search` hit on a node with `x-mdkg.source.*` keys, whatever matched,
+  carries `origin: "source_untrusted"` and its read's `pointer_read`
+  receipt, so text from an outside source never reads as the graph's
+  own; a hit on any other node has neither. Human `search` output prints
+  the marker before the snippet.
+- **Pointer-read receipts.** Every pointer read an operation makes for
+  its result now has a receipt: `pointer_id`, `origin`, `state` and
+  `worktree_dirty`, plus `commit` (the source's locked commit, or the
+  checkout's `HEAD` for `.`), `path` and `digest` when there is one.
+  `path` is absent when the pointer names none, and `digest` when the
+  target wasn't read. `commit` is absent whenever the sources couldn't
+  be opened, for a locked source with no lock entry, and for `.` on a
+  branch with no commit yet, when the pointer names no path, when the
+  read was refused, or when `HEAD` couldn't be read. `pack` adds
+  the new fields to each `data.sources` entry after the existing ones,
+  `show` gives `data.pointer_read` for a pointer node (also at a graph
+  ref's tip), and `search` gives one on each pointer hit. A node `pack`
+  read and then left out for the budget, and a pointer hit past `search
+  --limit`, keep their receipts in `data.omitted_pointer_reads`. In a
+  read that writes the derived index, the receipt, the pack's text and
+  the index's source text come from one read of the target. A read-only
+  `search` uses the saved index as it stands when it can: when that
+  index is behind the graph, a `store.read_only` warning says so, and the
+  receipt describes the target as read now, which can differ from the
+  text that matched. When no saved index can be used that way (none yet,
+  another schema's, one in use, or one that changed during the read), it
+  builds a current index in memory for that read, which matches the
+  receipt's read and keeps nothing. For `.`, `worktree_dirty` is `false`
+  when the worktree's target matches `HEAD`'s, when neither has the
+  target, when the pointer names no path, or when the read was refused
+  (a node that may not carry a source); it is `true` for an edit, an
+  uncommitted or removed file, or a target that couldn't be compared. A
+  locked source is read at its commit, so it is always `false`. The
+  `pack`, `search` and `show` v1 schemas only gain
+  fields, and a source row without receipt fields still reads. Over MCP
+  these results stay text only, with the untrusted-data notice first;
+  the tag and receipt are in the envelope's JSON.
+- **Visual language guide.** `docs/DESIGN.md` describes how tools can
+  draw an mdkg graph (nodes, references, pointer nodes, receipts and
+  context reads) and states its WCAG AA contrast contract and
+  reduced-motion behaviour.
+
+### Fixed & Changed
+
+- **`show` resolves a pointer node's target.** A regular `show` of a
+  pointer node now reads its target for the receipt, and like `pack`
+  and `search` it may fill the shared source cache. A `--read-only`
+  `search` or `show`, and any read at a graph ref's tip, reads pointer
+  targets without ever writing that cache.
+- **A locked idle store reports busy.** When a strict read-only read of
+  an idle WAL store waits out its deadline while a writer holds the
+  store, it now fails with SQLite's ordinary busy error, as any other
+  locked read does, instead of an idle-WAL read error. It still never
+  creates a `-wal` or `-shm` side file.
+- **Reads wait for a writer opening the store.** A read-only read in a
+  process that may write the store (re-arming a named event watch,
+  `list` or `search`, for example) that met a writer between making its
+  `-wal` and its `-shm` failed at once with `store.read_would_create`.
+  It now waits up to a second for the writer to finish, and still
+  refuses, creating nothing, when one side file stays alone. A waiting
+  event watch that meets the busy error above waits for the next wake
+  and reads again, as on an idle store. Re-arming a named watch waits
+  out a writer that holds the store's lock instead of failing busy, and
+  an `events wait` stops waiting for a held lock at its own timeout.
+- **Search holds each pointer text once.** When `search` (read-only
+  included) or a `pack --query` reads pointer nodes, the derived index's
+  input now holds each readable excerpt's full text, and the read kept
+  for receipts holds none of it (a pack's keeps only the text a section
+  can show, cut to `sources.excerpt_budget`). Before, every excerpt was
+  held twice until the search finished. Receipts, pack rows and
+  sections are unchanged.
+- **The graph-only guides name both shipped skills.** After `mdkg init
+  --graph-only`, `.mdkg/README.md` (or the graph ref's, in ref mode)
+  opens with both skills init left out and both add commands, `mdkg
+  skills add mdkg-workflow` and `mdkg skills add
+  mdkg-capability-advisor`, and the ref guide's lead adds the workflow
+  skill before it tells agents to read it. Converting that guide to ref
+  mode keeps them. Other inits' guides keep their opening; their
+  recipes now name `git config mdkg.mainRef <branch>` before `mdkg
+  install` when the default branch isn't `main`, give the ref-mode
+  one-shot example distinct `--as` sender and launcher, and label the
+  all-together example as the harness integrations. An unchanged 0.7.8
+  guide still converts as a stock guide.
+
 ## 0.7.8
 
 ### Upgrading from 0.7.7

@@ -404,12 +404,17 @@ pub(crate) enum ProbeOutcome<T> {
 ///   invokes `live(&canonical, &header, gated)` **while holding** both the
 ///   source gate and SQLite's SHARED lock, preventing a closing writer from
 ///   unlinking sidecars in the handoff gap.
-/// - On a half-pair (`-wal` without `-shm` or vice versa): refuses with
-///   [`StoreError::ReadWouldCreate`] so no sidecar is created.
+/// - On a half-pair (`-wal` without `-shm` or vice versa): retries, as on
+///   contention, while a writer finishes making or removing its side files,
+///   and refuses with [`StoreError::ReadWouldCreate`] once one has stayed
+///   for `HALF_PAIR_WAIT`, so no sidecar is created.
 /// - On cross-process SQLite `DatabaseBusy` contention: backs off up to
 ///   [`crate::store::READ_BUSY_WAIT`] independently of mailbox polling config,
-///   then returns [`StoreError::ReadIdleWal`] rather than falling back to
-///   sidecar-creating SQLite opens.
+///   then returns [`StoreError::Sqlite`] (`SQLITE_BUSY`) rather than falling
+///   back to sidecar-creating SQLite opens.
+/// - Under [`with_read_deadline`], stops waiting at the caller's deadline,
+///   including for the in-process gate, and returns `SQLITE_BUSY` (also for
+///   a half pair not yet seen for `HALF_PAIR_WAIT`).
 /// - Returns [`ProbeOutcome::Absent`] when the store is confirmed absent or
 ///   uninitialized (< 20 bytes) so callers never reopen SQLite on a racing
 ///   WAL file, and [`ProbeOutcome::NormalOpen`] only when a normal read-only
@@ -435,6 +440,52 @@ pub(crate) fn probe_idle_wal_or_live<T>(
 enum ProbeStep<T> {
     Done(ProbeOutcome<T>),
     Contended,
+    /// One WAL side file without the other, seen under the SHARED lock: a
+    /// writer between making its side files or removing them.
+    HalfPair(&'static str),
+}
+
+/// How long a probe waits for a writer to finish making or removing its
+/// WAL side files before a half pair is refused as
+/// [`StoreError::ReadWouldCreate`]. A writer's own window is short; this
+/// only bounds the wait on a half pair a stopped writer left.
+const HALF_PAIR_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+thread_local! {
+    /// The deadline of the waits of this thread's store reads
+    /// ([`with_read_deadline`]).
+    static READ_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with its store reads' waits for a held lock, a writer's half
+/// pair or the in-process gate ending by `deadline`: a read that meets one
+/// past it looks once and fails with `SQLITE_BUSY`
+/// ([`StoreError::is_contended`]). A nested scope keeps the earlier of the
+/// two; `None` adds no deadline.
+pub fn with_read_deadline<T>(deadline: Option<std::time::Instant>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::time::Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READ_DEADLINE.with(|d| d.set(self.0));
+        }
+    }
+    let prev = READ_DEADLINE.with(std::cell::Cell::get);
+    let next = match (prev, deadline) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let _restore = Restore(READ_DEADLINE.with(|d| d.replace(next)));
+    f()
+}
+
+/// Caps a read's SQLite busy timeout at the time left in its read scope.
+pub(crate) fn clamp_read_wait(cap: std::time::Duration) -> std::time::Duration {
+    READ_DEADLINE.with(|deadline| {
+        deadline.get().map_or(cap, |at| {
+            cap.min(at.saturating_duration_since(std::time::Instant::now()))
+        })
+    })
 }
 
 /// Owned-connection variant of [`probe_idle_wal_or_live`] so callers like
@@ -454,6 +505,7 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
     if !store_file_present(orig_path)? {
         return Ok(ProbeOutcome::Absent);
     }
+    let caller = READ_DEADLINE.with(std::cell::Cell::get);
     let mut try_once = || -> Result<ProbeStep<T>, StoreError> {
         let canonical = match std::fs::canonicalize(orig_path) {
             Ok(canonical) => canonical,
@@ -487,7 +539,7 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
                 Err(e) => return Err(StoreError::Io(e)),
             }
         }
-        let step = crate::snapshot::with_source_gate_blocking(&canonical, |gated| {
+        let step = crate::snapshot::with_source_gate_blocking(&canonical, caller, |gated| {
             if !store_file_present(&canonical)? {
                 return Ok(ProbeStep::Done(ProbeOutcome::Absent));
             }
@@ -503,7 +555,7 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
                     // unlinking sidecars. Never fall back to an unlocked open
                     // in that window: retry under the SHARED lock until the
                     // writer finishes, then read immutably or fail with
-                    // ReadIdleWal.
+                    // `SQLITE_BUSY`.
                     return Ok(ProbeStep::Contended);
                 }
                 Err(e) => {
@@ -527,52 +579,73 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
             Ok(Ok(value)) => Ok(value),
             Ok(Err(e)) => Err(e),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(StoreError::ReadIdleWal),
+            Err(e) if crate::snapshot::gate_timed_out(&e) => Ok(ProbeStep::Contended),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Ok(ProbeStep::Done(ProbeOutcome::Absent))
             }
             Err(e) => Err(StoreError::Io(e)),
         }
     };
-    for attempt in 0..=FAST_BUSY_YIELDS {
-        match try_once()? {
-            ProbeStep::Done(value) => return Ok(value),
-            ProbeStep::Contended if attempt < FAST_BUSY_YIELDS => std::thread::yield_now(),
-            ProbeStep::Contended => break,
-        }
-    }
     // Cross-process writer still holds SQLite's EXCLUSIVE lock (e.g., slow
-    // checkpoint + fsync): back off using the crate's approved uncounted
+    // checkpoint + fsync), or is between making or removing its side files:
+    // after a few yields, back off using the crate's approved uncounted
     // `wake::Waiter::polling` primitive with SQLite-local bounds (5 ms..250 ms,
-    // independent of mailbox polling config) until `READ_BUSY_WAIT` elapses.
+    // independent of mailbox polling config). Contention ends the wait at
+    // `READ_BUSY_WAIT` from the start; a half pair at `HALF_PAIR_WAIT` from
+    // when it was first seen, never past both; the caller's deadline ends
+    // either with busy, after one look.
     let started = std::time::Instant::now();
+    let busy = || {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("database is locked".into()),
+        ))
+    };
+    let mut half_since = None;
+    let mut ended = |step: ProbeStep<T>| -> Option<Result<ProbeOutcome<T>, StoreError>> {
+        let now = std::time::Instant::now();
+        let waited = now.duration_since(started);
+        match step {
+            ProbeStep::Done(value) => return Some(Ok(value)),
+            ProbeStep::HalfPair(missing) => {
+                #[cfg(test)]
+                trace::at(trace::Point::HalfPair);
+                // Still a half pair: no writer is finishing it, so reading
+                // it would create the missing side.
+                if now.duration_since(*half_since.get_or_insert(now)) >= HALF_PAIR_WAIT {
+                    return Some(Err(StoreError::ReadWouldCreate(missing)));
+                }
+            }
+            ProbeStep::Contended => {
+                #[cfg(test)]
+                trace::at(trace::Point::Contended);
+                half_since = None;
+                if waited >= crate::store::READ_BUSY_WAIT {
+                    return Some(Err(busy()));
+                }
+            }
+        }
+        let latest = crate::store::READ_BUSY_WAIT + HALF_PAIR_WAIT;
+        (waited >= latest || caller.is_some_and(|at| now >= at)).then(|| Err(busy()))
+    };
+    for _ in 0..FAST_BUSY_YIELDS {
+        if let Some(result) = ended(try_once()?) {
+            return result;
+        }
+        std::thread::yield_now();
+    }
     match crate::wake::Waiter::polling("sql_lock_busy")
         .uncounted()
         .with_poll_bounds(
             std::time::Duration::from_millis(5),
             std::time::Duration::from_millis(250),
         )
-        .wait_for_rung(
-            None,
-            None,
-            &mut |_| {},
-            || -> Result<Option<ProbeStep<T>>, StoreError> {
-                match try_once()? {
-                    ProbeStep::Done(value) => Ok(Some(ProbeStep::Done(value))),
-                    ProbeStep::Contended => {
-                        if started.elapsed() >= crate::store::READ_BUSY_WAIT {
-                            Ok(Some(ProbeStep::Contended))
-                        } else {
-                            Ok(None)
-                        }
-                    }
-                }
-            },
-        )? {
-        crate::wake::Waited::Found(ProbeStep::Done(value)) => Ok(value),
-        crate::wake::Waited::Found(ProbeStep::Contended)
-        | crate::wake::Waited::Deadline
+        .wait_for_rung(caller, None, &mut |_| {}, || try_once().map(&mut ended))?
+    {
+        crate::wake::Waited::Found(result) => result,
+        crate::wake::Waited::Deadline
         | crate::wake::Waited::Stale
-        | crate::wake::Waited::Stopped => Err(StoreError::ReadIdleWal),
+        | crate::wake::Waited::Stopped => Err(busy()),
     }
 }
 
@@ -636,7 +709,7 @@ fn probe_locked_or_live<T>(
     }
     if wal_side.is_some() != shm_side.is_some() {
         let missing = if wal_side.is_none() { "-wal" } else { "-shm" };
-        return (header, Err(StoreError::ReadWouldCreate(missing)));
+        return (header, Ok(ProbeStep::HalfPair(missing)));
     }
     if wal_side.is_some() && shm_side.is_some() {
         // Active WAL pair already on disk: hold the SHARED lock across the

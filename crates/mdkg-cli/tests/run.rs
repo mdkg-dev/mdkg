@@ -4020,6 +4020,223 @@ fn a_versioned_template_survives_binary_rebuilds_and_changes_with_its_version() 
 }
 
 #[test]
+fn an_incomplete_cached_template_missing_origin_self_heals() {
+    const NAME: &str = "template-incomplete-heal-test";
+    let case = Scratch(common::temp::dir("mdkg-incomplete-template").canonical());
+    let version = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+        ^ u64::from(std::process::id());
+    let root = common::template::root();
+    let ready = root.join(format!("{NAME}-{version:016x}"));
+    fs::create_dir_all(ready.join("nested")).unwrap();
+    fs::write(ready.join("stale-partial"), "corrupt-cache").unwrap();
+    assert!(!ready.join(".mdkg-template-origin").exists());
+
+    let dest = case.0.join("healed-copy");
+    fs::create_dir(&dest).unwrap();
+    let mut builds = 0usize;
+    common::template::copy_versioned(
+        NAME,
+        version,
+        |at| {
+            builds += 1;
+            fs::write(at.join("payload"), format!("rebuilt:{}\n", at.display())).unwrap();
+        },
+        &dest,
+    );
+    assert_eq!(builds, 1, "incomplete cached template must be rebuilt");
+    assert_eq!(
+        fs::read_to_string(dest.join("payload")).unwrap(),
+        format!("rebuilt:{}\n", dest.display())
+    );
+    assert!(
+        !dest.join("stale-partial").exists(),
+        "stale partial file from corrupt cache must not leak into healed copy"
+    );
+    assert!(!dest.join(".mdkg-template-origin").exists());
+    assert!(ready.join(".mdkg-template-origin").is_file());
+
+    // Once healed, subsequent copies reuse the valid cached template without rebuilding.
+    let second = case.0.join("reused-copy");
+    fs::create_dir(&second).unwrap();
+    common::template::copy_versioned(
+        NAME,
+        version,
+        |_| panic!("healed template should be reused without rebuilding"),
+        &second,
+    );
+    assert_eq!(
+        fs::read_to_string(second.join("payload")).unwrap(),
+        format!("rebuilt:{}\n", second.display())
+    );
+    let _ = fs::remove_dir_all(&ready);
+    let _ = fs::remove_file(root.join(format!(".{NAME}-{version:016x}.lock")));
+}
+
+#[test]
+fn concurrent_processes_self_heal_an_incomplete_template_without_clobbering() {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::process::Stdio;
+
+    const NAME: &str = "template-concurrent-heal-test";
+    const CHILD: &str = "MDKG_TEST_CONCURRENT_TEMPLATE_HEAL_CASE";
+    const WORKER: &str = "MDKG_TEST_CONCURRENT_TEMPLATE_HEAL_WORKER";
+    const TEST: &str = "concurrent_processes_self_heal_an_incomplete_template_without_clobbering";
+    const ENTERED: &str = "MDKG_TEMPLATE_BUILD_ENTERED";
+
+    if let Some(case) = std::env::var_os(CHILD) {
+        let case = PathBuf::from(case);
+        let worker = std::env::var(WORKER).expect("worker id");
+        let version = fs::read_to_string(case.join("version"))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let dest = case.join(format!("copy-{worker}"));
+        fs::create_dir(&dest).unwrap();
+        common::template::copy_versioned(
+            NAME,
+            version,
+            |at| {
+                eprintln!("{ENTERED}");
+                let mut go = [0u8; 1];
+                std::io::stdin()
+                    .read_exact(&mut go)
+                    .expect("release barrier");
+                fs::write(
+                    at.join("winner"),
+                    format!("worker-{worker}:{}\n", at.display()),
+                )
+                .unwrap();
+            },
+            &dest,
+        );
+        assert!(
+            !dest.join("stale-partial").exists(),
+            "stale partial file leaked into worker {worker}"
+        );
+        assert!(!dest.join(".mdkg-template-origin").exists());
+        return;
+    }
+
+    let case = Scratch(common::temp::dir("mdkg-concurrent-heal").canonical());
+    let version = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+        ^ (u64::from(std::process::id()) << 16);
+    fs::write(case.0.join("version"), version.to_string()).unwrap();
+
+    let root = common::template::root();
+    let ready = root.join(format!("{NAME}-{version:016x}"));
+    let lock_path = root.join(format!(".{NAME}-{version:016x}.lock"));
+    fs::create_dir_all(ready.join("nested")).unwrap();
+    fs::write(ready.join("stale-partial"), "corrupt-cache").unwrap();
+    assert!(!ready.join(".mdkg-template-origin").exists());
+
+    let exe = std::env::current_exe().unwrap();
+    let spawn_worker = |id: &str| {
+        common::without_launcher_env(&mut Command::new(&exe))
+            .args(["--exact", TEST, "--test-threads=1", "--nocapture"])
+            .env(CHILD, &case.0)
+            .env(WORKER, id)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut children = [spawn_worker("0"), spawn_worker("1")];
+    let mut stderr_readers = children
+        .each_mut()
+        .map(|c| BufReader::new(c.stderr.take().unwrap()));
+
+    // Wait until both processes have observed the incomplete cache and entered `build`.
+    for (idx, reader) in stderr_readers.iter_mut().enumerate() {
+        let mut seen = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).unwrap();
+            assert!(
+                n > 0,
+                "worker {idx} exited before reaching build barrier:\n{seen}"
+            );
+            if line.trim_end_matches(['\r', '\n']) == ENTERED {
+                break;
+            }
+            seen.push_str(&line);
+        }
+    }
+
+    // Release both processes simultaneously so they race into quarantine and publication.
+    for child in &mut children {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"1").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    for (idx, (child, mut stderr_reader)) in children.into_iter().zip(stderr_readers).enumerate() {
+        let stderr_thread = std::thread::spawn(move || {
+            let mut rest = String::new();
+            let _ = stderr_reader.read_to_string(&mut rest);
+            rest
+        });
+        let output = child.wait_with_output().unwrap();
+        let stderr = stderr_thread.join().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "worker {idx} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "worker {idx} did not run test:\n{stdout}"
+        );
+    }
+
+    assert!(ready.join(".mdkg-template-origin").is_file());
+    let copy0 = fs::read_to_string(case.0.join("copy-0/winner")).unwrap();
+    let copy1 = fs::read_to_string(case.0.join("copy-1/winner")).unwrap();
+    let (winner0, path0) = copy0.trim_end().split_once(':').expect("worker:path");
+    let (winner1, path1) = copy1.trim_end().split_once(':').expect("worker:path");
+    assert!(
+        matches!(winner0, "worker-0" | "worker-1"),
+        "unexpected winner {winner0:?}"
+    );
+    assert_eq!(
+        winner0, winner1,
+        "both concurrent workers must reuse the single winning template without clobbering"
+    );
+    assert_eq!(path0, case.0.join("copy-0").display().to_string());
+    assert_eq!(path1, case.0.join("copy-1").display().to_string());
+
+    let cached = fs::read_to_string(ready.join("winner")).unwrap();
+    assert!(
+        cached.starts_with(&format!("{winner0}:")),
+        "cached winner {cached:?} diverged from {winner0:?}"
+    );
+
+    // Subsequent copy reuses the healed template without rebuilding.
+    let reused = case.0.join("copy-reused");
+    fs::create_dir(&reused).unwrap();
+    common::template::copy_versioned(
+        NAME,
+        version,
+        |_| panic!("healed template should be reused without rebuilding"),
+        &reused,
+    );
+    assert_eq!(
+        fs::read_to_string(reused.join("winner")).unwrap(),
+        format!("{winner0}:{}\n", reused.display())
+    );
+
+    let _ = fs::remove_dir_all(&ready);
+    let _ = fs::remove_file(&lock_path);
+}
+
+#[test]
 fn a_template_builds_in_a_private_folder_and_may_not_write_git_dir() {
     use std::os::unix::fs::PermissionsExt as _;
     // Under a permissive umask, so a folder made the ordinary way (0755)

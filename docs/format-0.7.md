@@ -1269,6 +1269,35 @@ accepted `dec` or a type that isn't knowledge gets none.
   section 8.3 code: `source.authority_node` or `source.wrong_type` for
   `refused`, `source.too_large` for `too_large`, and `io.read_failed` for
   `unreadable`.
+- **Pointer-read provenance.** Each entry of `data.sources` also carries
+  its read's receipt: `pointer_id` (the node's qid), `origin`, always
+  `source_untrusted`, `commit` (the source's locked commit, or for `.` the
+  checkout's `HEAD`), `path`, `digest`, `state` and `worktree_dirty`.
+  `commit`, `path` and `digest` are left out when there's none: `path`
+  when the pointer names none, `digest` when the target wasn't read, and
+  `commit` whenever the sources can't be opened here, for a locked
+  source with no lock row, and for `.` on a branch with no commit yet,
+  when the pointer names no path, when the read was refused, or when
+  `HEAD` can't be read. For `.`, `worktree_dirty` is `false` when
+  the worktree's target is what `HEAD` holds at its path, when neither
+  has one, when the pointer names no path, or when the read was refused
+  (a node that may not carry a source): an edit, a file not committed, a
+  removal, a
+  target too large or unreadable on either side to compare, or sources
+  that can't be opened here is `true`. A locked source is read at its
+  commit, so it's always `false`. Every pointer read an operation makes for its result
+  has a receipt: a node the pack read for a section and then left out for
+  the budget is in `data.omitted_pointer_reads` (one past the node cap is
+  never read). `show` gives the receipt as
+  `data.pointer_read` for a pointer node, and `search` gives it on each
+  pointer node's hit (section 8.5). In a read that writes the derived
+  index, the receipt, the pack's text and the index's source text come
+  from one read of the target; a read that keeps the index as saved
+  (section 8.5) can match older text than its receipt describes. Reading
+  changes nothing in the checkout. A writable read, `show` included, may
+  keep the target in the shared source cache; a `--read-only` read, or
+  one at a graph ref's tip, keeps nothing there. A v1 reader takes a source row with no
+  receipt fields, as an earlier producer wrote it.
 - **What's left out.** In the concise profile only the seed's text is
   included; the others keep their label. A seed cut to fit the budget keeps
   its label and leaves the text out. Neither holds an `untrusted_text`.
@@ -1283,7 +1312,21 @@ half the body, so a node whose own words match ranks above one whose source
 text alone does. A snippet never shows source text. A target that can't be
 read, and a `rule`, an accepted `dec` or a type that isn't knowledge, add
 no text, and that isn't an error in `search`: `validate` and `pack` report
-it.
+it. A hit on a node with source keys, whatever matched, carries
+`origin: "source_untrusted"` and its read's provenance as `pointer_read`
+(section 8.4), so it never reads as the graph's own text; a hit on any
+other node has neither. A search that writes the derived index matches
+the text from the same read its receipt describes. A `--read-only`
+search uses the saved index as it stands when it can: when that index is
+behind the graph, a `store.read_only` warning says so, and a hit's
+receipt describes the target as read now, which can differ from the text
+that matched. When no saved index can be used that way (none yet,
+another schema's, one a process has open, or one written while it was
+read), the search builds a current index in memory for that read, which
+matches the receipt's read and keeps nothing. A pointer
+hit past `--limit` keeps its receipt in `data.omitted_pointer_reads`. Over
+MCP these results stay text only, the untrusted-data notice first: the tag
+and the receipt are in the envelope's JSON there.
 
 ### 8.6 Source commands
 

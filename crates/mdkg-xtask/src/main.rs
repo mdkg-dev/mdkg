@@ -121,6 +121,18 @@ enum Command {
         #[arg(value_name = "OUT")]
         out: PathBuf,
     },
+    /// Run this repository's public-export content policy checks (home
+    /// folders, personal email addresses, Markdown local links and internal
+    /// provenance IDs) over a written export folder, and optionally enforce
+    /// the private leak rules file too.
+    ExportCheck {
+        /// Optional private rules file (e.g. scripts/export-private-rules.toml).
+        #[arg(long, value_name = "FILE")]
+        rules: Option<PathBuf>,
+        /// The written export folder to check.
+        #[arg(value_name = "OUT")]
+        out: PathBuf,
+    },
     /// The private leak check: the rules file's rules over a tree
     /// (committed files of a checkout, or a projected export folder), and
     /// over a binary's MCP initialize and tools/list answers or a corpus.
@@ -270,6 +282,19 @@ fn probe_timeout_is_validated_at_every_cli_entry_point() {
     }
 }
 
+fn export_check_command(
+    rules: Option<&std::path::Path>,
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let loaded = match rules {
+        Some(path) => Some(leaks::load(path).map_err(|e| e.to_string())?.0),
+        None => None,
+    };
+    mdkg_xtask::export::scan::check_with_rules(out, loaded.as_ref())?;
+    println!("export-check: passed ({})", out.display());
+    Ok(())
+}
+
 fn leaks_command(root: &std::path::Path, args: LeaksArgs) -> Result<(), Failure> {
     let extra = match (args.bin, args.corpus) {
         (Some(bin), _) => Extra::Bin(bin),
@@ -410,6 +435,9 @@ fn main() -> ExitCode {
                 &rev,
                 &out,
             )),
+            Command::ExportCheck { rules, out } => {
+                gate(export_check_command(rules.as_deref(), &out))
+            }
             Command::Leaks(args) => leaks_command(&root, args),
             Command::ReleaseGate { command } => gate_command(&root, command),
         });

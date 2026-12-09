@@ -802,3 +802,137 @@ fn an_oversized_file_and_a_left_out_transport_are_refused_by_name() {
     let outdated = f.mdkg(&["source", "outdated"]);
     assert_eq!(code(&outdated), "source.protocol_refused", "{outdated}");
 }
+
+/// Every file under `dir`, relative, sorted; empty when it isn't there.
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(rel) = path.strip_prefix(dir) {
+                out.push(rel.display().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `--read-only` `show` and `search` of a pointer to a local
+/// repository the source cache doesn't hold yet read its target at the
+/// locked commit and keep nothing in the cache (`pack` refuses
+/// `--read-only` outright); the same `show` without `--read-only` keeps
+/// it, as a pack always has.
+#[test]
+fn read_only_pointer_reads_keep_nothing_in_the_source_cache() {
+    let f = Fixture::new();
+    let other = f.other();
+    let head = git(&other, &["rev-parse", "HEAD"]);
+    let url = format!(
+        "git+file://{}",
+        fs::canonicalize(&other).expect("other").display()
+    );
+    let added = f.mdkg(&["source", "add", "guides", &url]);
+    assert_eq!(added["ok"], true, "{added}");
+    f.wrapper("edd", EDD, ("guides", "readme.md"), ZERO);
+    git(&f.this(), &["add", "-A"]);
+    git(&f.this(), &["commit", "-q", "-m", "wrapper"]);
+    // A store, held open as a live one is, for --read-only to read.
+    let claimed = f.mdkg(&["claim", EDD]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let _held = common::hold_store(&f.this().join(".git/mdkg/coord.sqlite"));
+    let cache = f.this().join(".git/mdkg/sources");
+    let before = files_under(&cache);
+    assert!(
+        !before.iter().any(|p| p.starts_with("targets/")),
+        "nothing kept yet: {before:?}"
+    );
+
+    let shown = f.mdkg(&["--read-only", "show", EDD]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let read = &shown["data"]["pointer_read"];
+    assert_eq!(read["state"], "drift", "read at the pinned commit: {read}");
+    assert_eq!(read["commit"], head.as_str(), "{read}");
+    assert_eq!(read["worktree_dirty"], false, "{read}");
+    // `pack` isn't a --read-only command: refused, nothing run.
+    let packed = f.mdkg(&["--read-only", "pack", EDD]);
+    assert_eq!(code(&packed), "store.read_only", "{packed}");
+    let found = f.mdkg(&["--read-only", "search", "wrapper"]);
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["data"]["nodes"][0]["origin"], "source_untrusted");
+    assert_eq!(files_under(&cache), before, "--read-only kept a target");
+
+    // Without --read-only the same read keeps the target: the check above
+    // would see a write.
+    assert_eq!(f.mdkg(&["show", EDD])["ok"], true);
+    assert!(
+        files_under(&cache)
+            .iter()
+            .any(|p| p.starts_with("targets/")),
+        "{:?}",
+        files_under(&cache)
+    );
+}
+
+/// The text (non-`--json`) `show` gives a pointer node's read
+/// as a field before the body, and `search` gives a pointer hit's
+/// `origin: source_untrusted` marker before its snippet; a control or
+/// bidirectional character in the stored path is shown escaped.
+#[test]
+fn text_show_and_search_label_a_pointer_read_with_its_path_escaped() {
+    let f = Fixture::new();
+    // The path's own bytes are the source keys' as stored: a bidi override
+    // and an escape, which name nothing in this repository.
+    f.wrapper("edd", EDD, (".", "docs/gu\u{202e}ide\u{1b}[2J.md"), ZERO);
+    let shown = String::from_utf8(text(&f, &["show", EDD])).expect("utf-8");
+    assert!(
+        !shown.contains('\u{202e}') && !shown.contains('\u{1b}'),
+        "{shown}"
+    );
+    let line = shown
+        .lines()
+        .find(|l| l.starts_with("pointer_read: "))
+        .unwrap_or_else(|| panic!("no pointer_read line: {shown}"));
+    assert!(
+        line.starts_with(
+            "pointer_read: origin: source_untrusted, state: missing_path, worktree_dirty: false"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("path: docs/gu\\u{202e}ide\\u{1b}[2J.md"),
+        "{line}"
+    );
+    let body = shown.find("Wraps docs").expect("the body");
+    assert!(
+        shown.find("pointer_read: ").expect("line") < body,
+        "{shown}"
+    );
+
+    // "Wraps" is in the body: the hit has a snippet, below its marker.
+    let found = String::from_utf8(text(&f, &["search", "wraps"])).expect("utf-8");
+    let lines: Vec<&str> = found.lines().collect();
+    let marker = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("origin: source_untrusted"))
+        .unwrap_or_else(|| panic!("no marker: {found}"));
+    let snippet = lines
+        .iter()
+        .position(|l| l.contains("**Wraps**"))
+        .unwrap_or_else(|| panic!("no snippet: {found}"));
+    assert!(marker < snippet, "the marker comes first: {found}");
+    assert!(
+        lines[marker].contains("path: docs/gu\\u{202e}ide\\u{1b}[2J.md"),
+        "{found}"
+    );
+    assert!(
+        !found.contains('\u{202e}') && !found.contains('\u{1b}'),
+        "{found}"
+    );
+}

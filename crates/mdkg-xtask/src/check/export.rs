@@ -80,8 +80,9 @@ pub(super) fn check_public_export(ctx: &Ctx) -> Result<Option<crate::leaks::Rule
         .arg(&head)
         .arg(&out);
     run(export)?;
-    step("private leak check of the export (tree only)");
-    let actual = crate::leaks::scan_tree_only(&rules, &out).map_err(|e| e.to_string())?;
+    step("public export policy and private leak check (tree only)");
+    crate::export::scan::check(&out, Some(&rules.fixtures))?;
+    let actual = crate::leaks::scan_folder_strict(&rules, &out).map_err(|e| e.to_string())?;
     if actual != expected {
         return Err(Failure::Gate(format!(
             "export inventory differs from policy at {head}: {} missing, {} unexpected files",

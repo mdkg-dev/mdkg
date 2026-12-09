@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-coord-sqlite"
-version = "0.7.8"
+version = "0.7.9"
 description = "Shared memory and traffic control for coding agents. The local coordinator backend: SQLite in the git common dir, plus git reads for settlement. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -10,11 +10,11 @@ homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
-mdkg-coord = { path = "../mdkg-coord", version = "0.7.8" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.8", features = ["settings-fs"] }
-mdkg-git = { path = "../mdkg-git", version = "0.7.8" }
-mdkg-log = { path = "../mdkg-log", version = "0.7.8" }
-mdkg-session = { path = "../mdkg-session", version = "0.7.8" }
+mdkg-coord = { path = "../mdkg-coord", version = "0.7.9" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.9", features = ["settings-fs"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.9" }
+mdkg-log = { path = "../mdkg-log", version = "0.7.9" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.9" }
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["event"] }
 serde_json.workspace = true

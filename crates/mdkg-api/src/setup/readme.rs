@@ -167,7 +167,10 @@ pub(super) fn classify_readme(top: &Path, rev: &str, setup: Setup) -> ReadmeUpda
         return ReadmeUpdate::Keep;
     };
     let normalized = text.replace("\r\n", "\n");
-    let target = crate::init::ref_readme_for(Some(setup));
+    // A graph-only init's guide becomes the graph-only ref guide, which
+    // still tells how to add the skills it left out.
+    let graph_only = crate::init::is_graph_only_checkout_readme(&normalized);
+    let target = crate::init::ref_readme_for_init(Some(setup), graph_only);
     if normalized == target {
         return ReadmeUpdate::Keep;
     }

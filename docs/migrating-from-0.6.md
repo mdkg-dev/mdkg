@@ -1,7 +1,7 @@
 # Migrating from mdkg 0.6
 
 mdkg 0.7.0 replaced the TypeScript mdkg 0.6.x under the same name. This
-guide targets mdkg 0.7.8, which reads a 0.6.x graph without
+guide targets mdkg 0.7.9, which reads a 0.6.x graph without
 migrating it, except a graph in 0.6.0's identity format v2, which only
 `mdkg migrate` reads ([below](#identity-format-v2-graphs)). `mdkg migrate`
 moves the graph to the 0.7 format, in one reviewed commit that you can
@@ -34,12 +34,12 @@ roll back.
 - **Merge what you can first.** Every branch that will still merge needs
   its own migration, before it merges ("Branches that merge later",
   below).
-- **Install 0.7.8** (see [installing mdkg](install.md)) and check the setup:
+- **Install 0.7.9** (see [installing mdkg](install.md)) and check the setup:
 
   ```sh
-  mdkg --version      # mdkg 0.7.8 (commit …)
+  mdkg --version      # mdkg 0.7.9 (commit …)
   mdkg doctor         # warns "no graph_id: a 0.6.0-era graph", as expected
-  mdkg validate       # 0.7.8 reads the 0.6 graph as it is (except identity v2)
+  mdkg validate       # 0.7.9 reads the 0.6 graph as it is (except identity v2)
   ```
 
   If `mdkg --version` prints a 0.6 version, the old CLI comes first on
@@ -531,7 +531,7 @@ A branch whose main migrated first has to merge main in by hand: take
 main's file for each node that conflicts and redo the branch's change in
 it, and make each node only the branch has again on 0.7 (`mdkg new`).
 Migrating such a branch against main, with main's ids for the nodes they
-share, has yet to ship in 0.7.8.
+share, has yet to ship in 0.7.9.
 
 A branch that will never merge needs nothing.
 

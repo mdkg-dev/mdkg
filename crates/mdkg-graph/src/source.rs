@@ -176,6 +176,20 @@ pub enum Resolution {
     NoPath,
 }
 
+/// This checkout's `HEAD`, as [`Sources::head`] opened it.
+#[derive(Debug)]
+pub struct Head {
+    repo: SourceRepo,
+    commit: Option<String>,
+}
+
+impl Head {
+    /// `HEAD`'s commit; `None` on a branch with no commit yet.
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+}
+
 /// The lock at the graph root `root`: empty when there's no file.
 pub fn read_lock(root: &Path) -> Result<Lock, GraphError> {
     let path = root.join(source_lock::PATH);
@@ -190,7 +204,14 @@ pub fn read_lock(root: &Path) -> Result<Lock, GraphError> {
             .at(source_lock::PATH, None));
         }
     };
-    Lock::parse(&bytes).map_err(|e| {
+    parse_lock(&bytes)
+}
+
+/// The lock in `bytes`, as [`read_lock`] parses a file's: for a graph
+/// read at a commit, whose lock its caller reads from git's objects within
+/// [`source_lock::MAX_BYTES`].
+pub fn parse_lock(bytes: &[u8]) -> Result<Lock, GraphError> {
+    Lock::parse(bytes).map_err(|e| {
         GraphError::failure(Code::ConfigInvalid, e.to_string()).at(source_lock::PATH, None)
     })
 }
@@ -284,6 +305,31 @@ impl Sources {
             }
         }
         Ok(None)
+    }
+
+    /// This checkout's `HEAD`, opened once to read `.`'s targets there
+    /// ([`Sources::at_head`]). Read in-process; nothing is written.
+    pub fn head(&self) -> Result<Head, GraphError> {
+        let repo =
+            SourceRepo::of_checkout(&self.top).map_err(|e| read_failed("this repository", e))?;
+        let commit = repo
+            .head_commit()
+            .map_err(|e| read_failed("this repository's HEAD", e))?;
+        Ok(Head { repo, commit })
+    }
+
+    /// The digest of `.`'s target at `path` as `head`'s commit holds it:
+    /// `None` when that commit has nothing there, or there's no commit
+    /// yet. A target over `sources.limits` is `source.too_large`. Never
+    /// cached, and nothing in the worktree or its index is written.
+    pub fn at_head(&self, head: &Head, path: &str) -> Result<Option<Digest>, GraphError> {
+        let Some(commit) = &head.commit else {
+            return Ok(None);
+        };
+        Ok(match self.read_from(&head.repo, commit, path)? {
+            Resolution::Found(target) => Some(target.digest),
+            _ => None,
+        })
     }
 
     /// The bytes `path` names in source `name`, and their digest. A

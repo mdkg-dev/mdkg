@@ -264,7 +264,7 @@ pub(super) fn start(
 }
 
 /// The refusal of an open its interface cancelled while it waited.
-fn drained() -> GraphError {
+pub(super) fn drained() -> GraphError {
     GraphError::new(
         ErrorKind::Conflict,
         Diagnostic::error(
@@ -277,7 +277,7 @@ fn drained() -> GraphError {
 }
 
 /// The refusal of an open whose caller deadline passed before a look stood.
-fn deadline_exceeded() -> GraphError {
+pub(super) fn deadline_exceeded() -> GraphError {
     GraphError::new(
         ErrorKind::Conflict,
         Diagnostic::error(

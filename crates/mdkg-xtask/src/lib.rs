@@ -20,9 +20,9 @@
 //! - `machine`: each limit, its value and where it came from.
 //! - `credentials`, `pins`, `notices`, `bench-calls`: the helpers ported
 //!   from Python ([`credentials`], [`pins`], [`notices`], [`bench`]).
-//! - `export-paths --rev <commit>` and `export-project --rev <commit>
-//!   <out>`: the public export's path rules, and the files it rewrites
-//!   in the tree export-public.sh wrote ([`export`]).
+//! - `export-paths --rev <commit>`, `export-project --rev <commit> <out>`
+//!   and `export-check [--rules <file>] <out>`: the public export's path
+//!   rules, projected rewrites, and content policy checks ([`export`]).
 //! - `leaks --rules <file> --tree <dir> (--bin <path> | --corpus <file> |
 //!   --tree-only)`: the private leak check over a tree and an MCP corpus
 //!   ([`leaks`]).

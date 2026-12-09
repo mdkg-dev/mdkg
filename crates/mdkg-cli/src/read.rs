@@ -52,6 +52,26 @@ pub(crate) fn card(v: &Value) -> String {
     output::shown_path(&columns.join(" | "))
 }
 
+/// A pointer node's read in `search` and `show`: its origin, state,
+/// whether the worktree's target is `HEAD`'s, and the commit, path and
+/// digest read. Unescaped: the caller escapes it as it prints it.
+pub(crate) fn pointer_line(read: &Value) -> String {
+    let mut line = format!(
+        "origin: {}, state: {}, worktree_dirty: {}",
+        str_field(read, "origin"),
+        str_field(read, "state"),
+        read.get("worktree_dirty")
+            .and_then(Value::as_bool)
+            .unwrap_or_default()
+    );
+    for key in ["commit", "path", "digest"] {
+        if let Some(v) = read.get(key).and_then(Value::as_str) {
+            line.push_str(&format!(", {key}: {v}"));
+        }
+    }
+    line
+}
+
 fn print_cards(count: usize, nodes: &[Value], empty_note: &str) {
     eprintln!("count: {count}");
     if nodes.is_empty() {
@@ -180,7 +200,14 @@ pub(crate) fn run_show(
         matches,
         global,
         |d| {
-            println!("{}", show_text(&d.node));
+            // A pointer node's read is a field like the rest, before the
+            // body, so no body text can stand in for it.
+            let mut node = d.node.clone();
+            if let (Some(map), Some(read)) = (node.as_object_mut(), &d.pointer_read) {
+                let line = pointer_line(&serde_json::json!(read));
+                map.insert("pointer_read".into(), Value::String(line));
+            }
+            println!("{}", show_text(&node));
         },
     )
 }

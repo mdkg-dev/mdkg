@@ -404,6 +404,11 @@ pub struct ListData {
 pub struct ShowData {
     #[schemars(with = "NodeRecord")]
     pub node: Value,
+    /// For a pointer node (one with `x-mdkg.source.*` keys), what reading
+    /// its source gave, as `pack` gives it in `data.sources`; the target's
+    /// text isn't shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_read: Option<crate::pack::PointerRead>,
 }
 
 /// Flag values are matched case-insensitively, as 0.6.0 does. An empty
@@ -890,10 +895,17 @@ fn show_report(
             .into_iter()
             .filter(|d| d.node.as_deref() == Some(node.qid.as_str())),
     );
+    let lock = match call.tip() {
+        Some(tip) => crate::pack::LockAt::Tip(tip),
+        None => crate::pack::LockAt::Files(call.files()?),
+    };
+    let pointer_read =
+        crate::pack::Excerpts::new(lock, call.top(), &config, call.switch().read_only())
+            .pointer_read(&node);
     let node = records(view.as_ref(), &[&node], &fields)
         .pop()
         .unwrap_or(Value::Null);
-    let mut report = crate::Report::ok(ShowData { node });
+    let mut report = crate::Report::ok(ShowData { node, pointer_read });
     report.diagnostics = warnings;
     Ok(report)
 }

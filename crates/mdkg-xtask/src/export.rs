@@ -28,6 +28,9 @@
 //! regular file with one link, then rewritten through the same descriptor,
 //! so a link in the revision can't carry the write outside the export.
 
+mod markdown;
+pub mod scan;
+
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, Write as _};

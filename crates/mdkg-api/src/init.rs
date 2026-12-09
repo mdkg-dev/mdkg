@@ -1,14 +1,17 @@
 //! `mdkg init`: starts a format 0.7 graph, ready for agents,
-//! with the mdkg-workflow skill seeded by default.
+//! with the shipped skills (mdkg-workflow and mdkg-capability-advisor)
+//! seeded by default.
 //!
 //! - `.mdkg/config.json`: `schema_version` 3, `format_version`, a new
 //!   `graph_id`, the work location (local by default, or shared in git)
 //!   and explicit orchestration and projection choices.
 //! - `.mdkg/README.md`: the layers and exact integration opt-ins.
-//! - `.mdkg/skills/mdkg-workflow/SKILL.md`: the canonical workflow skill.
-//!   Native integrations remain opt-in through install and skills sync.
+//! - `.mdkg/skills/mdkg-workflow/SKILL.md`: the canonical workflow skill,
+//!   and `.mdkg/skills/mdkg-capability-advisor/SKILL.md`, which points
+//!   agents at built-in capabilities. Native integrations remain opt-in
+//!   through install and skills sync.
 //!
-//! `--graph-only` omits the skill. Init leaves `.gitignore` and harness
+//! `--graph-only` omits the skills. Init leaves `.gitignore` and harness
 //! files alone; worktree creation adds its own ignore entry. Templates are
 //! built in (`.mdkg/templates/` holds optional overrides).
 //!
@@ -22,11 +25,13 @@
 
 mod fetched;
 mod readme;
+mod shipped;
 pub use fetched::{Fetched, missing_config_hint};
 use fetched::{LEGACY_PERSONAL_REF, PERSONAL_REF, refuse_fork};
+use readme::previous_checkout_readme;
 pub use readme::{
-    StockRefGuide, is_stock_checkout_readme, is_stock_ref_readme, ref_readme, ref_readme_for,
-    stock_ref_guide,
+    StockRefGuide, checkout_readme, is_graph_only_checkout_readme, is_stock_checkout_readme,
+    is_stock_ref_readme, ref_readme, ref_readme_for, ref_readme_for_init, stock_ref_guide,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -56,10 +61,8 @@ pub const DEFAULT_WORKTREE: &str = ".worktrees/{agent}";
 use mdkg_session::orchestration::{AGENT, branch_problem, worktree_problem};
 use mdkg_session::projection;
 
-/// The one skill init seeds, as the binary ships it.
-pub const WORKFLOW_SLUG: &str = "mdkg-workflow";
-pub const WORKFLOW_SKILL: &str = include_str!("workflow_skill.md");
-pub const WORKFLOW_PATH: &str = ".mdkg/skills/mdkg-workflow/SKILL.md";
+/// The skills init seeds, as the binary ships them.
+pub use shipped::*;
 pub const README_PATH: &str = ".mdkg/README.md";
 pub const INIT_README: &str = include_str!("init_readme.md");
 
@@ -430,7 +433,7 @@ fn init_observed(
     // stopped init's staging files are left where they are: deleting
     // through a folder someone could swap for a link isn't worth it, and
     // they're named in a note.
-    unexplained(root)?;
+    unexplained(root, args.graph_only)?;
     observe(InitPoint::Preflight);
     let leftovers = own_leftovers(root);
     let work = match args.work {
@@ -446,22 +449,29 @@ fn init_observed(
         .map(|l| format!("{l} is a stopped init's staging file, safe to delete"))
         .collect();
 
-    // The skill first: what's at its path must be the shipped skill, as a
-    // plain file, before anything else is written (checked whether it's
-    // kept or new). A later opt-in can mirror it.
-    if agents {
-        let mut skill = new_file(root, WORKFLOW_PATH.into(), WORKFLOW_SKILL.into());
+    // The skills first: what's at each path must be the shipped skill, as
+    // a plain file, before anything else is written (checked whether it's
+    // kept or new). A later opt-in can mirror them.
+    for shipped in SHIPPED_SKILLS.iter().filter(|_| agents) {
+        let mut skill = new_file(root, shipped.path.into(), shipped.text.into());
         if let Some((writer, _)) = &locked {
-            skill.action = seed_file_at(writer, WORKFLOW_PATH, WORKFLOW_SKILL)?;
+            skill.action = seed_file_at(writer, shipped.path, shipped.text)?;
         }
         files.push(InitFile {
             path: skill.rel,
             action: skill.action,
         });
     }
-    let mut readme = new_file(root, README_PATH.into(), INIT_README.into());
+    let guide = checkout_readme(args.graph_only);
+    let mut readme = new_file(root, README_PATH.into(), guide.clone());
+    // An earlier init's guide is replaced by this one.
+    if readme.action == FileAction::Kept
+        && matches_generated(&root.join(README_PATH), &previous_checkout_readme())
+    {
+        readme.action = FileAction::Updated;
+    }
     if let Some((writer, _)) = &locked {
-        readme.action = seed_file_at(writer, README_PATH, INIT_README)?;
+        readme.action = seed_guide_at(writer, &guide)?;
     }
     files.push(InitFile {
         path: readme.rel,
@@ -933,7 +943,7 @@ fn init_setup(
     if args.dry_run {
         let mut files = Vec::new();
         if !args.graph_only {
-            files.push(WORKFLOW_PATH);
+            files.extend(SHIPPED_SKILLS.iter().map(|s| s.path));
         }
         files.extend([README_PATH, CONFIG_PATH]);
         let mut notes: Vec<String> = preview
@@ -1186,12 +1196,15 @@ fn init_ref(
     let graph_id = pending.unwrap_or_else(|| uuid::Uuid::now_v7().hyphenated().to_string());
     let mut planned: Vec<(&str, String)> = Vec::new();
     if !args.graph_only {
-        planned.push((WORKFLOW_PATH, WORKFLOW_SKILL.into()));
+        planned.extend(SHIPPED_SKILLS.iter().map(|s| (s.path, s.text.to_owned())));
     }
     let setup_kind = args
         .setup
         .unwrap_or_else(|| crate::setup::inferred(&top, Some(graph)));
-    planned.push((README_PATH, ref_readme_for(Some(setup_kind))));
+    planned.push((
+        README_PATH,
+        ref_readme_for_init(Some(setup_kind), args.graph_only),
+    ));
     planned.push((CONFIG_PATH, config_text(&graph_id, work, args)));
     let files: Vec<InitFile> = planned
         .iter()
@@ -1591,14 +1604,22 @@ fn existing_graph(
 }
 
 /// Refuses a `.mdkg/` that holds anything but init's own output: the
-/// seeded skill exactly as the binary ships it, and staging files. A
-/// stopped init's work is taken up again only when it's verifiably
-/// init's; anything else might be someone's.
-fn unexplained(root: &Path) -> Result<(), GraphError> {
+/// seeded skills exactly as the binary ships them, the guide, and staging
+/// files. A stopped init's work is taken up again only when it's
+/// verifiably init's; anything else might be someone's. What a stopped
+/// init wrote with the other `--graph-only` choice is a conflict, refused
+/// before anything is written: a graph-only init seeds no skills and its
+/// guide says so.
+fn unexplained(root: &Path, graph_only: bool) -> Result<(), GraphError> {
     use mdkg_session::install::merge_driver::{ATTRIBUTES_PATH, ATTRIBUTES_TEXT};
-    fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
+    struct Walk {
+        graph_only: bool,
+        found: Vec<String>,
+        other_mode: Vec<String>,
+    }
+    fn walk(root: &Path, dir: &Path, w: &mut Walk) {
         let Ok(entries) = std::fs::read_dir(dir) else {
-            found.push(rel(root, dir));
+            w.found.push(rel(root, dir));
             return;
         };
         for e in entries.flatten() {
@@ -1607,26 +1628,37 @@ fn unexplained(root: &Path) -> Result<(), GraphError> {
             let kind = e.file_type();
             let name = e.file_name().to_string_lossy().into_owned();
             match kind {
-                Ok(t) if t.is_dir() && !t.is_symlink() => walk(root, &path, found),
+                Ok(t) if t.is_dir() && !t.is_symlink() => walk(root, &path, w),
                 Ok(t) if t.is_file() && is_stage_name(&name) && own_stage(root, &path) => {}
-                Ok(t) if t.is_file() && shown == WORKFLOW_PATH => {
-                    if !matches_generated(&path, WORKFLOW_SKILL) {
-                        found.push(shown);
+                Ok(t) if t.is_file() && shipped_at(&shown).is_some() => {
+                    if !shipped_at(&shown).is_some_and(|s| matches_generated(&path, s.text)) {
+                        w.found.push(shown);
+                    } else if w.graph_only {
+                        w.other_mode.push(shown);
                     }
                 }
+                // A stopped init's guide: this mode's, or the one an init
+                // before 0.7.9's audit fixes wrote in either mode.
                 Ok(t) if t.is_file() && shown == README_PATH => {
-                    if !matches_generated(&path, INIT_README) {
-                        found.push(shown);
+                    let ours = matches_generated(&path, &checkout_readme(w.graph_only))
+                        || matches_generated(&path, &previous_checkout_readme());
+                    if ours {
+                        continue;
+                    }
+                    if matches_generated(&path, &checkout_readme(!w.graph_only)) {
+                        w.other_mode.push(shown);
+                    } else {
+                        w.found.push(shown);
                     }
                 }
                 // The node merge driver's attributes, as registration
                 // writes a new file.
                 Ok(t) if t.is_file() && shown == ATTRIBUTES_PATH => {
                     if !matches_generated(&path, ATTRIBUTES_TEXT) {
-                        found.push(shown);
+                        w.found.push(shown);
                     }
                 }
-                _ => found.push(shown),
+                _ => w.found.push(shown),
             }
         }
     }
@@ -1642,10 +1674,38 @@ fn unexplained(root: &Path) -> Result<(), GraphError> {
         }
         Ok(_) => {}
     }
-    let mut found = Vec::new();
-    walk(root, &dir, &mut found);
+    let mut w = Walk {
+        graph_only,
+        found: Vec::new(),
+        other_mode: Vec::new(),
+    };
+    walk(root, &dir, &mut w);
+    let Walk {
+        mut found,
+        mut other_mode,
+        ..
+    } = w;
     if found.is_empty() {
-        return Ok(());
+        if other_mode.is_empty() {
+            return Ok(());
+        }
+        other_mode.sort();
+        let other = if graph_only {
+            "without --graph-only"
+        } else {
+            "with --graph-only"
+        };
+        return Err(GraphError::usage(
+            Code::InitConflict,
+            format!(
+                "{} is from a stopped init {other}, so this init changes nothing",
+                other_mode[0]
+            ),
+        )
+        .at(other_mode[0].clone(), None)
+        .with_hint(format!(
+            "run init again {other} to finish it, or move .mdkg aside to start fresh"
+        )));
     }
     found.sort();
     let first = found[0].clone();
@@ -1849,18 +1909,20 @@ fn stage_target(name: &str) -> Option<&str> {
 /// Whether a staging file is provably one init wrote, by what it holds,
 /// never by its name alone: empty (created, not yet written), or exactly
 /// what init writes for its target.
-/// - the seeded skill: a prefix of the shipped text;
+/// - a seeded skill: a prefix of that shipped skill's text;
 /// - the config: the minimal 0.7 config, whole;
-/// - README: a prefix of the shipped guide;
+/// - README: a prefix of either init's guide, or of the guide an init
+///   before 0.7.9's audit fixes wrote (also what init leaves aside while
+///   it replaces that guide);
 /// - legacy `.gitignore` stages remain recognizable, read-only.
 pub fn own_stage(root: &Path, path: &Path) -> bool {
     let (Some(name), Some(dir)) = (path.file_name().and_then(|n| n.to_str()), path.parent()) else {
         return false;
     };
     let here = rel(root, dir);
+    let skill = staged_skill(&here, stage_target(name));
     let target = match (here.as_str(), stage_target(name)) {
-        // Staged a folder up, outside the skill (publish_new).
-        (".mdkg/skills", Some("mdkg-workflow.SKILL.md")) => "skill",
+        (".mdkg/skills", Some(_)) if skill.is_some() => "skill",
         (".mdkg", Some("config.json")) => "config",
         (".mdkg", Some("README.md")) => "readme",
         ("", Some(".gitignore")) => "gitignore",
@@ -1868,8 +1930,14 @@ pub fn own_stage(root: &Path, path: &Path) -> bool {
         _ => return false,
     };
     let bytes = match target {
-        "readme" => read_generated(path, INIT_README.len()),
-        "skill" => read_generated(path, WORKFLOW_SKILL.len()),
+        "readme" => read_generated(
+            path,
+            INIT_README
+                .len()
+                .max(checkout_readme(true).len())
+                .max(previous_checkout_readme().len()),
+        ),
+        "skill" => read_generated(path, skill.map_or(0, |s| s.text.len())),
         _ => std::fs::read(path).ok(),
     };
     let Some(bytes) = bytes else {
@@ -1883,9 +1951,13 @@ pub fn own_stage(root: &Path, path: &Path) -> bool {
         return false;
     };
     match target {
-        "skill" => WORKFLOW_SKILL.starts_with(&text),
+        "skill" => skill.is_some_and(|s| s.text.starts_with(&text)),
         "config" => config_prefix(&text),
-        "readme" => INIT_README.starts_with(&text),
+        "readme" => {
+            INIT_README.starts_with(&text)
+                || checkout_readme(true).starts_with(&text)
+                || previous_checkout_readme().starts_with(&text)
+        }
         _ => {
             let have = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
             let kept: std::collections::HashSet<&str> = have.lines().collect();
@@ -1980,17 +2052,23 @@ fn own_leftovers(root: &Path) -> Vec<String> {
     found
 }
 
+/// A staging name for `name` of this run's own:
+/// `.<name>.<run>.mdkg-init.tmp`.
+fn stage_name(name: &OsStr) -> OsString {
+    let run = uuid::Uuid::now_v7().simple().to_string();
+    OsString::from(format!(
+        ".{}.{}{STAGE_SUFFIX}",
+        name.to_string_lossy(),
+        &run[20..]
+    ))
+}
+
 /// Writes a file's bytes beside it first, synced, so it's never seen half
 /// written: `.<name>.<run>.mdkg-init.tmp`, a name of this run's own.
 fn stage(dir: &Folder, name: &OsStr, rel: &str, content: &str) -> Result<OsString, GraphError> {
     // A name of this run's own, so no other file is ever replaced or
     // removed by staging.
-    let run = uuid::Uuid::now_v7().simple().to_string();
-    let tmp = OsString::from(format!(
-        ".{}.{}{STAGE_SUFFIX}",
-        name.to_string_lossy(),
-        &run[20..]
-    ));
+    let tmp = stage_name(name);
     // Project files are committed: the umask's mode, not 0600 (e2e S7).
     let mut f = at::create_public_file(&dir.fd, &tmp).map_err(|e| write_failed(rel, &e))?;
     f.write_all(content.as_bytes())
@@ -2048,24 +2126,71 @@ fn seed_file_at(writer: &InitDir, rel: &str, content: &str) -> Result<FileAction
         return Ok(FileAction::Created);
     }
     let (dir, name) = writer.parent(rel, false)?;
-    let matches = (|| -> std::io::Result<bool> {
-        let f = at::open_file(&dir.fd, &name)?;
+    if holds_exactly(&dir, &name, content) {
+        return Ok(FileAction::Kept);
+    }
+    Err(appeared(rel))
+}
+
+/// Whether `name` in `dir` is a regular file holding exactly `content`,
+/// read through no link.
+fn holds_exactly(dir: &Folder, name: &OsStr, content: &str) -> bool {
+    (|| -> std::io::Result<bool> {
+        let f = at::open_file(&dir.fd, name)?;
         if f.metadata()?.len() > content.len() as u64 {
             return Ok(false);
         }
         let mut bytes = Vec::new();
         f.take(content.len() as u64 + 1).read_to_end(&mut bytes)?;
         Ok(bytes == content.as_bytes())
-    })();
-    if matches.unwrap_or(false) {
-        return Ok(FileAction::Kept);
-    }
-    Err(GraphError::conflict(
+    })()
+    .unwrap_or(false)
+}
+
+fn appeared(rel: &str) -> GraphError {
+    GraphError::conflict(
         Code::InitUnexplained,
         "something other than init's generated content appeared at its path while init ran",
     )
     .at(rel, None)
-    .with_hint("move it aside, then run init again"))
+    .with_hint("move it aside, then run init again")
+}
+
+/// Publishes the guide as [`seed_file_at`] does, and takes up the guide a
+/// stopped init before 0.7.9's audit fixes published: under the init
+/// lock, that copy is moved aside to a staging name of this run's own,
+/// its bytes are checked again there, and the current guide is published
+/// in its place without replacing anything. A copy that changed is put
+/// back. Stopped part way, what's left is a staging file init recognizes
+/// and no guide, so init runs again.
+fn seed_guide_at(writer: &InitDir, guide: &str) -> Result<FileAction, GraphError> {
+    let rel = README_PATH;
+    if publish_at(writer, rel, guide)? {
+        return Ok(FileAction::Created);
+    }
+    let (dir, name) = writer.parent(rel, false)?;
+    if holds_exactly(&dir, &name, guide) {
+        return Ok(FileAction::Kept);
+    }
+    let previous = previous_checkout_readme();
+    if !holds_exactly(&dir, &name, &previous) {
+        return Err(appeared(rel));
+    }
+    writer.check()?;
+    let aside = stage_name(&name);
+    at::rename_noreplace(&dir.fd, &name, &dir.fd, &aside).map_err(|e| write_failed(rel, &e))?;
+    if !holds_exactly(&dir, &aside, &previous) {
+        // Changed after it was read: someone's, so it goes back.
+        let _ = at::rename_noreplace(&dir.fd, &aside, &dir.fd, &name);
+        return Err(appeared(rel));
+    }
+    if !publish_at(writer, rel, guide)? {
+        // The earlier guide stays aside, under a name init recognizes.
+        return Err(appeared(rel));
+    }
+    // This run's own staging name, just checked.
+    let _ = at::unlink(&dir.fd, &aside);
+    Ok(FileAction::Updated)
 }
 
 /// Writes a new file at `rel` whole, as init writes its own: never
@@ -2683,9 +2808,19 @@ mod tests {
                 assert_eq!(top, [std::ffi::OsString::from(".mdkg")]);
                 assert_eq!(
                     std::fs::read(root.join(README_PATH)).expect("guide"),
-                    INIT_README.as_bytes()
+                    checkout_readme(graph_only).as_bytes()
                 );
-                assert_eq!(root.join(WORKFLOW_PATH).exists(), !graph_only);
+                for shipped in &SHIPPED_SKILLS {
+                    let seeded = std::fs::read(root.join(shipped.path)).ok();
+                    let want = (!graph_only).then(|| shipped.text.as_bytes().to_vec());
+                    assert_eq!(seeded, want, "{}", shipped.path);
+                    assert_eq!(
+                        data.changes.iter().any(|c| c.path == shipped.path),
+                        !graph_only,
+                        "{}",
+                        shipped.path
+                    );
+                }
                 assert!(!root.join(".gitignore").exists());
                 let cfg: Value =
                     serde_json::from_slice(&std::fs::read(root.join(CONFIG_PATH)).expect("config"))
@@ -2745,6 +2880,150 @@ mod tests {
         );
         assert!(!root.join(CONFIG_PATH).exists() && !root.join(WORKFLOW_PATH).exists());
         std::fs::remove_dir_all(root).expect("clean fixture");
+    }
+
+    /// Every file under `dir`, by path, with its bytes.
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).expect("folder") {
+                let path = e.expect("entry").path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    out.push((path.clone(), std::fs::read(&path).expect("file")));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A stopped init's files, as it left them before its config.
+    fn stopped_init(root: &Path, skills: bool, guide: Option<&str>) {
+        std::fs::create_dir_all(root.join(".mdkg")).expect("graph folder");
+        for shipped in SHIPPED_SKILLS.iter().filter(|_| skills) {
+            let path = root.join(shipped.path);
+            std::fs::create_dir_all(path.parent().expect("skill folder")).expect("skill folder");
+            std::fs::write(path, shipped.text).expect("skill");
+        }
+        if let Some(guide) = guide {
+            std::fs::write(root.join(README_PATH), guide).expect("guide");
+        }
+    }
+
+    #[test]
+    fn init_retry_with_the_other_graph_only_choice_changes_nothing() {
+        // (skills seeded, guide published, --graph-only on the stopped init)
+        let graph_only_guide = checkout_readme(true);
+        let stops: [(bool, Option<&str>, bool); 3] = [
+            (false, Some(&graph_only_guide), true),
+            (true, Some(INIT_README), false),
+            (true, None, false),
+        ];
+        for (skills, guide, stopped_graph_only) in stops {
+            let root = scratch("other-mode-retry");
+            stopped_init(&root, skills, guide);
+            let before = snapshot(&root);
+            let mut other = vec!["--json"];
+            if !stopped_graph_only {
+                other.push("--graph-only");
+            }
+            for dry in [true, false] {
+                let mut words = other.clone();
+                if dry {
+                    words.push("--dry-run");
+                }
+                let error = init(&root, &parsed_init(&words)).expect_err("other choice");
+                assert_eq!(error.code(), Code::InitConflict, "{words:?}");
+                assert_eq!(
+                    snapshot(&root),
+                    before,
+                    "{words:?} left the files untouched"
+                );
+            }
+            // The stopped init's own choice finishes it.
+            let mut same = vec!["--json"];
+            if stopped_graph_only {
+                same.push("--graph-only");
+            }
+            init(&root, &parsed_init(&same)).expect("resume");
+            for shipped in &SHIPPED_SKILLS {
+                assert_eq!(root.join(shipped.path).exists(), !stopped_graph_only);
+            }
+            assert_eq!(
+                std::fs::read(root.join(README_PATH)).expect("guide"),
+                checkout_readme(stopped_graph_only).as_bytes()
+            );
+            std::fs::remove_dir_all(root).expect("clean fixture");
+        }
+    }
+
+    #[test]
+    fn init_resumes_a_guide_an_init_before_the_audit_fixes_wrote() {
+        let previous = previous_checkout_readme();
+        assert_ne!(previous, INIT_README);
+        for graph_only in [false, true] {
+            let mut words = vec!["--json"];
+            if graph_only {
+                words.push("--graph-only");
+            }
+            // Published, with or without the skills it seeded first.
+            let root = scratch("previous-guide");
+            stopped_init(&root, !graph_only, Some(&previous));
+            let dry = init(&root, &parsed_init(&[&words[..], &["--dry-run"]].concat()))
+                .expect("preview")
+                .data
+                .expect("data");
+            assert!(
+                dry.changes
+                    .iter()
+                    .any(|c| c.path == README_PATH && c.action == FileAction::Updated)
+            );
+            let data = init(&root, &parsed_init(&words))
+                .expect("resume")
+                .data
+                .expect("data");
+            assert!(
+                data.changes
+                    .iter()
+                    .any(|c| c.path == README_PATH && c.action == FileAction::Updated)
+            );
+            assert_eq!(
+                std::fs::read(root.join(README_PATH)).expect("guide"),
+                checkout_readme(graph_only).as_bytes()
+            );
+            let staged: Vec<_> = std::fs::read_dir(root.join(".mdkg"))
+                .expect("graph folder")
+                .map(|e| e.expect("entry").file_name())
+                .filter(|n| is_stage_name(&n.to_string_lossy()))
+                .collect();
+            assert!(staged.is_empty(), "{staged:?}");
+            std::fs::remove_dir_all(root).expect("clean fixture");
+
+            // Staged past the first line the audit fixes changed.
+            let root = scratch("previous-stage");
+            stopped_init(&root, !graph_only, None);
+            let cut = previous
+                .find("launch from that checkout. For example")
+                .expect("the changed recipe line")
+                + 50;
+            let stage = root.join(".mdkg/.README.md.012345.mdkg-init.tmp");
+            std::fs::write(&stage, &previous[..cut]).expect("stage");
+            assert!(own_stage(&root, &stage));
+            let data = init(&root, &parsed_init(&words))
+                .expect("resume")
+                .data
+                .expect("data");
+            assert!(stage.is_file());
+            assert!(data.notes.iter().any(|n| n.contains("staging file")));
+            assert_eq!(
+                std::fs::read(root.join(README_PATH)).expect("guide"),
+                checkout_readme(graph_only).as_bytes()
+            );
+            std::fs::remove_dir_all(root).expect("clean fixture");
+        }
     }
 
     #[test]
@@ -2970,10 +3249,88 @@ mod tests {
     }
 
     #[test]
-    fn the_seeded_skill_is_a_valid_skill() {
-        let parsed = mdkg_format::frontmatter::parse(WORKFLOW_SKILL, WORKFLOW_PATH).expect("parse");
-        let fm = parsed.frontmatter;
-        assert_eq!(fm.get("name").and_then(|v| v.as_str()), Some(WORKFLOW_SLUG));
-        assert!(fm.get("description").and_then(|v| v.as_str()).is_some());
+    fn the_seeded_skills_are_valid_skills() {
+        let mut slugs = std::collections::BTreeSet::new();
+        for shipped in &SHIPPED_SKILLS {
+            assert!(slugs.insert(shipped.slug), "{} twice", shipped.slug);
+            assert_eq!(
+                shipped.path,
+                format!(".mdkg/skills/{}/SKILL.md", shipped.slug)
+            );
+            assert_eq!(shipped_skill(shipped.slug), Some(shipped));
+            assert_eq!(shipped_at(shipped.path), Some(shipped));
+            let parsed =
+                mdkg_format::frontmatter::parse(shipped.text, shipped.path).expect("parse");
+            let fm = parsed.frontmatter;
+            assert_eq!(fm.get("name").and_then(|v| v.as_str()), Some(shipped.slug));
+            assert!(fm.get("description").and_then(|v| v.as_str()).is_some());
+        }
+        assert!(slugs.contains(WORKFLOW_SLUG) && slugs.contains(CAPABILITY_SLUG));
+        assert_eq!(shipped_skill("not-shipped"), None);
+    }
+
+    /// Every shipped skill's staging file is init's only while it holds a
+    /// prefix of that skill's text, and only under a shipped slug; a
+    /// stopped init resumes over a published copy, and a foreign file at
+    /// a shipped skill's path stops it.
+    #[test]
+    fn init_resumes_only_its_own_staged_or_published_skills() {
+        for shipped in &SHIPPED_SKILLS {
+            let root = scratch("skill-resume");
+            std::fs::create_dir_all(root.join(".mdkg/skills")).expect("skills folder");
+            let stage = root.join(format!(
+                ".mdkg/skills/.{}.SKILL.md.012345.mdkg-init.tmp",
+                shipped.slug
+            ));
+            let text = shipped.text;
+            for part in ["", &text[..text.len() / 2], text] {
+                std::fs::write(&stage, part).expect("stage");
+                assert!(own_stage(&root, &stage), "{}", shipped.slug);
+            }
+            for foreign in ["another skill".to_owned(), format!("{text}extra")] {
+                std::fs::write(&stage, foreign).expect("foreign stage");
+                assert!(!own_stage(&root, &stage), "{}", shipped.slug);
+            }
+            // Another shipped skill's text under this slug isn't this one's.
+            let other = SHIPPED_SKILLS.iter().find(|s| s.slug != shipped.slug);
+            std::fs::write(&stage, other.expect("two shipped").text).expect("other stage");
+            assert!(!own_stage(&root, &stage), "{}", shipped.slug);
+            std::fs::write(&stage, &text[..40]).expect("partial");
+            // A published copy, as a stopped init left it, is kept.
+            std::fs::create_dir_all(root.join(shipped.path).parent().expect("dir")).expect("mkdir");
+            std::fs::write(root.join(shipped.path), text).expect("published");
+            let data = init(&root, &parsed_init(&["--json"]))
+                .expect("resume")
+                .data
+                .expect("data");
+            assert!(
+                data.changes
+                    .iter()
+                    .any(|c| c.path == shipped.path && c.action == FileAction::Kept)
+            );
+            for s in &SHIPPED_SKILLS {
+                assert_eq!(
+                    std::fs::read(root.join(s.path)).expect("seeded"),
+                    s.text.as_bytes()
+                );
+            }
+            assert!(data.notes.iter().any(|n| n.contains("staging file")));
+            std::fs::remove_dir_all(root).expect("clean fixture");
+
+            let root = scratch("foreign-skill");
+            std::fs::create_dir_all(root.join(shipped.path).parent().expect("dir")).expect("mkdir");
+            std::fs::write(root.join(shipped.path), "user skill").expect("skill");
+            let error = init(&root, &parsed_init(&["--json"])).expect_err("foreign skill");
+            assert_eq!(error.code(), Code::InitUnexplained);
+            assert!(!root.join(CONFIG_PATH).exists());
+            std::fs::remove_dir_all(root).expect("clean fixture");
+        }
+        // A stage named for a skill the binary doesn't ship isn't init's.
+        let root = scratch("unknown-skill-stage");
+        std::fs::create_dir_all(root.join(".mdkg/skills")).expect("skills folder");
+        let stage = root.join(".mdkg/skills/.other.SKILL.md.012345.mdkg-init.tmp");
+        std::fs::write(&stage, "").expect("stage");
+        assert!(!own_stage(&root, &stage));
+        std::fs::remove_dir_all(root).expect("clean fixture");
     }
 }

@@ -2,7 +2,7 @@
 name: mdkg-workflow
 description: "Use for every task in a project that uses mdkg (a `.mdkg/` folder, or `mdkg.graph.ref` set), whatever the agent: mdkg is the system of record, so each turn starts with your mdkg mail and mdkg status, every edit is claimed first, questions and handoffs go through mdkg mail, and work closes with mdkg done."
 tags: ["stage:plan", "stage:execute", "mdkg"]
-version: 0.7.8
+version: 0.7.9
 authors: [mdkg]
 ---
 

@@ -55,10 +55,10 @@ pub enum SkillsCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Add a skill the binary ships (`mdkg-workflow`) to `.mdkg/skills/`,
-    /// and mirror it. In ref mode it's published on the graph ref, and
-    /// `install` mirrors it.
-    #[command(after_help = examples!("skills add mdkg-workflow", "skills add mdkg-workflow --replace"))]
+    /// Add a skill the binary ships (`mdkg-workflow` or
+    /// `mdkg-capability-advisor`) to `.mdkg/skills/`, and mirror it. In ref
+    /// mode it's published on the graph ref, and `install` mirrors it.
+    #[command(after_help = examples!("skills add mdkg-workflow", "skills add mdkg-capability-advisor", "skills add mdkg-workflow --replace"))]
     Add {
         /// The shipped skill's slug.
         slug: String,

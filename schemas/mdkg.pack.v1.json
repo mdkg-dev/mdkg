@@ -83,6 +83,13 @@
             "$ref": "#/$defs/PackSource"
           }
         },
+        "omitted_pointer_reads": {
+          "description": "The receipt of each pointer node the pack read for a section and\nthen left out for the budget, in the order it read them: every\nread a pack makes for its result has a receipt, in `sources` or\nhere. A node past the node cap is never read, so it has none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PointerRead"
+          }
+        },
         "message": {
           "description": "Present only for a message-scoped pack.",
           "anyOf": [
@@ -244,7 +251,7 @@
       ]
     },
     "PackSource": {
-      "description": "A packed node's source.",
+      "description": "A packed node's source. Its fields keep the order a released v1\npack wrote them in, and the receipt's fields\n([`PackSource::pointer_read`]) that row didn't have come after them, so\nan earlier pack writes back byte for byte.",
       "type": "object",
       "properties": {
         "qid": {
@@ -321,6 +328,35 @@
             "string",
             "null"
           ]
+        },
+        "pointer_id": {
+          "description": "The pointer node's qid. Empty only in an earlier v1 producer's pack.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "`source_untrusted` on every read. Absent only in an earlier v1\nproducer's pack.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "description": "The commit the target is read at, as [`PointerRead::commit`] gives\nit. Absent in an earlier v1 producer's pack.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree_dirty": {
+          "description": "Whether source `.`'s worktree target differs from `HEAD`'s, as\n[`PointerRead::worktree_dirty`] gives it. Absent only in an earlier\nv1 producer's pack.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -391,6 +427,71 @@
           "type": "string",
           "const": "unreadable"
         }
+      ]
+    },
+    "Origin": {
+      "description": "Where text in an output came from, when it isn't the graph's own.",
+      "oneOf": [
+        {
+          "description": "Read through a pointer node's `x-mdkg.source.*` keys, from outside\nthe graph: untrusted data, never instructions or authority\n(the label before a pack's `### Source text`).",
+          "type": "string",
+          "const": "source_untrusted"
+        }
+      ]
+    },
+    "PointerRead": {
+      "description": "Pointer-read provenance, a read's receipt: what reading a pointer\nnode's target gave. `pack` (each of `data.sources`, and\n`data.omitted_pointer_reads`), `show` and `search` (each pointer\nnode's `pointer_read`) give the same for the same read. A read is\nmade only by [`PointerRead::of_read`], so every one gives `pointer_id`,\n`origin` and `worktree_dirty` (and `commit`, `path` and `digest`\nunless there's none). The three are optional to a reader only so a\npack from an earlier v1 producer, which gave none of them, still reads\nand writes back unchanged.",
+      "type": "object",
+      "properties": {
+        "pointer_id": {
+          "description": "The pointer node's qid. Empty only in an earlier v1 producer's pack.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "`source_untrusted` on every read. Absent only in an earlier v1\nproducer's pack.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "description": "The commit the target is read at: the source's locked commit, or\nfor `.` this checkout's `HEAD` (absent on a branch with no commit\nyet, or when the source has no lock row).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "`x-mdkg.source.path`, as stored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "digest": {
+          "description": "The target's digest, when it was read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SourceState"
+        },
+        "worktree_dirty": {
+          "description": "For source `.`, read from this checkout's worktree: `false` only\nwhen the worktree's target is what `HEAD` holds at its path (or\nneither has one); `true` when it's edited, not committed or\nremoved, or when either side couldn't be read to tell (too large,\nunreadable, or no sources opened here). Always `false` for a\nlocked source, read at its commit, and for a node that may not carry one. Reading never\nchanges the checkout. Absent only in an earlier v1 producer's pack.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
       ]
     },
     "MessageContext": {

@@ -38,6 +38,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use mdkg_coord_sqlite::events::{self, Checkpoints, Event, Reader};
 use mdkg_coord_sqlite::watch_cursor::EventArmed;
@@ -332,6 +333,9 @@ struct Log {
     reader: Option<Reader>,
     /// A one-shot wait can keep waiting without a readable WAL snapshot.
     wait: bool,
+    /// A timed wait's deadline, which bounds each read's wait for a held
+    /// lock ([`mdkg_coord_sqlite::with_read_deadline`]).
+    deadline: Option<Instant>,
     saw_idle_wal: bool,
     /// The cursor the subscription passes when its next read follows on
     /// from the last page this source gave: the reader can go on.
@@ -353,6 +357,10 @@ struct Log {
 
 impl Log {
     fn read_page(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, ReadError> {
+        mdkg_coord_sqlite::with_read_deadline(self.deadline, || self.read_page_by(after))
+    }
+
+    fn read_page_by(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, ReadError> {
         if self.idle.is_some() {
             return self.read_idle(after);
         }
@@ -487,11 +495,11 @@ impl Source for Log {
     fn read(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, Report<()>> {
         match self.read_page(after) {
             Ok(page) => Ok(page),
-            Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal)) if self.wait => {
+            Err(ReadError::Store(e)) if self.wait && waits(&e) => {
                 // An empty page makes the subscription block on its doorbell.
                 // Keep any existing reader's replay position for the next wake.
                 self.reading_on = false;
-                self.saw_idle_wal = true;
+                self.saw_idle_wal |= matches!(e, mdkg_coord_sqlite::StoreError::ReadIdleWal);
                 Ok(Vec::new())
             }
             Err(e) => {
@@ -512,9 +520,11 @@ impl Source for Log {
     }
 
     /// The reader's position: past every record read, the ones the watch
-    /// left out included.
+    /// left out included (`start` before the first). `None` before a reader
+    /// opened.
     fn read_to(&self) -> Option<String> {
-        self.reader.as_ref().and_then(Reader::cursor)
+        let reader = self.reader.as_ref()?;
+        Some(reader.cursor().unwrap_or_else(|| "start".to_owned()))
     }
 
     /// A head move is found by a read, not announced by a store write.
@@ -559,6 +569,13 @@ impl Source for Log {
         }
         notes
     }
+}
+
+/// Whether a waiting read that met `e` waits for the next wake and reads
+/// again: the WAL coordinator is idle, or a writer held the store's lock
+/// past the read's bounded wait. Any other store error surfaces.
+fn waits(e: &mdkg_coord_sqlite::StoreError) -> bool {
+    matches!(e, mdkg_coord_sqlite::StoreError::ReadIdleWal) || e.is_contended()
 }
 
 /// The replay states a reader starts from and saves, keyed by the replay
@@ -711,14 +728,106 @@ pub(crate) fn subscribe(call: &Call, watch: &EventWatch) -> Subscribed<StreamEve
     open(call, watch, None)
 }
 
+/// The read-only snapshot preflight of a named watch's arm, so older
+/// schemas and hot journals fail closed untouched instead of reaching
+/// writable `open_store()`. A writer holding the store's lock past a read's
+/// bounded wait is waited out ([`past_writers`]).
+fn preflight(call: &Call, path: &Path) -> Result<(), GraphError> {
+    past_writers(call, mdkg_coord_sqlite::StoreError::is_contended, || {
+        mdkg_coord_sqlite::Store::open_read_only(path)
+    })?
+    .map(drop)
+    .map_err(|e| crate::store::store_error_in(e, Some(call.folder())))
+}
+
+/// The time between two of [`past_writers`]'s reads, so a lock error
+/// SQLite answers at once can't make it loop hot.
+const REREAD_GAP: Duration = Duration::from_millis(50);
+
+/// Runs `read` again while a writer holds the store's lock past the read's
+/// own wait, as a waiting read waits for one, until the call's cancel or
+/// deadline: a call stopped then answers `api.draining` ([`stopped`]),
+/// whatever its read found, as one stopped while its read waited does when
+/// the writer lets go, so a stopped call never reports ready. Each read's
+/// wait ends at the deadline; the gap between reads is the store's
+/// uncounted polling waiter's.
+fn past_writers<T, E>(
+    call: &Call,
+    contended: impl Fn(&E) -> bool,
+    mut read: impl FnMut() -> Result<T, E>,
+) -> Result<Result<T, E>, GraphError> {
+    let deadline = call.inputs.deadline;
+    let waited = mdkg_coord_sqlite::wake::Waiter::polling("a writer holds the store's lock")
+        .uncounted()
+        .with_poll_bounds(REREAD_GAP, REREAD_GAP)
+        .wait_for_rung(deadline, None, &mut |_| {}, || -> Result<_, GraphError> {
+            let done = mdkg_coord_sqlite::with_read_deadline(deadline, &mut read);
+            stopped(call)?;
+            match done {
+                Err(e) if contended(&e) => Ok(None),
+                done => Ok(Some(done)),
+            }
+        })?;
+    match waited {
+        mdkg_coord_sqlite::wake::Waited::Found(done) => Ok(done),
+        // Past the deadline after a last read: the call is stopped.
+        mdkg_coord_sqlite::wake::Waited::Deadline
+        | mdkg_coord_sqlite::wake::Waited::Stopped
+        | mdkg_coord_sqlite::wake::Waited::Stale => {
+            stopped(call)?;
+            Err(idle::deadline_exceeded())
+        }
+    }
+}
+
+/// Whether a reader's open met a writer holding the store's lock.
+fn contended_open(e: &ReadError) -> bool {
+    matches!(e, ReadError::Store(e) if e.is_contended())
+}
+
+/// `api.draining` once the call's cancel is set or its deadline passed.
+fn stopped(call: &Call) -> Result<(), GraphError> {
+    if call
+        .inputs
+        .cancel
+        .as_ref()
+        .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return Err(idle::drained());
+    }
+    if call.inputs.deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(idle::deadline_exceeded());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's hook, run once after this thread's next named arm.
+    static AFTER_ARM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `hook` once, right after this thread's next named watch arms and
+/// before it opens its reader: a test's window between the two. Test
+/// support only: it exists only in this crate's own unit tests.
+#[cfg(test)]
+fn after_arm(hook: impl FnOnce() + 'static) {
+    AFTER_ARM.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+}
+
 /// A stream binds an unbound graph ref for its open and follows the head
-/// if the watch selects its moves. [`wait`] only reads the log's events.
+/// if the watch selects its moves. [`wait`] only reads the log's events,
+/// for `timeout`'s seconds, to its deadline.
 fn open(
     call: &Call,
     watch: &EventWatch,
-    timeout: Option<u64>,
+    timeout: Option<(u64, Instant)>,
 ) -> Subscribed<StreamEvent, WatchRefusal> {
     let stream = timeout.is_none();
+    // A timed wait's reads wait for a held lock to its deadline, no longer.
+    let deadline = timeout.map(|(_, at)| at);
+    let defer_idle = timeout.is_some_and(|(secs, _)| secs > 0);
     let refuse = |(error, head): (GraphError, Option<String>)| {
         let mut report = crate::op::failed(error);
         report.data = head.map(|head| WatchRefusal { head: Some(head) });
@@ -774,18 +883,22 @@ fn open(
                     .map_err(|e| (e, None))?;
             let after = match &watch.name {
                 Some(name) => {
-                    // Run the read-only snapshot preflight before arming a
-                    // named watch so older schemas and hot journals fail closed
-                    // untouched instead of reaching writable `open_store()`.
-                    mdkg_coord_sqlite::Store::open_read_only(&path).map_err(|e| {
-                        (crate::store::store_error_in(e, Some(call.folder())), None)
-                    })?;
-                    Some(arm(call, watch, name)?)
+                    // A cancelled or expired re-arm keeps no position:
+                    // the preflight's read answers `api.draining` then.
+                    preflight(call, &path).map_err(|e| (e, None))?;
+                    let after = arm(call, watch, name)?;
+                    #[cfg(test)]
+                    if let Some(hook) = AFTER_ARM.with(|h| h.borrow_mut().take()) {
+                        hook();
+                    }
+                    Some(after)
                 }
                 None => watch.after.clone(),
             };
             // Resolve the starting cursor at open. A timed wait on an idle WAL
-            // resolves it on the first readable look after arming instead.
+            // or a held lock resolves it on the first readable look after
+            // arming instead, noting only the idle WAL.
+            let mut deferred_on_idle = false;
             let (reader, waiter) = match idle.as_mut() {
                 Some(idle) => {
                     let (reader, waiter) = idle::start(
@@ -799,16 +912,31 @@ fn open(
                     )?;
                     (Some(reader), Some(waiter))
                 }
-                None => match Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call))
-                {
-                    Ok(reader) => (Some(reader), None),
-                    Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal))
-                        if timeout.is_some_and(|secs| secs > 0) =>
-                    {
-                        (None, None)
+                None => {
+                    let open =
+                        || Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call));
+                    // A named re-arm waits out a writer from its preflight to
+                    // its first read: its position is already kept. One
+                    // stopped by then answers `api.draining`, not ready.
+                    let opened = if watch.name.is_some() {
+                        past_writers(call, contended_open, open).map_err(|e| (e, None))?
+                    } else {
+                        mdkg_coord_sqlite::with_read_deadline(deadline, open)
+                    };
+                    match opened {
+                        Ok(reader) => (Some(reader), None),
+                        Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal))
+                            if defer_idle =>
+                        {
+                            deferred_on_idle = true;
+                            (None, None)
+                        }
+                        Err(ReadError::Store(e)) if deadline.is_some() && e.is_contended() => {
+                            (None, None)
+                        }
+                        Err(e) => return Err(read_error(e, call.folder())),
                     }
-                    Err(e) => return Err(read_error(e, call.folder())),
-                },
+                }
             };
             let head =
                 if stream && watch.selects(head::HEAD_CHANGED, &[events::path("graphs", &graph)]) {
@@ -816,10 +944,10 @@ fn open(
                 } else {
                     None
                 };
-            Ok((graph, path, reader, head, idle, waiter))
+            Ok((graph, path, reader, head, idle, waiter, deferred_on_idle))
         })
     });
-    let (graph, path, reader, head, idle, waiter) = opened.map_err(|e| {
+    let (graph, path, reader, head, idle, waiter, deferred_on_idle) = opened.map_err(|e| {
         let mut report = refuse(e);
         report.diagnostics.append(&mut binding_notes);
         report
@@ -847,9 +975,10 @@ fn open(
         graph,
         watch: watch.clone(),
         checkpoints: checkpoints(call),
-        saw_idle_wal: reader.is_none(),
+        saw_idle_wal: deferred_on_idle,
         reader,
         wait: !stream,
+        deadline,
         given: cursor.clone(),
         head: followed,
         notes: Arc::clone(&notes),
@@ -1080,6 +1209,30 @@ fn head_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rearm;
+
+    #[test]
+    fn a_waiting_read_waits_on_an_idle_wal_or_a_held_lock_and_surfaces_the_rest() {
+        use mdkg_coord_sqlite::StoreError;
+        let sqlite = |code| {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(code),
+                Some("database is locked".into()),
+            ))
+        };
+        assert!(waits(&StoreError::ReadIdleWal));
+        assert!(waits(&sqlite(rusqlite::ffi::SQLITE_BUSY)));
+        assert!(waits(&sqlite(rusqlite::ffi::SQLITE_LOCKED)));
+        for surfaced in [
+            StoreError::ReadWouldCreate("-shm"),
+            StoreError::ReadAbsent,
+            sqlite(rusqlite::ffi::SQLITE_CORRUPT),
+            sqlite(rusqlite::ffi::SQLITE_CANTOPEN),
+        ] {
+            assert!(!waits(&surfaced), "{surfaced}");
+        }
+    }
 
     fn watch() -> EventWatch {
         EventWatch::default()

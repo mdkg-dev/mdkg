@@ -36,7 +36,10 @@ path = "junit.xml"
 # here had a test that passed in 100-168s or was killed at 180s; the next
 # slowest target's longest test took 80s. The walk-budget tests left this list
 # (F140): they now trip a lowered entry limit in seconds. Everything else keeps
-# 3 minutes, so a hung test still shows up quickly.
+# 3 minutes, so a hung test still shows up quickly. The export home-path test
+# runs the private export scan end to end, 162-212s at load 8-15 on
+# 2026-12-07; 95% of that is export-public.sh's Python policy scan, and a
+# follow-up moves that scan to Rust.
 [[profile.default.overrides]]
 filter = '''
 binary_id(mdkg::agents) | binary_id(mdkg::agent_layers) | binary_id(mdkg::run)
@@ -45,6 +48,7 @@ binary_id(mdkg::agents) | binary_id(mdkg::agent_layers) | binary_id(mdkg::run)
 | binary_id(mdkg::decisions) | binary_id(mdkg::init_guide)
 | (binary_id(mdkg-graph) & test(=refwrite::tests::process_crash_at_every_plumbing_boundary_plus_failed_write_is_exactly_once))
 | (binary_id(mdkg-run) & test(=orchestration::runtime::tests::projections_remain_authored_when_optional_layers_change_them))
+| (binary_id(mdkg-xtask::repo) & test(=check_exits_one_when_a_shipped_file_contains_a_home_path))
 '''
 slow-timeout = { period = "60s", terminate-after = 6, grace-period = "0s" }
 

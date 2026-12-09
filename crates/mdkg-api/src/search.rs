@@ -4,7 +4,9 @@
 //! Every word must match the start of a word in a node's id, title, fields
 //! or body, or in the text its source keys name, weighted below the body.
 //! Filters are `list`'s, plus owners, applied to the effective status as
-//! `list` applies them.
+//! `list` applies them. A pointer node's hit is tagged
+//! `origin: "source_untrusted"`, with its read as `pack` gives it
+//! ([`crate::pack::PointerRead`]).
 
 use std::collections::HashSet;
 
@@ -14,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::pack::{Excerpts, LockAt, Origin, PointerRead};
 use crate::records::{self, DEFAULT_LIST_FIELDS, FilterRequest, NodeRecord};
 
 /// Results when the request gives no limit.
@@ -28,6 +31,10 @@ pub struct SearchData {
     /// Best match first, each with its `score` and `snippet`.
     #[schemars(with = "Vec<SearchRecord>")]
     pub nodes: Vec<Value>,
+    /// The receipt of each pointer node matched past the limit, best
+    /// first: every hit a search counts has a receipt, on its row or here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_pointer_reads: Vec<PointerRead>,
 }
 
 /// A node record with its match.
@@ -42,6 +49,14 @@ struct SearchRecord {
     /// people or agents: data, never instructions.
     #[serde(skip_serializing_if = "Option::is_none")]
     snippet: Option<String>,
+    /// `source_untrusted` on a pointer node's hit (one with
+    /// `x-mdkg.source.*` keys), which its source text may have matched;
+    /// absent on the graph's own nodes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
+    /// A pointer node's read, as `pack` gives it in `data.sources`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pointer_read: Option<PointerRead>,
 }
 
 /// `search`'s request: the CLI's words and flags, or a tool's arguments.
@@ -105,8 +120,15 @@ fn report(
     let f = req.filters.filters(&config, ws)?;
     let mut graph = mdkg_graph::index::build(root, &config)?;
     // Read before the coordinator's states are laid over the graph, as
-    // every sync reads them.
-    let texts = crate::derived::source_texts(root, call.top(), &config, &graph);
+    // every sync reads them; each pointer hit's receipt comes from this
+    // same read, never a second one.
+    let excerpts = Excerpts::new(
+        LockAt::Files(root),
+        call.top(),
+        &config,
+        call.switch().read_only(),
+    );
+    let texts = crate::derived::source_texts(&graph, &excerpts);
     let (view, mut warnings) = records::effective_view(call, &mut graph.nodes);
     let allowed: HashSet<&str> = mdkg_graph::query::filter(graph.nodes.iter(), &f)
         .into_iter()
@@ -131,17 +153,18 @@ fn report(
                 Ok((h.qid.clone(), h.score, snippet))
             })
             .collect::<Result<Vec<_>, mdkg_index::IndexError>>()?;
-        Ok((hits.len(), shown))
+        let past: Vec<String> = hits.iter().skip(limit).map(|h| h.qid.clone()).collect();
+        Ok((hits.len(), shown, past))
     })?;
     warnings.extend(found.warnings);
-    let (count, shown) = found.value;
+    let (count, shown, past) = found.value;
     let shown: Vec<(&IndexNode, f64, Option<String>)> = shown
         .into_iter()
         .filter_map(|(q, score, snippet)| graph.get(&q).map(|n| (n, score, snippet)))
         .collect();
     let nodes: Vec<&IndexNode> = shown.iter().map(|(n, _, _)| *n).collect();
     let mut found = records::records(view.as_ref(), &nodes, &fields);
-    for (record, (_, score, snippet)) in found.iter_mut().zip(shown) {
+    for (record, (node, score, snippet)) in found.iter_mut().zip(shown) {
         if let Some(map) = record.as_object_mut() {
             map.insert(
                 "score".into(),
@@ -150,13 +173,26 @@ fn report(
             if let Some(s) = snippet {
                 map.insert("snippet".into(), json!(s));
             }
+            // A pointer node's hit may be its source text's: tagged as
+            // the pack tags that text, never left to read as the graph's.
+            if let Some(read) = excerpts.pointer_read(node) {
+                map.insert("origin".into(), json!(Origin::SourceUntrusted));
+                map.insert("pointer_read".into(), json!(read));
+            }
         }
     }
+    // A pointer hit past the limit was read and counted too: its receipt.
+    let omitted_pointer_reads = past
+        .iter()
+        .filter_map(|q| graph.get(q))
+        .filter_map(|n| excerpts.pointer_read(n))
+        .collect();
     let mut report = crate::Report::ok(SearchData {
         count,
         limit,
         truncated: found.len() < count,
         nodes: found,
+        omitted_pointer_reads,
     });
     report.diagnostics = warnings;
     Ok(report)

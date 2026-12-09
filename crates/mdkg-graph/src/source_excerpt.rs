@@ -227,7 +227,6 @@ pub fn excerpt(
             }
         },
     };
-    let (shown, kept, cut) = capped(&lines[range.clone()], cap.saturating_mul(BYTES_PER_TOKEN));
     let to_lines = |n: usize| (n > 0).then(|| (range.start + 1, range.start + n));
     let (state, detail) = match source.digest.as_deref().map(|d| (d, Digest::parse(d))) {
         None => (State::BadDigest, Some("the node records no digest".into())),
@@ -248,12 +247,32 @@ pub fn excerpt(
         state,
         detail,
         digest: Some(digest),
-        lines: to_lines(kept),
+        lines: to_lines(range.len()),
         named: to_lines(range.len()),
         total_lines: Some(lines.len()),
-        cut,
-        cap,
-        text: Some(shown),
+        cut: false,
+        cap: usize::MAX,
+        text: Some(lines[range].concat()),
+    }
+    .cut_to(cap)
+}
+
+impl Excerpt {
+    /// This excerpt cut to `cap` tokens on a line boundary, as [`excerpt`]
+    /// cuts it: one read serves an uncut use (the index's) and a capped
+    /// one (a pack's).
+    pub fn cut_to(&self, cap: usize) -> Excerpt {
+        let mut e = self.clone();
+        e.cap = cap;
+        if let Some(text) = &self.text {
+            let lines: Vec<&str> = text.split_inclusive('\n').collect();
+            let (shown, kept, cut) = capped(&lines, cap.saturating_mul(BYTES_PER_TOKEN));
+            let start = self.named.map_or(1, |(a, _)| a);
+            e.lines = (kept > 0).then(|| (start, start + kept - 1));
+            e.cut = self.cut || cut;
+            e.text = Some(shown);
+        }
+        e
     }
 }
 

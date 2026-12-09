@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use mdkg_api::init::SHIPPED_SKILLS;
 use serde_json::Value;
 
 mod common;
@@ -94,14 +95,17 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
 
 const AGENT_READY: &[&str] = &[
     ".agents/skills/.mdkg-managed.json",
+    ".agents/skills/mdkg-capability-advisor/SKILL.md",
     ".agents/skills/mdkg-workflow/SKILL.md",
     ".claude/skills/.mdkg-managed.json",
+    ".claude/skills/mdkg-capability-advisor/SKILL.md",
     ".claude/skills/mdkg-workflow/SKILL.md",
     ".codex/config.toml",
     ".mcp.json",
     ".mdkg/.gitattributes",
     ".mdkg/README.md",
     ".mdkg/config.json",
+    ".mdkg/skills/mdkg-capability-advisor/SKILL.md",
     ".mdkg/skills/mdkg-workflow/SKILL.md",
     "AGENTS.md",
     "opencode.json",
@@ -141,8 +145,8 @@ fn init_writes_only_mdkg_until_projections_are_enabled() {
     let (code, v) = json(&dir, &["init", "--json"]);
     assert_eq!(code, 0, "{v}");
     common::conforms("init", &v);
-    // Init writes only its README, config, skill and the node merge
-    // driver's attributes inside .mdkg.
+    // Init writes only its README, config, shipped skills and the node
+    // merge driver's attributes inside .mdkg.
     // No nodes, templates or harness integrations are created.
     assert_eq!(
         tree(&dir),
@@ -150,6 +154,7 @@ fn init_writes_only_mdkg_until_projections_are_enabled() {
             ".mdkg/.gitattributes",
             ".mdkg/README.md",
             ".mdkg/config.json",
+            ".mdkg/skills/mdkg-capability-advisor/SKILL.md",
             ".mdkg/skills/mdkg-workflow/SKILL.md"
         ],
         "{v}"
@@ -229,6 +234,12 @@ fn init_graph_only_writes_the_config_and_readme() {
         "{v}"
     );
     assert_eq!(v["data"]["agents"], false);
+    // Its guide names both shipped skills it left out, with both adds.
+    let guide = std::fs::read_to_string(dir.join(".mdkg/README.md")).expect("guide");
+    assert!(
+        guide.contains("mdkg skills add mdkg-workflow\nmdkg skills add mdkg-capability-advisor\n"),
+        "{guide}"
+    );
     // `skills add` brings the shipped skill in later; it's mirrored once a
     // mirror is enabled.
     let (code, v) = json(&dir, &["skills", "add", "mdkg-workflow", "--json"]);
@@ -270,6 +281,68 @@ fn init_graph_only_writes_the_config_and_readme() {
     let (code, v) = json(&dir, &["skills", "add", "something-else", "--json"]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(codes(&v), ["skill.not_found"]);
+    let hint = v["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+    for shipped in &SHIPPED_SKILLS {
+        assert!(hint.contains(shipped.slug), "{v}");
+    }
+}
+
+/// Every skill the binary ships (the production table) is seeded by init
+/// and passes `skills validate` with no errors and no warnings (strict
+/// YAML: quoted flow-list tags); after `--graph-only`, `skills add` brings
+/// each in, its mirror appears once a mirror is enabled, and validate
+/// (which checks the mirrors too) stays clean.
+#[test]
+fn init_and_skills_add_ship_every_skill_and_each_validates_clean() {
+    let clean = |dir: &Path, args: &[&str]| {
+        let (code, sv) = json(dir, args);
+        assert_eq!(code, 0, "{sv}");
+        assert_eq!(sv["data"]["errors"], 0, "{sv}");
+        assert_eq!(sv["data"]["warnings"], 0, "{sv}");
+        assert_eq!(codes(&sv), Vec::<String>::new(), "{sv}");
+        sv
+    };
+    let dir = temp("shipped-skills", true);
+    let (code, v) = json(&dir, &["init", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    for shipped in &SHIPPED_SKILLS {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(shipped.path)).expect("seeded"),
+            shipped.text,
+            "{}",
+            shipped.path
+        );
+        assert!(
+            v["data"]["changes"]
+                .as_array()
+                .expect("changes")
+                .iter()
+                .any(|c| c["path"] == shipped.path && c["action"] == "created"),
+            "{v}"
+        );
+        clean(&dir, &["skills", "validate", shipped.slug, "--json"]);
+    }
+    let sv = clean(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(sv["data"]["checked"], SHIPPED_SKILLS.len(), "{sv}");
+
+    let dir = temp("shipped-skills-add", true);
+    let (code, v) = json(&dir, &["init", "--graph-only", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!dir.join(".mdkg/skills").exists());
+    for shipped in &SHIPPED_SKILLS {
+        let (code, v) = json(&dir, &["skills", "add", shipped.slug, "--json"]);
+        assert_eq!(code, 0, "{v}");
+        common::conforms("skills.add", &v);
+        assert_eq!(v["data"]["action"], "created", "{v}");
+        assert_eq!(v["data"]["path"], shipped.path, "{v}");
+    }
+    enable(&dir, &["skills:.agents/skills"]);
+    for shipped in &SHIPPED_SKILLS {
+        let mirror = format!(".agents/skills/{}/SKILL.md", shipped.slug);
+        assert!(dir.join(&mirror).is_file(), "{mirror}");
+    }
+    let sv = clean(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(sv["data"]["checked"], SHIPPED_SKILLS.len(), "{sv}");
 }
 
 #[test]
@@ -1867,7 +1940,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     assert!(v.to_string().contains("own changes"), "{v}");
     // Whitespace the frontmatter parser takes is the same version.
-    let spaced = shipped.replace("version: 0.7.8", "version :  0.7.8");
+    let spaced = shipped.replace("version: 0.7.9", "version :  0.7.9");
     assert_ne!(
         spaced, shipped,
         "the whitespace fixture must change the skill"
@@ -1876,7 +1949,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     let (_, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     // Another build's skill: bring in this build's.
-    let older = shipped.replace("version: 0.7.8", "version: 0.6.9");
+    let older = shipped.replace("version: 0.7.9", "version: 0.6.9");
     assert_ne!(older, shipped, "the version fixture must change the skill");
     std::fs::write(&skill, older).expect("write");
     let (_, v) = json(&dir, &["doctor", "--json"]);
@@ -3379,10 +3452,13 @@ fn init_stopped_before_or_after_publishing_the_skill_still_mirrors_it() {
     assert_eq!(code, 0, "{v}");
     enable(&dir, MIRRORS);
     assert_mirrored(&dir);
-    // After: published, then stopped before the installer ran.
+    // After: published, then stopped before the guide, the config and the
+    // installer. A graph-only init's guide differs from this init's, so it
+    // goes too (resuming with the other mode is refused).
     let dir = temp("init-stop-published", true);
     json(&dir, &["init", "--graph-only", "--json"]);
     std::fs::remove_file(dir.join(".mdkg/config.json")).expect("rm");
+    std::fs::remove_file(dir.join(".mdkg/README.md")).expect("rm");
     std::fs::create_dir_all(dir.join(".mdkg/skills/mdkg-workflow")).expect("mkdir");
     std::fs::write(dir.join(".mdkg/skills/mdkg-workflow/SKILL.md"), &shipped).expect("write");
     let (code, v) = json(&dir, &["init", "--json"]);
@@ -3893,7 +3969,8 @@ fn skills_validate_enforces_standard_yaml_on_canonical_and_mirrored_skills() {
     assert!(desc.contains("whatever the agent: mdkg"), "{desc}");
     let (code, listed) = json(&dir, &["skills", "list", "--tags", "stage:plan", "--json"]);
     assert_eq!(code, 0, "{listed}");
-    assert_eq!(listed["data"]["count"], 1, "{listed}");
+    // Every shipped skill is tagged stage:plan.
+    assert_eq!(listed["data"]["count"], SHIPPED_SKILLS.len(), "{listed}");
 
     // Canonical and both mirrored SKILL.md copies carry quoted description and quoted tags.
     for rel in [
@@ -4110,6 +4187,9 @@ fn skills_validate_enforces_standard_yaml_on_canonical_and_mirrored_skills() {
         legacy_skill,
     )
     .expect("write legacy skill");
+    // Those releases seeded no capability advisor skill.
+    std::fs::remove_dir_all(legacy_dir.join(".mdkg/skills/mdkg-capability-advisor"))
+        .expect("drop the advisor an older init never seeded");
 
     // (a) `skills show` and `skills list` remain backwards-compatible.
     let (code, show) = json(&legacy_dir, &["skills", "show", "mdkg-workflow", "--json"]);

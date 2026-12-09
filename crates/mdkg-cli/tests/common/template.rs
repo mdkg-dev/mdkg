@@ -57,11 +57,15 @@ pub fn copy_versioned(name: &str, version: u64, build: impl FnOnce(&Path), dest:
     copy_keyed(name, version, build, dest);
 }
 
+fn is_ready(ready: &Path) -> bool {
+    ready.is_dir() && ready.join(ORIGIN).is_file()
+}
+
 fn copy_keyed(name: &str, key: u64, build: impl FnOnce(&Path), dest: &Path) {
     let root = root();
     fs::create_dir_all(&root).expect("template root");
     let ready = root.join(format!("{name}-{key:016x}"));
-    if !ready.is_dir() {
+    if !is_ready(&ready) {
         // Built outside the worktree, where its `.git` may exist, then
         // copied in with that folder renamed, and renamed into place, so a
         // concurrent test sees either no template or a whole one. The
@@ -93,10 +97,52 @@ fn copy_keyed(name: &str, key: u64, build: impl FnOnce(&Path), dest: &Path) {
             super::temp::create_in(&root, &format!(".{name}"), &NEXT).expect("template staging");
         copy_all(&built, &staging).expect("stage template");
         built.cleanup();
-        if fs::rename(&staging, &ready).is_ok() {
+        let (installed, displaced) = {
+            let lock_path = root.join(format!(".{name}-{key:016x}.lock"));
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .expect("template lock file");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "serializes fixture template quarantine and publication across test processes"
+            )]
+            lock.lock().expect("lock template key");
+            if is_ready(&ready) {
+                (false, None)
+            } else {
+                // An incomplete cached directory (for example from a partial
+                // cache restore missing `ORIGIN`) blocks `rename` when
+                // non-empty; move it aside into a unique sibling temp dir
+                // under the per-key lock before installing `staging`.
+                let displaced = if fs::symlink_metadata(&ready).is_ok() {
+                    let aside = super::temp::create_in(&root, &format!(".{name}-stale"), &NEXT)
+                        .expect("template stale");
+                    if fs::rename(&ready, aside.join("entry")).is_ok() {
+                        Some(aside)
+                    } else {
+                        aside.cleanup();
+                        None
+                    }
+                } else {
+                    None
+                };
+                let installed = fs::rename(&staging, &ready).is_ok();
+                (installed, displaced)
+            }
+        };
+        if let Some(aside) = displaced {
+            let path = aside.to_path_buf();
+            drop(aside);
+            let _ = fs::remove_dir_all(&path);
+        }
+        if installed {
             prune(&root, name, &ready);
         } else {
-            assert!(ready.is_dir(), "template {} wasn't made", ready.display());
+            assert!(is_ready(&ready), "template {} wasn't made", ready.display());
             staging.cleanup();
         }
     }

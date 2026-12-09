@@ -1014,7 +1014,7 @@ impl Waiter {
 
     /// Sets explicit initial and maximum fallback poll intervals for an
     /// internal polling waiter, independent of mailbox polling settings.
-    pub(crate) fn with_poll_bounds(mut self, first: Duration, max: Duration) -> Self {
+    pub fn with_poll_bounds(mut self, first: Duration, max: Duration) -> Self {
         self.gap = first;
         self.max_gap = Some(max.max(first));
         self

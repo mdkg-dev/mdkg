@@ -156,7 +156,7 @@ pub(crate) fn wait(call: &Call, req: &WaitRequest) -> Report<WaitData> {
     };
     let secs = req.timeout.unwrap_or_else(default_secs);
     let deadline = Instant::now() + Duration::from_secs(secs);
-    let mut sub = match super::open(call, &watch, Some(secs)) {
+    let mut sub = match super::open(call, &watch, Some((secs, deadline))) {
         Ok(sub) => sub,
         Err(mut refused) => {
             if secs == 0
@@ -217,7 +217,8 @@ pub(crate) fn wait(call: &Call, req: &WaitRequest) -> Report<WaitData> {
             cursor: if notes.iter().any(|d| d.code == Code::StoreReadIdleWal) {
                 req.after.clone()
             } else {
-                Some(sub.read_to().unwrap_or_else(|| "start".to_owned()))
+                // The request's cursor when no read got through (a held lock).
+                sub.read_to()
             },
             head: None,
         }),

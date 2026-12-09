@@ -5642,12 +5642,32 @@ fn ref_mode_install_setup_conversion_updates_stock_readme_and_flags_custom_readm
     let s = Scratch::new();
     s.checkout_graph("main");
     let current = fs::read_to_string(s.repo().join(".mdkg/README.md")).expect("readme");
-    let v077 = current.replacen(
-        "structured-edit lease checks in `.claude/settings.local.json`.",
-        "structured-edit lease checks in `.claude/settings.json`.",
-        1,
-    );
-    assert_ne!(v077, current, "fixture must differ from 0.7.8 README");
+    // 0.7.7 predates 0.7.9's default-branch step and harness-integrations
+    // label, so undo those first, as the shipped guide was.
+    let mut v077 = current.clone();
+    for (from, to) in [
+        (
+            "For all harness integrations together (every row above but `hooks:git`):\n",
+            "For all integrations together:\n",
+        ),
+        (
+            "launch from that checkout. Install creates the graph\n\
+             checkout from `main`: if the project's default branch is another, name it\n\
+             first with `git config mdkg.mainRef <branch>`. For example, using Claude:\n",
+            "launch from that checkout. For example, using Claude:\n",
+        ),
+        (
+            "# Only when the default branch isn't main: git config mdkg.mainRef <branch>\n",
+            "",
+        ),
+        (
+            "structured-edit lease checks in `.claude/settings.local.json`.",
+            "structured-edit lease checks in `.claude/settings.json`.",
+        ),
+    ] {
+        assert!(v077.contains(from), "fixture anchor missing: {from:?}");
+        v077 = v077.replacen(from, to, 1);
+    }
     fs::write(s.repo().join(".mdkg/README.md"), &v077).expect("write 0.7.7 readme");
     s.git(&["add", ".mdkg/README.md"]);
     s.git(&["commit", "-qm", "0.7.7 stock readme"]);

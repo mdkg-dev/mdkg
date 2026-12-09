@@ -73,7 +73,7 @@ Commands:
   guard      Check the repository's architecture rules against its baselines
   migrate    Bring a 0.6 graph onto format 0.7
   version    Show which build this is: version, commit, dirty tree, build date
-  init       Start a graph here: config, setup README and the mdkg-workflow skill
+  init       Start a graph here: config, setup README and the shipped skills
   doctor     Check this setup: build, PATH, git, config, graph, store, mirrors, MCP, agents, hooks
   skills     List, show, validate, add and sync skills in .mdkg/skills
   source     Pin sources and check the nodes that point at them
@@ -11673,7 +11673,7 @@ Examples:
 ### `mdkg init`
 
 ```text
-Start a graph here: config, setup README and the mdkg-workflow skill.
+Start a graph here: config, setup README and the shipped skills.
 
 Also registers the `mdkg-node` merge driver in the local Git config when run in a Git repository. Enable integrations with `install --enable`. See .mdkg/README.md for setup.
 
@@ -11697,7 +11697,7 @@ Options:
           Each agent's worktree, relative to the main checkout; must hold `{agent}` (default `.worktrees/{agent}`)
 
       --graph-only
-          Write the config and setup README, without the mdkg-workflow skill. Integrations stay opt-in (`install --enable`)
+          Write the config and setup README, without the shipped skills. Integrations stay opt-in (`install --enable`)
 
       --dry-run
           Show what would change and write nothing
@@ -11840,7 +11840,7 @@ Commands:
   list      List the skills
   show      Show one skill: its frontmatter and its SKILL.md body
   validate  Check every skill (or one) and that the mirrors match it
-  add       Add a skill the binary ships (`mdkg-workflow`) to `.mdkg/skills/`, and mirror it. In ref mode it's published on the graph ref, and `install` mirrors it
+  add       Add a skill the binary ships (`mdkg-workflow` or `mdkg-capability-advisor`) to `.mdkg/skills/`, and mirror it. In ref mode it's published on the graph ref, and `install` mirrors it
   sync      Copy `.mdkg/skills/` into the mirror folders agents read
   help      Print this message or the help of the given subcommand(s)
 
@@ -12064,7 +12064,7 @@ Examples:
 #### `mdkg skills add`
 
 ```text
-Add a skill the binary ships (`mdkg-workflow`) to `.mdkg/skills/`, and mirror it. In ref mode it's published on the graph ref, and `install` mirrors it
+Add a skill the binary ships (`mdkg-workflow` or `mdkg-capability-advisor`) to `.mdkg/skills/`, and mirror it. In ref mode it's published on the graph ref, and `install` mirrors it
 
 Usage: mdkg skills add [OPTIONS] <SLUG>
 
@@ -12117,6 +12117,7 @@ Global options:
 
 Examples:
   mdkg skills add mdkg-workflow
+  mdkg skills add mdkg-capability-advisor
   mdkg skills add mdkg-workflow --replace
 ```
 

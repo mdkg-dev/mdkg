@@ -299,7 +299,13 @@ fn a_pointer_s_text_is_fenced_labelled_and_the_same_in_every_run_and_worktree() 
     assert!(json["sources"][0]["untrusted_text"].is_string(), "{json:#}");
 }
 
-fn search(top: &Path, query: &str) -> mdkg_api::Report<mdkg_api::search::SearchData> {
+/// The operation `name` on `body` in the graph at `top`, through a
+/// kernel's call, starting no process.
+fn op<D: serde::de::DeserializeOwned>(
+    top: &Path,
+    name: &str,
+    body: serde_json::Value,
+) -> mdkg_api::Report<D> {
     let kernel = mdkg_api::Kernel::new(mdkg_api::Options::default());
     let graph = kernel
         .open(top, mdkg_api::OpenOptions::default())
@@ -311,13 +317,17 @@ fn search(top: &Path, query: &str) -> mdkg_api::Report<mdkg_api::search::SearchD
         })
         .expect("call");
     let before = mdkg_git::children::spawned_here();
-    let report = ran(&call, "node.search", serde_json::json!({ "query": query }));
+    let report = ran(&call, name, body);
     assert_eq!(
         mdkg_git::children::spawned_here(),
         before,
-        "searching sources starts no process"
+        "{name} on sources starts no process"
     );
     report
+}
+
+fn search(top: &Path, query: &str) -> mdkg_api::Report<mdkg_api::search::SearchData> {
+    op(top, "node.search", serde_json::json!({ "query": query }))
 }
 
 /// The hits' node numbers, best first.
@@ -691,6 +701,341 @@ fn reads_of_remote_sources_start_no_process_and_open_no_connection() {
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
         other => panic!("a read reached the remote: {other:?}"),
     }
+}
+
+/// Wrapper `n`'s read as `pack`, `show` and `search` each report it,
+/// checked to be the same in all three; `search` tags the hit
+/// `source_untrusted` beside it.
+fn pointer_read(top: &Path, n: u32) -> serde_json::Value {
+    use serde_json::json;
+    let seed = id("edd", n);
+    let packed = op::<PackData>(top, "pack.build", json!({ "node": seed, "budget": 8000 }));
+    let source = data(&packed)
+        .sources
+        .iter()
+        .find(|s| s.qid.ends_with(&seed))
+        .expect("the seed's source");
+    let from_pack = serde_json::to_value(source.pointer_read()).expect("json");
+    let shown = op::<mdkg_api::records::ShowData>(top, "node.show", json!({ "id": seed }));
+    let from_show = serde_json::to_value(
+        shown
+            .data
+            .expect("show data")
+            .pointer_read
+            .expect("a pointer node's read"),
+    )
+    .expect("json");
+    let found = op::<mdkg_api::search::SearchData>(
+        top,
+        "node.search",
+        json!({ "query": "wrapper", "limit": 50 }),
+    );
+    let found = found.data.expect("search data");
+    for hit in &found.nodes {
+        assert_eq!(hit["origin"], "source_untrusted", "every wrapper: {hit}");
+        assert_eq!(hit["pointer_read"]["origin"], "source_untrusted", "{hit}");
+    }
+    let hit = found
+        .nodes
+        .iter()
+        .find(|h| h["id"] == seed.as_str())
+        .expect("the wrapper's hit");
+    assert_eq!(from_pack, from_show, "pack and show");
+    assert_eq!(from_pack, hit["pointer_read"], "pack and search");
+    // The JSON a pack gives keeps its other fields beside the read's.
+    let json = serde_json::to_value(data(&packed)).expect("json");
+    let packed = json["sources"]
+        .as_array()
+        .and_then(|s| {
+            s.iter()
+                .find(|s| s["pointer_id"] == from_pack["pointer_id"])
+        })
+        .expect("the source's JSON");
+    assert_eq!(packed["qid"], from_pack["pointer_id"]);
+    assert_eq!(packed["state"], from_pack["state"]);
+    from_pack
+}
+
+/// What a read could change: the checkout's status, its index file and
+/// the guide's bytes.
+fn checkout_state(top: &Path) -> (String, Vec<u8>, Option<Vec<u8>>) {
+    (
+        git(top, &["status", "--porcelain", "--untracked-files=all"]),
+        std::fs::read(top.join(".git/index")).expect("index"),
+        std::fs::read(top.join("docs/guide.md")).ok(),
+    )
+}
+
+/// The digest of `.`'s docs/guide.md as the worktree holds it.
+fn guide_digest(top: &Path) -> String {
+    match Resolver::open(top, top, Limits::default())
+        .expect("open")
+        .resolve(".", "docs/guide.md")
+        .expect("resolve")
+    {
+        Resolution::Found(t) => t.digest.to_string(),
+        other => panic!("expected the guide, got {other:?}"),
+    }
+}
+
+/// Pointer-read provenance (R2), the same from `pack`, `show` and
+/// `search`, with `search` tagging each pointer hit `source_untrusted`
+/// (R1): a fresh target, a locked source that isn't here, a stale
+/// (drifted) one, a dirty worktree with the recorded digest and with the
+/// worktree's, and a target removed from the worktree. A node of the
+/// graph's own has no tag and no read, and no read changes the checkout.
+#[test]
+fn pointer_reads_report_origin_commit_state_and_worktree_alike_in_pack_show_and_search() {
+    use serde_json::json;
+    let (_temp, top) = fixture();
+    let plain = id("edd", 8);
+    std::fs::write(
+        top.join(format!(".mdkg/design/{plain}.md")),
+        format!(
+            "---\nid: {plain}\ntype: edd\ntitle: plain\ncreated: 2026-11-15T00:00:00.000Z\nupdated: 2026-11-15T00:00:00.000Z\n---\nThe graph's own words.\n"
+        ),
+    )
+    .expect("plain node");
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "plain"]);
+    let recorded = guide_digest(&top);
+    let three = |top: &Path| {
+        let before = checkout_state(top);
+        let read = pointer_read(top, 3);
+        assert_eq!(checkout_state(top), before, "reading changes nothing");
+        read
+    };
+    let qid = |n: u32| format!("root:{}", id("edd", n));
+
+    // Fresh: the recorded digest is the worktree's, which is HEAD's.
+    let head = git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        three(&top),
+        json!({
+            "pointer_id": qid(3), "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "digest": recorded, "state": "ok",
+            "worktree_dirty": false,
+        })
+    );
+    // A locked source that isn't on this machine: its row's commit.
+    assert_eq!(
+        pointer_read(&top, 2),
+        json!({
+            "pointer_id": qid(2), "origin": "source_untrusted", "commit": "a".repeat(40),
+            "path": "docs/guide.md", "state": "not_cached", "worktree_dirty": false,
+        })
+    );
+    // The graph's own node: no tag, no read.
+    let found =
+        op::<mdkg_api::search::SearchData>(&top, "node.search", json!({ "query": "plain" }));
+    let hit = &found.data.expect("search data").nodes[0];
+    assert_eq!(hit["id"], plain.as_str());
+    assert!(
+        hit.get("origin").is_none() && hit.get("pointer_read").is_none(),
+        "{hit}"
+    );
+    let shown = op::<mdkg_api::records::ShowData>(&top, "node.show", json!({ "id": plain }));
+    assert!(shown.data.expect("show").pointer_read.is_none());
+
+    // Stale: the node records other bytes than the committed target's.
+    let zero = format!("sha256:{}", "0".repeat(64));
+    wrapper(
+        &top,
+        "edd",
+        3,
+        (".", "docs/guide.md"),
+        None,
+        &zero,
+        "The whole guide.\n",
+    );
+    git(&top, &["commit", "-q", "-am", "stale"]);
+    let head = git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        three(&top),
+        json!({
+            "pointer_id": qid(3), "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "digest": recorded, "state": "drift",
+            "worktree_dirty": false,
+        })
+    );
+
+    // Dirty: the worktree's guide isn't HEAD's. With the committed digest
+    // recorded it drifts; with the worktree's it's ok, and still dirty.
+    wrapper(
+        &top,
+        "edd",
+        3,
+        (".", "docs/guide.md"),
+        None,
+        &recorded,
+        "The whole guide.\n",
+    );
+    git(&top, &["commit", "-q", "-am", "fresh again"]);
+    let head = git(&top, &["rev-parse", "HEAD"]);
+    let guide = top.join("docs/guide.md");
+    let mut text = std::fs::read_to_string(&guide).expect("guide");
+    text.push_str("an uncommitted line\n");
+    std::fs::write(&guide, text).expect("edit");
+    let edited = guide_digest(&top);
+    assert_ne!(edited, recorded);
+    assert_eq!(
+        three(&top),
+        json!({
+            "pointer_id": qid(3), "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "digest": edited, "state": "drift",
+            "worktree_dirty": true,
+        })
+    );
+    wrapper(
+        &top,
+        "edd",
+        3,
+        (".", "docs/guide.md"),
+        None,
+        &edited,
+        "The whole guide.\n",
+    );
+    assert_eq!(
+        three(&top),
+        json!({
+            "pointer_id": qid(3), "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "digest": edited, "state": "ok",
+            "worktree_dirty": true,
+        })
+    );
+
+    // Removed from the worktree, still in HEAD: no digest, and dirty.
+    std::fs::remove_file(&guide).expect("remove");
+    assert_eq!(
+        three(&top),
+        json!({
+            "pointer_id": qid(3), "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "state": "missing_path", "worktree_dirty": true,
+        })
+    );
+}
+
+/// A `.` target too large to read on either side is never
+/// reported clean, and `HEAD`'s commit is kept when only its version of the
+/// target is too large.
+#[test]
+fn a_target_too_large_to_compare_is_dirty_and_keeps_head_s_commit() {
+    use serde_json::json;
+    let (_temp, top) = fixture();
+    let config = top.join(".mdkg/config.json");
+    let mut cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("json");
+    cfg["sources"] = json!({ "limits": { "max_file_bytes": 400 } });
+    std::fs::write(&config, cfg.to_string()).expect("config");
+    git(&top, &["commit", "-q", "-am", "limit"]);
+    let qid = format!("root:{}", id("edd", 3));
+    let guide = top.join("docs/guide.md");
+    let big = format!("{HOSTILE}{}\n", "x".repeat(1000));
+
+    // The worktree's target grew past the limit; HEAD's is small.
+    std::fs::write(&guide, &big).expect("grow");
+    let head = git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        pointer_read(&top, 3),
+        json!({
+            "pointer_id": qid, "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "state": "too_large", "worktree_dirty": true,
+        })
+    );
+
+    // HEAD's version is the large one, and the worktree's is deleted.
+    git(&top, &["commit", "-q", "-am", "large"]);
+    std::fs::remove_file(&guide).expect("remove");
+    let head = git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        pointer_read(&top, 3),
+        json!({
+            "pointer_id": qid, "origin": "source_untrusted", "commit": head,
+            "path": "docs/guide.md", "state": "missing_path", "worktree_dirty": true,
+        })
+    );
+}
+
+/// Every pointer read an operation makes for its result has a
+/// receipt. A pack's pointer node read for a section and then left out by
+/// the budget is in `omitted_pointer_reads`, and one past the node cap,
+/// never read for a section, has none; a search's pointer hit past
+/// `--limit` is in `omitted_pointer_reads` too.
+#[test]
+fn reads_left_out_by_the_budget_or_the_limit_keep_their_receipts() {
+    use serde_json::json;
+    let (_temp, top) = fixture();
+    let one = format!("root:{}", id("edd", 1));
+    let three = id("edd", 3);
+    // Room for the seed, 3, alone: 1, its relation, is read and left out.
+    let tight = op::<PackData>(
+        &top,
+        "pack.build",
+        json!({ "node": three, "budget": mdkg_index::pack::MIN_BUDGET }),
+    );
+    let d = data(&tight);
+    assert_eq!(d.nodes.len(), 1, "{:?}", d.nodes);
+    assert!(d.omitted > 0);
+    let left: Vec<&str> = d
+        .omitted_pointer_reads
+        .iter()
+        .map(|r| r.pointer_id.as_str())
+        .collect();
+    assert_eq!(left, [one.as_str()], "{:?}", d.omitted_pointer_reads);
+    let read = &d.omitted_pointer_reads[0];
+    assert_eq!(read.origin, Some(mdkg_api::pack::Origin::SourceUntrusted));
+    assert_eq!(read.state, SourceState::Ok);
+    assert_eq!(read.worktree_dirty, Some(false));
+    // The node cap leaves 1 out before reading it: no read, no receipt.
+    let capped = op::<PackData>(&top, "pack.build", json!({ "node": three, "max_nodes": 1 }));
+    assert!(data(&capped).omitted_pointer_reads.is_empty());
+
+    // Five wrappers match; one row, and four receipts past the limit.
+    let found = op::<mdkg_api::search::SearchData>(
+        &top,
+        "node.search",
+        json!({ "query": "wrapper", "limit": 1 }),
+    );
+    let found = found.data.expect("search data");
+    assert_eq!((found.count, found.nodes.len()), (5, 1));
+    let row = found.nodes[0]["pointer_read"]["pointer_id"].clone();
+    let mut ids: Vec<String> = found
+        .omitted_pointer_reads
+        .iter()
+        .map(|r| r.pointer_id.clone())
+        .collect();
+    assert!(!ids.iter().any(|q| *q == row), "{ids:?}");
+    ids.push(row.as_str().expect("row id").to_string());
+    ids.sort();
+    let mut all: Vec<String> = [1, 2, 3, 4, 5]
+        .iter()
+        .map(|n| format!("root:{}", id(if *n == 4 { "rule" } else { "edd" }, *n)))
+        .collect();
+    all.sort();
+    assert_eq!(ids, all);
+    assert!(
+        found
+            .omitted_pointer_reads
+            .iter()
+            .all(|r| r.origin == Some(mdkg_api::pack::Origin::SourceUntrusted))
+    );
+}
+
+/// When the sources can't be opened here (a lock that doesn't
+/// parse), a `.` target's worktree and HEAD aren't compared, so its read
+/// is reported dirty, never clean.
+#[test]
+fn a_dot_target_read_with_no_sources_is_never_reported_clean() {
+    use serde_json::json;
+    let (_temp, top) = fixture();
+    std::fs::write(top.join(source_lock::PATH), "not a lock\n").expect("lock");
+    assert_eq!(
+        pointer_read(&top, 3),
+        json!({
+            "pointer_id": format!("root:{}", id("edd", 3)), "origin": "source_untrusted",
+            "path": "docs/guide.md", "state": "unreadable", "worktree_dirty": true,
+        })
+    );
 }
 
 #[path = "../../mdkg-git/tests/support/git.rs"]

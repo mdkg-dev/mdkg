@@ -259,6 +259,16 @@ fn no_hint_writes_a_literal_mdkg_command() {
             "mdkg-api/src/init/readme.rs",
             "`mdkg init` in an existing clone: it would start a second graph.",
         ),
+        // The 0.7.8 ref guide's one-shot example, rebuilt to recognize that
+        // stock guide: its own text, which names the public command.
+        (
+            "mdkg-api/src/init/readme.rs",
+            "`mdkg agents status` shows\",",
+        ),
+        (
+            "mdkg-api/src/init/readme.rs",
+            "`mdkg agents up worker --once` for a manual pass that exits afterward.",
+        ),
         // The AGENTS.md block install writes: the public command on PATH.
         (
             "mdkg-session/src/projection.rs",

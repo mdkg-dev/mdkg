@@ -187,7 +187,16 @@ fn refuse_below_top(repo: &Repo) -> Result<(), GraphError> {
 
 /// The skills the binary ships, by slug.
 fn bundled(slug: &str) -> Option<&'static str> {
-    (slug == crate::init::WORKFLOW_SLUG).then_some(crate::init::WORKFLOW_SKILL)
+    crate::init::shipped_skill(slug).map(|s| s.text)
+}
+
+/// The shipped skills' slugs, for a hint: `a, b`.
+fn shipped_slugs() -> String {
+    crate::init::SHIPPED_SKILLS
+        .iter()
+        .map(|s| s.slug)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// How a shipped skill meets the copy already there.
@@ -263,7 +272,7 @@ fn added(
             Code::SkillNotFound,
             "the binary ships no skill by that name",
         )
-        .with_hint(format!("shipped skills: {}", crate::init::WORKFLOW_SLUG)));
+        .with_hint(format!("shipped skills: {}", shipped_slugs())));
     };
     let rel = format!("{SKILLS_DIR}/{slug}/SKILL.md");
     let inputs = Inputs::of(call)?;

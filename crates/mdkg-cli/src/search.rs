@@ -45,6 +45,11 @@ fn print(d: &SearchData) {
     }
     for node in &d.nodes {
         println!("{}", read::card(node));
+        // A pointer hit's marker comes before its snippet, so the label
+        // travels with the text it labels.
+        if let Some(pointer) = node.get("pointer_read") {
+            println!("    {}", output::shown_path(&read::pointer_line(pointer)));
+        }
         if let Some(s) = node.get("snippet").and_then(Value::as_str) {
             println!("    {}", output::shown_path(s));
         }

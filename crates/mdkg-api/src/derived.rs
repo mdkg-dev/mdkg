@@ -91,39 +91,20 @@ pub struct Opened<T> {
 
 /// The text each pointer node in `graph` (as read, before any coordinator
 /// state is laid over it) names, for the index's `source` column: the
-/// whole file, or the section its anchor names, uncut. The graph at `root`
-/// is in the checkout `top` (in ref mode, not `root`). Read as a pack
-/// reads it, in-process from the worktree, a local repository or the
+/// whole file, or the section its anchor names, uncut, from `excerpts`'
+/// one read of each node, which also gives its pack text and receipt (so
+/// a hit's receipt describes the read the hit matched). The texts are the
+/// only copy: `excerpts` keeps each read without its whole text. Each
+/// node's read must be its first through `excerpts`. Read in-process from the worktree, a local repository or the
 /// source cache, never the network; a node that may not carry a source (a
 /// `rule`, an accepted `dec`) and a target that can't be read (not
 /// cached, a folder, not UTF-8) give nothing, and that isn't an error
 /// here: `validate` and `pack` report it. Sources are opened only when a
 /// node has source keys.
-pub fn source_texts(
-    root: &Path,
-    top: &Path,
-    config: &config::Config,
-    graph: &Index,
-) -> SourceTexts {
-    use mdkg_graph::source::Sources;
-    use mdkg_graph::source_excerpt::excerpt;
+pub(crate) fn source_texts(graph: &Index, excerpts: &crate::pack::Excerpts<'_>) -> SourceTexts {
     let mut texts = SourceTexts::new();
-    let mut opened: Option<Result<Sources, String>> = None;
     for node in &graph.nodes {
-        let Some(keys) = mdkg_format::source::read(&node.extensions) else {
-            continue;
-        };
-        let sources = opened.get_or_insert_with(|| {
-            Sources::open(root, top, config.source_limits).map_err(|e| e.diagnostic.message.clone())
-        });
-        let e = excerpt(
-            sources.as_ref().map_err(String::as_str),
-            &node.node_type,
-            node.status.as_deref(),
-            &keys,
-            usize::MAX,
-        );
-        if let Some(text) = e.text.filter(|_| e.state.has_text()) {
+        if let Some(text) = excerpts.index_text(node) {
             texts.insert(node.qid.clone(), text);
         }
     }
@@ -274,7 +255,9 @@ fn status(
 ) -> Result<(IndexData, Vec<Diagnostic>), GraphError> {
     let config = config::load(root)?;
     let graph = index::build(root, &config)?;
-    let sources = source_texts(root, top, &config, &graph);
+    let excerpts =
+        crate::pack::Excerpts::new(crate::pack::LockAt::Files(root), top, &config, read_only);
+    let sources = source_texts(&graph, &excerpts);
     let failed =
         |e: mdkg_index::IndexError| GraphError::failure(Code::IoWriteFailed, e.to_string());
     let opened = match index_path(root) {

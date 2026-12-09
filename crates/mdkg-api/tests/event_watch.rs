@@ -153,6 +153,21 @@ impl Fixture {
         self.call_as("rules")
     }
 
+    /// [`Fixture::call`] with the interface's `inputs` (a cancel, a deadline).
+    fn call_with(&self, inputs: mdkg_api::CallInputs) -> mdkg_api::Call {
+        let kernel = Kernel::new(Options::default());
+        let graph = kernel.open(&self.0, OpenOptions::default()).unwrap();
+        graph
+            .call_via_with(
+                mdkg_api::Caller::this_process(),
+                Some("rules".into()),
+                mdkg_api::Transport::Library,
+                None,
+                inputs,
+            )
+            .unwrap()
+    }
+
     fn send(&self, id: &str, to: &str) {
         send(&self.store(), id, to);
     }
@@ -622,6 +637,275 @@ fn mail_sent_while_a_watch_rearms_is_read_once_with_no_gap() {
     sender.join().unwrap();
     let want: Vec<String> = (0..N).map(|i| format!("m{i:02}")).collect();
     assert_eq!(got, want);
+}
+
+/// A re-arm that meets a sender opening the store, between making its
+/// -wal and its -shm, waits for the sender instead of refusing the read
+/// as one that would create the missing side (`store.read_would_create`).
+#[test]
+fn a_watch_rearmed_while_a_sender_makes_its_side_files_waits_for_them() {
+    let fx = Fixture::new("rearm-sides");
+    let call = fx.call();
+    let watch = named("rules");
+    drop(subscribe(&call, &watch).unwrap());
+    fx.send("m1", "lane-a");
+    let store = fx.store();
+    let side = |end: &str| PathBuf::from(format!("{}{end}", store.display()));
+    assert!(
+        !side("-wal").exists() && !side("-shm").exists(),
+        "the store is idle between sends"
+    );
+    std::fs::File::create(side("-wal")).unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let sender = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let conn = rusqlite::Connection::open(&store).unwrap();
+            let _: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+                .unwrap();
+            done_rx.recv().ok();
+        }
+    });
+    let mut sub = subscribe(&call, &watch).expect("the re-arm waits for the sender");
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1"]);
+    drop(sub);
+    done_tx.send(()).unwrap();
+    sender.join().unwrap();
+}
+
+/// Holds SQLite's EXCLUSIVE lock on the store at `path` from another
+/// connection until the returned sender is used or dropped.
+fn hold_lock(path: &Path) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+    let (locked_tx, locked) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let path = path.to_path_buf();
+    let holder = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        locked_tx.send(()).unwrap();
+        released.recv().ok();
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    locked.recv().unwrap();
+    (holder, release)
+}
+
+/// R6 F3: a named watch re-armed while a writer holds the store's lock
+/// past a read's own wait (5 s), so its preflight is busy, waits for the
+/// writer instead of refusing, and resumes after its kept position: what
+/// came while it was down, once.
+#[test]
+fn a_named_watch_rearmed_under_a_held_lock_resumes_after_its_kept_position() {
+    let fx = Fixture::new("rearm-busy");
+    let call = fx.call();
+    let watch = named("rules");
+    drop(subscribe(&call, &watch).unwrap());
+    fx.send("m1", "lane-a");
+    let mut sub = subscribe(&call, &watch).unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1"]);
+    drop(sub);
+    fx.send("m2", "lane-a");
+    fx.send("m3", "lane-a");
+    let (holder, release) = hold_lock(&fx.store());
+    let held = Duration::from_secs(6);
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(held);
+        drop(release);
+    });
+    let started = Instant::now();
+    let mut sub = subscribe(&call, &watch).expect("the re-arm waits for the writer");
+    assert!(started.elapsed() >= held - Duration::from_millis(100));
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m2", "m3"]);
+}
+
+/// R6 F9: a named re-arm cancelled, or past its deadline, before it arms
+/// answers `api.draining` and keeps nothing, its `after` included; so does
+/// one whose preflight meets a held lock until its deadline.
+#[test]
+fn a_named_rearm_stopped_before_arming_keeps_nothing_and_answers_draining() {
+    let fx = Fixture::new("rearm-stopped");
+    let call = fx.call();
+    let watch = named("rules");
+    drop(subscribe(&call, &watch).unwrap());
+    fx.send("m1", "lane-a");
+    fx.send("m2", "lane-a");
+    let from_start = EventWatch {
+        after: Some("start".into()),
+        ..sent()
+    };
+    let m1 = drain(&mut subscribe(&call, &from_start).unwrap(), IDLE)[0]
+        .cursor
+        .clone();
+    let moved = EventWatch {
+        after: Some(m1),
+        ..named("rules")
+    };
+    let draining = |call: &mdkg_api::Call| {
+        let refused = subscribe(call, &moved).unwrap_err();
+        assert_eq!(
+            refused.diagnostics[0].code,
+            Code::ApiDraining,
+            "{:?}",
+            refused.diagnostics
+        );
+    };
+    let mut cancelled = mdkg_api::CallInputs::default();
+    cancelled.cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        true,
+    )));
+    draining(&fx.call_with(cancelled));
+    let mut expired = mdkg_api::CallInputs::default();
+    expired.deadline = Some(Instant::now());
+    draining(&fx.call_with(expired));
+    let mut sub = subscribe(&call, &watch).unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1", "m2"]);
+    drop(sub);
+    // Busy to its deadline: the kept position is read from the store, as
+    // the test's lock holder can leave a side file a read would refuse.
+    let kept = || -> i64 {
+        let conn = rusqlite::Connection::open(fx.store()).unwrap();
+        conn.query_row("SELECT position FROM watch_cursors", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = kept();
+    let mut timed = mdkg_api::CallInputs::default();
+    timed.deadline = Some(Instant::now() + Duration::from_secs(1));
+    let timed = fx.call_with(timed);
+    let (holder, release) = hold_lock(&fx.store());
+    let started = Instant::now();
+    draining(&timed);
+    let took = started.elapsed();
+    drop(release);
+    holder.join().unwrap();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert_eq!(kept(), before);
+}
+
+/// R6 F4, F6: a one-second wait under a writer holding the store's lock
+/// answers no event by about its deadline, from the request's cursor,
+/// with no idle-WAL note: the store's waits end at the caller's deadline.
+#[test]
+fn a_timed_wait_under_a_held_lock_answers_by_its_deadline() {
+    let fx = Fixture::new("wait-held");
+    let call = fx.call();
+    fx.send("m1", "lane-a");
+    let from = wait(&call, &for_agent("l-one", None, 0))
+        .data
+        .unwrap()
+        .cursor;
+    assert!(from.is_some());
+    let (holder, release) = hold_lock(&fx.store());
+    let started = Instant::now();
+    let report = wait(&call, &for_agent("l-one", from.clone(), 1));
+    let took = started.elapsed();
+    drop(release);
+    holder.join().unwrap();
+    assert!(report.failure.is_none(), "{:?}", report.diagnostics);
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    // Well under the 15 s it took before its reads ended at the deadline,
+    // with room for a loaded machine.
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Code::StoreReadIdleWal),
+        "{:?}",
+        report.diagnostics
+    );
+    let data = report.data.unwrap();
+    assert!(data.event.is_none(), "{:?}", data.event);
+    assert_eq!(data.cursor, from);
+}
+
+/// A rollback journal takes the normal SQLite read-only open path even
+/// with store writes allowed. Hold a writer there with an unread event
+/// already in the log, and check both modes of `events wait`.
+fn wait_under_a_held_rollback_lock(timeout: u64) {
+    use mdkg_api::GraphRef as _;
+
+    let fx = Fixture::new_under(&std::env::temp_dir(), "wait-lock");
+    let call = fx.call();
+    fx.send("m1", "lane-a");
+    let cursor = wait(&call, &for_agent("lane-a", None, 0))
+        .data
+        .unwrap()
+        .cursor;
+    assert!(cursor.is_some());
+    fx.send("m2", "lane-a");
+    let conn = rusqlite::Connection::open(fx.store()).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    drop(conn);
+
+    let op = mdkg_api::find("events.wait").unwrap();
+    let kernel = Kernel::new(Options::default());
+    let open_call = |read_only| {
+        let graph = kernel
+            .open_for(
+                &fx.0,
+                OpenOptions::default().read_only(read_only),
+                op,
+                &CallInputs::default(),
+            )
+            .unwrap();
+        let call = graph
+            .call_via_with(
+                Caller::this_process(),
+                Some("rules".into()),
+                Transport::Cli,
+                None,
+                CallInputs::default(),
+            )
+            .unwrap();
+        assert_eq!(call.read_only(), read_only);
+        call
+    };
+    let request = for_agent("lane-a", cursor.clone(), timeout);
+    let (holder, release) = hold_lock(&fx.store());
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(8));
+        drop(release);
+    });
+    for read_only in [false, true] {
+        let started = Instant::now();
+        let report = wait(&open_call(read_only), &request);
+        let elapsed = started.elapsed();
+        eprintln!("timeout={timeout}, read_only={read_only}: {elapsed:?}");
+        assert!(report.failure.is_none(), "{:?}", report.diagnostics);
+        assert!(elapsed >= Duration::from_secs(timeout), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(timeout + 1), "{elapsed:?}");
+        let data = report.data.unwrap();
+        assert!(data.event.is_none(), "{:?}", data.event);
+        assert_eq!(data.cursor, cursor);
+    }
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    for read_only in [false, true] {
+        let report = wait(
+            &open_call(read_only),
+            &for_agent("lane-a", cursor.clone(), 0),
+        );
+        let event = report.data.unwrap().event.unwrap();
+        assert!(event.subjects.contains(&"/v1/messages/m2".to_owned()));
+    }
+}
+
+#[test]
+fn a_one_second_wait_bounds_sqlite_busy_on_read_only_opens() {
+    wait_under_a_held_rollback_lock(1);
+}
+
+#[test]
+fn a_zero_second_wait_preserves_the_cursor_under_a_held_lock() {
+    wait_under_a_held_rollback_lock(0);
 }
 
 #[test]

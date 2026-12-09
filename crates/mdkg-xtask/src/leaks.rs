@@ -39,6 +39,8 @@ pub enum LeakError {
     FixtureMismatch { path: String },
     /// The MCP corpus couldn't be gathered, or isn't a server's answers.
     Corpus(String),
+    /// An `[[allow]]` exception matched nothing in a full export scan.
+    StaleAllow { path: String },
     /// Matches no exception allows.
     Found(Vec<Finding>),
 }
@@ -52,6 +54,7 @@ impl LeakError {
             LeakError::Unpinned { .. } => "leaks.unpinned_binary",
             LeakError::FixtureMismatch { .. } => "leaks.fixture_mismatch",
             LeakError::Corpus(_) => "leaks.corpus_invalid",
+            LeakError::StaleAllow { .. } => "leaks.stale_allow",
             LeakError::Found(_) => "leaks.found",
         }
     }
@@ -72,6 +75,12 @@ impl std::fmt::Display for LeakError {
             }
             LeakError::FixtureMismatch { path } => {
                 write!(f, "{code}: {path} doesn't match its pinned sha256")
+            }
+            LeakError::StaleAllow { path } => {
+                write!(
+                    f,
+                    "{code}: {path}: allowed exception matched nothing; review the exception"
+                )
             }
             LeakError::Found(found) => {
                 write!(f, "{code}: {} leak(s)", found.len())?;
@@ -174,6 +183,20 @@ pub fn scan_tree_only(
     let (findings, paths) = tree::scan_folder(rules, tree)?;
     found(findings)?;
     Ok(paths)
+}
+
+/// Strict full-export folder scan: like [`scan_tree_only`], and also fails
+/// with [`LeakError::StaleAllow`] when any `[[allow]]` entry matched nothing.
+pub fn scan_folder_strict(
+    rules: &Rules,
+    tree: &Path,
+) -> Result<std::collections::BTreeSet<Vec<u8>>, LeakError> {
+    let scan = tree::scan_folder_with_allows(rules, tree)?;
+    found(scan.findings)?;
+    if let Some(path) = scan.stale_allows.into_iter().next() {
+        return Err(LeakError::StaleAllow { path });
+    }
+    Ok(scan.paths)
 }
 
 /// The surface name of a binary's MCP answers.

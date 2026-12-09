@@ -760,8 +760,14 @@ fn graph_ref_mode_judges_and_reads_the_pins_at_the_graph_ref() {
     );
     let mut options = Options::default();
     options.clock = || 1_795_521_600_000;
+    let op = mdkg_api::find("context.show").expect("op");
     let graph = Kernel::new(options)
-        .open(&r.repo(), OpenOptions::default().read_only(true))
+        .open_for(
+            &r.repo(),
+            OpenOptions::default().read_only(true),
+            op,
+            &mdkg_api::CallInputs::default(),
+        )
         .expect("opens read-only");
     assert_eq!(graph.mode(), Mode::Ref);
     let spawned = mdkg_git::git_runs();
@@ -769,7 +775,6 @@ fn graph_ref_mode_judges_and_reads_the_pins_at_the_graph_ref() {
         .bind_tip_files()
         .expect("binds")
         .expect("a ref-mode graph");
-    let op = mdkg_api::find("context.show").expect("op");
     let caller = Caller {
         actor: None,
         mark: None,

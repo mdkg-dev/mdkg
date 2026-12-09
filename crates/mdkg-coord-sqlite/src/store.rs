@@ -216,6 +216,16 @@ pub enum StoreError {
     Routed,
 }
 
+impl StoreError {
+    /// Whether this is SQLite's bounded lock wait running out: a writer
+    /// held the store's lock throughout, including the idle-WAL probe's
+    /// own wait. Reading again later can succeed.
+    pub fn is_contended(&self) -> bool {
+        matches!(self, StoreError::Sqlite(rusqlite::Error::SqliteFailure(code, _))
+            if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1404,6 +1414,11 @@ fn open_durable_wait(
         between();
     }
     let readonly_shm = sides.is_some() && process_forbids_store_writes();
+    let wait = if flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        crate::idle_look::clamp_read_wait(wait)
+    } else {
+        wait
+    };
     let opened = strict_read::open_checked(path, flags, readonly_shm, wait, sides.is_some(), lock);
     // Looked at again after the read: a side file made by anything in the
     // window (there now, and not the one the check found) is reported, not

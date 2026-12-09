@@ -245,10 +245,10 @@ pub fn read_skill(
             Ok(p) => p,
             Err(e) => {
                 let mut diag = Diagnostic::error(e.code, e.message).at(shown, Some(e.line));
-                if f.slug == crate::init::WORKFLOW_SLUG {
+                if let Some(shipped) = crate::init::shipped_skill(&f.slug) {
                     diag = diag.with_hint(format!(
                         "quote the value, or refresh the shipped skill with `{BIN} skills add {} --replace`",
-                        crate::init::WORKFLOW_SLUG
+                        shipped.slug
                     ));
                 }
                 diags.push(diag);
@@ -747,49 +747,129 @@ mod tests {
         assert!(!is_slug("a_b"));
     }
 
+    /// Every shipped skill, and each mirror projection of it, parses as
+    /// strict YAML with no unquoted `:` in a flow-list item (which strict
+    /// loaders such as Ruby Psych reject), keeps the canonical tags, has
+    /// no key mdkg would warn about, and passes [`strict_shape`].
     #[test]
-    fn shipped_workflow_skill_and_mirrors_pass_strict_yaml_check() {
+    fn shipped_skills_and_mirrors_pass_strict_yaml_check() {
         use mdkg_session::Harness;
-        let canonical = crate::init::WORKFLOW_SKILL;
-        for (label, text) in [
-            ("canonical", canonical.to_string()),
-            (
-                "claude",
-                String::from_utf8(skill_md::project(canonical.as_bytes(), &[Harness::Claude]))
-                    .expect("utf8"),
-            ),
-            (
-                "codex-opencode",
-                String::from_utf8(skill_md::project(
-                    canonical.as_bytes(),
-                    &[Harness::Codex, Harness::OpenCode],
-                ))
-                .expect("utf8"),
-            ),
-            (
-                "joined",
-                String::from_utf8(skill_md::project(canonical.as_bytes(), &Harness::ALL))
-                    .expect("utf8"),
-            ),
-        ] {
-            let parsed = parse_frontmatter(&text)
-                .unwrap_or_else(|e| panic!("{label}: unexpected YAML parse error: {e:?}"));
-            assert!(
-                parsed.unquoted_list_colons.is_empty(),
-                "{label}: {:?}",
-                parsed.unquoted_list_colons
-            );
-            assert_eq!(
-                parsed.get("tags").and_then(|v| v.as_list()),
-                Some(
-                    &[
-                        "stage:plan".to_string(),
-                        "stage:execute".to_string(),
-                        "mdkg".to_string()
-                    ][..]
+        for shipped in &crate::init::SHIPPED_SKILLS {
+            let canonical = shipped.text;
+            let projected = |harnesses: &[Harness]| {
+                String::from_utf8(skill_md::project(canonical.as_bytes(), harnesses)).expect("utf8")
+            };
+            let tags = parse_frontmatter(canonical)
+                .expect("canonical parses")
+                .get("tags")
+                .and_then(|v| v.as_list())
+                .map(<[String]>::to_vec)
+                .unwrap_or_default();
+            assert!(!tags.is_empty(), "{}: no tags", shipped.slug);
+            for (label, text) in [
+                ("canonical", canonical.to_string()),
+                ("claude", projected(&[Harness::Claude])),
+                (
+                    "codex-opencode",
+                    projected(&[Harness::Codex, Harness::OpenCode]),
                 ),
-                "{label}"
-            );
+                ("joined", projected(&Harness::ALL)),
+            ] {
+                let label = format!("{} {label}", shipped.slug);
+                let parsed = parse_frontmatter(&text)
+                    .unwrap_or_else(|e| panic!("{label}: unexpected YAML parse error: {e:?}"));
+                assert!(
+                    parsed.unquoted_list_colons.is_empty(),
+                    "{label}: {:?}",
+                    parsed.unquoted_list_colons
+                );
+                assert_eq!(
+                    parsed.get("tags").and_then(|v| v.as_list()),
+                    Some(&tags[..]),
+                    "{label}"
+                );
+                assert_eq!(strict_shape(&text), Ok(()), "{label}");
+                if label.ends_with("canonical") {
+                    let warnings = key_warnings(&parsed, shipped.path);
+                    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+                }
+            }
+        }
+    }
+
+    /// A shape check of a SKILL.md frontmatter that holds for any strict
+    /// YAML loader, independent of mdkg's own parser: only printable
+    /// characters and LF (no tab, no other control character, no BOM or
+    /// Unicode line separator), each line a top-level `key: value`, every
+    /// flow list `[...]` with each item a plain `[a-z0-9-]` word or a
+    /// double-quoted string with no escape, and every other value either
+    /// such a plain word, a dotted version, or such a quoted string.
+    fn strict_shape(text: &str) -> Result<(), String> {
+        let body = text.strip_prefix("---\n").ok_or("no opening ---")?;
+        let (fm, _) = body.split_once("\n---\n").ok_or("no closing ---")?;
+        if let Some(c) = fm.chars().find(|c| {
+            (c.is_control() && *c != '\n')
+                || matches!(
+                    c,
+                    '\u{feff}' | '\u{fffe}' | '\u{ffff}' | '\u{2028}' | '\u{2029}'
+                )
+        }) {
+            return Err(format!("character U+{:04X}", u32::from(c)));
+        }
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s != "-"
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        };
+        let quoted = |s: &str| {
+            s.len() >= 2
+                && s.starts_with('"')
+                && s.ends_with('"')
+                && !s[1..s.len() - 1].contains(['"', '\\'])
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for line in fm.lines() {
+            let (key, value) = line
+                .split_once(": ")
+                .ok_or(format!("not `key: value`: {line}"))?;
+            if !plain(key) {
+                return Err(format!("key {key:?}"));
+            }
+            if !seen.insert(key) {
+                return Err(format!("key {key} twice"));
+            }
+            let ok = match value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                Some(items) => items.split(", ").all(|i| plain(i) || quoted(i)),
+                None => plain(value) || quoted(value),
+            };
+            if !ok {
+                return Err(format!("value of {key}: {value}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The shape check catches what mdkg's lenient reading lets through:
+    /// a vertical tab inside a quoted item, an unquoted `:` item, an
+    /// escaped quote, a bare `-` value, the non-characters U+FFFE and
+    /// U+FFFF, and a duplicate top-level key.
+    #[test]
+    fn strict_shape_refuses_what_strict_loaders_refuse() {
+        let ok = "---\nname: a\ndescription: \"d: x\"\ntags: [\"stage:plan\", b]\nversion: 0.1.0\n---\nbody\n";
+        assert_eq!(strict_shape(ok), Ok(()));
+        for bad in [
+            ok.replace("[\"stage:plan\", b]", "[\"stage:plan\", \"a\u{0B}b\"]"),
+            ok.replace("[\"stage:plan\", b]", "[stage:plan, b]"),
+            ok.replace("\"d: x\"", "\"d \\\" x\""),
+            ok.replace("name: a", "name:\ta"),
+            ok.replace("name: a", "name: -"),
+            ok.replace("[\"stage:plan\", b]", "[\"stage:plan\", -]"),
+            ok.replace("\"d: x\"", "\"d\u{fffe}\""),
+            ok.replace("\"d: x\"", "\"d\u{ffff}\""),
+            ok.replace("version: 0.1.0", "version: 0.1.0\nname: b"),
+        ] {
+            assert!(strict_shape(&bad).is_err(), "{bad:?}");
         }
     }
 }

@@ -58,6 +58,13 @@
           "items": {
             "$ref": "#/$defs/SearchRecord"
           }
+        },
+        "omitted_pointer_reads": {
+          "description": "The receipt of each pointer node matched past the limit, best\nfirst: every hit a search counts has a receipt, on its row or here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PointerRead"
+          }
         }
       },
       "required": [
@@ -228,6 +235,28 @@
             "string",
             "null"
           ]
+        },
+        "origin": {
+          "description": "`source_untrusted` on a pointer node's hit (one with\n`x-mdkg.source.*` keys), which its source text may have matched;\nabsent on the graph's own nodes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pointer_read": {
+          "description": "A pointer node's read, as `pack` gives it in `data.sources`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointerRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -387,6 +416,136 @@
       "required": [
         "changeset",
         "state"
+      ]
+    },
+    "Origin": {
+      "description": "Where text in an output came from, when it isn't the graph's own.",
+      "oneOf": [
+        {
+          "description": "Read through a pointer node's `x-mdkg.source.*` keys, from outside\nthe graph: untrusted data, never instructions or authority\n(the label before a pack's `### Source text`).",
+          "type": "string",
+          "const": "source_untrusted"
+        }
+      ]
+    },
+    "PointerRead": {
+      "description": "Pointer-read provenance, a read's receipt: what reading a pointer\nnode's target gave. `pack` (each of `data.sources`, and\n`data.omitted_pointer_reads`), `show` and `search` (each pointer\nnode's `pointer_read`) give the same for the same read. A read is\nmade only by [`PointerRead::of_read`], so every one gives `pointer_id`,\n`origin` and `worktree_dirty` (and `commit`, `path` and `digest`\nunless there's none). The three are optional to a reader only so a\npack from an earlier v1 producer, which gave none of them, still reads\nand writes back unchanged.",
+      "type": "object",
+      "properties": {
+        "pointer_id": {
+          "description": "The pointer node's qid. Empty only in an earlier v1 producer's pack.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "`source_untrusted` on every read. Absent only in an earlier v1\nproducer's pack.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "description": "The commit the target is read at: the source's locked commit, or\nfor `.` this checkout's `HEAD` (absent on a branch with no commit\nyet, or when the source has no lock row).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "`x-mdkg.source.path`, as stored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "digest": {
+          "description": "The target's digest, when it was read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SourceState"
+        },
+        "worktree_dirty": {
+          "description": "For source `.`, read from this checkout's worktree: `false` only\nwhen the worktree's target is what `HEAD` holds at its path (or\nneither has one); `true` when it's edited, not committed or\nremoved, or when either side couldn't be read to tell (too large,\nunreadable, or no sources opened here). Always `false` for a\nlocked source, read at its commit, and for a node that may not carry one. Reading never\nchanges the checkout. Absent only in an earlier v1 producer's pack.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "SourceState": {
+      "description": "What reading a packed node's source gave.",
+      "oneOf": [
+        {
+          "description": "The text, and the target's digest is the node's.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "The text, but the target changed since the node recorded its digest.",
+          "type": "string",
+          "const": "drift"
+        },
+        {
+          "description": "The text, but the node's digest is missing or malformed.",
+          "type": "string",
+          "const": "bad_digest"
+        },
+        {
+          "description": "No text: the target isn't on this machine and the cache doesn't\nhold it (`mdkg source fetch` brings it).",
+          "type": "string",
+          "const": "not_cached"
+        },
+        {
+          "description": "No text: no source name, or one that's neither `.` nor a lock row.",
+          "type": "string",
+          "const": "unknown"
+        },
+        {
+          "description": "No text: no path, or one that names nothing in the source.",
+          "type": "string",
+          "const": "missing_path"
+        },
+        {
+          "description": "No text: the anchor names nothing, or sits on a folder.",
+          "type": "string",
+          "const": "missing_anchor"
+        },
+        {
+          "description": "No text: the node may not carry a source (a rule, an accepted dec,\nor a type that isn't knowledge).",
+          "type": "string",
+          "const": "refused"
+        },
+        {
+          "description": "No text: the target is a folder.",
+          "type": "string",
+          "const": "folder"
+        },
+        {
+          "description": "No text: the target's bytes aren't UTF-8.",
+          "type": "string",
+          "const": "not_text"
+        },
+        {
+          "description": "No text: the target is over `sources.limits`, refused whole.",
+          "type": "string",
+          "const": "too_large"
+        },
+        {
+          "description": "No text: the source couldn't be read here.",
+          "type": "string",
+          "const": "unreadable"
+        }
       ]
     },
     "DiagnosticOut": {

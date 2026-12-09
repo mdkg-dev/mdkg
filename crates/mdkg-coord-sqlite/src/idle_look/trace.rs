@@ -25,6 +25,10 @@ pub(crate) enum Point {
     Read,
     /// The strict open and read are done; the post-read move check hasn't run.
     StrictRead,
+    /// A probe's look met a writer's lock; it hasn't looked again.
+    Contended,
+    /// A probe's look found a half pair; it hasn't looked again.
+    HalfPair,
 }
 
 /// The hooks a test set, each run once at its point.

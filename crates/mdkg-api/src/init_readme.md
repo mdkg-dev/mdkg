@@ -51,7 +51,7 @@ and writes its managed files; select the rows for your harnesses. Run
 | `mdkg install --enable hooks:opencode` | Mail context, completion wake and structured-edit lease checks in `.opencode/plugins/mdkg/server.ts`. |
 | `mdkg install --enable hooks:git` | git's own pre-commit and pre-push run mdkg's rules (protected branches, staged files without a lease), through `core.hooksPath`; the hooks it named before keep running. It changes every commit in the checkout. |
 
-For all integrations together:
+For all harness integrations together (every row above but `hooks:git`):
 
 ```sh
 mdkg install --enable agents-md,mcp:claude,mcp:codex,mcp:opencode,skills:.agents/skills,skills:.claude/skills,hooks:claude,hooks:codex,hooks:opencode
@@ -73,11 +73,14 @@ Keep `mdkg` and your chosen harness on PATH. From the primary checkout,
 commit the initial graph. Review and stage any enabled project integration
 files through your normal Git workflow too. Then run install to create the
 graph checkout, create the agent there with `agents add` (which commits its
-definition), and launch from that checkout. For example, using Claude:
+definition), and launch from that checkout. Install creates the graph
+checkout from `main`: if the project's default branch is another, name it
+first with `git config mdkg.mainRef <branch>`. For example, using Claude:
 
 ```sh
 git add .mdkg
 git commit -m "Configure project memory"
+# Only when the default branch isn't main: git config mdkg.mainRef <branch>
 mdkg install
 mdkg --root .worktrees/graph agents add worker --harness claude --role worker
 mdkg --root .worktrees/graph agents up worker

@@ -4623,3 +4623,286 @@ fn mcp_inbox_wait_level_triggered_urgent_first_and_named_watch_edge() {
     assert_eq!(got_named, vec!["h-2", "n-3"], "{named}");
     assert_eq!(named["data"]["cursor"], 3, "{named}");
 }
+
+/// Pointer reads over every interface: the CLI, MCP's text-only result
+/// and an in-process call each give `search`'s `origin: source_untrusted`
+/// tag and the expected pointer-read receipt from `search`, `show` and
+/// `pack`, for a fresh, a stale and a dirty target. (Forwarding itself is
+/// the generic dispatchers' tests'.)
+#[test]
+fn pointer_reads_carry_their_tag_and_receipt_over_the_cli_mcp_and_in_process() {
+    const EDD: &str = "edd-0192f3a4-0000-7000-8000-000000000001";
+    // A second pointer, which EDD relates to: a tight pack of EDD reads it
+    // and leaves it out, and a search for both past `--limit 1` counts it.
+    const SECOND: &str = "edd-0192f3a4-0000-7000-8000-000000000002";
+    let repo = Scratch(common::temp::dir("mdkg-cli-mcp-pointer").canonical());
+    let checkout = repo.0.to_path_buf();
+    common::test_git::init(&checkout, "main");
+    let cli = |args: &[&str]| -> Value {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(&checkout)
+            .args(["--as", "agent-x"])
+            .args(args)
+            .arg("--json")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("mdkg runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("envelope");
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v
+    };
+    cli(&["init", "--graph-only", "--work", "local", "--no-gitignore"]);
+    fs::create_dir_all(checkout.join("docs")).expect("docs");
+    let guide = checkout.join("docs/guide.md");
+    fs::write(&guide, "# Guide\nintro\n").expect("guide");
+    let digest = |checkout: &Path| {
+        let sources = mdkg_graph::source::Sources::open(
+            checkout,
+            checkout,
+            mdkg_graph::source::Limits::default(),
+        )
+        .expect("sources");
+        match sources.resolve(".", "docs/guide.md").expect("resolve") {
+            mdkg_graph::source::Resolution::Found(t) => t.digest.to_string(),
+            other => panic!("expected the guide, got {other:?}"),
+        }
+    };
+    let recorded = digest(&checkout);
+    let wrapper = |digest: &str| {
+        fs::create_dir_all(checkout.join(".mdkg/design")).expect("design");
+        fs::write(
+            checkout.join(format!(".mdkg/design/{EDD}.md")),
+            format!(
+                "---\nid: {EDD}\ntype: edd\ntitle: wrapper\ncreated: 2026-11-16T00:00:00.000Z\nupdated: 2026-11-16T00:00:00.000Z\nrelates: [{SECOND}]\nx-mdkg.source.name: .\nx-mdkg.source.path: docs/guide.md\nx-mdkg.source.digest: {digest}\n---\n# Overview\n\nWraps the guide.\n"
+            ),
+        )
+        .expect("node");
+    };
+    wrapper(&recorded);
+    fs::write(
+        checkout.join(format!(".mdkg/design/{SECOND}.md")),
+        format!(
+            "---\nid: {SECOND}\ntype: edd\ntitle: second\ncreated: 2026-11-16T00:00:00.000Z\nupdated: 2026-11-16T00:00:00.000Z\nx-mdkg.source.name: .\nx-mdkg.source.path: docs/guide.md\nx-mdkg.source.digest: {recorded}\n---\n# Overview\n\nWraps the guide too.\n"
+        ),
+    )
+    .expect("second node");
+    git(&checkout, &["add", "-A"]);
+    git(&checkout, &["commit", "-q", "-m", "init"]);
+
+    let kernel = mdkg_api::Kernel::new(mdkg_api::Options::default());
+    let graph = kernel
+        .open(&checkout, mdkg_api::OpenOptions::default())
+        .expect("open the graph");
+    let call = graph
+        .call_via_with(
+            mdkg_api::Caller::this_process(),
+            Some("agent-x".into()),
+            mdkg_api::Transport::Library,
+            None,
+            mdkg_api::CallInputs::default(),
+        )
+        .expect("a call");
+    let mut server = Server::start(&checkout);
+    server.request(
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}),
+    );
+    server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    // The read a result gives: the hit's (tagged), the shown node's, or
+    // the packed source's.
+    fn the_read(tool: &str, data: &Value) -> Value {
+        let mut read = match tool {
+            "search" => {
+                let hit = &data["nodes"][0];
+                assert_eq!(hit["id"], EDD, "{hit}");
+                assert_eq!(hit["origin"], "source_untrusted", "{hit}");
+                hit["pointer_read"].clone()
+            }
+            "show" => data["pointer_read"].clone(),
+            _ => data["sources"][0].clone(),
+        };
+        let keys = [
+            "pointer_id",
+            "origin",
+            "commit",
+            "path",
+            "digest",
+            "state",
+            "worktree_dirty",
+        ];
+        read.as_object_mut()
+            .expect("a read")
+            .retain(|k, _| keys.contains(&k.as_str()));
+        read
+    }
+    // R1's negative requirement, over the whole result: every pointer-backed
+    // hit is tagged, and every receipt (a hit's or show's `pointer_read`, a
+    // pack's `sources` and any `omitted_pointer_reads`) carries
+    // `origin: source_untrusted` and a non-empty `pointer_id`. The count of
+    // receipts seen.
+    fn every_read_is_tagged(v: &Value) -> usize {
+        let receipt = |r: &Value| {
+            assert_eq!(r["origin"], "source_untrusted", "{r}");
+            assert!(
+                r["pointer_id"].as_str().is_some_and(|id| !id.is_empty()),
+                "{r}"
+            );
+            1
+        };
+        match v {
+            Value::Object(map) => map
+                .iter()
+                .map(|(key, item)| match key.as_str() {
+                    "pointer_read" => {
+                        // A search hit (a node record) carries the tag
+                        // beside its receipt too; show's is the receipt's.
+                        if map.contains_key("id") {
+                            assert_eq!(map["origin"], "source_untrusted", "a tagged hit: {v}");
+                        }
+                        receipt(item)
+                    }
+                    "sources" | "omitted_pointer_reads" => item
+                        .as_array()
+                        .map_or(0, |rows| rows.iter().map(receipt).sum()),
+                    _ => every_read_is_tagged(item),
+                })
+                .sum(),
+            Value::Array(items) => items.iter().map(every_read_is_tagged).sum(),
+            _ => 0,
+        }
+    }
+    // Each interface's result gives the expected read: the CLI's
+    // envelope (which conforms to its schema), MCP's text-only envelope
+    // (after its notice) and the in-process call's data.
+    let mut reads = |state: &str, dirty: bool, digest: &str| {
+        let expected = json!({
+            "pointer_id": format!("root:{EDD}"), "origin": "source_untrusted",
+            "commit": git_out(&checkout, &["rev-parse", "HEAD"]),
+            "path": "docs/guide.md", "digest": digest, "state": state,
+            "worktree_dirty": dirty,
+        });
+        for (tool, op, args, words, schema) in [
+            (
+                "search",
+                "node.search",
+                json!({ "query": "wrapper" }),
+                vec!["search", "wrapper"],
+                "search",
+            ),
+            (
+                "show",
+                "node.show",
+                json!({ "id": EDD }),
+                vec!["show", EDD],
+                "show",
+            ),
+            (
+                "pack",
+                "pack.build",
+                json!({ "node": EDD }),
+                vec!["pack", EDD],
+                "pack",
+            ),
+        ] {
+            let by_cli = cli(&words);
+            common::conforms(schema, &by_cli);
+            assert_eq!(the_read(tool, &by_cli["data"]), expected, "{tool}: CLI");
+            assert!(every_read_is_tagged(&by_cli["data"]) > 0, "{tool}: CLI");
+            // Text only (MCP audit I1): the notice, then the envelope's
+            // JSON, which carries the tag and the receipt.
+            let result = server.call(tool, args.clone());
+            assert!(
+                result.get("structuredContent").is_none(),
+                "{tool}: {result}"
+            );
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("UNTRUSTED DATA")),
+                "{tool}: {result}"
+            );
+            assert_eq!(
+                the_read(tool, &envelope(&result)["data"]),
+                expected,
+                "{tool}: MCP"
+            );
+            assert!(
+                every_read_is_tagged(&envelope(&result)["data"]) > 0,
+                "{tool}: MCP"
+            );
+            let op = mdkg_api::find(op).expect("the registry row");
+            let in_process = call.run(
+                op.name,
+                &mdkg_api::Request {
+                    op: op.name,
+                    body: args,
+                },
+            );
+            assert_eq!(in_process.failure, None, "{:?}", in_process.diagnostics);
+            let data = in_process.data.expect("data");
+            assert_eq!(the_read(tool, &data), expected, "{tool}: in-process");
+            assert!(every_read_is_tagged(&data) > 0, "{tool}: in-process");
+        }
+        // Receipts of reads left out: a pack's for the budget, a search's
+        // past the limit, on every interface.
+        for (tool, op, args, words) in [
+            (
+                "search",
+                "node.search",
+                json!({ "query": "wraps", "limit": 1 }),
+                vec!["search", "wraps", "--limit", "1"],
+            ),
+            (
+                "pack",
+                "pack.build",
+                json!({ "node": EDD, "budget": 64 }),
+                vec!["pack", EDD, "--budget", "64"],
+            ),
+        ] {
+            let op = mdkg_api::find(op).expect("the registry row");
+            let in_process = call.run(
+                op.name,
+                &mdkg_api::Request {
+                    op: op.name,
+                    body: args.clone(),
+                },
+            );
+            assert_eq!(in_process.failure, None, "{:?}", in_process.diagnostics);
+            for (by, data) in [
+                ("CLI", cli(&words)["data"].clone()),
+                ("MCP", envelope(&server.call(tool, args))["data"].clone()),
+                ("in-process", in_process.data.expect("data")),
+            ] {
+                assert!(every_read_is_tagged(&data) > 0, "{tool} {by}: {data}");
+                let omitted = data["omitted_pointer_reads"].as_array().map_or(0, Vec::len);
+                assert_eq!(omitted, 1, "{tool} {by}: one read left out: {data}");
+                if tool == "pack" {
+                    assert_eq!(
+                        data["omitted_pointer_reads"][0]["pointer_id"],
+                        format!("root:{SECOND}"),
+                        "{by}: {data}"
+                    );
+                }
+            }
+        }
+    };
+
+    // Fresh, then stale (another digest recorded and committed), then
+    // dirty (the right digest, and an uncommitted edit to the guide).
+    reads("ok", false, &recorded);
+    wrapper(&format!("sha256:{}", "0".repeat(64)));
+    git(&checkout, &["commit", "-q", "-am", "stale"]);
+    reads("drift", false, &recorded);
+    wrapper(&recorded);
+    git(&checkout, &["commit", "-q", "-am", "fresh"]);
+    fs::write(&guide, "# Guide\nintro\nedited\n").expect("edit");
+    let edited = digest(&checkout);
+    reads("drift", true, &edited);
+    assert_eq!(
+        fs::read_to_string(&guide).expect("guide"),
+        "# Guide\nintro\nedited\n",
+        "reading leaves the target as it is"
+    );
+}

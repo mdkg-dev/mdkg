@@ -46,7 +46,7 @@ pub struct InitArgs {
     /// `{agent}` (default `.worktrees/{agent}`).
     #[arg(long, value_name = "PATTERN")]
     pub worktree_pattern: Option<String>,
-    /// Write the config and setup README, without the mdkg-workflow skill.
+    /// Write the config and setup README, without the shipped skills.
     /// Integrations stay opt-in (`install --enable`).
     #[arg(long)]
     pub graph_only: bool,

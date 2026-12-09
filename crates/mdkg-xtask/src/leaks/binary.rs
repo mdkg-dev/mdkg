@@ -90,14 +90,9 @@ pub fn scan_bytes(rules: &Rules, surface: &str, bytes: &[u8]) -> Vec<Finding> {
                 }
             }
             if !path_rules.is_empty() && run.contains('/') {
-                let mut lower: Option<String> = None;
+                let folded = super::rules::Folded::new(run);
                 for rule in &path_rules {
-                    let hay = if rule.case_insensitive {
-                        lower.get_or_insert_with(|| run.to_ascii_lowercase())
-                    } else {
-                        run
-                    };
-                    if !rule.spans(hay).is_empty() {
+                    if !rule.spans_in(&folded).is_empty() {
                         found.insert(Finding {
                             surface: surface.to_owned(),
                             line: 1,

@@ -72,34 +72,33 @@ fn seam(b: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-use super::Rule;
+use super::{Folded, Rule, build_folded};
 
 /// A transformed view, with the source offsets of its bytes. A collapsed
 /// space may cover more than one source byte.
 pub(super) struct View {
     text: String,
-    lower: String,
+    folded: String,
+    deltas: Vec<(usize, usize)>,
     starts: Vec<usize>,
     spaces: Vec<(usize, usize)>,
 }
 
 impl View {
     pub(super) fn new(text: String, starts: Vec<usize>) -> Self {
+        let (folded, deltas) = build_folded(&text);
         Self {
-            lower: text.to_ascii_lowercase(),
             text,
+            folded,
+            deltas,
             starts,
             spaces: Vec::new(),
         }
     }
 
     pub(super) fn spans(&self, rule: &Rule) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let hay = if rule.case_insensitive {
-            &self.lower
-        } else {
-            &self.text
-        };
-        rule.spans(hay).into_iter().map(|(start, end)| {
+        let view = Folded::borrowed(&self.text, &self.folded, &self.deltas);
+        rule.spans_in(&view).into_iter().map(|(start, end)| {
             let last = end - 1;
             let end = match self.spaces.binary_search_by_key(&last, |&(index, _)| index) {
                 Ok(index) => self.spaces[index].1,

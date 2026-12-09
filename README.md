@@ -158,6 +158,7 @@ them on mail ([running agents](docs/agents.md)).
 - [Security and limits](docs/security.md), and [SECURITY.md](SECURITY.md)
   to report a vulnerability.
 - [The file format](docs/format-0.7.md), frozen for 0.7.
+- [Visual language](docs/DESIGN.md): how tools draw the graph, and its WCAG AA contrast contract.
 - [Command reference](docs/commands.md), generated from `--help`.
 - [Rust library](crates/mdkg-api/README.md) for calling the kernel in process.
 - [Migrating from 0.6](docs/migrating-from-0.6.md): 0.7 replaces the

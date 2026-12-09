@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-ops"
-version = "0.7.8"
+version = "0.7.9"
 description = "Shared memory and traffic control for coding agents. The one kernel behind the CLI, MCP and HTTP: the operation registry, the request context and the wire traits. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -10,9 +10,9 @@ homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
-mdkg-format = { path = "../mdkg-format", version = "0.7.8" }
-mdkg-git = { path = "../mdkg-git", version = "0.7.8" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.8" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.9" }
+mdkg-git = { path = "../mdkg-git", version = "0.7.9" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.9" }
 # Served writes apply inside the kernel's open store transaction.
 rusqlite.workspace = true
 serde_json.workspace = true

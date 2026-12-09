@@ -400,3 +400,35 @@ fn a_faults_data_part_conforms_to_its_schema() {
         assert!(!check(&broken).is_empty(), "{key} conformed");
     }
 }
+
+/// A pack from an earlier v1 producer, whose source
+/// rows carry no pointer-read receipt fields, still conforms to the v1
+/// schema, still reads as `PackData`, and writes back byte for byte: the
+/// same fields, in the order the released serializer wrote them (`state`
+/// between `anchor` and `detail`, `digest` after `detail`); a read today
+/// gives the receipt's fields too, after those.
+#[test]
+fn an_earlier_v1_pack_still_conforms_and_reads() {
+    // The released (625e8eea) serializer's bytes for this pack's data.
+    const EARLIER: &str = r##"{"profile":"standard","budget":8000,"tokens":40,"nodes":[{"qid":"root:edd-0192f3a4-0000-7000-8000-000000000001","score":1.0,"tokens":40}],"omitted":0,"markdown":"# mdkg pack\n","requirements":[],"sources":[{"qid":"root:edd-0192f3a4-0000-7000-8000-000000000001","name":".","path":"docs/guide.md","anchor":"guide","state":"drift","detail":"the text changed since the node recorded sha256:1111111111111111111111111111111111111111111111111111111111111111","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","lines":[1,2],"total_lines":2,"cut":true,"untrusted_text":"# Guide\nintro\n"}]}"##;
+    let earlier: serde_json::Value = serde_json::from_str(EARLIER).expect("JSON");
+    common::conforms(
+        "pack",
+        &serde_json::json!({"schema": "mdkg.pack.v1", "ok": true, "data": earlier, "diagnostics": []}),
+    );
+    let data: mdkg_api::pack::PackData =
+        serde_json::from_str(EARLIER).expect("an earlier v1 pack reads");
+    let read = data.sources[0].pointer_read();
+    assert_eq!(read.state, mdkg_api::pack::SourceState::Drift);
+    assert_eq!(read.path.as_deref(), Some("docs/guide.md"));
+    assert_eq!(read.worktree_dirty, None, "not reported, not claimed clean");
+    assert_eq!(read.origin, None);
+    assert!(read.pointer_id.is_empty());
+    assert!(data.omitted_pointer_reads.is_empty());
+    // It writes back exactly as it was read, byte for byte.
+    assert_eq!(
+        serde_json::to_string(&data).expect("encode"),
+        EARLIER,
+        "an earlier v1 pack round-trips unchanged"
+    );
+}

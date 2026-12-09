@@ -6,6 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+use mdkg_api::init::SHIPPED_SKILLS;
 use serde_json::Value;
 
 mod common;
@@ -2639,10 +2640,12 @@ fn init_setup_starts_the_graph_on_the_graph_ref_without_a_branch_commit() {
             .contains("identity for that commit is checked"),
         "the preview says what it doesn't check: {dry}"
     );
+    assert_shipped_skills(&dry, None, true);
     let (code, out) = s.mdkg(&["init", "--setup", "local", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["setup"], "local", "{out}");
     assert_eq!(out["data"]["graph_ref"], DEFAULT_GRAPH, "{out}");
+    assert_shipped_skills(&out, Some(&s), true);
     assert_eq!(
         s.git(&["rev-parse", "HEAD"]),
         head,
@@ -2683,6 +2686,52 @@ fn init_setup_starts_the_graph_on_the_graph_ref_without_a_branch_commit() {
         hint.contains("init` (without --setup, and with the same --work"),
         "{again}"
     );
+}
+
+/// Whether init's report lists every shipped skill (or, with
+/// `seeded == false`, none) and, once published, whether the graph ref
+/// holds each as the binary ships it (or doesn't hold it).
+fn assert_shipped_skills(report: &Value, published: Option<&Scratch>, seeded: bool) {
+    let changes = report["data"]["changes"].as_array().expect("changes");
+    for shipped in &SHIPPED_SKILLS {
+        assert_eq!(
+            changes.iter().any(|c| c["path"] == shipped.path),
+            seeded,
+            "{}: {report}",
+            shipped.path
+        );
+        if let Some(s) = published {
+            let at = format!("{DEFAULT_GRAPH}:{}", shipped.path);
+            match s.try_git(&["show", &at]) {
+                Some(text) if seeded => assert_eq!(text, shipped.text.trim(), "{at}"),
+                None if !seeded => {}
+                other => panic!("{at}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `init --setup --graph-only` previews and publishes the graph without
+/// any shipped skill.
+#[test]
+fn init_setup_graph_only_publishes_no_shipped_skill() {
+    let s = Scratch::new();
+    plain_clone(&s, true);
+    let words = [
+        "init",
+        "--setup",
+        "local",
+        "--work",
+        "shared",
+        "--graph-only",
+    ];
+    let (code, dry) = s.mdkg(&[&words[..], &["--dry-run", "--json"]].concat());
+    assert_eq!(code, 0, "{dry}");
+    assert_shipped_skills(&dry, None, false);
+    let (code, out) = s.mdkg(&[&words[..], &["--json"]].concat());
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["graph_ref"], DEFAULT_GRAPH, "{out}");
+    assert_shipped_skills(&out, Some(&s), false);
 }
 
 /// Each refusal comes before anything is written: a checkout that has a
@@ -4263,6 +4312,39 @@ fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
     let (code, out) = s.mdkg(&["--as", "svc", "claim", &task, "--json"]);
     assert_eq!(code, 0, "the store has a lease: {out}");
     let late = put_late_task(&s);
+    // A pointer node at the tip, its source a lock row the tip holds and
+    // this machine doesn't: its read names the row's commit. The lock is
+    // over the index's file limit, which the tip sets low, and within the
+    // lock's own: it's still read.
+    let pointer = "edd-01918900-0000-7000-8000-0000000000ee";
+    let pinned = "a".repeat(40);
+    let config = s.git(&["show", &format!("{GRAPH}:.mdkg/config.json")]);
+    let mut config: Value = serde_json::from_str(&config).expect("config");
+    config["index"]["limits"]["max_file_bytes"] = serde_json::json!(4096);
+    put_on_graph(&s, ".mdkg/config.json", &format!("{config:#}\n"));
+    let mut rows = serde_json::Map::new();
+    for n in 0..64 {
+        rows.insert(
+            format!("pad-{n:02}"),
+            serde_json::json!({"commit": "b".repeat(40), "kind": "git", "url": format!("git+file:///nonexistent/pad-{n:02}")}),
+        );
+    }
+    rows.insert(
+        "gone".into(),
+        serde_json::json!({"commit": pinned, "kind": "git", "url": "git+file:///nonexistent/gone"}),
+    );
+    let lock = format!("{:#}\n", serde_json::json!({"sources": rows, "v": 1}));
+    assert!(lock.len() > 4096, "{}", lock.len());
+    put_on_graph(&s, ".mdkg/sources.json", &lock);
+    put_on_graph(
+        &s,
+        &format!(".mdkg/design/{pointer}.md"),
+        &format!(
+            "---\nid: {pointer}\ntype: edd\ntitle: Pointer\ncreated: 2026-10-24T00:00:00.000Z\n\
+             updated: 2026-10-24T00:00:00.000Z\nx-mdkg.source.name: gone\n\
+             x-mdkg.source.path: docs/guide.md\n---\n# Overview\n"
+        ),
+    );
     let holder = HeldStore::new(&s);
     let tip = s.git(&["rev-parse", GRAPH]);
     let git = s.repo().join(".git");
@@ -4312,7 +4394,27 @@ fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
     assert_eq!(held["status"], "progress", "the store's lease: {held:#}");
     let shown = run("node.show", serde_json::json!({"id": late}));
     assert_eq!(shown.failure, None, "{:?}", shown.diagnostics);
-    assert_eq!(shown.data.expect("data")["node"]["title"], "Late task");
+    let shown = shown.data.expect("data");
+    assert_eq!(shown["node"]["title"], "Late task");
+    assert!(shown.get("pointer_read").is_none(), "{shown:#}");
+    // A pointer node's read at the tip, through the tip's lock.
+    let shown = run("node.show", serde_json::json!({"id": pointer}));
+    assert_eq!(shown.failure, None, "{:?}", shown.diagnostics);
+    let read = &shown.data.expect("data")["pointer_read"];
+    assert!(
+        read["pointer_id"]
+            .as_str()
+            .is_some_and(|q| q.ends_with(pointer)),
+        "{read:#}"
+    );
+    assert_eq!(read["origin"], "source_untrusted", "{read:#}");
+    assert_eq!(read["state"], "not_cached", "{read:#}");
+    assert_eq!(
+        read["commit"],
+        pinned.as_str(),
+        "the tip's lock row: {read:#}"
+    );
+    assert_eq!(read["worktree_dirty"], false, "{read:#}");
     let searched = run("node.search", serde_json::json!({"query": "late"}));
     assert!(searched.failure.is_some(), "{:?}", searched.data);
     assert!(

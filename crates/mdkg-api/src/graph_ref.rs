@@ -317,13 +317,39 @@ impl TipFiles {
         if Path::new(rel).is_absolute() {
             return std::fs::read(rel).ok();
         }
-        // Opened for each read: an in-process repository is held by one
-        // thread, and the tip's files are shared by a graph's calls.
-        let limit = self.snapshot.config.limits.max_file_bytes;
-        mdkg_git::source::SourceRepo::of_checkout(&self.top)
-            .ok()?
-            .read_regular_file(&self.commit, rel, limit)
+        self.read_at_tip(rel, self.snapshot.config.limits.max_file_bytes)
             .ok()
             .flatten()
+    }
+
+    /// The source lock as the tip's commit holds it (empty when there's
+    /// none), read within the lock's own bound
+    /// ([`mdkg_format::source_lock::MAX_BYTES`]) as a files-backed read
+    /// reads it, not the index's file limit.
+    pub(crate) fn source_lock(
+        &self,
+    ) -> Result<mdkg_format::source_lock::Lock, mdkg_graph::GraphError> {
+        use mdkg_format::source_lock::{MAX_BYTES, PATH};
+        match self.read_at_tip(PATH, MAX_BYTES) {
+            Ok(None) => Ok(Default::default()),
+            Ok(Some(bytes)) => mdkg_graph::source::parse_lock(&bytes),
+            Err(e) => Err(mdkg_graph::GraphError::failure(
+                mdkg_format::Code::IoReadFailed,
+                format!("can't read {PATH} at the tip: {e}"),
+            )
+            .at(PATH, None)),
+        }
+    }
+
+    /// A regular file's bytes at the tip, within `limit`: `None` when it
+    /// isn't one there.
+    fn read_at_tip(&self, rel: &str, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+        // Opened for each read: an in-process repository is held by one
+        // thread, and the tip's files are shared by a graph's calls.
+        mdkg_git::source::SourceRepo::of_checkout(&self.top)?.read_regular_file(
+            &self.commit,
+            rel,
+            limit,
+        )
     }
 }
