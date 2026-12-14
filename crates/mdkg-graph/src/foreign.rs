@@ -160,7 +160,10 @@ fn read(repo: &Path, expect: Option<Uuid7>) -> Result<(Index, ReadMode), GraphEr
             config::check_version(repo)?;
             let config = config::load(repo)?;
             identity(&config, expect)?;
-            Ok((index::build(repo, &config)?, ReadMode::Checkout))
+            Ok((
+                index::build_tolerant_scope_refs(repo, &config)?,
+                ReadMode::Checkout,
+            ))
         }
     }
 }

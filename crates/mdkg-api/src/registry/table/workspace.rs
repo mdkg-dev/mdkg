@@ -427,6 +427,7 @@ pub(super) const OPS: &[OpSpec] = &[
         "Capture a coordinator snapshot",
         "Write a standalone coordinator snapshot to a new local file.",
         None,
+        [additive],
         write(&["store", "snapshot"], None, "mdkg.store.snapshot.v1")
     )
     .class(Class::Host)

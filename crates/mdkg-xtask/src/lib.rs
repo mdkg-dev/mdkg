@@ -21,8 +21,10 @@
 //! - `credentials`, `pins`, `notices`, `bench-calls`: the helpers ported
 //!   from Python ([`credentials`], [`pins`], [`notices`], [`bench`]).
 //! - `export-paths --rev <commit>`, `export-project --rev <commit> <out>`
-//!   and `export-check [--rules <file>] <out>`: the public export's path
-//!   rules, projected rewrites, and content policy checks ([`export`]).
+//!   and `export-check [--rules <file>] [--receipt <file>] <out>`: the
+//!   public export's path rules, projected rewrites, and content policy
+//!   checks ([`export`]); `--receipt` binds the check to a wave's
+//!   receipted export ([`ci_env::receipted`]).
 //! - `leaks --rules <file> --tree <dir> (--bin <path> | --corpus <file> |
 //!   --tree-only)`: the private leak check over a tree and an MCP corpus
 //!   ([`leaks`]).

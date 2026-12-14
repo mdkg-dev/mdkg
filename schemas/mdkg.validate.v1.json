@@ -83,6 +83,17 @@
               "type": "null"
             }
           ]
+        },
+        "ready": {
+          "description": "With `--ready <goal>`: the goal's scope tasks and which aren't\nready to pull.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadyData"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -118,6 +129,80 @@
         "graph_id",
         "commit",
         "files"
+      ]
+    },
+    "ReadyData": {
+      "description": "What `validate --ready` reports about the goal's scope.",
+      "type": "object",
+      "properties": {
+        "goal": {
+          "description": "The goal's id.",
+          "type": "string"
+        },
+        "tasks": {
+          "description": "Open tasks in the goal's scope (not done, archived or withdrawn),\neach checked.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "ready": {
+          "description": "Of those, the ones ready to pull.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "done": {
+          "description": "Tasks in the scope already done, not checked.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "not_ready": {
+          "description": "Each open task that isn't ready, and why.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotReady"
+          }
+        }
+      },
+      "required": [
+        "goal",
+        "tasks",
+        "ready",
+        "done"
+      ]
+    },
+    "NotReady": {
+      "description": "An open scope task that isn't ready to pull.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The task's id.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its file, relative to the graph root.",
+          "type": "string"
+        },
+        "problems": {
+          "description": "The codes of its problems, each once, in the order found; the\ndiagnostics carry each in full.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "landed": {
+          "description": "Its latest reviewed head, when that head is in the code base\n(`mdkg.mainRef`, else `main`) and its gate passes there\n(`goal.landed_not_closed`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "problems"
       ]
     },
     "DiagnosticOut": {
@@ -300,6 +385,9 @@
         "goal.none_active",
         "goal.not_goal",
         "goal.ledger_unreadable",
+        "goal.scope_empty",
+        "goal.scope_blocked",
+        "goal.landed_not_closed",
         "edge.missing_target",
         "edge.prev_next_asymmetric",
         "edge.cycle",
@@ -347,6 +435,7 @@
         "coord.store_too_new",
         "coord.store_upgrade_needed",
         "coord.store_weak_sync",
+        "coord.store_not_local",
         "coord.authority_failed",
         "coord.authority_remote",
         "coord.authority_note",
@@ -398,6 +487,7 @@
         "entry.bad_transition",
         "entry.not_allowed",
         "entry.fix_after_range",
+        "entry.reopen_out_of_scope",
         "entry.not_covered",
         "entry.range_mismatch",
         "entry.range_not_ancestor",
@@ -432,6 +522,8 @@
         "run.cwd_outside",
         "run.harness_orphaned",
         "install.unmergeable",
+        "install.undo_concurrent_change",
+        "install.undo_names_unverified",
         "install.unsupported_layout",
         "install.legacy_projections",
         "init.exists",
@@ -651,6 +743,8 @@
         "session.bad_reason",
         "session.key_reused",
         "session.task_busy",
+        "session.abandon_conflict",
+        "session.state_mismatch",
         "session.turn_mismatch",
         "session.ended",
         "session.lease_wait",

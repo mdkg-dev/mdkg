@@ -134,13 +134,26 @@ impl Fixture {
             .arg(repo)
             .args(["--as", actor])
             .args(args);
+        let handover_or_orient = args
+            .first()
+            .is_some_and(|arg| matches!(*arg, "handover" | "orient"));
+        if handover_or_orient {
+            // The identity given to the fixture's own `git` isn't the
+            // caller's: a checkpoint commits as the repository's config
+            // unless a test sets it explicitly through `self.env`.
+            for var in [
+                "GIT_AUTHOR_NAME",
+                "GIT_AUTHOR_EMAIL",
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+            ] {
+                command.env_remove(var);
+            }
+        }
         for (key, value) in self.env.borrow().iter() {
             command.env(key, value);
         }
-        if args
-            .first()
-            .is_some_and(|arg| matches!(*arg, "handover" | "orient"))
-        {
+        if handover_or_orient {
             let probe = self.dir.join("probe");
             if probe.is_dir() {
                 let path = std::env::join_paths(std::iter::once(probe).chain(

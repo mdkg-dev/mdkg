@@ -8,7 +8,6 @@ use mdkg_graph::{ErrorKind, GraphError, config};
 use mdkg_ops::GraphRef as _;
 use mdkg_session::program::{npm_launcher, runs_program};
 use mdkg_session::{
-    Harness,
     install::worktree::{self, RepairStatus},
     projection::Projections,
 };
@@ -155,22 +154,22 @@ fn all_checks(call: &crate::Call, repair: bool, legacy: &mut bool) -> Vec<Check>
     };
     checks.push(store_check(&files, call.env()));
     checks.push(graph_names_check(&files, config_files));
-    let context = super::CheckContext {
-        root,
-        projection_root: &files,
-        projections: &projections,
-        graph_tip: match &mode {
-            Mode::Ref(Some(found)) => Some(found.tip.as_str()),
-            _ => None,
-        },
-    };
-    host_checks(call, &mut checks, CheckPosition::BeforeMcp, &context);
-    checks.push(mcp_check(&files, &projections, path));
     let ref_graph = match &mode {
         Mode::Ref(Some(found)) => Some(found.as_ref()),
         _ => None,
     };
-    checks.push(agents_check(&files, &projections, ref_graph));
+    let context = super::CheckContext {
+        root,
+        projection_root: &files,
+        projections: &projections,
+        graph_tip: ref_graph.map(|g| g.tip.as_str()),
+        professional: ref_graph.is_some_and(|g| {
+            crate::setup::inferred(&files, Some(&g.graph)) == crate::setup::Setup::Professional
+        }),
+    };
+    host_checks(call, &mut checks, CheckPosition::BeforeMcp, &context);
+    checks.push(super::mcp::mcp_check(&context, path));
+    checks.push(agents_check(&context, ref_graph));
     checks.push(match &mode {
         Mode::Checkout => crate::context::doctor_check(root, &projections, call.clock().now_ms),
         Mode::Ref(Some(found)) => {
@@ -527,7 +526,7 @@ fn binary(call: &crate::Call) -> Check {
 
 /// Every `name` on the host-supplied search path, in order (absolute entries only, as the
 /// coordinator's git search does).
-fn on_path(name: &str, path: Option<&OsStr>) -> Vec<PathBuf> {
+pub(super) fn on_path(name: &str, path: Option<&OsStr>) -> Vec<PathBuf> {
     let Some(path) = path else {
         return Vec::new();
     };
@@ -784,13 +783,7 @@ fn ref_graph_check(found: &RefGraph, cfg: &mdkg_graph::Config) -> Check {
         Ok(paths) => paths,
         Err(e) => return check("graph", Status::Error, e.message),
     };
-    let base = std::env::temp_dir();
-    let temp = std::fs::canonicalize(&base).unwrap_or(base);
-    let folder = temp.join(format!(
-        "{}{}",
-        cache::MATERIALIZED_PREFIX,
-        mdkg_format::Uuid7::now()
-    ));
+    let folder = crate::leases::bind::materialized_folder(&std::env::temp_dir());
     // `Cache::materialize` owns cleanup on partial population failure; take
     // cleanup ownership here only once `materialize` created `folder`.
     if let Err(e) =
@@ -1072,110 +1065,73 @@ fn stored_graph_names(conn: &rusqlite::Connection) -> Result<Vec<String>, rusqli
     Ok(names)
 }
 
-/// A server command read from a projected config file, as doctor shows
-/// it: `<redacted>` when it looks like a credential (an inline token, a
-/// URL with a password), by the detector mail and the git hook use, or
-/// when it holds whitespace. A command names one program; one with
-/// arguments in it may carry a token no detector knows (`--token
-/// <opaque>`; review of 40fbd146). Checks compare the real value; only
-/// what's shown is redacted.
-fn shown_config_value(value: &str) -> &str {
-    if value.chars().any(char::is_whitespace) || crate::credentials::looks_secret(value) {
-        "<redacted>"
-    } else {
-        value
-    }
-}
-
-/// The `mdkg` server command each agent's MCP config starts: (harness,
-/// config file, command).
-fn mcp_commands(root: &Path) -> Vec<(Harness, &'static str, String)> {
-    let json = |rel: &str| -> Option<Value> {
-        serde_json::from_str(&std::fs::read_to_string(root.join(rel)).ok()?).ok()
-    };
-    let mut found = Vec::new();
-    if let Some(v) = json(".mcp.json")
-        && let Some(c) = v
-            .pointer("/mcpServers/mdkg/command")
-            .and_then(Value::as_str)
-    {
-        found.push((Harness::Claude, ".mcp.json", c.to_string()));
-    }
-    if let Some(v) = json("opencode.json")
-        && let Some(c) = v.pointer("/mcp/mdkg/command/0").and_then(Value::as_str)
-    {
-        found.push((Harness::OpenCode, "opencode.json", c.to_string()));
-    }
-    if let Ok(text) = std::fs::read_to_string(root.join(".codex/config.toml"))
-        && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
-        && let Some(c) = doc
-            .get("mcp_servers")
-            .and_then(|t| t.get("mdkg"))
-            .and_then(|t| t.get("command"))
-            .and_then(|c| c.as_str())
-    {
-        found.push((Harness::Codex, ".codex/config.toml", c.to_string()));
-    }
-    found
-}
-
 /// Whether the agents' instructions match the shipped workflow skill and
 /// the enabled AGENTS.md projection. Ref mode reads the skill from the graph tip.
-fn agents_check(root: &Path, projections: &Projections, graph: Option<&RefGraph>) -> Check {
+fn agents_check(context: &super::CheckContext<'_>, graph: Option<&RefGraph>) -> Check {
+    use mdkg_session::install::record;
     use mdkg_session::projection::{BLOCK_END, BLOCK_START, agents_block};
     let mut problems = Vec::new();
     let mut hints = Vec::new();
-    let mut block_ok = false;
-    // Before projections were declared, a missing block was a skip; once
-    // agents-md is declared, it's a sync install hasn't run.
-    let missing = |what: &str| -> Check {
-        if projections.declared() {
-            check(
-                "agents",
-                Status::Warning,
-                format!("agents-md is enabled, but {what}"),
-            )
-            .hint(format!("run `{BIN} install` to write it"))
-        } else {
-            check("agents", Status::Skip, what.to_string())
-                .hint(format!("`{BIN} install` writes it"))
-        }
-    };
-    let text = if projections.agents_md() {
-        let Ok(text) = std::fs::read_to_string(root.join("AGENTS.md")) else {
-            return missing("there's no AGENTS.md");
-        };
-        let Some(start) = text.find(BLOCK_START) else {
-            return missing("AGENTS.md has no mdkg block");
-        };
-        Some((text, start))
+    let root = context.projection_root;
+    let projections = context.projections;
+    let professional = graph.filter(|_| context.professional);
+    let path = root.join("AGENTS.md");
+    let left_alone = professional.is_some()
+        && projections.agents_md()
+        && !crate::skills::mirrors::professional_keeps(root, &path);
+    let install = if professional.is_some() {
+        format!("{BIN} install --enable agents-md")
     } else {
-        None
+        format!("{BIN} install")
     };
-    match text
-        .as_ref()
-        .map(|(t, start)| (t, *start, t[*start..].find(BLOCK_END)))
-    {
-        None => {}
-        Some((text, start, Some(i))) => {
-            // As install writes it, whichever line endings the file keeps.
-            let block = text[start..start + i + BLOCK_END.len()].replace("\r\n", "\n");
-            let mut commands: Vec<String> =
-                mcp_commands(root).into_iter().map(|(_, _, c)| c).collect();
-            commands.extend([BIN.to_string(), "mdkg".to_string()]);
-            if commands
+    let repair = if left_alone {
+        "professional install leaves this path alone. Review AGENTS.md manually".to_owned()
+    } else {
+        format!("run `{install}` to write the mdkg block")
+    };
+    let text = projections
+        .agents_md()
+        .then(|| std::fs::read_to_string(&path).ok())
+        .flatten();
+    let block = text
+        .as_deref()
+        .and_then(|t| t.find(BLOCK_START).map(|i| &t[i..]));
+    // Unchanged files have no new install record. A recorded write still
+    // makes a missing block a warning.
+    let missing = projections.agents_md() && block.is_none();
+    let opt_in = missing
+        && professional.is_some_and(|g| {
+            let undo = record::undo_dir(&g.graph.common.join("mdkg/install"), root);
+            !record::recorded_paths(root, &undo)
                 .iter()
-                .any(|c| agents_block(c).trim_end() == block.trim_end())
-            {
-                block_ok = true;
-            } else {
-                problems.push("AGENTS.md's mdkg block isn't this build's".to_string());
-                hints.push(format!("run `{BIN} install` to rewrite it"));
-            }
+                .any(|p| p == "AGENTS.md")
+        });
+    if missing && !opt_in {
+        let what = if text.is_some() {
+            "AGENTS.md has no mdkg block"
+        } else {
+            "there's no AGENTS.md"
+        };
+        if !projections.declared() && professional.is_none() {
+            return check("agents", Status::Skip, what).hint(format!("`{install}` writes it"));
         }
-        Some((_, _, None)) => {
+        return check(
+            "agents",
+            Status::Warning,
+            format!("agents-md is enabled, but {what}"),
+        )
+        .hint(repair);
+    }
+    if let Some(block) = block {
+        if let Some(i) = block.find(BLOCK_END) {
+            let block = block[..i + BLOCK_END.len()].replace("\r\n", "\n");
+            if agents_block(BIN.as_str()).trim_end() != block.trim_end() {
+                problems.push("AGENTS.md's mdkg block isn't this build's".to_string());
+                hints.push(repair);
+            }
+        } else {
             problems.push("AGENTS.md's mdkg block has no end marker".to_string());
-            hints.push(format!("run `{BIN} install` to rewrite it"));
+            hints.push(repair);
         }
     }
     // The skill by its version: another build's warns; this build's version
@@ -1280,7 +1236,24 @@ fn agents_check(root: &Path, projections: &Projections, graph: Option<&RefGraph>
     } else {
         "the mdkg-workflow skill is this build's"
     };
-    let summary = if block_ok {
+    if opt_in && left_alone {
+        return check(
+            "agents",
+            Status::Ok,
+            format!(
+                "info: {skill}. Professional install leaves tracked or linked AGENTS.md alone."
+            ),
+        );
+    }
+    if opt_in {
+        return check(
+            "agents",
+            Status::Ok,
+            format!("info: agents-md is opt-in in professional setup; {skill}"),
+        )
+        .hint(format!("run `{install}` to enable it here"));
+    }
+    let summary = if block.is_some() {
         format!("AGENTS.md's mdkg block is this build's; {skill}")
     } else {
         format!("{skill}; the agents-md projection isn't enabled")
@@ -1303,80 +1276,6 @@ fn workflow_frontmatter_is_valid_yaml(text: &str) -> bool {
         .is_ok_and(|p| p.unquoted_list_colons.is_empty())
 }
 
-/// Whether each enabled MCP projection's config starts a program that's
-/// there.
-fn mcp_check(root: &Path, projections: &Projections, path: Option<&OsStr>) -> Check {
-    let enabled: Vec<Harness> = Harness::ALL
-        .into_iter()
-        .filter(|h| projections.mcp(*h))
-        .collect();
-    if enabled.is_empty() {
-        return check("mcp", Status::Skip, "no MCP projection is enabled").hint(format!(
-            "`{BIN} install --enable mcp:claude,mcp:codex,mcp:opencode` writes them"
-        ));
-    }
-    let commands: Vec<_> = mcp_commands(root)
-        .into_iter()
-        .filter(|(h, _, _)| enabled.contains(h))
-        .collect();
-    // Declared projections whose config names no mdkg server: a sync
-    // install hasn't run. Before they were declared, only what's there.
-    let unsynced: Vec<String> = if projections.declared() {
-        enabled
-            .iter()
-            .filter(|h| !commands.iter().any(|(c, _, _)| c == *h))
-            .map(|h| {
-                format!(
-                    "mcp:{} is enabled, but its config names no mdkg server",
-                    h.name()
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if commands.is_empty() && unsynced.is_empty() {
-        return check(
-            "mcp",
-            Status::Skip,
-            "no agent MCP config names an mdkg server",
-        )
-        .hint(format!(
-            "`{BIN} install` writes them for Claude Code, Codex and OpenCode"
-        ));
-    }
-    let mut missing: Vec<String> = commands
-        .iter()
-        .filter(|(_, _, c)| {
-            let p = Path::new(c);
-            if p.components().count() > 1 {
-                !p.is_file()
-            } else {
-                on_path(c, path).is_empty()
-            }
-        })
-        .map(|(_, file, c)| {
-            format!(
-                "{file} runs `{}`, which isn't on PATH",
-                shown_config_value(c)
-            )
-        })
-        .collect();
-    missing.extend(unsynced);
-    if missing.is_empty() {
-        let files: Vec<&str> = commands.iter().map(|(_, f, _)| *f).collect();
-        check(
-            "mcp",
-            Status::Ok,
-            format!("mdkg server found for {}", files.join(", ")),
-        )
-    } else {
-        check("mcp", Status::Warning, missing.join("; ")).hint(format!(
-            "run `{BIN} install` again to point them at `{BIN}`"
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1396,7 +1295,10 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(bin.join(BIN.as_str()), "").unwrap();
-        std::fs::write(bin.join("mdkg-doctor-fixture-server"), "").unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        let server = bin.join("mdkg-doctor-fixture-server");
+        std::fs::write(&server, "").unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(
             dir.join(config::CONFIG_PATH),
             r#"{"projections":["mcp:claude"]}"#,
@@ -1404,7 +1306,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join(".mcp.json"),
-            r#"{"mcpServers":{"mdkg":{"command":"mdkg-doctor-fixture-server"}}}"#,
+            r#"{"mcpServers":{"mdkg":{"command":"mdkg-doctor-fixture-server","args":["mcp"]}}}"#,
         )
         .unwrap();
         std::fs::write(home.join(".config/mdkg/config.json"), "{}").unwrap();
@@ -1435,11 +1337,14 @@ mod tests {
                 .unwrap()
                 .checks
         };
-        let supplied = run(DoctorEnvironment {
+        let environment = DoctorEnvironment {
             path: Some(bin.clone().into_os_string()),
             home: Some(home),
             xdg_config_home: Some(xdg),
-        });
+        };
+        let supplied = run(environment.clone());
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o655)).unwrap();
+        let non_executable = run(environment);
         let omitted = run(DoctorEnvironment::default());
         std::fs::remove_dir_all(dir).unwrap();
 
@@ -1452,6 +1357,7 @@ mod tests {
                 .contains(&bin.display().to_string())
         );
         assert_eq!(named(&supplied, "mcp").status, Status::Ok);
+        assert_eq!(named(&non_executable, "mcp").status, Status::Warning);
         let trusted = named(&supplied, "trusted_callers");
         assert_eq!(trusted.status, Status::Warning);
         assert!(

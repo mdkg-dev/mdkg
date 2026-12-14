@@ -9,7 +9,8 @@ use super::rows::{Step, bad_transition, load_all, plain, transition, update};
 use super::rules::full_oid;
 use super::withdraw::RoundOpened;
 use super::{
-    Change, Changed, Class, Entry, EntryError, Env, Kind, New, Override, Unverified, Verdict,
+    Change, Changed, Class, Entry, EntryError, EntryRef, Env, Kind, New, Override, Unverified,
+    Verdict,
 };
 use crate::ledger::NodeLink;
 use mdkg_format::actor::is_person;
@@ -200,6 +201,18 @@ pub fn stated_verdict(text: &str) -> Option<&'static str> {
 /// A stored message's text parts, one after another, read in `tx`;
 /// `None` when its body is gone.
 pub(super) fn message_text(tx: &Connection, message: &str) -> Result<Option<String>, EntryError> {
+    Ok(message_parts(tx, message)?.map(|parts| {
+        parts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }))
+}
+
+fn message_parts(tx: &Connection, message: &str) -> Result<Option<Value>, EntryError> {
     let parts: Option<String> = tx
         .query_row(
             "SELECT b.parts FROM msg_messages m JOIN msg_bodies b ON b.seq = m.seq
@@ -208,17 +221,16 @@ pub(super) fn message_text(tx: &Connection, message: &str) -> Result<Option<Stri
             |r| r.get(0),
         )
         .optional()?;
-    let Some(parts) = parts else {
-        return Ok(None);
-    };
-    let parts: Value = serde_json::from_str(&parts)?;
-    let texts: Vec<&str> = parts
+    Ok(parts.as_deref().map(serde_json::from_str).transpose()?)
+}
+
+/// The `findings` fields of a verify request's data parts.
+pub fn finding_scopes(parts: &Value) -> impl Iterator<Item = &Value> {
+    parts
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|p| p.get("text").and_then(Value::as_str))
-        .collect();
-    Ok(Some(texts.join("\n")))
+        .filter_map(|p| p.pointer("/data/findings"))
 }
 
 /// A review round as walks read it.
@@ -235,8 +247,7 @@ pub(crate) struct Round {
 }
 
 /// The node's review rounds with a range, lowest number first; only the
-/// closed ones when `closed_only`. A node's rounds are its own requests'
-/// (decided 2026-10-29: one node per review request).
+/// closed ones when `closed_only`. Each review request names one node.
 pub(crate) fn node_rounds(
     tx: &Connection,
     node: &NodeLink,
@@ -612,10 +623,11 @@ pub(super) fn walk_base(rounds: &[Round], round: &Round) -> Result<Option<String
 /// closed round's head ([`check_verify`]) and which the cap doesn't count
 /// either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoundKind {
+pub enum RoundKind<'a> {
     Code,
     Graph,
     Verify,
+    ScopedVerify(&'a [String]),
 }
 
 /// A node's review rounds as the round cap counts them ([`round_count`]):
@@ -676,6 +688,103 @@ fn verify_round(e: &Entry) -> bool {
     e.data.get("verify").is_some_and(Value::is_object)
 }
 
+/// Prefer the reviewer's live assignments at the named head. If more than
+/// one round could own the reopen, it must stay within every applicable scope.
+pub(super) fn check_reopen_scope(
+    tx: &Connection,
+    finding: &Entry,
+    at: Option<&str>,
+    c: &Change<'_>,
+    env: &dyn Env,
+) -> Result<(), EntryError> {
+    let node = c.node.unwrap_or(&finding.node);
+    for node in [node, &finding.node]
+        .into_iter()
+        .take(if node.uuid == finding.node.uuid { 1 } else { 2 })
+    {
+        let entries = load_all(tx, &node.uuid)?;
+        let rounds = entries
+            .iter()
+            .rev()
+            .filter(|r| r.kind == Kind::Review && !r.is_abandoned() && !r.is_withdrawn());
+        let at_head = |r: &&Entry| {
+            at.is_some_and(|at| r.reviewed_range().is_some_and(|(_, head)| head == at))
+        };
+        let assigned = |r: &&Entry| {
+            r.reviewers().iter().any(|actor| {
+                actor == c.actor || (actor.starts_with("role:") && env.holds(c.actor, actor))
+            })
+        };
+        let live: Vec<_> = rounds
+            .clone()
+            .filter(|r| matches!(r.state.as_str(), "requested" | "answered") && assigned(r))
+            .collect();
+        let candidates = if live.is_empty() {
+            let mut historical = rounds.filter(at_head);
+            let own: Vec<_> = historical
+                .clone()
+                .filter(|r| {
+                    r.reviewers().iter().any(|actor| actor == c.actor)
+                        || r.data
+                            .get("completed")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .any(|r| r["by"] == c.actor && r["message"].is_null())
+                })
+                .collect();
+            if own.is_empty() {
+                historical.next().into_iter().collect()
+            } else {
+                own
+            }
+        } else if live.iter().any(at_head) {
+            live.into_iter().filter(at_head).collect()
+        } else {
+            live
+        };
+        for round in candidates.into_iter().filter(|r| verify_round(r)) {
+            check_round_scope(tx, round, finding)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_round_scope(tx: &Connection, round: &Entry, finding: &Entry) -> Result<(), EntryError> {
+    let parts;
+    let scope: Vec<&str> = if let Some(scope) = ["scope", "findings"]
+        .iter()
+        .filter_map(|key| round.data.get(*key)?.as_array())
+        .find(|scope| !scope.is_empty())
+    {
+        scope.iter().filter_map(Value::as_str).collect()
+    } else if let Some(request) = round.get_str("request") {
+        parts = message_parts(tx, request)?;
+        parts
+            .iter()
+            .flat_map(finding_scopes)
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| {
+                EntryRef::parse(id)
+                    .is_ok_and(|entry| entry.node.is_none() && entry.id.starts_with('F'))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !scope.is_empty()
+        && (finding.node.uuid != round.node.uuid || !scope.contains(&finding.id.as_str()))
+    {
+        return Err(EntryError::ReopenOutOfScope {
+            entry: finding.path(),
+            round: round.path(),
+        });
+    }
+    Ok(())
+}
+
 /// The node's code and verify rounds, lowest number first: its review
 /// rounds that `abandon --branch` didn't close, no `review.withdraw`
 /// withdrew and that aren't on a graph range.
@@ -707,8 +816,7 @@ pub fn round_count(entries: &[Entry], env: &dyn Env) -> Result<RoundCount, Entry
     // One ruling is one override, however it was recorded: a ruling is
     // its acting person and its title on the node, so a decision and an
     // issue, a title-based and a typed one, or the person's own and one
-    // recorded for them (`--for`) with the same words count once (review
-    // 1 F2).
+    // recorded for them (`--for`) with the same words count once.
     let rulings: BTreeSet<(&str, &str)> = entries
         .iter()
         .filter(|e| overrides_round_cap(e))
@@ -744,10 +852,10 @@ pub(super) fn check_round_cap(
 
 /// The `verify` mark a review request asks for, judged in the opening
 /// transaction over the node's code and verify rounds ([`reviewed_rounds`]):
-/// no live round after the newest closed one, graph rounds included, is still
-/// open (the node has a closed final round), the range starts at a closed
-/// round's base, and its head descends from the newest closed round's head,
-/// past it. Otherwise `entry.verify_refused`, naming the condition. The mark
+/// the node has a closed one, no live round of any kind (graph rounds
+/// included) is still open, whichever closed first, the range starts at a
+/// closed round's base, and its head descends from the newest closed
+/// round's head, past it. Otherwise `entry.verify_refused`, naming the condition. The mark
 /// the round keeps: the head it judges the commits after (`after`) and that
 /// round (`round`).
 pub(super) fn check_verify(
@@ -770,13 +878,14 @@ pub(super) fn check_verify(
     let Some((newest, (_, after))) = closed.last() else {
         return Err(refuse(VERIFY_NO_CLOSED));
     };
-    // Every live round after it, graph rounds included, is closed: an
-    // open round of any kind, still under review, comes first.
-    let number = |e: &Entry| e.id[1..].parse::<u64>().unwrap_or(u64::MAX);
+    // Every live round on the node, of any kind and in any order, is
+    // closed: an open round, still under review, comes first. Overlapping
+    // lanes close out of order, and a graph round, which `rounds` leaves
+    // out, may be older or newer than the newest closed code round.
     if entries
         .iter()
         .filter(|e| e.kind == Kind::Review && !e.is_abandoned() && !e.is_withdrawn())
-        .any(|e| number(e) > number(newest) && e.state != "closed")
+        .any(|e| e.state != "closed")
     {
         return Err(refuse(VERIFY_OPEN));
     }
@@ -966,7 +1075,7 @@ pub fn open_round_in(
     sender: &str,
     message_id: &str,
     now_ms: u64,
-    kind: RoundKind,
+    kind: RoundKind<'_>,
     env: &dyn Env,
 ) -> Result<Option<RoundOpened>, EntryError> {
     crate::store::check_mail_schema(tx)?;
@@ -987,7 +1096,7 @@ pub(super) fn open_round_with(
     sender: &str,
     message_id: &str,
     now_ms: u64,
-    kind: RoundKind,
+    kind: RoundKind<'_>,
     predecessor: Option<&str>,
     env: &dyn Env,
 ) -> Result<Option<RoundOpened>, EntryError> {

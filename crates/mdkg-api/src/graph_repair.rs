@@ -21,6 +21,21 @@ fn ref_mode(root: &Path, config_files: Option<&[PathBuf]>) -> bool {
     matches!(ref_mode_probe(root, config_files), RefProbe::Ref(_))
 }
 
+/// Whether the write gate can recover a journal or lock a shared checkout.
+/// Checking registration alone leaves both the journal and lock untouched.
+pub fn is_graph_checkout(
+    root: &Path,
+    config_files: Option<&[PathBuf]>,
+) -> Result<bool, GraphError> {
+    let Some(repo) = checkout_topology(root, config_files)? else {
+        return Ok(false);
+    };
+    if ref_mode(&repo.top, config_files) {
+        return Ok(false);
+    }
+    worktree::is_graph_checkout(&repo.top).map_err(RunError::into_graph_error)
+}
+
 /// Gate the physical shared graph checkout, including a nested graph root.
 /// Other checkouts remain writable even when repository diagnostics warn.
 /// Ref mode has no graph checkout: its writes bind the graph ref, from a

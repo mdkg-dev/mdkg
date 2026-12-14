@@ -1377,8 +1377,8 @@ mod tests {
         assert_eq!(unconfirmed_env(&found, &processes), ["alice", "bob"]);
     }
 
-    /// A room-lease holder is gone only on evidence (P3LEASE review 1 F5,
-    /// F6): a record of its id that names it, its lock free, and its
+    /// A room-lease holder is gone only on evidence:
+    /// a record of its id that names it, its lock free, and its
     /// process provably absent. A live supervisor, a holder with no record
     /// or with a record that doesn't name it, a record whose process runs
     /// with no recorded start time, and any other name are never gone. A
@@ -1417,7 +1417,7 @@ mod tests {
         reused.pid_start_token.as_mut().unwrap().native += 1;
         leave(&reused);
         assert!(holder_gone(&run, &holder), "a different native start");
-        // No start time recorded, and the pid runs: alive (F6).
+        // No start time recorded, and the pid runs: alive.
         let started = record.pid_started_at.take();
         let token = record.pid_start_token.take();
         leave(&record);

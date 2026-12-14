@@ -271,7 +271,7 @@ fn a_failed_c_edit_leaves_the_file_and_frees_the_lease() {
     assert_eq!(code, 0, "{v}");
 }
 
-/// Lane 4's note: `status` lists a C node's recorded state by its node:
+/// `status` lists a C node's recorded state by its node:
 /// name, and `update <that> --clear` clears it, as with a path.
 #[test]
 fn a_c_state_clears_by_the_name_status_lists() {

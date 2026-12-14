@@ -78,6 +78,9 @@ pub struct RepoEnv<'a> {
     /// read once, when a head-checked op or the gate first needs it
     /// ([`RepoEnv::resolve_on_graph`]).
     authority: std::cell::OnceCell<Result<Authority, GraphError>>,
+    /// Keep checkout verdicts on the same body that resolved their target.
+    checkout: std::cell::OnceCell<Result<mdkg_graph::Index, GraphError>>,
+    terms: std::cell::RefCell<std::collections::HashMap<String, Vec<entries::RequirementKey>>>,
     /// The op the ledger judges checks the reviewer's head
     /// ([`Env::head_checked`]): its node handles and folders are read on
     /// the graph authority.
@@ -237,6 +240,8 @@ impl<'a> RepoEnv<'a> {
             tip: std::cell::OnceCell::new(),
             notes: std::cell::RefCell::default(),
             authority: std::cell::OnceCell::new(),
+            checkout: std::cell::OnceCell::new(),
+            terms: Default::default(),
             head_checked: std::cell::Cell::new(false),
         })
     }
@@ -262,6 +267,8 @@ impl<'a> RepoEnv<'a> {
             tip: std::cell::OnceCell::new(),
             notes: std::cell::RefCell::default(),
             authority: std::cell::OnceCell::new(),
+            checkout: std::cell::OnceCell::new(),
+            terms: Default::default(),
             head_checked: std::cell::Cell::new(false),
         })
     }
@@ -279,7 +286,12 @@ impl<'a> RepoEnv<'a> {
         &self,
         handle: &str,
     ) -> Result<(IndexNode, Vec<mdkg_format::Diagnostic>), GraphError> {
-        resolve_node(self.repo, handle)
+        let index = self
+            .checkout
+            .get_or_init(|| checkout_index(self.repo))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        noted_node(index, handle, "id").map(|(n, notes)| (n.clone(), notes))
     }
 
     /// [`RepoEnv::resolve`] on the graph authority, at the commit this env
@@ -418,17 +430,12 @@ impl<'a> RepoEnv<'a> {
         let tip = match self.graph_tip() {
             Ok(tip) => tip,
             Err(EntryError::Unclassed(why)) if why == NO_GRAPH => return worktree(),
+            Err(EntryError::Unclassed(why)) => {
+                return Err(GraphError::failure(Code::GraphAuthorityInvalid, why));
+            }
             Err(e) => return Err(crate::entries::entry_failure(e)),
         };
-        let graph_root = self.repo.prefix.trim_end_matches('/');
-        let dir = mdkg_graph::graphref::dir_in(&self.repo.top, graph_root).map_err(|e| {
-            GraphError::failure(
-                Code::parse(e.code).unwrap_or(Code::GraphAuthorityInvalid),
-                e.message,
-            )
-        })?;
-        crate::graph_ref::committed_graph(&self.repo.root, &self.repo.top, &tip, graph_root, &dir)
-            .map(|(config, index)| (config, index, Some(tip)))
+        committed_authority(self.repo, tip)
     }
 
     /// Whether the graph authority holds `node` as machine-local work: a
@@ -445,6 +452,20 @@ impl<'a> RepoEnv<'a> {
             mdkg_graph::store_work::is_store_path(&found.path)
                 && self.repo.root.join(&found.path).starts_with(dir)
         }))
+    }
+
+    /// Pin each node's terms and report graph-copy warnings once, even
+    /// for a batch or a residual naming several requirements.
+    pub(super) fn prepare_terms(&self, node: &NodeLink) -> Result<(), GraphError> {
+        if !self.terms.borrow().contains_key(&node.id) {
+            let (current, notes) = self.resolve_graph_first(&node.id)?;
+            self.notes.borrow_mut().extend(notes);
+            self.terms.borrow_mut().insert(
+                node.id.clone(),
+                super::gate::requirement_keys(&current.body),
+            );
+        }
+        Ok(())
     }
 
     /// The notes resolving node handles gave so far, which the caller
@@ -479,9 +500,28 @@ impl Env for RepoEnv<'_> {
         } else {
             self.resolve(handle)
         };
-        let (node, notes) = found.map_err(|_| EntryError::NodeNotFound(handle.into()))?;
+        let (node, notes) = found.map_err(|e| {
+            if e.code() == Code::NodeNotFound {
+                EntryError::NodeNotFound(handle.into())
+            } else {
+                EntryError::Graph(e.code(), e.diagnostic.message)
+            }
+        })?;
         self.notes.borrow_mut().extend(notes);
         NodeLink::of(&node.id).map_err(|_| EntryError::NodeNotFound(handle.into()))
+    }
+
+    fn requirement_digest(
+        &self,
+        node: &NodeLink,
+        requirement: &str,
+    ) -> Result<Option<String>, EntryError> {
+        self.prepare_terms(node)
+            .map_err(|e| EntryError::Graph(e.code(), e.diagnostic.message))?;
+        Ok(self.terms.borrow()[&node.id]
+            .iter()
+            .find(|r| r.id == requirement)
+            .map(|r| r.digest.clone()))
     }
 
     fn trailers(
@@ -579,7 +619,7 @@ impl Env for RepoEnv<'_> {
         let local = if self.head_checked.get() {
             self.local_on_graph(node)?
         } else {
-            resolve_node(self.repo, &node.id)
+            self.resolve(&node.id)
                 .ok()
                 .is_some_and(|(found, _)| self.repo.store_scope(&found.path).is_some())
         };
@@ -1092,9 +1132,72 @@ pub fn resolve_node(
     repo: &Repo,
     target: &str,
 ) -> Result<(IndexNode, Vec<mdkg_format::Diagnostic>), GraphError> {
-    let config = mdkg_graph::config::load(&repo.root)?;
-    let index = mdkg_graph::index::build(&repo.root, &config)?;
+    let index = checkout_index(repo)?;
     noted_node(&index, target, "id").map(|(n, notes)| (n.clone(), notes))
+}
+
+fn checkout_index(repo: &Repo) -> Result<mdkg_graph::Index, GraphError> {
+    let config = mdkg_graph::config::load(&repo.root)?;
+    mdkg_graph::index::build(&repo.root, &config)
+}
+
+fn committed_authority(repo: &Repo, tip: String) -> Result<Authority, GraphError> {
+    let root = repo.prefix.trim_end_matches('/');
+    let dir = mdkg_graph::graphref::dir_in(&repo.top, root).map_err(|e| {
+        GraphError::failure(
+            Code::parse(e.code).unwrap_or(Code::GraphAuthorityInvalid),
+            e.message,
+        )
+    })?;
+    crate::graph_ref::committed_graph(&repo.root, &repo.top, &tip, root, &dir)
+        .map(|(config, index)| (config, index, Some(tip)))
+}
+
+/// Only a split checkout needs a second index.
+pub(crate) fn requirement_authority(repo: &Repo) -> Result<Option<mdkg_graph::Index>, GraphError> {
+    if repo.refs.is_some() {
+        return Ok(None);
+    }
+    let Some(tip) = graph_commit(&repo.top, &repo.prefix)
+        .map_err(|why| GraphError::failure(Code::GraphAuthorityInvalid, why))?
+    else {
+        return Ok(None);
+    };
+    let (_, graph, _) = committed_authority(repo, tip)?;
+    Ok(Some(graph))
+}
+
+/// The gate's graph-first lookup for a whole listing. Keep nodes unique
+/// to the checkout as the same fallback that resolve_graph_first provides.
+pub(crate) fn requirement_view(
+    repo: &Repo,
+    local: mdkg_graph::Index,
+) -> Result<mdkg_graph::Index, GraphError> {
+    if local.graph_id.is_none() {
+        return Ok(local);
+    }
+    let Some(graph) = requirement_authority(repo)? else {
+        return Ok(local);
+    };
+    let mut extra: Vec<_> = local
+        .nodes
+        .into_iter()
+        .filter(|n| {
+            !graph.contains(&n.qid)
+                && mdkg_format::NodeId::parse(&n.id)
+                    .is_ok_and(|id| graph.by_uuid(id.uuid()).is_none())
+        })
+        .collect();
+    if extra.is_empty() {
+        return Ok(graph);
+    }
+    let mut nodes = graph.nodes;
+    nodes.append(&mut extra);
+    Ok(mdkg_graph::Index::assemble_in(
+        nodes,
+        graph.workspaces,
+        graph.graph_id,
+    ))
 }
 
 /// `e`, when it says a handle names no node, saying where the handle was
@@ -1115,13 +1218,12 @@ fn not_in(mut e: GraphError, handle: &str, places: &str) -> GraphError {
 }
 
 /// A node body's requirements as the gate judges them
-/// ([`RepoEnv::resolve_graph_first`]): every one parsed, with its line
-/// left out, so prose moving them never makes two copies differ.
-fn judged(body: &str) -> Vec<mdkg_graph::requirements::Requirement> {
+/// ([`RepoEnv::resolve_graph_first`]), including retirement status.
+fn judged(body: &str) -> Vec<(String, bool)> {
     mdkg_graph::requirements::parse(body)
         .requirements
         .into_iter()
-        .map(|r| mdkg_graph::requirements::Requirement { line: 0, ..r })
+        .map(|r| (r.digest(), r.retired))
         .collect()
 }
 

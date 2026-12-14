@@ -7,6 +7,7 @@
 //! reader of its saved state ([`load`], [`SavedSpec`]).
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -160,16 +161,18 @@ pub fn state_path(dir: &Path, name: &str) -> PathBuf {
 /// or a part of it such as [`SavedSpec`]. `None` when the agent has none.
 pub fn load<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>, RunError> {
     let path = state_path(dir, name);
-    match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
-            RunError::failure(
-                crate::error::CODE_IO,
-                format!("{} isn't a launcher state file: {e}", path.display()),
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(RunError::io("can't read the agent's state", e)),
-    }
+    let read_error = |e| RunError::io("can't read the agent's state", e);
+    let Some(mut file) = mdkg_format::fs::open_regular(&path).map_err(read_error)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(read_error)?;
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+        RunError::failure(
+            crate::error::CODE_IO,
+            format!("{} isn't a launcher state file: {e}", path.display()),
+        )
+    })
 }
 
 /// Who holds an agent's turn lease: the launcher process, so a later

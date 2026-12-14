@@ -161,7 +161,7 @@ fn cli_graph_migrate_ref_dry_run_and_apply_json() {
 
 #[test]
 fn cli_graph_migrate_ref_recovers_interrupted_journal_end_to_end() {
-    // F1 + F12: CLI startup must NOT block `mdkg graph migrate-ref` when
+    // CLI startup must NOT block `mdkg graph migrate-ref` when
     // `migrating-ref.json` exists, while normal commands emit `graph.migrating_ref`.
     let s = Scratch::new("cli-migrate-ref-recover");
     let (graph_id, oid) = s.init_legacy_ref_repo();
@@ -227,7 +227,7 @@ fn cli_graph_migrate_ref_recovers_interrupted_journal_end_to_end() {
 
 #[test]
 fn cli_graph_migrate_ref_dry_run_creates_zero_cache_intent_or_wal_side_effects() {
-    // F2: CLI --dry-run must bypass graph ref binding (zero cache/lock creation,
+    // CLI --dry-run must bypass graph ref binding (zero cache/lock creation,
     // zero intent replay) and never create SQLite -wal/-shm side files.
     let s = Scratch::new("cli-migrate-ref-dryrun-pure");
     let (_, oid) = s.init_legacy_ref_repo();
@@ -266,7 +266,7 @@ fn cli_graph_migrate_ref_dry_run_creates_zero_cache_intent_or_wal_side_effects()
     fs::remove_dir_all(common.join("mdkg")).expect("clean mdkg");
 
     // 3. Idle WAL store (no -wal/-shm): --dry-run must create ZERO -wal/-shm files,
-    // succeed returning the plan (F13), and warn with `store.read_idle_wal`.
+    // succeed returning the plan and warn with `store.read_idle_wal`.
     let store_path = mdkg_coord_sqlite::git::store_in(&common);
     fs::create_dir_all(store_path.parent().expect("parent")).expect("mkdir");
     let store = mdkg_coord_sqlite::Store::open(&store_path, 60_000).expect("open store");

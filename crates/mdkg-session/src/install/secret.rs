@@ -60,9 +60,8 @@ const KEY_CODE_SUFFIXES: &[&str] = &[".pub", ".rs", ".go", ".py", ".js", ".ts", 
 /// Key files by the end of the name, which certificates and CA bundles
 /// share (`/etc/ssl/cert.pem`, certifi's `cacert.pem`, TLS test fixtures):
 /// secrets only when they hold a private key ([`is_secret_at`]), never by
-/// name alone (review of e4f833e). Also DER and PKCS#8 names (`.der`,
-/// `.pk8`, Apple's `AuthKey_*.p8`), which a PICO-8 cart (`game.p8`) or a
-/// certificate shares (review of 565f2a2).
+/// name alone. Also DER and PKCS#8 names (`.der`, `.pk8`, Apple's
+/// `AuthKey_*.p8`), which a PICO-8 cart (`game.p8`) or a certificate shares.
 const KEY_SUFFIXES: &[&str] = &[".pem", ".key", ".der", ".pk8", ".p8"];
 
 /// How much of a key file is scanned for a private key: past any CA bundle
@@ -82,14 +81,23 @@ pub fn is_secret_at(root: &Path, rel: &str) -> bool {
     if is_secret_file(rel) {
         return true;
     }
-    let lower = rel.to_ascii_lowercase();
-    if !KEY_SUFFIXES.iter().any(|s| lower.ends_with(s)) {
+    if !is_key_file(rel) {
         return false;
     }
     match key_file(&root.join(rel)) {
         Ok(secret) => secret,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// Apply the same name and key-content rules to a regular committed blob.
+pub(crate) fn is_secret_blob(rel: &str, bytes: &[u8]) -> bool {
+    is_secret_file(rel) || (is_key_file(rel) && holds_private_key(bytes).unwrap_or(true))
+}
+
+fn is_key_file(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    KEY_SUFFIXES.iter().any(|s| lower.ends_with(s))
 }
 
 /// Whether the file at `path` holds a private key ([`holds_private_key`]),
@@ -214,8 +222,8 @@ fn der_private_key(b: &[u8]) -> bool {
 /// `.netrc`, `.pgpass`, `.git-credentials`, `.dev.vars`); `credentials.json`,
 /// `secrets.yaml`, `terraform.tfvars`; a key store (`*.p12`, `*.pfx`,
 /// `*.jks`, `*.keystore`, `*.ppk`) or `*.auto.tfvars`; `.aws/credentials`,
-/// `.cargo/credentials`, `.docker/config.json`; or an SSH private key
-/// (audit, 2026-10-22). By name alone, so the [`KEY_SUFFIXES`] names aren't here:
+/// `.cargo/credentials`, `.docker/config.json`; or an SSH private key.
+/// By name alone, so the [`KEY_SUFFIXES`] names aren't here:
 /// [`is_secret_at`] judges those by content.
 pub fn is_secret_file(path: &str) -> bool {
     if is_env_file(path) {
@@ -449,6 +457,31 @@ mod tests {
         assert!(made.success());
         assert!(is_secret_at(&root, "pipe.pem"));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn committed_blobs_and_regular_files_agree_on_secrets() {
+        let root = std::env::temp_dir().join(format!("mdkg-blob-secrets-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&root).expect("mkdir");
+        for (name, text, expected) in [
+            (".env", "TEST_FIXTURE=placeholder\n", true),
+            ("id_ed25519", "placeholder\n", true),
+            (KEY_FILES[0].0, KEY_FILES[0].1, true),
+            (
+                "cert.pem",
+                "-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n",
+                false,
+            ),
+        ] {
+            fs::write(root.join(name), text).expect("write fixture");
+            assert_eq!(is_secret_at(&root, name), expected, "file {name}");
+            assert_eq!(
+                is_secret_blob(name, text.as_bytes()),
+                expected,
+                "blob {name}"
+            );
+        }
+        fs::remove_dir_all(root).expect("remove fixtures");
     }
 
     #[test]

@@ -866,8 +866,7 @@ mod tests {
 
     /// Following from an old position gives the backlog a turn per read,
     /// never all of it in one; and the cursor the open reports is where
-    /// the stream starts, not past the first look's lines (review 1 of
-    /// the stream form, F1 and F2).
+    /// the stream starts, not past the first look's lines.
     #[test]
     fn a_follow_from_an_old_position_reads_its_backlog_a_turn_at_a_time() {
         let dir = turns("rev", 3, 4);

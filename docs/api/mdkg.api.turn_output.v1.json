@@ -51,7 +51,7 @@
     },
     "data": {
       "type": "object",
-      "description": "The type's payload, selected by `type` below: text, status, error: TextData. tool.started: ToolStartedData. tool.ended: ToolEndedData. usage: UsageData. turn.started: TurnStartedData. turn.ended: TurnEndedData. harness.starting: HarnessStartingData, just before spawn. agent.state: AgentStateData (agent follow only). native: NativeData. A type not listed carries an object. Text is the agent's output: untrusted data."
+      "description": "The type's payload, selected by `type` below: text, error: TextData. status: StatusData. tool.started: ToolStartedData. tool.ended: ToolEndedData. usage: UsageData. turn.started: TurnStartedData. turn.ended: TurnEndedData. harness.starting: HarnessStartingData, just before spawn. agent.state: AgentStateData (agent follow only). native: NativeData. A type not listed carries an object. Text is the agent's output: untrusted data."
     }
   },
   "required": [
@@ -69,7 +69,6 @@
           "type": {
             "enum": [
               "text",
-              "status",
               "error"
             ]
           }
@@ -82,6 +81,27 @@
         "properties": {
           "data": {
             "$ref": "#/$defs/TextData"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "status"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/StatusData"
           }
         }
       }
@@ -270,10 +290,60 @@
     },
     "TextData": {
       "type": "object",
-      "description": "text, status and error: one piece of the agent's or harness's output, cut to the launcher's limit.",
+      "description": "text and error: one piece of the agent's or harness's output, cut to the launcher's limit.",
       "properties": {
         "text": {
           "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "StatusData": {
+      "type": "object",
+      "description": "status: the harness's or launcher's progress. For a Claude or OpenCode stderr line (`source` is `stderr`), `text` is a fixed sentence for its class and the line's own bytes are never kept: read them in the turn's local `.stderr` file at `line`. Codex and launcher status events carry only `text`.",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "source": {
+          "const": "stderr",
+          "description": "Where the status came from: `stderr` for a Claude or OpenCode stderr line; absent otherwise."
+        },
+        "class": {
+          "type": "string",
+          "description": "The stderr line's class, from its header. An open set: accept values not listed.",
+          "x-mdkg-open": true,
+          "examples": [
+            "runtime_warning",
+            "harness_error",
+            "harness_log",
+            "unrecognized"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "description": "A `runtime_warning`'s Node.js warning name, only when it is one mdkg lists."
+        },
+        "level": {
+          "enum": [
+            "DEBUG",
+            "INFO",
+            "WARN",
+            "ERROR"
+          ],
+          "description": "A `harness_log` line's level."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The line's UTF-8 length after lossy decoding and trailing CR removal. One replacement character (U+FFFD) contributes three bytes and can represent several input bytes."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The line's 1-based number in the turn's stderr, blank lines counted: its line number in the local `.stderr` file."
         }
       },
       "required": [

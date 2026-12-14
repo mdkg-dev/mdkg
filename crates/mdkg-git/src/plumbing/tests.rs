@@ -636,8 +636,40 @@ fn a_commit_is_the_one_git_commits() {
             ok(&f.top, &["rev-list", "--parents", "-n", "1", &root]),
             root
         );
+        // Names ending in a period (e.g. `Pat Example Jr.`) are preserved by
+        // git and written in-process with identical bytes.
+        let jr = Ident {
+            name: "Pat Example Jr.".into(),
+            ..ident.clone()
+        };
+        let ours_jr = commit_tree_at(&f.common, &tree, &[parent], message, &jr, at)
+            .unwrap()
+            .unwrap();
+        let git_jr = Command::new("git")
+            .current_dir(&f.top)
+            .args(["commit-tree", "--no-gpg-sign", &tree, "-p", parent])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", &jr.name)
+            .env("GIT_AUTHOR_EMAIL", &jr.email)
+            .env("GIT_COMMITTER_NAME", &jr.name)
+            .env("GIT_COMMITTER_EMAIL", &jr.email)
+            .env("GIT_AUTHOR_DATE", format!("{at} -0530"))
+            .env("GIT_COMMITTER_DATE", format!("{at} -0530"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write as _;
+                c.stdin.take().unwrap().write_all(message.as_bytes())?;
+                c.wait_with_output()
+            })
+            .unwrap();
+        assert_eq!(ours_jr, String::from_utf8(git_jr.stdout).unwrap().trim());
         // What git stores otherwise is git's to write.
-        for odd in ["Name.", " Name", "Na<me"] {
+        for odd in [
+            "Name,", " Name", ",Name", "Name\"", "Na<me", "Na>me", "Na\nme", "",
+        ] {
             let ident = Ident {
                 name: odd.into(),
                 ..ident.clone()
@@ -948,7 +980,7 @@ fn a_reflog_replaces_an_empty_directory_tree_as_git_does() {
     }
 }
 
-/// GITSPAWNS review 1 F4: a full id that's also a ref's name is git's to
+/// A full id that's also a ref's name is git's to
 /// answer, since git warns about it on its standard error; the same
 /// commands are answered here once no ref has the name.
 #[test]
@@ -1006,7 +1038,7 @@ fn a_full_id_that_names_a_ref_too_is_git_s() {
     }
 }
 
-/// GITSPAWNS review 1 F1 and F3: a create git refuses is never made
+/// A create git refuses is never made
 /// here. A name that exists, even holding the new value, is refused; a
 /// name that's a folder of another ref, or inside one, loose or packed, is
 /// left to git, which refuses it. Each case writes nothing, and git, asked
@@ -1097,8 +1129,7 @@ fn subjects_join_the_first_paragraph() {
 
 /// One commit's parents and subject, as `rev-list --parents -n 1` and
 /// `log -1 --format=%s` print them, read from that commit alone: with
-/// its oldest ancestor gone from the object store, it's still read
-/// (GSWRITES review 1 F2).
+/// its oldest ancestor gone from the object store, it's still read.
 #[test]
 fn a_commit_head_reads_no_ancestor() {
     let f = fixture("sha1");
@@ -1132,7 +1163,7 @@ fn a_commit_head_reads_no_ancestor() {
     assert_eq!(commit_head(&f.top, root).unwrap(), None, "gone");
 }
 
-/// The faults a KCOMMITGAPS test sets, cleared when it ends.
+/// Clears the injected ref swap failure and the post-release callback on drop.
 struct SwapFaults;
 
 impl Drop for SwapFaults {
@@ -1276,7 +1307,7 @@ fn hold(lock: PathBuf) -> Option<Box<dyn FnOnce()>> {
     }))
 }
 
-/// KCOMMITGAPS F1 (review 1): an empty folder the update replaced with a
+/// An empty folder the update replaced with a
 /// new log stays saved, and that log stays, when a lock the transaction
 /// held can't be taken again: nothing changes a reflog folder without
 /// every lock.
@@ -1313,7 +1344,7 @@ fn a_contended_lock_leaves_a_replaced_log_folder_saved() {
     assert_eq!(ok(&f.top, &["rev-parse", GRAPH]), f.commits[2]);
 }
 
-/// KCOMMITGAPS F2 (review 1): for a packed branch the transaction also
+/// For a packed branch the transaction also
 /// holds the packed refs' lock; when another holder takes it after the
 /// failed commit, the branch isn't read or judged and its log is left.
 #[test]
@@ -1346,7 +1377,7 @@ fn a_contended_packed_refs_lock_leaves_a_packed_branch_unjudged() {
     assert_eq!(ok(&f.top, &["rev-parse", GRAPH]), f.commits[2]);
 }
 
-/// KCOMMITGAPS F8 (verify 1): a failed update takes its locks again in
+/// A failed update takes its locks again in
 /// gix's order, the packed refs' lock first, so it never holds a ref's
 /// lock while it waits for the packed refs': with another holder keeping
 /// `packed-refs.lock`, the refusal comes with nothing held (the existing
@@ -1375,7 +1406,7 @@ fn a_contended_packed_refs_lock_is_waited_for_holding_nothing() {
     std::fs::remove_file(&lock).unwrap();
 }
 
-/// KCOMMITGAPS F8: one order for every lock the transaction takes or
+/// One order for every lock the transaction takes or
 /// takes again, gix-ref 0.69.1's (`prepare`): the packed refs' lock, then
 /// each symbolic link from HEAD, then the ref itself, for a direct update
 /// of the branch HEAD names as for one through HEAD.

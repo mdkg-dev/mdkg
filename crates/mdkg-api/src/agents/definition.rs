@@ -480,7 +480,7 @@ fn checked(call: &Call, name: &str, value: Value) -> Result<Value, GraphError> {
 
 /// No definition of `name` to `what` (edit, remove): nothing to act on,
 /// exit 3. The agent may still be saved or registered, so this names the
-/// definition, not the agent (review of 26581a80).
+/// definition, not the agent.
 fn no_definition(name: &str, what: &str) -> GraphError {
     GraphError::not_found(
         Code::RunUnknownAgent,

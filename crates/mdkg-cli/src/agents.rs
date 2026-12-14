@@ -16,7 +16,7 @@ use mdkg_session::Role;
 use serde::Serialize;
 
 use crate::output::{self, Report};
-use crate::run::{self, HarnessArg, graph_error};
+use crate::run::{self, AgentHarnessArg, graph_error};
 
 mod events;
 mod logs;
@@ -182,7 +182,7 @@ pub struct DefinitionArgs {
     #[arg(long)]
     pub file: Option<PathBuf>,
     #[arg(long, value_enum)]
-    pub harness: Option<HarnessArg>,
+    pub harness: Option<AgentHarnessArg>,
     #[arg(long, value_parser = run::role_parser())]
     pub role: Option<Role>,
     #[arg(long, conflicts_with = "worktree")]

@@ -54,7 +54,10 @@ use crate::session::SessionError;
 use crate::store::{Store, StoreError};
 
 mod due;
+mod session_end;
 pub use due::{DueFilter, DueState, EarliestDue, MAX_DUE_HANDLERS};
+pub use session_end::RESUME_HANDLER;
+pub(crate) use session_end::abandon;
 
 /// Creates Schema "9"'s earliest-due partial indexes when `queue_items` exists.
 pub(crate) fn create_schema_9(conn: &Connection) -> Result<(), StoreError> {
@@ -984,7 +987,7 @@ fn holds(item: &ItemRow, f: &Fenced, by: &str) -> bool {
 
 /// Whether `actor` may cancel a claim it doesn't hold: a person, or the
 /// queue's coordinator, the service that booted the newest incarnation.
-fn coordinates(conn: &Connection, actor: &str) -> Result<bool, StoreError> {
+pub(crate) fn coordinates(conn: &Connection, actor: &str) -> Result<bool, StoreError> {
     if mdkg_format::actor::is_person(actor) {
         return Ok(true);
     }
@@ -1196,10 +1199,20 @@ impl Store {
         actor: &str,
         writer: &Writer<'_>,
         now_ms: u64,
+        claiming: bool,
         body: impl FnOnce(&Connection, &Fenced) -> Result<(T, bool), QueueError>,
     ) -> Result<T, QueueError> {
         let mut tx = self.queue_tx()?;
         let fenced = fence(&tx, writer, now_ms)?;
+        if claiming
+            && let Some(s) = &fenced.session
+            && s.abandonment_cause.is_some()
+        {
+            return Err(QueueError::SessionEnded {
+                session_id: s.session_id.clone(),
+                state: s.state,
+            });
+        }
         let requeued =
             !requeue_at(&tx, actor, fenced.incarnation, &fenced.live, now_ms)?.is_empty();
         let out = {
@@ -1229,7 +1242,7 @@ impl Store {
         mint: impl FnOnce() -> String,
     ) -> Result<Moved, QueueError> {
         spec.check()?;
-        self.queue_write(actor, &incarnation.into(), now_ms, |tx, f| {
+        self.queue_write(actor, &incarnation.into(), now_ms, false, |tx, f| {
             let earlier = tx
                 .query_row(
                     &format!("SELECT {ITEM_COLUMNS} FROM queue_items WHERE key = ?1"),
@@ -1340,7 +1353,7 @@ impl Store {
     ) -> Result<Claimed, QueueError> {
         spec.check()?;
         let lease_ms = spec.lease_ms.unwrap_or(self.ttl);
-        self.queue_write(actor, &writer.into(), now_ms, |tx, f| {
+        self.queue_write(actor, &writer.into(), now_ms, true, |tx, f| {
             if let Some(s) = f.external()
                 && !s.state.holds_claims()
             {
@@ -1491,7 +1504,7 @@ impl Store {
         if let Some(r) = end.reason {
             check_token("reason", r)?;
         }
-        self.queue_write(actor, writer, now_ms, |tx, f| {
+        self.queue_write(actor, writer, now_ms, false, |tx, f| {
             let mut item = load(tx, end.item_id, true)?
                 .ok_or_else(|| QueueError::NotFound(end.item_id.to_string()))?;
             let from = item.state;
@@ -2625,7 +2638,7 @@ mod tests {
         serde_json::from_str::<Value>(&text).unwrap()["body"].clone()
     }
 
-    /// K2 R1: a claim for an external session records the session and a
+    /// A claim for an external session records the session and a
     /// lease, not the incarnation; the lease is the store's lease time
     /// unless the claim names one in bounds. A managed session's claim
     /// records the session and keeps the incarnation, with no lease.
@@ -2821,14 +2834,7 @@ mod tests {
                 .queue_claim("x", session(&other), &leased("o", 60_000), 10)
                 .unwrap();
             move_to(&mut store, &ext.session_id, end, |t| {
-                t.reason = Some(
-                    if end == State::Done {
-                        "abandoned"
-                    } else {
-                        "gone"
-                    }
-                    .into(),
-                );
+                t.reason = Some(if end == State::Done { "report" } else { "gone" }.into());
             });
             assert_eq!(
                 row(&store, &a.item_id),
@@ -2896,7 +2902,7 @@ mod tests {
         );
     }
 
-    /// K2 R3, review 1 F1: an external session holds its claims in every
+    /// An external session holds its claims in every
     /// state but done, closed and interrupted, so its touch renews them in
     /// each: a session that moved from running to waiting, or one that
     /// claimed while planned, keeps its claim past the lease's first end.
@@ -3286,7 +3292,7 @@ mod tests {
             })
         ));
 
-        // Distinct handler cap (F11): 64 distinct handlers succeeds (even with
+        // Distinct handler cap: 64 distinct handlers succeeds (even with
         // duplicates), while 65 distinct handlers fails with `QueueError::Field`.
         let sixty_four: Vec<String> = (0..MAX_DUE_HANDLERS)
             .map(|n| format!("h-{n}"))

@@ -148,14 +148,8 @@ fn entries(lines: &[Line]) -> Vec<Entry> {
 
 fn read_bytes(path: &Path) -> std::io::Result<Option<(Vec<u8>, u64)>> {
     use std::os::unix::fs::MetadataExt as _;
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(mut file) = mdkg_format::fs::open_regular(path)? else {
+        return Ok(None);
     };
     let inode = file.metadata()?.ino();
     let mut bytes = Vec::new();

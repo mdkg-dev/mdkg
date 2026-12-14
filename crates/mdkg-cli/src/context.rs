@@ -35,7 +35,7 @@ pub enum ContextCommand {
     /// nothing is written.
     #[command(after_help = examples!(
         "context pin <id> --by human:alice --permanent --ruling \"<their words>\"",
-        "context pin <id> --by orchestrator --until 2026-11-25"
+        "context pin <id> --by orchestrator --until <future-YYYY-MM-DD>"
     ))]
     Pin {
         /// Visibility: global (default), orchestrator, repo:<name>, tag:<tag>, or task:<id>.

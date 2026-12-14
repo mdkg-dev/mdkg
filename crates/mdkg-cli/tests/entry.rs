@@ -45,9 +45,13 @@ fn agent(role: &str) -> String {
 
 /// Anchoring's view for [`Fixture::open_round`]: no main ref, so a node's
 /// first round anchors.
-struct NoMain;
+struct NoMain(Vec<mdkg_coord_sqlite::entries::RequirementKey>);
 
 impl mdkg_coord_sqlite::entries::Env for NoMain {
+    fn round_requirements(&self) -> Option<&[mdkg_coord_sqlite::entries::RequirementKey]> {
+        Some(&self.0)
+    }
+
     fn node(
         &self,
         h: &str,
@@ -296,6 +300,18 @@ impl Fixture {
         self.open_round_for(base, head, id, &["rev", "rev2"]);
     }
 
+    fn round_env(&self, id: &str) -> NoMain {
+        let root = self.graph();
+        let index = mdkg_graph::config::load(&root)
+            .and_then(|config| mdkg_graph::index::build(&root, &config));
+        let terms = index
+            .ok()
+            .and_then(|graph| graph.nodes.into_iter().find(|node| node.id == id))
+            .map(|node| mdkg_api::entries::gate::requirement_keys(&node.body))
+            .unwrap_or_default();
+        NoMain(terms)
+    }
+
     fn open_round_for(&self, base: &str, head: &str, id: &str, reviewers: &[&str]) {
         let mut store =
             mdkg_coord_sqlite::Store::open_for_repo(&self.repo, STORE_TTL_MS).expect("store");
@@ -310,7 +326,7 @@ impl Fixture {
                 id,
                 1,
                 mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
-                &NoMain,
+                &self.round_env(NODE),
             )
             .expect("round");
     }
@@ -590,10 +606,7 @@ fn an_attested_unmet_requirement_settles_the_gate_once_main_holds_its_fix() {
     );
 }
 
-#[test]
-fn the_gate_json_fails_for_a_single_open_medium_finding() {
-    let f = Fixture::new("Body.\n");
-    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+fn add_medium_finding(f: &Fixture) {
     f.ok(
         "rev",
         &[
@@ -608,6 +621,13 @@ fn the_gate_json_fails_for_a_single_open_medium_finding() {
             "medium",
         ],
     );
+}
+
+#[test]
+fn the_gate_json_fails_for_a_single_open_medium_finding() {
+    let f = Fixture::new("Body.\n");
+    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+    add_medium_finding(&f);
     let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
     let data = &envelope["data"];
     assert_eq!(code, 2, "{envelope:#}");
@@ -879,7 +899,7 @@ fn a_fix_no_one_recorded_is_attested_by_recording_its_finding() {
     let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
     assert_eq!(code, 2, "{envelope:#}");
     // A wave lands it on main. Unconfirmed, it settles nothing and
-    // covers nothing (root's ruling on V1 F1).
+    // covers nothing.
     f.git(&["checkout", "--quiet", "main"]);
     f.git(&["merge", "--quiet", "--no-ff", "--no-edit", "agent/w"]);
     let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
@@ -2849,9 +2869,9 @@ fn a_review_request_can_carry_its_nodes_pack_as_sent() {
     assert_ne!(code, 0, "{envelope:#}");
 }
 
-/// Review 1 F1: a packed send whose body was purged after its ack is
+/// A packed send whose body was purged after its ack is
 /// still the same request on a retry, though the node has changed and
-/// the pack would now differ. F3: the body cap and the credential check
+/// the pack would now differ. The body cap and the credential check
 /// cover the pack, and a pack with no other part is no message.
 #[test]
 fn a_packed_send_stays_one_request_after_its_body_is_purged() {
@@ -3168,7 +3188,7 @@ fn reasons(list: &Value) -> Vec<(String, String)> {
 
 /// A task another lane leases is `taken by <lane>`: goal next, the ready
 /// set and the critical path report it with the lane, and don't offer it;
-/// the lane holding it is still offered its own task (friction F397).
+/// the lane holding it is still offered its own task.
 #[test]
 fn a_task_another_lane_leases_is_taken_everywhere() {
     let (f, goal, other) = taken_fixture();
@@ -4392,8 +4412,8 @@ fn gate_at_a_main_without_the_final_head_judges_main_itself() {
 /// Main merged the lane's change partway through its walk, then another
 /// task on main rewrote that reviewed line before main merged the lane's
 /// head. The reviewed content landed at the first merge, and main's
-/// later edit is that other task's, under its own gate (the ruling of
-/// 2026-11-12 on a reviewed line main already had), so `done --at` the
+/// later edit is that other task's, under its own gate,
+/// so `done --at` the
 /// head passes at the second merge.
 #[test]
 fn a_reviewed_line_main_merged_mid_walk_and_then_changed_stays_landed() {
@@ -5283,7 +5303,7 @@ fn typed_list_and_show_print_what_the_store_records_gave() {
             "clean",
         ],
     );
-    add("rev", &["req", NODE, "R1", "--state", "met", "--at", &fix]);
+    add("rev", &["req", NODE, "R1", "--state", "met", "--at", &head]);
     // `update`: one line applied, one refused with its code.
     let ops = f.dir.join("ops.jsonl");
     fs::write(
@@ -5533,6 +5553,154 @@ fn digest_mail_transport_marks_only_delivered_bodies() {
     f.ok("rev", &["msg", "ack", "first"]);
     let (_, code) = f.refused("rev", &["msg", "ack", "second"]);
     assert_eq!(code, "msg.not_shown");
+}
+
+#[test]
+fn round_terms() {
+    let f = Fixture::new("# Requirements\n\n- R1: Save it.\n- R2: Read it.\n");
+    f.ok("wrk", &["claim", NODE]);
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let head = f.commit("src/lib.rs", "// reviewed\n");
+    let (code, out) = f.request(&format!("{base}..{head}"), &["--id", "review-request"]);
+    assert_eq!(code, 0, "{out}");
+    let message = f.imported_verdict("rev", "review-request", &head);
+    let original = fs::read_to_string(f.repo.join(NODE_PATH)).expect("task");
+    let verdict = json!({"op": "review.verdict", "req": "R1", "state": "met", "at": head});
+    let req = json!({"op": "req", "req": "R1", "state": "met", "at": head});
+    let receipt = json!({"op": "review.receipt", "round": "V1", "reviewer": "rev",
+        "message": message, "at": head, "req": "R1", "state": "met"});
+    let ops = [("rev", verdict), ("rev", req), ("orchestrator", receipt)];
+    for terms in ["Save it.\n- R1: Drop it", "Encrypt it"] {
+        f.commit_graph(NODE_PATH, &original.replace("Save it", terms));
+        for (actor, op) in &ops {
+            let result = f.receipt_op(actor, op.clone(), &[]);
+            assert_eq!(result["code"], "entry.bad_transition", "{result}");
+        }
+    }
+    let other = json!({"op": "review.verdict", "req": "R2", "state": "met", "at": head});
+    assert_eq!(f.receipt_op("rev", other, &[])["ok"], true);
+    let (code, gate) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 2, "{gate}");
+    let failures = gate["data"]["failures"].as_array().expect("failures");
+    let open = failures.iter().find(|f| f["reason"] == "requirements_open");
+    assert_eq!(open.expect("unreviewed edit")["items"], json!(["R1"]));
+}
+
+#[test]
+fn split_checkout_views() {
+    let f = Fixture::new("# Requirements\n\n- R1: Original.\n");
+    let file = fs::read_to_string(f.repo.join(NODE_PATH)).expect("task");
+    f.ok("rev", &["entry", "req", NODE, "R1", "--state", "met"]);
+    f.commit_graph(NODE_PATH, &file.replace("Original", "Revised"));
+    // This body has requirements but belongs only to the graph checkout.
+    let other = file.replace(NODE, OTHER).replace("Ledger fixture", "Other");
+    f.commit_graph(".mdkg/work/task-other.md", &other);
+    let views = |expected: &str| {
+        let list = f.ok("rev", &["entry", "list", NODE, "--state", expected]);
+        assert_eq!(list["entries"][0]["id"], "R1", "{list}");
+        let all = f.ok("rev", &["entry", "list", "--all", "--kind", "req"]);
+        let nodes = all["nodes"].as_array().expect("nodes");
+        assert_eq!(nodes.len(), 1, "{all}");
+        assert_eq!(nodes[0]["node"], NODE);
+        assert_eq!(nodes[0]["entries"][0]["state"], expected);
+        let show = f.ok("rev", &["entry", "show", NODE, "R1"]);
+        assert_eq!(show["entry"]["state"], expected, "{show}");
+        let req = f.ok("rev", &["req", "list", NODE]);
+        let pack = f.ok("rev", &["pack", NODE]);
+        for row in [
+            &req["requirements"][0],
+            &pack["requirements"][0]["requirements"][0],
+        ] {
+            assert_eq!(row["statement"], "Revised.", "{row}");
+            assert_eq!(row["state"], expected, "{row}");
+        }
+    };
+    views("unverified");
+    assert_eq!(f.run("rev", &["entry", "gate", NODE]).0, 2);
+    let (code, out) = f.run(
+        "rev",
+        &[
+            "entry",
+            "req",
+            NODE,
+            "R1",
+            "--state",
+            "met",
+            "--text",
+            "reviewed again",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        diagnostic_codes(&out)
+            .iter()
+            .any(|c| c == "node.graph_copy")
+    );
+    views("met");
+    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+}
+
+#[test]
+fn split_checkout_attestation() {
+    let f = Fixture::new("# Requirements\n\n- R1: Original.\n");
+    let file = fs::read_to_string(f.repo.join(NODE_PATH)).expect("task");
+    f.commit_graph(NODE_PATH, &file.replace("Original", "Revised"));
+    let base = f.commit("src/a.rs", "first\n");
+    f.git(&["checkout", "-q", "-b", "agent/w"]);
+    let head = f.commit("src/a.rs", "reviewed\n");
+    f.open_round_for(&base, &head, "m1", &["rev"]);
+    let op = json!({"op": "review.verdict", "req": "R1", "state": "unmet", "at": head});
+    let verdict = f.receipt_op("rev", op, &[]);
+    assert_eq!(verdict["ok"], true, "{verdict}");
+    complete_clean(&f, "V1", &base, &head);
+    let fix = f.commit("src/a.rs", "fixed\n");
+    f.ok(
+        "wrk",
+        &[
+            "entry",
+            "attest",
+            NODE,
+            "R1",
+            "--at",
+            &fix,
+            "--commits",
+            &fix,
+        ],
+    );
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "--no-edit", "agent/w"]);
+    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+    assert!(landing_uncovered(&f.landing()).is_empty());
+
+    // Only the authority changes again. Neither judge may use the old fix.
+    f.commit_graph(NODE_PATH, &file.replace("Original", "Third"));
+    assert!(landing_uncovered(&f.landing()).iter().any(|u| u.0 == fix));
+    let (code, gate) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 2, "{gate}");
+    assert_eq!(gate["data"]["failures"][0]["reason"], "not_covered");
+}
+
+#[test]
+fn split_checkout_receipt() {
+    let f = Fixture::new("# Requirements\n\n- R1: Original.\n");
+    f.ok("wrk", &["claim", NODE]);
+    let file = fs::read_to_string(f.repo.join(NODE_PATH)).expect("task");
+    let current = file.replace("Original", "Revised");
+    f.commit_graph(NODE_PATH, &current);
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let head = f.commit("src/lib.rs", "// reviewed\n");
+    let (code, out) = f.request(&format!("{base}..{head}"), &["--id", "review-request"]);
+    assert_eq!(code, 0, "{out}");
+    let message = f.imported_verdict("rev", "review-request", &head);
+    let op = json!({"op": "review.receipt", "round": "V1", "reviewer": "rev",
+        "message": message, "at": head, "req": "R1", "state": "met"});
+    let result = f.receipt_op("orchestrator", op.clone(), &[]);
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+    fs::write(f.repo.join(NODE_PATH), current).expect("sync task");
+    let retry = f.receipt_op("orchestrator", op, &[]);
+    assert_eq!(retry["ok"], true, "{retry}");
+    assert_eq!(retry["changed"], json!([]));
 }
 
 impl Fixture {
@@ -6062,7 +6230,7 @@ fn a_round_closes_from_the_candidate_checkout_on_a_node_newer_than_its_base() {
             "m-newer",
             1,
             mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
-            &NoMain,
+            &f.round_env(NEWER),
         )
         .expect("round");
     drop(store);
@@ -6139,7 +6307,7 @@ impl Fixture {
                 id,
                 1,
                 mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
-                &NoMain,
+                &self.round_env(node),
             )
             .expect("round");
     }
@@ -8157,7 +8325,7 @@ impl Fixture {
                 id,
                 1,
                 mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
-                &NoMain,
+                &self.round_env(OTHER),
             )
             .expect("round");
         drop(store);
@@ -8610,8 +8778,8 @@ fn a_coordinator_attests_landed_wave_commits_without_the_line() {
     assert_eq!(code, 0, "{envelope:#}");
 }
 
-/// Through the CLI and real git: review 2's finding, fixed after NODE's
-/// landing on the line its round reviewed, covers itself once the worker
+/// Through the CLI and real git, a fix on the line the second review covered
+/// can satisfy the finding after NODE's landing, once the worker
 /// attests the fix and main holds it. Unattested or not yet on main, the path
 /// is `not_covered`; a later commit is, named as text.
 #[test]
@@ -8944,6 +9112,50 @@ fn refs_and_trees(f: &Fixture) -> Vec<String> {
     ]
 }
 
+fn assert_gate_parity(f: &Fixture, expected_failures: &[(&str, &[&str])]) {
+    let before = refs_and_trees(f);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    let passes = expected_failures.is_empty();
+    let (code, cli) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, if passes { 0 } else { 2 }, "{cli:#}");
+    let (api, _) = gate_in_process(f, "rev", NODE);
+    let mcp = f.mcp_call("rev", "entry_gate", json!({"node": NODE}), &[]);
+
+    for (surface, data) in [("CLI", &cli["data"]), ("API", &api), ("MCP", &mcp["data"])] {
+        assert_eq!(data["node"], NODE, "{surface}: {data:#}");
+        assert_eq!(data["at"], head.as_str(), "{surface}: {data:#}");
+        assert_eq!(data["ok"], passes, "{surface}: {data:#}");
+        let failures = data["failures"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{surface} missing failures: {data:#}"));
+        assert_eq!(
+            failures.len(),
+            expected_failures.len(),
+            "{surface}: {data:#}"
+        );
+        for (failure, &(reason, items)) in failures.iter().zip(expected_failures) {
+            assert_eq!(failure["reason"], reason, "{surface}: {data:#}");
+            assert_eq!(failure["items"], json!(items), "{surface}: {data:#}");
+        }
+    }
+    assert_eq!(refs_and_trees(f), before);
+}
+
+#[test]
+fn gate_pass_verdict_matches_across_cli_api_mcp() {
+    let f = Fixture::new("Body.\n");
+    // Distinguish the evaluated checkout HEAD from the graph's tip.
+    f.commit_graph("notes.md", "Graph only.\n");
+    assert_gate_parity(&f, &[]);
+}
+
+#[test]
+fn gate_blocked_verdict_matches_across_cli_api_mcp() {
+    let f = Fixture::new("Body.\n");
+    add_medium_finding(&f);
+    assert_gate_parity(&f, &[("findings_open", &["F1"])]);
+}
+
 /// A node filed on the room's graph, which this checkout's tree doesn't have
 /// yet, is gated from this checkout through the CLI and the in-process kernel
 /// call alike: it's resolved on the graph, and nothing is synced or moved to
@@ -8970,7 +9182,7 @@ fn the_gate_finds_a_node_filed_on_the_graph_before_the_checkout_syncs() {
     assert_eq!(envelope["data"]["at"], head.as_str(), "{envelope:#}");
     assert_eq!(envelope["data"]["ok"], true, "{envelope:#}");
     // The in-process call, against the same behaviour (never against the
-    // CLI's answer: V1 F4).
+    // CLI's answer).
     let (data, said) = gate_in_process(&f, "rev", FILED);
     assert_eq!(data["node"], FILED, "{data:#} {said:?}");
     assert_eq!(data["at"], head.as_str(), "{data:#}");
@@ -10448,7 +10660,7 @@ fn the_coordinator_records_a_persons_ruling_and_list_and_show_name_both() {
         ),
         "{list}"
     );
-    // Review 1 F5: every list form shows the words too.
+    // Every list form shows the words too.
     let all = text(&["entry", "list", "--all"]);
     assert!(
         all.contains("[for human:alice (recorded by orchestrator): yes, one more round]"),
@@ -10475,7 +10687,7 @@ fn the_coordinator_records_a_persons_ruling_and_list_and_show_name_both() {
     assert_eq!(r1["entry"]["delegated"][0]["ruling"], "R1 can wait");
 }
 
-/// Review 1 F1: a ruling from inside an agent's turn is refused whoever
+/// A ruling from inside an agent's turn is refused whoever
 /// `--as` names. Here the CLI is a descendant of a live launcher turn
 /// (this test process, recorded as `wrk`'s), with no turn mark and
 /// naming the coordinator: the caller's ancestry refuses it, and nothing
@@ -10933,7 +11145,7 @@ fn store_and_ledger_snapshot(
     (main_bytes, wal_bytes, list, shows, upto)
 }
 
-/// FB-2 R1, R2, R4: every `entry fix` refusal category exits non-zero, emits
+/// Every `entry fix` refusal category exits non-zero, emits
 /// its typed error code (in JSON and text modes), and leaves the coordinator
 /// store byte-for-byte unchanged with zero new or modified ledger entries.
 #[test]
@@ -11289,7 +11501,7 @@ fn entry_fix_refusals_exit_nonzero_emit_typed_code_and_leave_store_unchanged() {
     assert_eq!(after, before, "text-mode refusal mutated store");
 }
 
-/// FB-2 R3: retrying an authorized `entry fix` through the CLI with the same
+/// Retrying an authorized `entry fix` through the CLI with the same
 /// idempotent request (full or short SHA, normal fix or `--supersede`) leaves
 /// at most one effective fix entry per round and finding and keeps the store
 /// byte-for-byte unchanged on retry.
@@ -11676,7 +11888,7 @@ fn entry_fix_refusal_and_retry_leave_uncheckpointed_wal_byte_identical() {
     }
 }
 
-/// FB-2 S-M1 (R3): delayed replay of a prior fix or supersede commit while a
+/// Delayed replay of a prior fix or supersede commit while a
 /// finding is `reopened` refuses with `entry.bad_transition`, leaves the store
 /// unchanged, and preserves `superseded_commits`.
 #[test]
@@ -11752,7 +11964,7 @@ fn entry_fix_stale_retry_cannot_undo_reopen_cli() {
     assert_eq!(shown["entry"]["superseded_commits"], json!([fix1]));
 }
 
-/// FB-2 S-M2 (R3): fixing with `--path p`, reopening, then fixing at a new SHA
+/// Fixing with `--path p`, reopening, then fixing at a new SHA
 /// without `--path` allows an exact retry without `--path` (0 writes) and
 /// refuses a retry carrying the inherited `--path p` (0 writes).
 #[test]
@@ -11816,7 +12028,7 @@ fn entry_fix_inherited_paths_idempotent_retry_cli() {
     assert_eq!(store_and_ledger_snapshot(&f, &["F1"]), before);
 }
 
-/// FB-2 S-M3 (R4): `node.ambiguous` and `entry.git` CLI negative fixtures both
+/// `node.ambiguous` and `entry.git` CLI negative fixtures both
 /// exit non-zero with exact typed error codes and leave ledger sequence,
 /// entries, and store bytes unchanged.
 #[test]
@@ -11897,7 +12109,7 @@ fn entry_fix_ambiguous_node_and_git_failure_refusals_leave_store_unchanged() {
     );
 }
 
-/// FB-2 M2: `entry fix` against a supported older schema preserves the
+/// `entry fix` against a supported older schema preserves the
 /// caller's upgrade policy:
 /// 1. Refused upgrades (`MDKG_REFUSE_STORE_UPGRADE=1`) emit the policy-specific
 ///    `store.upgrade_refused` error (not `coord.store_failed`) and leave the
@@ -11990,7 +12202,7 @@ fn entry_fix_preserves_store_upgrade_policy_and_leaves_older_store_unchanged_on_
         "refused fix must not leave backup or recovery copy files"
     );
 
-    // 2b (F2). All-fix refused `entry update --op-file` batch on Schema "8"
+    // 2b. All-fix refused `entry update --op-file` batch on Schema "8"
     // uses the same read-only preflight and leaves the store byte-identical.
     let ops_file = f.dir.join("s8-fix-batch.jsonl");
     fs::write(
@@ -12038,10 +12250,10 @@ fn entry_fix_preserves_store_upgrade_policy_and_leaves_older_store_unchanged_on_
             r.get(0)
         })
         .expect("schema");
-    assert_eq!(schema_after, "9");
+    assert_eq!(schema_after, "10");
 }
 
-/// FB-2 F3: against a live store with a hot rollback journal
+/// Against a live store with a hot rollback journal
 /// (`ReadRecoveryRequired`), refused `entry fix` and all-fix `entry update`
 /// preflight on a hardened `RecoveryCopy`, leave both live `coord.sqlite` and
 /// `coord.sqlite-journal` byte-for-byte identical, and clean up the recovery
@@ -12150,4 +12362,557 @@ fn entry_fix_hot_journal_refusal_leaves_live_store_and_journal_byte_identical() 
     let shown = f.ok("wrk", &["entry", "show", NODE, "F1"]);
     assert_eq!(shown["entry"]["state"], "fixed");
     assert!(leftover_recover().is_empty());
+}
+
+/// A task body `validate --ready` takes as ready: EARS requirements, Out
+/// of scope, Limits and Done when, with no template text.
+const READY_BODY: &str = "# Requirements\n\n- R1: The writer shall render the ledger.\n\n\
+    # Out of scope\n\n- Nothing else.\n\n# Limits\n\n- No push.\n\n# Done when\n\n- It renders.\n";
+
+impl Fixture {
+    /// Commits a goal `id` on main whose scope is `scope`, and a task file
+    /// for each `(id, status, body)` in `tasks`.
+    fn goal_with(&self, id: &str, scope: &[&str], tasks: &[(&str, &str, &str)]) {
+        for (task, status, body) in tasks {
+            fs::write(
+                self.repo.join(format!(".mdkg/work/{task}.md")),
+                format!(
+                    "---\nid: {task}\ntype: task\ntitle: Scope task\nstatus: {status}\n\
+                     created: 2026-10-29T00:00:00.000Z\nupdated: 2026-10-29T00:00:00.000Z\n---\n{body}"
+                ),
+            )
+            .expect("task");
+        }
+        fs::write(
+            self.repo.join(format!(".mdkg/work/{id}.md")),
+            format!(
+                "---\nid: {id}\ntype: goal\ntitle: Ready goal\nstatus: todo\n\
+                 goal_state: active\ngoal_condition: Done\nscope_refs: [{}]\n\
+                 created: 2026-10-29T00:00:00.000Z\nupdated: 2026-10-29T00:00:00.000Z\n---\nGoal.\n",
+                scope.join(", ")
+            ),
+        )
+        .expect("goal");
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "goal"]);
+    }
+
+    /// `validate --ready <goal>` as `wrk`: its exit code and envelope.
+    fn ready(&self, goal: &str) -> (i32, Value) {
+        self.run("wrk", &["validate", "--ready", goal])
+    }
+}
+
+/// The codes of an envelope's diagnostics, in order.
+fn codes_of(envelope: &Value) -> Vec<String> {
+    envelope["diagnostics"]
+        .as_array()
+        .map(|d| {
+            d.iter()
+                .filter_map(|d| d["code"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_scoped_verify_round_refuses_to_reopen_an_unlisted_finding() {
+    for mode in ["scoped", "empty", "code"] {
+        let f = Fixture::new("Body.\n");
+        f.allow_rounds(3);
+        f.ok("wrk", &["claim", NODE]);
+        let base = f.git(&["rev-parse", "HEAD"]);
+        let head = f.commit("src/lib.rs", "// first\n");
+        let range = format!("{base}..{head}");
+        assert_eq!(f.request(&range, &[]).0, 0);
+        for title in ["In scope", "Outside scope"] {
+            f.ok(
+                "rev",
+                &["entry", "add", NODE, "--kind", "finding", "--title", title],
+            );
+        }
+        f.complete("rev", "V1", &range, "findings");
+        let fix = f.commit("src/lib.rs", "// fixed\n");
+        for id in ["F1", "F2"] {
+            f.ok("wrk", &["entry", "fix", NODE, id, "--sha", &fix]);
+        }
+        fs::write(f.repo.join("scope.json"), r#"{"findings":["F1"]}"#).expect("scope");
+        let extra: &[&str] = match mode {
+            "scoped" => &["--verify", "--data-file", "scope.json"],
+            "empty" => &["--verify"],
+            _ => &[],
+        };
+        let (code, envelope) = f.request(&format!("{base}..{fix}"), extra);
+        assert_eq!(code, 0, "{envelope:#}");
+        let (code, envelope) = f.run("rev", &["entry", "reopen", NODE, "F2", "--at", &fix]);
+        if mode == "scoped" {
+            assert_ne!(code, 0, "{envelope:#}");
+            assert_eq!(error_code(&envelope), "entry.reopen_out_of_scope");
+            assert!(
+                envelope["diagnostics"][0]["hint"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("separate follow-up")
+            );
+            assert_eq!(f.state("F2"), "fixed");
+            let (code, envelope) = f.run("rev", &["entry", "reopen", NODE, "F2", "--at", &head]);
+            assert_ne!(code, 0, "{envelope:#}");
+            assert_eq!(error_code(&envelope), "entry.reopen_out_of_scope");
+            // A round opened before scopes were snapshotted still has its request.
+            rusqlite::Connection::open(f.repo.join(".git/mdkg/coord.sqlite"))
+                .expect("store")
+                .execute(
+                    "UPDATE entries SET data = json_remove(data, '$.scope') WHERE entry_id = 'V2'",
+                    [],
+                )
+                .expect("remove scope snapshot");
+            let (code, envelope) = f.run("rev", &["entry", "reopen", NODE, "F2", "--at", &fix]);
+            assert_ne!(code, 0, "{envelope:#}");
+            assert_eq!(error_code(&envelope), "entry.reopen_out_of_scope");
+            f.ok("rev", &["entry", "reopen", NODE, "F1", "--at", &fix]);
+            assert_eq!(f.state("F1"), "reopened");
+            assert_eq!(f.request(&format!("{base}..{fix}"), &[]).0, 0);
+            let (code, envelope) = f.run("rev", &["entry", "reopen", NODE, "F2", "--at", &fix]);
+            assert_ne!(code, 0, "{envelope:#}");
+            assert_eq!(error_code(&envelope), "entry.reopen_out_of_scope");
+            let next = f.commit("src/lib.rs", "// subsequent change\n");
+            assert_eq!(f.request(&format!("{base}..{next}"), &[]).0, 0);
+            let (code, envelope) = f.run("rev", &["entry", "reopen", NODE, "F2", "--at", &fix]);
+            assert_ne!(code, 0, "{envelope:#}");
+            assert_eq!(error_code(&envelope), "entry.reopen_out_of_scope");
+            f.ok("rev", &["entry", "reopen", NODE, "F2", "--at", &next]);
+        } else {
+            assert_eq!(code, 0, "{envelope:#}");
+        }
+    }
+}
+
+/// On both the CLI and MCP, `validate --ready`
+/// lists each open scope task missing EARS requirements, Out of scope,
+/// Limits or Done when, or holding template text, and exits 0 with the
+/// count once every one is ready. A done or withdrawn (archived) task
+/// isn't checked, and a task outside the scope isn't either.
+#[test]
+fn validate_ready_lists_the_scope_tasks_that_arent_ready() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c201";
+    let template = "task-0192f3a4-0000-7000-8000-00000000c202";
+    let no_limits = "task-0192f3a4-0000-7000-8000-00000000c203";
+    let no_ears = "task-0192f3a4-0000-7000-8000-00000000c204";
+    let done = "task-0192f3a4-0000-7000-8000-00000000c205";
+    let outside = "task-0192f3a4-0000-7000-8000-00000000c206";
+    let archived = "task-0192f3a4-0000-7000-8000-00000000c208";
+    let bare = "task-0192f3a4-0000-7000-8000-00000000c209";
+    let bundled = include_str!("../../mdkg-graph/bundled/default/task.md")
+        .split_once("\n---\n")
+        .expect("bundled task")
+        .1;
+    f.goal_with(
+        goal,
+        &[NODE, template, no_limits, no_ears, bare, done, archived],
+        &[
+            (template, "todo", bundled),
+            (
+                no_limits,
+                "backlog",
+                &READY_BODY.replace("# Limits\n\n- No push.\n\n", ""),
+            ),
+            (
+                no_ears,
+                "todo",
+                &READY_BODY.replace("shall render", "renders"),
+            ),
+            // The word alone: the EARS classifier rejects it.
+            (
+                bare,
+                "todo",
+                &READY_BODY.replace("The writer shall render the ledger.", "shall."),
+            ),
+            (done, "done", "Body.\n"),
+            (outside, "todo", "Body.\n"),
+            // Withdrawn by its archive tag.
+            (archived, "todo\ntags: [archived-2026-11-16]", "Body.\n"),
+        ],
+    );
+    let (code, envelope) = f.ready(goal);
+    assert_ne!(code, 0, "{envelope:#}");
+    let ready = &envelope["data"]["ready"];
+    assert_eq!(ready["goal"], goal, "{envelope:#}");
+    assert_eq!(ready["tasks"], 5, "{envelope:#}");
+    assert_eq!(ready["ready"], 1, "{envelope:#}");
+    assert_eq!(ready["done"], 1, "{envelope:#}");
+    let listed: Vec<(&str, Vec<&str>)> = ready["not_ready"]
+        .as_array()
+        .expect("not_ready")
+        .iter()
+        .map(|t| {
+            (
+                t["id"].as_str().expect("id"),
+                t["problems"]
+                    .as_array()
+                    .expect("problems")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect(),
+            )
+        })
+        .collect();
+    let find = |id: &str| {
+        listed
+            .iter()
+            .find(|(t, _)| *t == id)
+            .unwrap_or_else(|| panic!("{id} not listed: {envelope:#}"))
+            .1
+            .clone()
+    };
+    assert_eq!(listed.len(), 4, "{envelope:#}");
+    assert!(find(template).contains(&"req.bad_line"), "{envelope:#}");
+    assert!(
+        find(template).contains(&"node.heading_missing"),
+        "{envelope:#}"
+    );
+    assert_eq!(find(no_limits), ["node.heading_missing"], "{envelope:#}");
+    assert_eq!(find(no_ears), ["req.not_ears"], "{envelope:#}");
+    assert_eq!(find(bare), ["req.not_ears"], "{envelope:#}");
+    assert!(
+        envelope["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .any(|d| d["message"] == "missing required task section: Limits"
+                && d["path"] == format!(".mdkg/work/{no_limits}.md")),
+        "{envelope:#}"
+    );
+    // The same op over MCP answers the same.
+    let mcp = f.mcp_call("wrk", "graph_validate", json!({"ready": goal}), &[]);
+    assert_eq!(mcp["data"]["ready"], envelope["data"]["ready"], "{mcp:#}");
+    assert_eq!(codes_of(&mcp), codes_of(&envelope), "{mcp:#}");
+    // R3: with every open scope task ready, it exits 0 with the count.
+    let only = "goal-0192f3a4-0000-7000-8000-00000000c207";
+    f.goal_with(only, &[NODE, done], &[]);
+    let (code, envelope) = f.ready(only);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert_eq!(
+        envelope["data"]["ready"],
+        json!({"goal": only, "tasks": 1, "ready": 1, "done": 1}),
+        "{envelope:#}"
+    );
+    assert_eq!(envelope["data"]["errors"], 0, "{envelope:#}");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let out = f
+        .env(&mut c)
+        .args(["--root", f.repo.to_str().expect("root"), "--as", "wrk"])
+        .args(["validate", "--ready", only])
+        .output()
+        .expect("validate");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains(&format!(
+            "ready: 1 of 1 open scope task(s) in {only} (1 done)"
+        )),
+        "{text}"
+    );
+    // `--ready` takes no other mode.
+    let (code, envelope) = f.run("wrk", &["validate", "--ready", only, "--changed-only"]);
+    assert_ne!(code, 0, "{envelope:#}");
+}
+
+#[test]
+fn validate_ready_refuses_missing_and_blocked_scope_entries() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c271";
+    let blocked = "task-0192f3a4-0000-7000-8000-00000000c272";
+    let prerequisite = "task-0192f3a4-0000-7000-8000-00000000c273";
+    let missing = "task-0192f3a4-0000-7000-8000-00000000c274";
+    let edge = format!("todo\nblocked_by: [{prerequisite}]");
+    f.goal_with(
+        goal,
+        &[blocked, missing],
+        &[
+            (blocked, &edge, READY_BODY),
+            (prerequisite, "todo", READY_BODY),
+        ],
+    );
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 4, "{envelope:#}");
+    assert_eq!(
+        codes_of(&envelope),
+        ["goal.scope_ref_missing", "goal.scope_blocked"],
+        "{envelope:#}"
+    );
+    assert_eq!(envelope["data"]["ready"]["ready"], 0);
+
+    let config_path = f.repo.join(".mdkg/config.json");
+    let original_config = fs::read(&config_path).expect("config");
+    let mut tolerant_config: Value = serde_json::from_slice(&original_config).expect("config");
+    tolerant_config["index"] = json!({"tolerant": true});
+    fs::write(&config_path, tolerant_config.to_string()).expect("tolerant config");
+    let (code, tolerant) = f.ready(goal);
+    assert_eq!(code, 2, "{tolerant:#}");
+    assert_eq!(codes_of(&tolerant), codes_of(&envelope), "{tolerant:#}");
+    assert_eq!(tolerant["data"]["ready"], envelope["data"]["ready"]);
+    fs::write(&config_path, original_config).expect("restore strict config");
+
+    f.goal_with(goal, &[blocked], &[]);
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 2, "{envelope:#}");
+    assert_eq!(codes_of(&envelope), ["goal.scope_blocked"], "{envelope:#}");
+
+    let invalid_prerequisite = format!("todo\nrelates: [{missing}]");
+    f.goal_with(
+        goal,
+        &[blocked],
+        &[(prerequisite, &invalid_prerequisite, READY_BODY)],
+    );
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 4, "{envelope:#}");
+    assert_eq!(codes_of(&envelope), ["edge.missing_target"], "{envelope:#}");
+
+    f.goal_with(goal, &[blocked], &[(prerequisite, "done", READY_BODY)]);
+    assert_eq!(f.ready(goal).0, 0);
+
+    f.goal_with(goal, &[prerequisite, missing], &[]);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let out = f
+        .env(&mut c)
+        .args(["--root", f.repo.to_str().expect("root"), "--as", "wrk"])
+        .args(["validate", "--ready", goal])
+        .output()
+        .expect("validate");
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("scope_refs references missing node"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("has an empty scope"), "{stderr}");
+}
+
+/// A goal with no tasks in scope reports an empty scope and fails readiness.
+#[test]
+fn validate_ready_reports_an_empty_scope() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c211";
+    f.goal_with(goal, &[], &[]);
+    let (code, envelope) = f.ready(goal);
+    assert_ne!(code, 0, "{envelope:#}");
+    assert_eq!(codes_of(&envelope)[0], "goal.scope_empty", "{envelope:#}");
+    assert_eq!(envelope["data"]["ready"]["tasks"], 0, "{envelope:#}");
+    assert_eq!(envelope["data"]["ready"]["done"], 0, "{envelope:#}");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let out = f
+        .env(&mut c)
+        .args(["--root", f.repo.to_str().expect("root"), "--as", "wrk"])
+        .args(["validate", "--ready", goal])
+        .output()
+        .expect("validate");
+    assert!(!out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("ready:"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("has an empty scope"),
+        "{out:?}"
+    );
+}
+
+/// An open task in scope is reported as landed only when its latest
+/// reviewed head is on main and its gate passes there. Readiness skips
+/// the task once it is done.
+#[test]
+fn validate_ready_reports_a_landed_task_that_isnt_closed() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c221";
+    f.goal_with(goal, &[NODE], &[]);
+    assert_eq!(f.ready(goal).0, 0);
+    // Reviewed clean on a lane: its head isn't on main yet.
+    f.git(&["checkout", "-qb", "lane"]);
+    let fix = f.reviewed_fix();
+    f.git(&["checkout", "-q", "main"]);
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 0, "{envelope:#}");
+    // Merged, but R1 is open, so the gate fails: not reported.
+    f.git(&["merge", "-q", "--no-ff", "--no-edit", "lane"]);
+    let (_, gate) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(gate["data"]["ok"], false, "{gate:#}");
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert!(
+        envelope["data"]["ready"].get("not_ready").is_none(),
+        "{envelope:#}"
+    );
+    // The gate passes on main: landed, not closed.
+    f.ok(
+        "rev",
+        &["entry", "req", NODE, "R1", "--state", "met", "--at", &fix],
+    );
+    let (code, envelope) = f.ready(goal);
+    assert_ne!(code, 0, "{envelope:#}");
+    assert_eq!(
+        envelope["data"]["ready"]["not_ready"],
+        json!([{
+            "id": NODE,
+            "path": NODE_PATH,
+            "problems": ["goal.landed_not_closed"],
+            "landed": fix,
+        }]),
+        "{envelope:#}"
+    );
+    assert_eq!(
+        codes_of(&envelope),
+        ["goal.landed_not_closed"],
+        "{envelope:#}"
+    );
+    // Closed: done, so not checked.
+    f.ok("wrk", &["claim", NODE]);
+    f.ok("wrk", &["done", NODE]);
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert_eq!(
+        envelope["data"]["ready"],
+        json!({"goal": goal, "tasks": 0, "ready": 0, "done": 1}),
+        "{envelope:#}"
+    );
+}
+
+impl Fixture {
+    /// A scope task reviewed clean on `lane` at the returned head, with R1
+    /// met there: what lands once a merge brings the head into main.
+    fn ready_lane(&self, goal: &str) -> String {
+        self.goal_with(goal, &[NODE], &[]);
+        self.git(&["checkout", "-qb", "lane"]);
+        let fix = self.reviewed_fix();
+        self.ok(
+            "rev",
+            &["entry", "req", NODE, "R1", "--state", "met", "--at", &fix],
+        );
+        self.git(&["checkout", "-q", "main"]);
+        fix
+    }
+
+    /// The codes of `validate --ready <goal>`'s diagnostics.
+    fn ready_codes(&self, goal: &str) -> Vec<String> {
+        codes_of(&self.ready(goal).1)
+    }
+}
+
+/// `validate --ready` reads the
+/// ledger and judges the gate on a scoped read-only store. On a cold
+/// store (no WAL or SHM files) with a landed candidate, it reports the
+/// candidate and leaves the store's file as it was, with no side files.
+#[test]
+fn validate_ready_writes_nothing_to_a_cold_store() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c231";
+    f.ready_lane(goal);
+    f.git(&["merge", "-q", "--no-ff", "--no-edit", "lane"]);
+    let store = f.repo.join(".git/mdkg/coord.sqlite");
+    let side = |end: &str| {
+        let mut p = store.clone().into_os_string();
+        p.push(end);
+        PathBuf::from(p)
+    };
+    {
+        let raw = rusqlite::Connection::open(&store).expect("open sqlite");
+        raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint");
+    }
+    for end in ["-wal", "-shm"] {
+        fs::remove_file(side(end)).ok();
+    }
+    // The folder's mtime too: a side file made and removed again within
+    // the run still moves it.
+    let folder = store.parent().expect("store folder").to_path_buf();
+    let fingerprint = || {
+        let meta = fs::metadata(&store).expect("store");
+        (
+            fs::read(&store).expect("store bytes"),
+            meta.len(),
+            meta.modified().expect("mtime"),
+            fs::metadata(&folder)
+                .expect("folder")
+                .modified()
+                .expect("folder mtime"),
+            ["-wal", "-shm", "-journal"].map(|end| side(end).exists()),
+        )
+    };
+    let before = fingerprint();
+    assert_eq!(before.4, [false; 3], "the store isn't cold");
+    let (code, envelope) = f.ready(goal);
+    assert_ne!(code, 0, "{envelope:#}");
+    assert_eq!(
+        codes_of(&envelope),
+        ["goal.landed_not_closed"],
+        "{envelope:#}"
+    );
+    assert!(
+        fingerprint() == before,
+        "validate --ready changed the store"
+    );
+}
+
+/// The landing is judged at main's
+/// one pinned commit, never the caller's HEAD. Main's merge dropped the
+/// reviewed content while an integration branch, checked out here, merged
+/// it cleanly: the gate passes at HEAD's merge but not at main's, so the
+/// task isn't landed.
+#[test]
+fn validate_ready_judges_the_landing_at_main_not_head() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c241";
+    let fix = f.ready_lane(goal);
+    f.git(&["checkout", "-qb", "integration"]);
+    f.git(&["merge", "-q", "--no-ff", "--no-edit", "lane"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-s", "ours", "--no-edit", "lane"]);
+    f.git(&["checkout", "-q", "integration"]);
+    // HEAD's own merge passes, as `entry gate --at` judges it from here.
+    let (_, gate) = f.run("rev", &["entry", "gate", NODE, "--at", &fix]);
+    assert_eq!(gate["data"]["ok"], true, "{gate:#}");
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert!(
+        envelope["data"]["ready"].get("not_ready").is_none(),
+        "{envelope:#}"
+    );
+    // From main, the gate fails at main's merge, and the answer is the
+    // same: it doesn't depend on the caller's checkout.
+    f.git(&["checkout", "-q", "main"]);
+    let (_, gate) = f.run("rev", &["entry", "gate", NODE, "--at", &fix]);
+    assert_eq!(gate["data"]["ok"], false, "{gate:#}");
+    let (code, again) = f.ready(goal);
+    assert_eq!(code, 0, "{again:#}");
+    assert_eq!(again["data"], envelope["data"], "{again:#}");
+}
+
+/// In graph-ref mode the code
+/// landing is checked against `mdkg.mainRef`, never the graph ref, which
+/// doesn't hold code merges.
+#[test]
+fn validate_ready_checks_code_landings_on_main_in_ref_mode() {
+    let f = Fixture::new(READY_BODY);
+    let goal = "goal-0192f3a4-0000-7000-8000-00000000c251";
+    f.ready_lane(goal);
+    // The graph ref holds the goal, not the code merge that follows.
+    f.git(&["branch", "graph-tip", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "--no-edit", "lane"]);
+    assert_eq!(f.ready_codes(goal), ["goal.landed_not_closed"]);
+    f.git(&["config", "mdkg.graph.ref", "refs/heads/graph-tip"]);
+    f.git(&[
+        "config",
+        &format!("mdkg.graph.{GRAPH}.ref"),
+        "refs/heads/graph-tip",
+    ]);
+    f.git(&["config", "mdkg.mainRef", "main"]);
+    let (code, envelope) = f.ready(goal);
+    assert_ne!(code, 0, "{envelope:#}");
+    assert_eq!(
+        codes_of(&envelope),
+        ["goal.landed_not_closed"],
+        "{envelope:#}"
+    );
+    // With no code base named, nothing has landed.
+    f.git(&["config", "--unset", "mdkg.mainRef"]);
+    let (code, envelope) = f.ready(goal);
+    assert_eq!(code, 0, "{envelope:#}");
 }

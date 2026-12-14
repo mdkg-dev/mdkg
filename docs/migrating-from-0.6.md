@@ -1,7 +1,7 @@
 # Migrating from mdkg 0.6
 
 mdkg 0.7.0 replaced the TypeScript mdkg 0.6.x under the same name. This
-guide targets mdkg 0.7.9, which reads a 0.6.x graph without
+guide targets mdkg 0.7.10, which reads a 0.6.x graph without
 migrating it, except a graph in 0.6.0's identity format v2, which only
 `mdkg migrate` reads ([below](#identity-format-v2-graphs)). `mdkg migrate`
 moves the graph to the 0.7 format, in one reviewed commit that you can
@@ -34,12 +34,12 @@ roll back.
 - **Merge what you can first.** Every branch that will still merge needs
   its own migration, before it merges ("Branches that merge later",
   below).
-- **Install 0.7.9** (see [installing mdkg](install.md)) and check the setup:
+- **Install 0.7.10** (see [installing mdkg](install.md)) and check the setup:
 
   ```sh
-  mdkg --version      # mdkg 0.7.9 (commit …)
+  mdkg --version      # mdkg 0.7.10 (commit …)
   mdkg doctor         # warns "no graph_id: a 0.6.0-era graph", as expected
-  mdkg validate       # 0.7.9 reads the 0.6 graph as it is (except identity v2)
+  mdkg validate       # 0.7.10 reads the 0.6 graph as it is (except identity v2)
   ```
 
   If `mdkg --version` prints a 0.6 version, the old CLI comes first on
@@ -207,24 +207,57 @@ git worktree add ../my-project-migrate -b migrate-0.7 main
 cd ../my-project-migrate
 mdkg migrate --dry-run
 mdkg migrate --apply <plan-hash>
-MIG=$(git rev-parse HEAD)
-mdkg validate --emit-baseline "$MIG" > ../ears-baseline.json \
-  && mv ../ears-baseline.json .mdkg/ears-baseline.json
-# Read .mdkg/ears-baseline.json; commit it only once you accept it:
-git add .mdkg/ears-baseline.json && git commit -m "Approve the legacy task baseline"
-mdkg validate --legacy && mdkg verify && mdkg doctor
+mdkg validate
 ```
 
-The baseline lines are [step 3's](#approve-the-legacy-tasks): without
-them, `mdkg validate` fails on every 0.6 task the 0.7 rules don't accept.
-`MIG` is the migration commit. The baseline is written to a file outside
-the worktree and moved into `.mdkg` only when `--emit-baseline`
-succeeds, so a failed run leaves no empty baseline to commit. Review it
-before you commit it.
+If validation passes, skip to [Finish the trial](#finish-the-trial).
+If only legacy task requirements fail, use the commands below.
 
-If a check fails, put the branch back on the migration commit before
-rolling back: if you committed the baseline, `git reset --hard "$MIG"`
-drops that commit (with no baseline commit, HEAD is already `$MIG`).
+### Create and review the legacy baseline
+
+Run this block in the migrated worktree while `HEAD` is still the
+migration commit. It writes to a temporary file outside the worktree
+and moves it into `.mdkg` only after a successful export.
+
+```sh
+(
+  MIG=$(git rev-parse HEAD) || exit 1
+  baseline=$(mktemp ../ears-baseline.XXXXXXXX) || exit 1
+  trap 'rm -f "$baseline"' 0
+  mdkg validate --emit-baseline "$MIG" >| "$baseline" &&
+    mv "$baseline" .mdkg/ears-baseline.json
+)
+```
+
+If the export fails, stop and resolve the error. Otherwise review
+`.mdkg/ears-baseline.json`. Commit and validate it only after accepting it.
+
+```sh
+git add .mdkg/ears-baseline.json &&
+  git commit -m "Approve the legacy task baseline" -- .mdkg/ears-baseline.json &&
+  mdkg validate --legacy
+```
+
+### Finish the trial
+
+Use validation as the pass/fail check. A legacy-task error from
+`mdkg doctor` or a missing store from `mdkg verify` can be expected
+even after success ([Check](#check)). Wait until after the fast-forward
+to run `mdkg install`.
+
+If validation fails and you decide to undo the trial, first preserve any
+other work. In the clean trial worktree, run this block only if you
+made no commits after the migration except the optional baseline.
+It drops the tip only if it changed just the baseline file. The
+migration also changes `.mdkg/config.json`, so without a baseline
+commit the migration stays at `HEAD`.
+
+```sh
+if [ "$(git diff --name-only HEAD~1 HEAD --)" = ".mdkg/ears-baseline.json" ]; then
+  git reset --keep HEAD~1
+fi
+```
+
 Then run `mdkg migrate --rollback` in the trial worktree. It undoes the
 trial branch only, and refuses with `migrate.moved_on` (not overridden
 by `--force`) once `main` or any other branch contains the migration
@@ -238,7 +271,7 @@ the coordinator store, so `migrate.store_changed` never triggers. With
 `store` history, migrate backs the store up first and the rollback
 restores that backup too, so `migrate.store_changed` guards coordinator
 store writes made since the migration, such as a claim or a message sent
-with `mdkg msg send`, from any worktree. If every check passes,
+with `mdkg msg send`, from any worktree. If validation passes,
 fast-forward main to the trial branch from the main checkout, then
 remove the trial worktree:
 
@@ -256,38 +289,49 @@ or send messages until main has moved.
 
 ### Approve the legacy tasks
 
+Run `mdkg validate` first. If it passes, skip the baseline and use plain
+`mdkg validate` wherever this guide says `mdkg validate --legacy`.
+The `--legacy` flag requires a committed baseline.
+
 0.7 requires each active task to have numbered requirements with `shall`,
 and `Out of scope` and `Done when` sections ([concepts](concepts.md)). A
-0.6 task usually has none of these, so `mdkg validate` fails on it. Record
-the tasks as they stand at the migration commit as the graph's legacy
-baseline, review it, and commit it:
-
-```sh
-mdkg validate --emit-baseline "$(git rev-parse HEAD)" > .mdkg/ears-baseline.json
-git add .mdkg/ears-baseline.json
-git commit -m "Approve the legacy task baseline"
-mdkg validate --legacy
-```
-
-Run the first line while HEAD is still the migration commit: the baseline
-takes the full commit id the tasks were migrated at, and refuses a task
-that differs from it. `mdkg validate --legacy` then reports those tasks as
-warnings, and a task leaves the baseline at its first committed edit.
+0.6 task usually has none of these, so `mdkg validate` fails on it. If only
+legacy task requirements fail,
+[create and review the legacy baseline](#create-and-review-the-legacy-baseline)
+in the worktree where you migrated. The same steps apply on `main` and
+on a trial branch. The baseline uses the full migration commit ID and
+refuses a task that differs from it. `mdkg validate --legacy` then reports
+those tasks as warnings. A task leaves the baseline at its first committed edit.
 Plain `mdkg validate` still reports them as errors. The baseline commit
-lands on top of the migration commit: to roll back after it, reset the
-branch to the migration commit first ([Rolling back](#rolling-back)). If
-`mdkg validate` passes without it, skip this, and run plain `mdkg
-validate` wherever this guide says `mdkg validate --legacy`: `--legacy`
-refuses a graph with no committed baseline.
+lands on top of the migration commit. If the migration is unpublished
+and no other branch contains it, you can reset to the migration commit
+before running `mdkg migrate --rollback`. See [Rolling back](#rolling-back).
 
 ### Check
 
 ```sh
-mdkg doctor          # ok   config   graph <graph_id>, profile B, config schema 3
 mdkg validate --legacy
+```
+
+This is the pass/fail check for a graph with a committed legacy baseline.
+Use plain `mdkg validate` if no baseline was needed. You can also
+spot-check migrated nodes by status and legacy ID.
+
+```sh
 mdkg list --status todo
 mdkg show <old id>   # a legacy_id still resolves
 ```
+
+Two diagnostics on their own are no reason to roll back a valid migration.
+
+- `mdkg doctor` checks the graph without the legacy baseline. Even after
+  you commit it, tasks that need it cause `ERR` on the graph check and
+  exit 2 in 0.7.10 and 0.7.9. For the same tasks, 0.7.6 printed `ok`.
+  Investigate other errors separately.
+- `mdkg verify` checks the coordinator's record chain. A default
+  Git-history migration leaves the store untouched. If none existed,
+  `verify` refuses with `coord.store_failed` because there is no chain
+  to verify.
 
 ### Plain-node types after migration
 
@@ -327,11 +371,41 @@ create the folder when needed. Scratch is shared across this machine's
 worktrees, outside the graph and git history, with no migration required.
 The [scratch tests](../crates/mdkg-cli/tests/scratch.rs) check this behavior.
 
-If agents use this repository, refresh what 0.6.0 set up for them:
-- `mdkg install` refreshes the enabled projections recorded by migration:
-  MCP configs point at the `mdkg mcp` server, and the managed `AGENTS.md`
-  block and skill mirrors are refreshed when enabled;
-- or, for the skill mirrors alone, `mdkg skills sync`.
+### Refresh the agents' setup
+
+After accepting the migration on the main branch, run `mdkg install` in
+the primary checkout to refresh enabled MCP configs, the managed
+`AGENTS.md` block and skill mirrors. For mirrors alone in checkout mode,
+use `mdkg skills sync`.
+
+**Plan for rollback before installing.** On a newly migrated checkout,
+plain `mdkg install` keeps checkout mode. By default it creates the
+`mdkg-sync` branch from the main branch and checks it out at
+`.worktrees/graph`. That branch now contains the migration commit.
+In a clean main checkout, `mdkg migrate --rollback` reports
+`migrate.moved_on` if you migrated directly on `main`, or
+`migrate.not_migrated` if you merged a trial from a linked worktree.
+The migration journal is keyed to the worktree path, so the result on
+`main` is the same whether you kept or removed the trial worktree.
+In either case, [use `git revert`](#rolling-back).
+
+Install records `mdkg.graph.<graph_id>.worktree` and the
+`merge.mdkg-node.driver` merge driver in local Git config and opens or
+creates the coordinator store. Review `git status` before committing.
+Install can add the worktree ignore rule to `.gitignore`, update
+`AGENTS.md` when enabled and add the driver rule to `.mdkg/.gitattributes`.
+
+`mdkg install --setup local`, `--setup personal` and `--setup professional`
+all switch to [ref mode](git-graph.md#installing-a-setup) by setting
+`mdkg.graph.ref`. If install creates a new graph-only `mdkg-sync` branch,
+`mdkg validate --legacy` fails with `io.git_failed` (exit 4) because the
+branch lacks the migration commit named in the baseline. If install
+reuses a local `mdkg-sync` from a plain install, legacy validation can
+still pass when the migration is in that branch's first-parent history.
+
+Stay in checkout mode with plain `mdkg install` while you need the
+legacy baseline. Ref mode doesn't require a graph worktree. Check which
+branches actually contain the migration before choosing how to undo it.
 
 `mdkg doctor` warns when an MCP config starts a program that isn't on
 PATH.
@@ -531,11 +605,52 @@ A branch whose main migrated first has to merge main in by hand: take
 main's file for each node that conflicts and redo the branch's change in
 it, and make each node only the branch has again on 0.7 (`mdkg new`).
 Migrating such a branch against main, with main's ids for the nodes they
-share, has yet to ship in 0.7.9.
+share, has yet to ship in 0.7.10.
 
 A branch that will never merge needs nothing.
 
 ## Rolling back
+
+On the migrated branch, list the commits that changed the graph config.
+
+```sh
+git log --no-show-signature --format='%H %s' -- .mdkg/config.json
+```
+
+Find `mdkg: migrate the graph to format 0.7 (plan …)` with the hash
+of the plan you applied. Use the full commit ID at the start of that
+line for `<migration-commit>` below.
+
+**After install**, check `git branch -a --contains <migration-commit>`.
+If `mdkg-sync` in `.worktrees/graph` holds the migration,
+`mdkg migrate --rollback` refuses even in a clean checkout.
+If you migrated directly on this branch, it reports `migrate.moved_on`
+(exit 5). If you merged a trial from a linked worktree, the command
+reports `migrate.not_migrated` (exit 3) in the main checkout even if the
+trial worktree still exists. Use `git revert` in both cases.
+
+**To revert**, preserve any uncommitted install edits first.
+Use `git revert` to undo the baseline commit if present, then the
+migration commit. Bring those reverts to every branch containing the
+migration, including `mdkg-sync` if it holds the migration.
+A revert leaves local Git settings, worktrees, the store and any separate
+graph-only ref in place. Review those separately before resuming work.
+
+**For an unpublished migration**, first check where you applied it.
+If you merged the trial into `main` and removed the linked worktree,
+use `git revert` as above, even before install. On `main`,
+`mdkg migrate --rollback` reports `migrate.not_migrated` because the
+journal is keyed to the trial worktree's path.
+
+Use `mdkg migrate --rollback` only in the original worktree on the
+original branch. If any other local or remote-tracking branch contains
+the migration commit, use `git revert` as above.
+
+Otherwise, if the baseline or other commits followed the migration,
+save any work you want to keep and start with a clean worktree. Run
+`git reset --keep <migration-commit>` on the original branch to remove
+those later commits from the branch. Once the migration commit is at
+the tip, run the following in the original worktree.
 
 ```sh
 mdkg migrate --rollback
@@ -544,13 +659,23 @@ mdkg migrate --rollback
 This puts the old graph and the base commit back from the backups, and,
 after a `--work-history store` migration, the coordinator store too. Roll
 back only before the migration commit is pushed.
-Once others may have it, revert the migration commit with `git revert`
-instead; only if you ran `--work-history store` and have its matching
-pre-migration snapshot should you also restore the store with
-`mdkg store restore <snapshot>` (a default `git`-history migration leaves
-the store untouched).
+Once others may have it, use `git revert` as above.
+
+After a revert, restore the store only if you used `--work-history store`
+and have the matching pre-migration snapshot. Before running
+`mdkg store restore <absolute-snapshot-path>`, stop every mdkg process
+using the store, including `mdkg serve`, MCP servers and launchers.
+A running `mdkg serve` upgrades a restored older store again on its next
+write if upgrades are allowed. Use the absolute path
+listed by `mdkg store snapshots`. A bare filename can select a same-named
+copy in the working directory instead. A default `git`-history migration
+leaves the store untouched.
 
 Rollback refuses, saying why:
+- **This worktree has no migration journal** (exit 3) **or the migration
+  was already rolled back** (exit 5). Both report `migrate.not_migrated`.
+  After merging a linked worktree's trial into `main`, use `git revert`
+  on `main` as above.
 - **The store changed since a `--work-history store` migration** (new
   claims, messages): restoring it would lose those changes
   (`migrate.store_changed`, naming what changed). A default (`git`)
@@ -558,11 +683,10 @@ Rollback refuses, saying why:
 - **The worktree has changes**, after a finished migration, or the
   migrated graph was edited after one that stopped part way
   (`migrate.dirty`).
-- **A commit landed on top of the migration commit, or `main` or another
-  branch already contains the migration commit** (`migrate.moved_on`):
-  reset the branch to the migration commit first, or revert with
-  `git revert` (and restore the store if `store` history was used)
-  instead.
+- **The branch advanced or another branch contains the migration**
+  (`migrate.moved_on`). If only the original, unpublished branch advanced,
+  reset it to the migration commit as above and retry the rollback.
+  If the migration was shared or another branch contains it, use `git revert`.
 
 `--rollback --force` overrides `migrate.store_changed` and the edits to a
 graph that stopped part way: the store changes and those edits are lost.

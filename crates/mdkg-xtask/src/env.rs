@@ -3,7 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -237,6 +237,10 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
 impl PrivateTmp {
     pub(super) fn in_temp_dir() -> std::io::Result<Self> {
         Self::new(&std::env::temp_dir().canonicalize()?)
+    }
+
+    pub(super) fn dir_fd(&self) -> BorrowedFd<'_> {
+        self.dir.fd.as_fd()
     }
 
     fn new(parent: &Path) -> std::io::Result<Self> {

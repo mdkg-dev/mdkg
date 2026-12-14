@@ -36,7 +36,7 @@ pub fn named(repo: &Path, base: &str) -> Result<Option<(String, String)>, RunErr
 }
 
 /// git's answer to a yes-or-no lookup: exit 0 is yes, 1 is no, anything
-/// else (or no git at all) is an error, never a no (review of 99cf4429).
+/// else (or no git at all) is an error, never a no.
 pub fn lookup(repo: &Path, args: &[&str]) -> Result<Option<std::process::Output>, RunError> {
     let out = git_in(repo, args)?;
     match out.status.code() {
@@ -210,7 +210,7 @@ pub fn git_command(git_dir: &Path, cwd: &Path, args: &[&str]) -> std::io::Result
 /// format this finds. git 2.54 and later runs the hooks config defines
 /// (`hook.<name>.command`) whatever `core.hooksPath` says, so their names
 /// are read for `git_dir` first, as this command will read its config, and
-/// each is switched off, with every event's (audit, 2026-10-22). Fails
+/// each is switched off along with the hooks for every event. Fails
 /// closed when they can't be read.
 fn git_base(git_dir: &Path, cwd: &Path, args: &[&str]) -> std::io::Result<Command> {
     let mut read = git_plain(
@@ -242,7 +242,7 @@ fn git_base(git_dir: &Path, cwd: &Path, args: &[&str]) -> std::io::Result<Comman
 }
 
 /// [`git_base`] without the hook switches. git is found on `$PATH`'s
-/// absolute entries only and gets that `$PATH` (audit, 2026-10-22): a
+/// absolute entries only and gets that `$PATH`: a
 /// relative entry would find a `git` in whatever folder the launcher runs
 /// in.
 pub fn git_plain(git_dir: &Path, cwd: &Path, args: &[&str]) -> Command {
@@ -296,7 +296,7 @@ pub const RECORD_LIMIT: u64 = 4096;
 
 /// A worktree record's bytes, read without blocking: a FIFO planted in its
 /// place is refused at once rather than hanging the launcher, and so is a
-/// record over [`RECORD_LIMIT`] (audit, 2026-10-22).
+/// record over [`RECORD_LIMIT`].
 pub fn read_record(path: &Path) -> std::io::Result<Vec<u8>> {
     let bytes = mdkg_git::read_capped(path, RECORD_LIMIT + 1)?;
     if bytes.len() as u64 > RECORD_LIMIT {
@@ -310,7 +310,7 @@ pub fn read_record(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// The repository's worktrees as `git worktree list` gives them, read from
 /// their records directly: git would stall on a FIFO planted as one
-/// worktree's `gitdir` or `HEAD` until the time limit (audit, 2026-10-22).
+/// worktree's `gitdir` or `HEAD` until the time limit.
 #[derive(Debug)]
 pub struct Worktrees {
     /// The main worktree's folder: the common dir without a last `.git`

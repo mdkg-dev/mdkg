@@ -1,14 +1,14 @@
-//! K8: `msg watch` with `idle_wal: wait` on a store that may be an idle WAL
+//! `msg watch` with `idle_wal: wait` on a store that may be an idle WAL
 //! (no -wal, no -shm), in a process that forbids every store write (the
 //! CLI's `--read-only`).
-//! `docs/design/k8-idle-wal-watch.md`.
+//! The watch waits for a wake without creating either WAL side file.
 //!
 //! The stream reads through [`mdkg_coord_sqlite::idle_look::look`], which
 //! never makes or writes a file. Its start is fixed inside the open, from a
-//! look that was admitted (R4); a look the store changed under is read
+//! look that was admitted. A look the store changed under is read
 //! again at once, and a busy one or a half pair waits for the next wake:
 //! a ring, the doorbell's safety look, or the ring a writer's close gives
-//! once the store is idle (N2). No timer of its own.
+//! once the store is idle. The stream has no timer of its own.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -25,14 +25,13 @@ use crate::Call;
 
 /// Discards in a row, with no side file appearing (a write from outside
 /// SQLite), after which a look waits for the next wake instead of reading
-/// again at once (design §5: "After 2 discards in a row with S′ empty, it
-/// waits for the next wake").
+/// again at once.
 const MOST_DISCARDS: u32 = 2;
 
 /// The watch's state between its looks.
 #[derive(Debug)]
 pub(super) struct Idle {
-    /// The original store path (checked for routing beside a link, K8 F3).
+    /// The original store path (checked for routing beside a link).
     store: PathBuf,
     /// The store's file, links resolved: SQLite names its side files after it.
     path: PathBuf,
@@ -74,7 +73,7 @@ impl Idle {
     /// The mode for the store at `store`, or its refusal: on a Unix host,
     /// in a process that forbids every store write, on a known-local
     /// filesystem. Preserves absent-store, dangling-link and routing refusals
-    /// instead of turning them into `api.idle_wal_unsupported` (K8 F3).
+    /// instead of turning them into `api.idle_wal_unsupported`.
     pub(super) fn new(store: &Path, root: &Path) -> Result<Self, GraphError> {
         idle_look::check_supported(store).map_err(|error| match error {
             SupportError::Unsupported(why) => unsupported(&why),
@@ -109,8 +108,7 @@ impl Idle {
         self.step(outcome, notes)
     }
 
-    /// Updates retry and stable-error state for a single look's outcome
-    /// (design §3, §5; K8 F4).
+    /// Updates retry and stable-error state for a single look's outcome.
     fn step<T>(
         &mut self,
         outcome: Result<Looked<T>, Failed<ReadError>>,
@@ -185,10 +183,10 @@ impl Idle {
     }
 }
 
-/// The reader a watch starts from, fixed inside its open (R4, N4), and the
+/// The reader a watch starts from, fixed inside its open, and the
 /// doorbell waiter armed before its first look so the subscription keeps it
-/// without re-arming (§4 step 1). Loops until a look is admitted, honouring
-/// the call's cancel and deadline (`api.draining`, K8 F5).
+/// without re-arming. Loops until a look is admitted, honouring
+/// the call's cancel and deadline (`api.draining`).
 pub(super) fn start(
     call: &Call,
     idle: &mut Idle,
@@ -365,7 +363,7 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// F4 regression: intervening `Busy`, `HalfPair`, or `Discarded` looks
+    /// Intervening `Busy`, `HalfPair`, or `Discarded` looks
     /// clear `stable` so non-consecutive stable errors never terminate the
     /// watch; discards with `sides: true` never consume the no-side discard
     /// budget; and exhausting the no-side discard budget resets it on `Wait`

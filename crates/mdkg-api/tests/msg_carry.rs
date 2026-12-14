@@ -165,7 +165,7 @@ fn a_forward_re_sends_and_acks_through_the_registry() {
     assert_eq!(f.inbox("w2").len(), 1);
     // Given, but null or empty: refused, never read as the field left out
     // (every mailbox of w2's, the channel alone, the default kind or
-    // outcome). Review 1 F1.
+    // Outcome).
     f.run(
         "channel.create",
         "w2",
@@ -312,7 +312,7 @@ fn a_relay_in_stores_once_through_the_registry() {
     }
 }
 
-/// Review 1 F2: a read-only call reaches no store through the registry's
+/// A read-only call reaches no store through the registry's
 /// handlers, the only way a linked host runs them: each is refused before it
 /// writes, and nothing is forwarded, imported or relayed.
 #[test]

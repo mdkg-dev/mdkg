@@ -145,6 +145,7 @@ pub(crate) fn format(call: &Call, req: &FormatRequest) -> Report<FormatData> {
                     Err(
                         mdkg_coord_sqlite::StoreError::ReadRecoveryRequired(_)
                         | mdkg_coord_sqlite::StoreError::ReadWouldCreate(_)
+                        | mdkg_coord_sqlite::StoreError::ReadLockUnconfirmed
                         | mdkg_coord_sqlite::StoreError::ReadIdleWal,
                     ) => true,
                     Err(_) => false,

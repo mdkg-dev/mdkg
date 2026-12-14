@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use mdkg_format::node::{EdgeMap, FormatVersion, NodeIdentity, ParseOptions, parse_node};
-use mdkg_format::{Code, Frontmatter, NodeId, NodeRef, Uuid7};
+use mdkg_format::{Code, Diagnostic, Frontmatter, NodeId, NodeRef, Uuid7};
 
 use crate::config::Config;
 use crate::discovery;
@@ -458,6 +458,25 @@ pub fn parse_options<'a>(
 /// Builds and validates the index. The first error fails the build, as the
 /// reference does for every read command.
 pub fn build(root: &Path, config: &Config) -> Result<Index, GraphError> {
+    let (index, errors) =
+        build_with_scope_tolerance(root, config, config.format == FormatVersion::V07)?;
+    require_valid_graph(index, errors)
+}
+
+/// Builds the index and returns graph-level errors in validation order.
+/// Read and parse failures still stop indexing.
+pub fn build_with_graph_diagnostics(
+    root: &Path,
+    config: &Config,
+) -> Result<(Index, Vec<Diagnostic>), GraphError> {
+    build_with_scope_tolerance(root, config, false)
+}
+
+fn build_with_scope_tolerance(
+    root: &Path,
+    config: &Config,
+    allow_missing_scope_refs: bool,
+) -> Result<(Index, Vec<Diagnostic>), GraphError> {
     if root.join(".mdkg/graph.json").exists() {
         return Err(GraphError::failure(
             Code::ConfigGraphV2Unsupported,
@@ -468,12 +487,46 @@ pub fn build(root: &Path, config: &Config) -> Result<Index, GraphError> {
     }
     let schemas = templates::load(root, config)?.schemas;
     let documents = discovery::discover(root, config)?;
-    build_from(root, config, &schemas, &documents, read_document)
+    let index = parse_documents(root, config, &schemas, &documents, read_document)?;
+    let errors = graph_diagnostics(&index, config, allow_missing_scope_refs);
+    Ok((index, errors))
+}
+
+/// Like [`build`], always isolating missing goal `scope_refs` regardless of
+/// graph format version so read-only foreign/view inspection can preserve
+/// `graph_id` and diagnose dangling scope targets per ref.
+pub(crate) fn build_tolerant_scope_refs(root: &Path, config: &Config) -> Result<Index, GraphError> {
+    let schemas = templates::load(root, config)?.schemas;
+    let documents = discovery::discover(root, config)?;
+    build_from_with(root, config, &schemas, &documents, true, read_document)
 }
 
 /// Shared parser/validator for filesystem documents and immutable object reads.
 /// The supplied paths and reader must describe one consistent source snapshot.
 pub(crate) fn build_from(
+    root: &Path,
+    config: &Config,
+    schemas: &HashMap<String, mdkg_format::node::TemplateSchema>,
+    documents: &discovery::Documents,
+    read: impl FnMut(&Path) -> Result<String, GraphError>,
+) -> Result<Index, GraphError> {
+    build_from_with(root, config, schemas, documents, false, read)
+}
+
+pub(crate) fn build_from_with(
+    root: &Path,
+    config: &Config,
+    schemas: &HashMap<String, mdkg_format::node::TemplateSchema>,
+    documents: &discovery::Documents,
+    allow_missing_scope_refs: bool,
+    read: impl FnMut(&Path) -> Result<String, GraphError>,
+) -> Result<Index, GraphError> {
+    let index = parse_documents(root, config, schemas, documents, read)?;
+    let errors = graph_diagnostics(&index, config, allow_missing_scope_refs);
+    require_valid_graph(index, errors)
+}
+
+fn parse_documents(
     root: &Path,
     config: &Config,
     schemas: &HashMap<String, mdkg_format::node::TemplateSchema>,
@@ -549,9 +602,24 @@ pub(crate) fn build_from(
     }
     let mut index = Index::assemble_in(nodes, workspaces, config.graph_id);
     index.private_work = config.work_committed == crate::config::WorkCommitted::None;
+    Ok(index)
+}
 
+fn graph_diagnostics(
+    index: &Index,
+    config: &Config,
+    allow_missing_scope_refs: bool,
+) -> Vec<Diagnostic> {
     let external: HashSet<&str> = config.subgraphs.iter().map(String::as_str).collect();
-    let errors = graph_checks::collect(&index, config.tolerant, &external);
+    graph_checks::collect_with_scope_tolerance(
+        index,
+        config.tolerant,
+        allow_missing_scope_refs,
+        &external,
+    )
+}
+
+fn require_valid_graph(index: Index, errors: Vec<Diagnostic>) -> Result<Index, GraphError> {
     if let Some(first) = errors.into_iter().next() {
         return Err(GraphError::new(crate::error::ErrorKind::Failure, first));
     }

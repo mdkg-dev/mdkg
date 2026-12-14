@@ -53,6 +53,9 @@ use super::rounds::{PROMOTED, Round, Starts, Witnesses, present_rounds, walks_to
 use super::{EntryError, Env, ReflogMoves};
 use crate::wave_receipt::Receipt;
 
+mod coverage;
+mod linear;
+
 /// How deep a landing is followed into merged sides: deeper than any real
 /// chain of wrapper merges reads as no landing.
 const DEPTH: usize = 64;
@@ -276,22 +279,39 @@ pub(super) fn landing_residue(
     attested: &BTreeSet<String>,
 ) -> Result<LandingResidue, EntryError> {
     Judge {
-        env,
-        ledger,
-        node_uuid,
-        own,
         stored,
         starts,
-        witnesses,
-        attested,
-        others: None,
-        receipts: None,
-        main_tips: None,
-        main_log: None,
-        used_rounds: BTreeSet::new(),
-        used_receipts: BTreeSet::new(),
+        ..Judge::new(env, ledger, node_uuid, own, witnesses, attested)
     }
     .run(at)
+}
+
+impl<'a> Judge<'a> {
+    fn new(
+        env: &'a dyn Env,
+        ledger: &'a Connection,
+        node_uuid: &'a str,
+        own: &'a [Round],
+        witnesses: &'a Witnesses,
+        attested: &'a BTreeSet<String>,
+    ) -> Self {
+        Judge {
+            env,
+            ledger,
+            node_uuid,
+            own,
+            stored: own,
+            starts: Starts::Stored,
+            witnesses,
+            attested,
+            others: None,
+            receipts: None,
+            main_tips: None,
+            main_log: None,
+            used_rounds: BTreeSet::new(),
+            used_receipts: BTreeSet::new(),
+        }
+    }
 }
 
 /// What bounds a fast-forward landing (D1): its walk's main base B,
@@ -314,7 +334,7 @@ struct Bound {
 struct Found {
     landing: Landing,
     /// Every merge followed to `landing`, the entry first and `landing`
-    /// last, each with the side that was followed (F9).
+    /// last, each with the side that was followed.
     chain: Vec<Landing>,
     entry: String,
     entry_first: String,
@@ -346,7 +366,7 @@ struct Judge<'a> {
     /// The recorded wave receipts whose head a main tip holds, read once.
     receipts: Option<Vec<Receipt>>,
     main_tips: Option<Vec<String>>,
-    /// The main ref's reflog, newest first, read once (F1).
+    /// The main ref's reflog, newest first, read once.
     main_log: Option<Option<ReflogMoves>>,
     used_rounds: BTreeSet<(String, String)>,
     used_receipts: BTreeSet<u64>,
@@ -356,7 +376,7 @@ impl Judge<'_> {
     fn run(mut self, at: &str) -> Result<LandingResidue, EntryError> {
         let mut found: Vec<Found> = Vec::new();
         // Each closed head with no merge landing, once per head: main
-        // fast-forwarded to it, whatever merge landed another (F2).
+        // fast-forwarded to it, whatever merge landed another.
         let mut linear: Vec<&Round> = Vec::new();
         for r in self.own {
             if !self.env.contains(&r.head, at)? {
@@ -452,647 +472,6 @@ impl Judge<'_> {
             .collect();
         out
     }
-
-    /// What bounds a fast-forward landing of head H, the head of every
-    /// round in `rounds` (D1), or why nothing does: B, the base of the
-    /// first walk [`walks_to`] lists (deepest first) to one of them whose
-    /// first round is anchored on main, H on `at`'s first-parent line, and
-    /// the main tip H arrived on, which must hold B. B is then no newer
-    /// than the tip main fast-forwarded from, so `rev-list H ^B` holds
-    /// everything the fast-forward brought.
-    ///
-    /// With gate-time starts: where the stored starts alone bound H (the
-    /// first walk from a stored main start, its base held by the arrival
-    /// tip), that bound is used unchanged. Only where it fails (`Unanchored`,
-    /// `StaleAnchor`) do the other candidates bound H, with
-    /// [`Starts::AtGate`]: every walk to those rounds whose first round is
-    /// anchored on main, stored starts first, then gate-time ones, the first
-    /// whose base the arrival tip holds; else a gate-time base the arrival
-    /// tip lacks, which arrived in the landing move with its stacked
-    /// predecessor and bounds with the arrival tip (`H ^arrival ∪ H ^B`);
-    /// else `StaleAnchor`. That search is optional: past the walk bound it
-    /// finds nothing.
-    fn bound(&mut self, rounds: &[&Round], at: &str) -> Result<Result<Bound, Note>, EntryError> {
-        let head = &rounds[0].head;
-        // Today's: over the stored rounds, the first round with a walk
-        // from a main start, and that walk's base.
-        let mut today = None;
-        for r in rounds {
-            let Some(s) = self.stored.iter().find(|s| s.id == r.id) else {
-                continue;
-            };
-            today = walks_to(self.stored, s)?
-                .into_iter()
-                .find(|w| w[0].anchored.as_deref() == Some("main"))
-                .map(|w| w[0].base.clone());
-            if today.is_some() {
-                break;
-            }
-        }
-        // The other candidates, searched only where today's code fails H.
-        let mut others = None;
-        if today.is_none() {
-            let found = self.candidates(rounds);
-            if found.is_empty() {
-                return Ok(Err(Note::Unanchored));
-            }
-            others = Some(found);
-        }
-        if head != at && !self.env.on_first_parent_line(head, at)? {
-            return Ok(Err(Note::OffLine));
-        }
-        let Some(arrived) = self.arrival(head)? else {
-            return Ok(Err(Note::NoArrival));
-        };
-        if let Some(base) = today
-            && self.env.contains(&base, &arrived)?
-        {
-            return Ok(Ok(Bound {
-                base,
-                arrival: None,
-                today: true,
-            }));
-        }
-        let others = match others {
-            Some(found) => found,
-            None => self.candidates(rounds),
-        };
-        for (base, start, _) in &others {
-            if self.env.contains(base, &arrived)? {
-                self.use_witness(start);
-                return Ok(Ok(Bound {
-                    base: base.clone(),
-                    arrival: None,
-                    today: false,
-                }));
-            }
-        }
-        if let Some((base, start, _)) = others.iter().find(|(_, _, promoted)| *promoted) {
-            self.use_witness(start);
-            return Ok(Ok(Bound {
-                base: base.clone(),
-                arrival: Some(arrived),
-                today: false,
-            }));
-        }
-        Ok(Err(Note::StaleAnchor(arrived)))
-    }
-
-    /// The bound's other candidates for the rounds at one head: each walk
-    /// to them over the rounds with gate-time starts whose first round is
-    /// anchored on main, `(base, first round, promoted)`, stored starts
-    /// before gate-time ones. An optional search: a round whose walks pass
-    /// the bound adds none.
-    fn candidates(&self, rounds: &[&Round]) -> Vec<(String, String, bool)> {
-        let (mut stored, mut promoted) = (Vec::new(), Vec::new());
-        if self.starts == Starts::Stored {
-            return stored;
-        }
-        for r in rounds {
-            let Ok(walks) = walks_to(self.own, r) else {
-                continue;
-            };
-            for w in walks {
-                match w[0].anchored.as_deref() {
-                    Some("main") => stored.push((w[0].base.clone(), w[0].id.clone(), false)),
-                    Some(PROMOTED) => promoted.push((w[0].base.clone(), w[0].id.clone(), true)),
-                    _ => {}
-                }
-            }
-        }
-        stored.extend(promoted);
-        stored
-    }
-
-    /// A gate-time start's witness, when own round `start` has one, is
-    /// evidence for the gate.
-    fn use_witness(&mut self, start: &str) {
-        if let Some(w) = self.witnesses.get(start) {
-            self.used_rounds
-                .insert((w.node_uuid.clone(), w.round.clone()));
-        }
-    }
-
-    /// D3: fast-forwarded head `head` needs no bound of its own when a
-    /// later head among `heads` holds it, that later head is bounded by B,
-    /// and the main tip `head` arrived on holds B. What `head`'s
-    /// fast-forward brought (`rev-list head ^arrival`) then lies inside
-    /// the later head's `rev-list H ^B`, which that head's check
-    /// judges, with the commits between them.
-    fn covered_by_later(
-        &mut self,
-        head: &str,
-        heads: &[(&str, Result<Bound, Note>)],
-    ) -> Result<bool, EntryError> {
-        let mut arrived: Option<Option<String>> = None;
-        for (later, bound) in heads {
-            // Only today's bound skips an earlier head: one a gate-time
-            // or other start gave never does, so a promotion uncharges
-            // nothing the head's own bound charged.
-            let Ok(bound) = bound else {
-                continue;
-            };
-            if !bound.today {
-                continue;
-            }
-            if *later == head || !self.env.contains(head, later)? {
-                continue;
-            }
-            if arrived.is_none() {
-                arrived = Some(self.arrival(head)?);
-            }
-            if let Some(Some(tip)) = &arrived
-                && self.env.contains(&bound.base, tip)?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// A fast-forward landing of head H that `bound` bounds (D1): B
-    /// stands in for the landing's first parent, so R2's covers judge
-    /// `rev-list H ^B`. A later commit on `at`'s first-parent line can't
-    /// be told from the lane's own, so each not yet `judged` is judged by
-    /// [`Self::after_fast_forward`]. There is no landing merge, so no
-    /// resolution (R3) and no recorded landing.
-    fn fast_forward(
-        &mut self,
-        head: &str,
-        bound: &Bound,
-        at: &str,
-        judged: &mut BTreeSet<String>,
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        match &bound.arrival {
-            None => self.residue(&bound.base, head, out)?,
-            // Two reads, each with its own lower bound, never one
-            // `rev-list H ^arrival ^B`.
-            Some(arrival) => self.residue_arms(&[arrival, &bound.base], head, out)?,
-        }
-        for c in self
-            .env
-            .range_commits(&bound.base, head, true)?
-            .unwrap_or_default()
-        {
-            if !out.landed.iter().any(|(x, _)| *x == c.0) {
-                out.landed.push(c);
-            }
-        }
-        let Some(line) = self.env.range_commits(head, at, true)? else {
-            out.uncovered
-                .push(Uncovered::unnamed(head, Why::FastForward, Note::Unread));
-            return Ok(());
-        };
-        for (c, parents) in line {
-            if judged.insert(c.clone()) {
-                self.after_fast_forward(&c, &parents, out)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The main tip `head` arrived on (F1), from the main ref's reflog,
-    /// newest first, whose newest move must have left the ref at its tip
-    /// now (F8: an unlogged write, or deleted entries, break that): the tip
-    /// when it doesn't hold `head` yet (the tip a landing would start
-    /// from); otherwise the old id of the move that brought `head` in, the
-    /// newest whose old id lacks it. Each move read on the way must start
-    /// where the next older one ended, so an expired or deleted entry never
-    /// lets an older tip pass for the one `head` arrived on. `None`, which
-    /// bounds nothing, when there's no reflog or main tip, the newest move
-    /// didn't end at the tip, a move created the ref already holding
-    /// `head`, the chain breaks, or the log ends first.
-    fn arrival(&mut self, head: &str) -> Result<Option<String>, EntryError> {
-        if self.main_log.is_none() {
-            self.main_log = Some(self.env.main_reflog()?);
-        }
-        let moves = self.main_log.clone().flatten().unwrap_or_default();
-        let Some((_, tip)) = moves.first() else {
-            return Ok(None);
-        };
-        match self.main_tips().first() {
-            Some(now) if now.eq_ignore_ascii_case(tip) => {}
-            _ => return Ok(None),
-        }
-        if !self.env.contains(head, tip)? {
-            return Ok(Some(tip.clone()));
-        }
-        for (i, (old, _)) in moves.iter().enumerate() {
-            let Some(old) = old else {
-                return Ok(None);
-            };
-            if !self.env.contains(head, old)? {
-                return Ok(Some(old.clone()));
-            }
-            match moves.get(i + 1) {
-                Some((_, older)) if older.eq_ignore_ascii_case(old) => {}
-                _ => return Ok(None),
-            }
-        }
-        Ok(None)
-    }
-
-    /// D1: a first-parent commit of `at` after a reviewed head a
-    /// fast-forward landed is covered only by a landed receipt that holds
-    /// it, one of the task's closed rounds, or, for one that isn't a
-    /// merge, changing nothing or only graph paths. A merge also has every
-    /// commit its side brought judged by R2's covers (D2, 2026-11-24:
-    /// the task's rounds, another task's clean round, a clean remerge or a
-    /// landed attested fix), as a `--no-ff` landing of the same history
-    /// would, and is then covered by the task's rounds or its clean
-    /// remerge, judged before any diff (F3: one that kept its first
-    /// parent's tree and dropped its side's change differs from its first
-    /// parent in nothing). Otherwise it's `fast_forward`, with every path
-    /// it changed, a merge's those it differs from any parent in.
-    fn after_fast_forward(
-        &mut self,
-        c: &str,
-        parents: &[String],
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        if self.receipt_holds(c)? {
-            return Ok(());
-        }
-        let paths = if parents.len() > 1 {
-            for side in &parents[1..] {
-                self.residue(&parents[0], side, out)?;
-            }
-            if self.own_holds(c)? || self.clean_merge(c, parents)? {
-                return Ok(());
-            }
-            let mut paths = BTreeSet::new();
-            for p in parents {
-                paths.extend(self.env.diff_paths(p, c)?);
-            }
-            paths
-        } else {
-            if self.own_holds(c)? {
-                return Ok(());
-            }
-            let paths = self.env.commit_paths(c)?.0;
-            if paths.is_empty() || self.graph_only(&paths) {
-                return Ok(());
-            }
-            paths
-        };
-        out.uncovered.push(Uncovered::with_paths(
-            c,
-            Why::FastForward,
-            paths.into_iter().collect(),
-            Note::MergeUnchecked,
-        ));
-        Ok(())
-    }
-
-    /// The landing that brought `head` into `at` (R1): the merge
-    /// [`Env::entry_merge`] finds on `at`'s first-parent line, followed
-    /// into the merged side while that side is a landed wave receipt's
-    /// head (main took the wave through a wrapper merge). `None` when
-    /// `head` is on `at`'s first-parent line itself: a cover only.
-    fn landing_of(&mut self, head: &str, at: &str) -> Result<Option<Found>, EntryError> {
-        let Some((entry, first, side)) = self.env.entry_merge(head, at)? else {
-            return Ok(None);
-        };
-        let mut landing = Landing {
-            merge: entry.clone(),
-            first: first.clone(),
-            side,
-        };
-        let mut receipts = Vec::new();
-        let mut chain = vec![landing.clone()];
-        for _ in 0..DEPTH {
-            self.landed_receipts()?;
-            let Some(receipt) = self
-                .receipts
-                .iter()
-                .flatten()
-                .find(|r| r.head.eq_ignore_ascii_case(&landing.side))
-            else {
-                break;
-            };
-            match self.env.entry_merge(head, &landing.side)? {
-                Some((merge, first, side)) => {
-                    landing = Landing { merge, first, side };
-                    chain.push(landing.clone());
-                    receipts.push(receipt.seq);
-                }
-                None => break,
-            }
-        }
-        Ok(Some(Found {
-            landing,
-            chain,
-            entry,
-            entry_first: first,
-            receipts,
-        }))
-    }
-
-    /// R2: each commit the landing's side brought that its first parent
-    /// lacks (`rev-list H ^M1`), covered only by one of the task's closed
-    /// rounds, another node's clean closed round, a merge that is a clean
-    /// remerge, or a landed attested fix of the task. A commit that isn't
-    /// a merge and changed nothing brings nothing; a merge is judged by
-    /// its remerge, never by its first-parent diff (an `-s ours` merge
-    /// changed nothing against its first parent).
-    fn residue(
-        &mut self,
-        first: &str,
-        side: &str,
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        self.residue_arms(&[first], side, out)
-    }
-
-    /// [`Self::residue`] over the union of `side ^first` for each of
-    /// `firsts` (as `H ^arrival ∪ H ^B` above): one range read per arm,
-    /// each commit judged once, under the first arm that lists it and
-    /// with that arm's lower bound for the other nodes' covers.
-    fn residue_arms(
-        &mut self,
-        firsts: &[&str],
-        side: &str,
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        let mut seen = BTreeSet::new();
-        for first in firsts {
-            let Some(brought) = self.env.range_commits(first, side, false)? else {
-                out.uncovered
-                    .push(Uncovered::unnamed(side, Why::Residue, Note::Unread));
-                return Ok(());
-            };
-            for (c, parents) in brought {
-                if seen.insert(c.clone()) {
-                    self.residue_commit(first, c, parents, out)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// One commit `c` (with `parents`) a landing's side brought that
-    /// `first` lacks, judged by R2's covers ([`Self::residue`]).
-    fn residue_commit(
-        &mut self,
-        first: &str,
-        c: String,
-        parents: Vec<String>,
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        if self.own_holds(&c)? || self.attested.contains(&c) || self.others_hold(&c, Some(first))? {
-            return Ok(());
-        }
-        let paths: BTreeSet<String> = if parents.len() > 1 {
-            if self.clean_merge(&c, &parents)? {
-                return Ok(());
-            }
-            let mut paths = BTreeSet::new();
-            for p in &parents {
-                paths.extend(self.env.diff_paths(p, &c)?);
-            }
-            paths
-        } else {
-            let paths = self.env.commit_paths(&c)?.0;
-            if paths.is_empty() {
-                return Ok(());
-            }
-            paths
-        };
-        // An octopus whose tree matches its parents names none (F5).
-        out.uncovered.push(Uncovered::with_paths(
-            &c,
-            Why::Residue,
-            paths.into_iter().collect(),
-            Note::MergeUnchecked,
-        ));
-        Ok(())
-    }
-
-    /// The lane's own commits a landing brought, with their parents: those
-    /// on its merged side's first-parent line that its first parent lacks,
-    /// which re-verify reads (R6).
-    fn own_line(&self, l: &Landing) -> Result<Vec<(String, Vec<String>)>, EntryError> {
-        Ok(self
-            .env
-            .range_commits(&l.first, &l.side, true)?
-            .unwrap_or_default())
-    }
-
-    /// F9: the parents of merge `l` that it wasn't followed through,
-    /// past its first, each with its residue judged against `l`'s first
-    /// parent (R2), so a merge with more than two parents covers none of
-    /// its sides by landing another. Returns all of `l`'s parents, or
-    /// `None` with `l` uncovered when they can't be read.
-    fn other_sides(
-        &mut self,
-        l: &Landing,
-        out: &mut LandingResidue,
-    ) -> Result<Option<Vec<String>>, EntryError> {
-        let parents = self
-            .env
-            .range_commits(&l.first, &l.merge, true)?
-            .and_then(|line| {
-                line.into_iter()
-                    .find(|(c, _)| c.eq_ignore_ascii_case(&l.merge))
-            })
-            .map(|(_, parents)| parents);
-        let Some(parents) = parents.filter(|p| p.len() > 1) else {
-            out.uncovered
-                .push(Uncovered::unnamed(&l.merge, Why::Residue, Note::Unread));
-            return Ok(None);
-        };
-        for side in &parents[1..] {
-            if !side.eq_ignore_ascii_case(&l.side) {
-                self.residue(&l.first, side, out)?;
-            }
-        }
-        Ok(Some(parents))
-    }
-
-    /// R3: the landing merge, with `parents`, is a clean remerge, or a
-    /// receipt holds it. A merge with more than two parents has no
-    /// remerge: it's clean only when it differs from none of them (F9).
-    /// Its paths are those it resolved differently from both parents, or,
-    /// when it kept its first parent whole (`-s ours`), those it differs
-    /// from the side in, or, when it kept the side whole, those it differs
-    /// from the first parent in; with more parents, those it differs from
-    /// any of them in.
-    fn resolution(
-        &mut self,
-        l: &Landing,
-        parents: &[String],
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        if self.receipt_holds(&l.merge)? {
-            return Ok(());
-        }
-        if parents.len() > 2 {
-            let mut paths = BTreeSet::new();
-            for p in parents {
-                paths.extend(self.env.diff_paths(p, &l.merge)?);
-            }
-            if !paths.is_empty() {
-                out.uncovered.push(Uncovered::with_paths(
-                    &l.merge,
-                    Why::Resolution,
-                    paths.into_iter().collect(),
-                    Note::MergeUnchecked,
-                ));
-            }
-            return Ok(());
-        }
-        if self.clean_merge(&l.merge, parents)? {
-            return Ok(());
-        }
-        let ours = self.env.diff_paths(&l.first, &l.merge)?;
-        let theirs = self.env.diff_paths(&l.side, &l.merge)?;
-        let mut paths: Vec<String> = ours.intersection(&theirs).cloned().collect();
-        if paths.is_empty() {
-            paths = theirs.into_iter().collect();
-        }
-        if paths.is_empty() {
-            paths = ours.into_iter().collect();
-        }
-        out.uncovered.push(Uncovered::with_paths(
-            &l.merge,
-            Why::Resolution,
-            paths,
-            Note::MergeUnchecked,
-        ));
-        Ok(())
-    }
-
-    /// R4: a commit on `at`'s first-parent line after a landing that
-    /// touched a landed path is covered only when a landed receipt holds
-    /// it ([`crate::wave_receipt::Receipt::holds`]), every path it changed
-    /// is under the graph root, or it is a merge that is a clean remerge.
-    /// Otherwise it's `main_unattributed`, with the landed paths it
-    /// touched. A fast-forward landing's later commits are judged by
-    /// [`Self::after_fast_forward`] instead.
-    fn main_commit(
-        &mut self,
-        c: &str,
-        parents: &[String],
-        landed: &BTreeSet<String>,
-        out: &mut LandingResidue,
-    ) -> Result<(), EntryError> {
-        let paths = self.env.commit_paths(c)?.0;
-        let touched: Vec<String> = paths.intersection(landed).cloned().collect();
-        if touched.is_empty()
-            || self.graph_only(&paths)
-            || self.receipt_holds(c)?
-            || (parents.len() > 1 && self.clean_merge(c, parents)?)
-        {
-            return Ok(());
-        }
-        out.uncovered.push(Uncovered::with_paths(
-            c,
-            Why::MainUnattributed,
-            touched,
-            Note::MergeUnchecked,
-        ));
-        Ok(())
-    }
-
-    /// Every path is under the graph store's folder.
-    fn graph_only(&self, paths: &BTreeSet<String>) -> bool {
-        match self.env.graph_root() {
-            Some(root) => !paths.is_empty() && paths.iter().all(|p| p.starts_with(&root)),
-            None => false,
-        }
-    }
-
-    /// A two-parent merge whose every path that differs from either
-    /// parent is a clean remerge ([`Env::clean_remerge`]).
-    fn clean_merge(&self, c: &str, parents: &[String]) -> Result<bool, EntryError> {
-        let [first, side] = parents else {
-            return Ok(false);
-        };
-        let mut paths = self.env.diff_paths(first, c)?;
-        paths.extend(self.env.diff_paths(side, c)?);
-        if paths.is_empty() {
-            return Ok(true);
-        }
-        let paths: Vec<String> = paths.into_iter().collect();
-        self.env.clean_remerge(c, &paths)
-    }
-
-    /// One of the task's closed rounds holds `c`: in its head's history,
-    /// not in its base's.
-    fn own_holds(&mut self, c: &str) -> Result<bool, EntryError> {
-        for r in self.own {
-            if self.env.contains(c, &r.head)? && !self.env.contains(c, &r.base)? {
-                self.used_rounds
-                    .insert((self.node_uuid.into(), r.id.clone()));
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Another node's clean closed round holds `c`, found by the rounds'
-    /// ranges alone. With `first`, a round whose head `first` already
-    /// holds is skipped: it can't hold a commit `first` lacks.
-    fn others_hold(&mut self, c: &str, first: Option<&str>) -> Result<bool, EntryError> {
-        if self.others.is_none() {
-            self.others = Some(other_clean_rounds(self.ledger, self.node_uuid, self.env)?);
-        }
-        for r in self.others.iter().flatten() {
-            if let Some(first) = first
-                && self.env.contains(&r.head, first)?
-            {
-                continue;
-            }
-            if self.env.contains(c, &r.head)? && !self.env.contains(c, &r.base)? {
-                self.used_rounds.insert((r.uuid.clone(), r.id.clone()));
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// A recorded wave receipt whose head a main tip holds (the wave
-    /// landed) holds `c` ([`crate::wave_receipt::Receipt::holds`]: on its
-    /// head's first-parent line after its base, or listed), whatever `c`'s
-    /// message says. R3 and R4 only: a receipt covers no residue (R2).
-    fn receipt_holds(&mut self, c: &str) -> Result<bool, EntryError> {
-        self.landed_receipts()?;
-        for r in self.receipts.iter().flatten() {
-            if r.holds(c, self.env)? {
-                self.used_receipts.insert(r.seq);
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The recorded wave receipts whose head a main tip holds, read once.
-    fn landed_receipts(&mut self) -> Result<(), EntryError> {
-        if self.receipts.is_some() {
-            return Ok(());
-        }
-        let tips = self.main_tips();
-        let mut landed = Vec::new();
-        for r in crate::wave_receipt::all_receipts(self.ledger)? {
-            for tip in &tips {
-                if self.env.contains(&r.head, tip)? {
-                    landed.push(r);
-                    break;
-                }
-            }
-        }
-        self.receipts = Some(landed);
-        Ok(())
-    }
-
-    /// The main ref's tips, read once; none when it can't be read, which
-    /// lands no wave.
-    fn main_tips(&mut self) -> Vec<String> {
-        self.main_tips
-            .get_or_insert_with(|| self.env.main_tips().ok().flatten().unwrap_or_default())
-            .clone()
-    }
 }
 
 /// Other nodes' clean closed rounds. A pruned base or head leaves no
@@ -1122,4 +501,57 @@ fn other_clean_rounds(
         }
     }
     Ok(out)
+}
+
+/// All-parent preflight. Reuse the landing judge's residue covers, with no
+/// receipt, graph-only exemption or landed attestation credited here.
+pub(super) fn pending_gap(
+    env: &dyn Env,
+    ledger: &Connection,
+    entries: &[super::Entry],
+    reviewed: &str,
+    at: &str,
+    base: &str,
+    fixes: &BTreeSet<String>,
+) -> Result<Option<String>, EntryError> {
+    let own = present_rounds(super::rounds::rounds_in(entries, true), env)?;
+    let witnesses = Witnesses::new();
+    let empty = BTreeSet::new();
+    let mut judge = Judge::new(env, ledger, &entries[0].node.uuid, &own, &witnesses, &empty);
+    let mut out = LandingResidue::default();
+    let Some(walk) = env.range_commits(reviewed, at, false)? else {
+        return Ok(Some(at.into()));
+    };
+    let mut unseen = fixes.clone();
+    for (commit, parents) in walk {
+        if env.contains(&commit, base)? {
+            continue;
+        }
+        if unseen.remove(&commit) {
+            let graph = env.graph_root().unwrap_or_else(|| ".mdkg/".into());
+            // A merge may drop a graph change from a side parent while
+            // leaving the first parent's graph tree byte-identical.
+            let paths = if parents.len() > 1 {
+                let mut changed = BTreeSet::new();
+                for parent in &parents {
+                    changed.extend(env.diff_paths(parent, &commit)?);
+                }
+                changed
+            } else {
+                env.commit_paths(&commit)?.0
+            };
+            if paths
+                .iter()
+                .any(|p| p.starts_with(&graph) || p.starts_with(".mdkg/"))
+            {
+                return Ok(Some(commit));
+            }
+            continue;
+        }
+        judge.residue_commit(base, commit, parents, &mut out)?;
+        if let Some(row) = out.uncovered.pop() {
+            return Ok(Some(row.commit));
+        }
+    }
+    Ok(unseen.into_iter().next())
 }

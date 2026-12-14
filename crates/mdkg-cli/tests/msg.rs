@@ -379,9 +379,15 @@ fn a_named_watch_resumes_where_it_stopped_and_gets_the_mail_sent_meanwhile() {
     assert_eq!(code, 0, "{out}");
     let (seqs, cursor) = waited(&out);
     assert_eq!((seqs, cursor), (vec![first], first));
-    // Handled through `cursor`: kept, and nothing newer yet.
+    // Handled through `cursor`: kept, and nothing newer yet. Sending mail
+    // does not provision a doorbell, so these no-mark watches fall back to
+    // polling without creating a wake directory (B7 R1).
+    let polling_timeout = (
+        6,
+        vec!["msg.wait_timeout".into(), "msg.wake_polling".into()],
+    );
     let (code, out) = watch(3, Some(cursor));
-    assert_eq!((code, codes(&out)), (6, vec!["msg.wait_timeout".into()]));
+    assert_eq!((code, codes(&out)), polling_timeout, "{out}");
     // The watch is down while two more arrive.
     let second = note_to_b(&wa, 4, "two");
     let third = note_to_b(&wa, 5, "three");
@@ -406,7 +412,7 @@ fn a_named_watch_resumes_where_it_stopped_and_gets_the_mail_sent_meanwhile() {
         9,
         &["msg", "wait", "--watch", "w", "--timeout", "0", "--no-mark"],
     );
-    assert_eq!((code, codes(&out)), (6, vec!["msg.wait_timeout".into()]));
+    assert_eq!((code, codes(&out)), polling_timeout, "{out}");
 
     // A position past the newest message, a bad name, and a kept position
     // under --read-only are refused; a read-only resume still reads.
@@ -2195,8 +2201,7 @@ fn names_ids_and_room_threads_cant_be_forged() {
 
 /// A valid help hint for `msg`/`room` parse errors; a folder-name actor that
 /// isn't a valid mailbox is told why; a role can't be claimed under a name
-/// that isn't a mailbox; `room leave` refuses a name that isn't a member
-/// (round 6).
+/// that isn't a mailbox; `room leave` refuses a name that isn't a member.
 #[test]
 fn round_5_hints_and_names() {
     let (dir, wa, _wb) = two_worktrees();
@@ -4546,7 +4551,7 @@ fn reads_and_acks_echo_nothing_and_stay_bounded() {
     assert!(!out.to_string().contains("made-up-marker"), "{out}");
 }
 
-/// Review round 3 of audit-core: a body can't drive a human's terminal,
+/// A body can't drive a human's terminal,
 /// and `import:` ids and contexts are reserved for imports.
 #[test]
 fn bodies_are_escaped_and_import_ids_reserved() {
@@ -7129,7 +7134,9 @@ fn send_here(store: &mut mdkg_coord_sqlite::Store, id: &str) {
 fn a_wait_wakes_on_the_doorbell_at_p99_within_100_ms() {
     let (_dir, _wa, wb) = short_two_worktrees();
     let path = shared_store(&wb);
-    ok(&wb, "b", 1, &["msg", "inbox"]);
+    // A marking wait provisions the doorbell that the no-mark waits reuse.
+    let (code, out) = run(&wb, "b", 1, &["msg", "wait", "--timeout", "0"]);
+    assert_eq!(code, 6, "{out}");
     let mut store =
         mdkg_coord_sqlite::Store::open_with(&path, TTL, mdkg_coord_sqlite::Upgrade::Allow)
             .expect("store");
@@ -8936,7 +8943,7 @@ fn level_triggered_wait_prioritizes_urgent_floors_cursor_and_preserves_edge_mode
     assert_eq!(inbox_parked["data"]["messages"][0]["overdueAgeSecs"], 990);
 }
 
-/// FB-1 R3: lazy read-time overdue age via `mail.unacked_alert_secs` across
+/// Lazy read-time overdue age via `mail.unacked_alert_secs` across
 /// boundary (`>`), clock skew, CLI text & JSON parity on both `msg inbox` and
 /// `msg wait`, layer precedence (`user < project < config.local.json`), `0`/`null`
 /// disable, and sanitized `config.invalid` warning fallback without raw echo.

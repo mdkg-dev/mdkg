@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mdkg_coord_sqlite::Store;
+use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::{ErrorKind, GraphError};
 use mdkg_ops::{
@@ -64,14 +65,14 @@ pub struct CallInputs {
     /// status run in a graph checkout that needs repair, whose config
     /// can't be trusted. `None` (the default) reads it.
     pub config_unread: Option<String>,
-    /// Optional cancellation for a call that waits (a long poll).
+    /// Optional cancellation for a read call.
     /// Call [`crate::sub::cancel`] to set the flag and wake the waiter.
     /// The cancelled call answers `api.draining`. Serve cancels when the
     /// client goes away or serve stops, and MCP cancels at the client's
-    /// request. With `None` (the default), the wait has no external cancel.
+    /// request. With `None` (the default), the call has no external cancel.
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Optional deadline for a call that waits before returning readiness
-    /// (such as K8's idle-WAL watch open loop, N4). When the deadline passes
+    /// (such as the idle-WAL watch open loop). When the deadline passes
     /// before readiness, the open returns `api.draining`. `None` (the default)
     /// waits until ready or cancelled.
     pub deadline: Option<std::time::Instant>,
@@ -398,6 +399,14 @@ impl Call {
         &self.inputs.env
     }
 
+    /// Whether the interface cancelled this call.
+    pub fn cancelled(&self) -> bool {
+        self.inputs
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     /// The W3C `traceparent` the records this call appends carry, in
     /// place of any this process has: its interface's choice, since one
     /// process may serve many callers. The CLI's is its `--traceparent`
@@ -500,16 +509,7 @@ impl Call {
         }
     }
 
-    /// The store at [`Call::folder_store_path`], opened under the call's
-    /// switches as its graph's store is: for queries only when read-only
-    /// (`None` when there's no store yet), else upgraded only when the
-    /// call's options allow it.
-    pub(crate) fn open_folder_store(&self) -> Result<Option<Store>, GraphError> {
-        self.open_store_at(&self.folder_store_path()?)
-    }
-
-    /// The store at `store`, opened under the call's switches as
-    /// [`Call::open_folder_store`] opens its folder's.
+    /// The store at `store`, opened under the call's switches.
     pub(crate) fn open_store_at(&self, store: &Path) -> Result<Option<Store>, GraphError> {
         let (options, lease_ttl_ms) = match &self.scope {
             CallScope::Graph(graph) => (graph.options, graph.lease_ttl_ms),
@@ -609,10 +609,10 @@ impl Call {
                     crate::kernel::TIP_READS.join(" and ")
                 ),
             )
-            .with_hint(
-                "bind the graph cache at the tip instead (Graph::bind_current_files), or run \
-                 the read through the CLI, which catches the cache up",
-            ));
+            .with_hint(format!(
+                "bind the graph files with Graph::bind_call_files, or run `{BIN} status` \
+                 to refresh the cache before using Graph::bind_current_files"
+            )));
         }
         self.graph()?.files()
     }
@@ -869,6 +869,31 @@ impl Call {
         graph.with_store_for_read(snap, read)
     }
 
+    /// Runs `read` on the store at `path` for a report or a preview: on
+    /// the store the snapshot preflight opened for this operation when
+    /// there is one ([`Self::take_snapshot`]), else through
+    /// [`Store::with_read_only`]. An idle WAL store is read immutably
+    /// unless writes are forbidden, when the caller gets `ReadIdleWal`.
+    /// `Ok(None)` when there's no store, or no coordinator in the file, as
+    /// [`Store::open_read_only`] finds. `read` may run more than once on
+    /// contention, so it keeps nothing from an earlier run. A refusal to
+    /// open names `root`, as the handlers' own opens did.
+    pub(crate) fn read_store_at<T>(
+        &self,
+        path: &Path,
+        root: Option<&Path>,
+        mut read: impl FnMut(&mut Store) -> Result<T, GraphError>,
+    ) -> Result<Option<T>, GraphError> {
+        if let Some(store) = self.take_snapshot(path) {
+            return store.map(|mut store| read(&mut store)).transpose();
+        }
+        // The read's own outcome is the probe's value, so a retry drops a
+        // discarded attempt's error with the attempt.
+        Store::with_read_only(path, |store| Ok(read(store)))
+            .map_err(|e| crate::store::store_error_in(e, root))?
+            .transpose()
+    }
+
     /// [`run`](Self::run) for a linked host that holds the typed request
     /// and keeps the typed reply (to print it as text, say): the registry
     /// handler of the operation `op` names is given `req` as its request in
@@ -929,10 +954,12 @@ impl Call {
     /// they're judged. A person also cancels queue items, someone else's
     /// claim included ([`crate::queue::cancel`]), and records a wave's
     /// receipt, which refuses one inside a turn ([`crate::code_main::wave`]).
+    /// Session transitions check the person’s request in the handler:
+    /// only abandonment outside a turn qualifies.
     pub(crate) fn acts<T>(&self, op: &OpSpec) -> Result<(), Report<T>> {
         let person = crate::actor::is_person(&self.ctx.actor);
         if is_mail(op)
-            || (person && (is_ledger(op) || matches!(op.name, "queue.cancel" | "main.wave")))
+            || (person && (is_ledger(op) || matches!(op.name, "queue.cancel" | "main.wave" | "session.transition")))
             // Config metadata uses no actor. A config change checks its
             // actor itself, only when it writes: a dry run takes no lease
             // and records nothing.
@@ -1068,6 +1095,11 @@ pub fn unidentified_person_refusal(
         (
             "a person's ledger operations aren't served on loopback",
             "make them over the local socket or with the mdkg CLI",
+        )
+    } else if op.name == "session.transition" {
+        (
+            "a person's abandonment requires an identifiable caller",
+            "use the local socket or the mdkg CLI outside a turn",
         )
     } else if op.name == "msg.send" {
         (
@@ -1209,6 +1241,59 @@ mod tests {
         for name in ["msg.send", "goal.current", "node.new"] {
             assert!(!is_ledger(op(name)), "{name}");
         }
+    }
+
+    /// A read whose first attempt failed and was discarded (a
+    /// writer woke the store during it) gives the retry's outcome. The
+    /// writer here also empties the store, so the retry finds no
+    /// coordinator in it: `Ok(None)`, never the discarded attempt's error.
+    #[test]
+    fn a_discarded_reads_error_goes_with_its_attempt() {
+        use std::path::Path;
+        let dir =
+            std::env::temp_dir().join(format!("mdkg-api-b3-f3-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
+        std::fs::write(
+            dir.join(".mdkg/config.json"),
+            r#"{"schema_version":3,"format_version":"0.7","graph_id":"0192f3a0-0000-7000-8000-0000000000b3","workspaces":{"root":{"path":".","enabled":true,"mdkg_dir":".mdkg"}}}"#,
+        )
+        .unwrap();
+        crate::test_git::init(&dir, "main");
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let graph = crate::Kernel::new(crate::Options::default())
+            .open(&dir, crate::OpenOptions::default())
+            .unwrap();
+        let call = graph.call(crate::Caller::this_process()).unwrap();
+        let store = dir.join("other.sqlite");
+        drop(mdkg_coord_sqlite::Store::open(&store, 1000).unwrap());
+        let sides = |path: &Path| {
+            ["-wal", "-shm"].map(|end| {
+                let mut side = path.as_os_str().to_owned();
+                side.push(end);
+                Path::new(&side).exists()
+            })
+        };
+        assert_eq!(sides(&store), [false, false], "an idle store");
+        let mut writer = None;
+        let mut attempts = 0;
+        let read = call.read_store_at(&store, None, |_| {
+            attempts += 1;
+            let conn = rusqlite::Connection::open(&store).unwrap();
+            conn.execute_batch(
+                "PRAGMA writable_schema = ON; DELETE FROM sqlite_master; \
+                 PRAGMA writable_schema = OFF;",
+            )
+            .unwrap();
+            writer = Some(conn);
+            Err::<(), _>(crate::GraphError::usage(
+                mdkg_format::Code::UsageInvalidArguments,
+                "the first attempt's error",
+            ))
+        });
+        assert_eq!(attempts, 1, "the retry found no coordinator to read");
+        assert!(matches!(read, Ok(None)), "the retry's outcome: {read:?}");
+        drop(writer);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]

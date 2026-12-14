@@ -25,6 +25,8 @@ use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod overlap;
+
 const NODE_A: &str = "task-0192f3a4-0000-7000-8000-00000000c104";
 
 #[test]
@@ -285,6 +287,8 @@ impl Drop for Scratch {
 /// A line of history, c1 ← c2 ← c3, plus a side commit s1 off c1, and
 /// `role:review` held by `rev2`.
 struct Fake {
+    terms: &'static str,
+    round_terms: [RequirementKey; 3],
     parents: BTreeMap<&'static str, Option<&'static str>>,
     /// Commit -> the paths it changed.
     paths: BTreeMap<&'static str, Vec<&'static str>>,
@@ -355,6 +359,8 @@ impl Fake {
         parents.insert("c3", Some("c2"));
         parents.insert("e1", Some("c1"));
         Fake {
+            terms: "original",
+            round_terms: ["R1", "R2", "R3"].map(requirement),
             parents,
             paths: BTreeMap::new(),
             trees: BTreeMap::new(),
@@ -410,6 +416,18 @@ impl Fake {
 }
 
 impl Env for Fake {
+    fn round_requirements(&self) -> Option<&[RequirementKey]> {
+        Some(&self.round_terms)
+    }
+
+    fn requirement_digest(
+        &self,
+        _node: &NodeLink,
+        requirement: &str,
+    ) -> Result<Option<String>, EntryError> {
+        Ok((!self.terms.is_empty()).then(|| format!("{requirement}-{}", self.terms)))
+    }
+
     fn routing_mailboxes(&self) -> Result<Vec<String>, EntryError> {
         Ok(self.routing.iter().map(|m| m.to_string()).collect())
     }
@@ -650,6 +668,13 @@ fn op(json: Value) -> Op {
 
 fn node(id: &str) -> NodeLink {
     NodeLink::of(id).expect("node")
+}
+
+pub(super) fn requirement(id: &str) -> RequirementKey {
+    RequirementKey {
+        id: id.into(),
+        digest: format!("{id}-original"),
+    }
 }
 
 /// Applies `json` on NODE_A as `actor` of `class` at `now`.
@@ -2199,8 +2224,12 @@ fn the_requirement_reader_reads_states_and_never_creates_a_store() {
     let before = std::fs::read(&path).expect("store");
     let reader = RequirementStateReader::open_at(&path).expect("reader");
     let states = reader.states(".mdkg", NODE_A).expect("states");
-    assert_eq!(states.get("R1").map(String::as_str), Some("met"));
-    assert_eq!(states.get("R2").map(String::as_str), Some("waived"));
+    assert_eq!(states["R1"].state, "met");
+    assert_eq!(states["R2"].state, "waived");
+    assert_eq!(states["R1"].digest.as_deref(), Some("R1-original"));
+    let all = reader.states_all().expect("all");
+    let key = (String::from(".mdkg"), node(NODE_A).uuid);
+    assert_eq!(all[&key], states);
     assert_eq!(states.get("R3"), None, "another graph's state");
     assert_eq!(reader.states("B/.mdkg", NODE_A).expect("b").len(), 1);
     assert!(
@@ -3574,9 +3603,340 @@ fn the_final_round_among_many_takes_one_history_read() {
     assert_eq!(env.checks.get(), 0, "no per-head ancestry check");
 }
 
-/// The settle evaluates the gate inside the settling
-/// transaction; a failing gate writes nothing, a passing one appends
-/// `ledger.settle` with what it checked.
+#[test]
+fn stale_settle() {
+    let dir = Scratch::new("stale-settle");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    let link = node(NODE_A);
+    let reqs = [requirement("R1")];
+    let at = sha("c3");
+    let settle = Settle {
+        node: &link,
+        requirements: &reqs,
+        at: &at,
+        revision: "first",
+        changeset: None,
+        reason: None,
+    };
+    let op = json!({"op": "req", "req": "R1", "state": "waived", "text": "later"});
+    run(&mut s, "human:person", Person, op.clone()).expect("waiver");
+    let tx = s.conn.transaction().expect("tx");
+    settle_in(&tx, "worker", &settle, &env).expect("settle");
+    tx.commit().expect("commit");
+    let past = s.ledger_settles(&link).expect("receipt");
+    let mut changed = reqs.clone();
+    changed[0].digest = "R1-edited".into();
+    let next = Settle {
+        requirements: &changed,
+        revision: "second",
+        ..settle
+    };
+    for candidate in [&next, &settle] {
+        if candidate.revision == "first" {
+            // A legacy row has no binding even when its id matches.
+            s.conn
+                .execute(
+                    "UPDATE entries SET data = json_remove(data, '$.requirement_digest')",
+                    [],
+                )
+                .expect("legacy");
+        }
+        let tx = s.conn.transaction().expect("tx");
+        let Err(SettleError::Gate(g)) = settle_in(&tx, "worker", candidate, &env) else {
+            panic!("expected stale verdict to block settlement");
+        };
+        assert_eq!(g.failures[0].items, ["R1"]);
+        tx.rollback().expect("rollback");
+        assert_eq!(s.ledger_settles(&link).expect("history"), past);
+        let section = s
+            .ledger_section(&link, candidate.requirements)
+            .expect("read");
+        assert!(
+            section
+                .expect("ledger")
+                .contains("- R1 unverified (stale waived")
+        );
+    }
+    env.terms = "edited";
+    let mut fresh = op;
+    fresh["text"] = json!("accepted the edit");
+    run_env(&mut s, &env, "human:person", Person, fresh).expect("fresh waiver");
+    let tx = s.conn.transaction().expect("tx");
+    settle_in(&tx, "worker", &next, &env).expect("settle");
+    tx.commit().expect("commit");
+    let records = s.ledger_settles(&link).expect("receipts");
+    assert_eq!(records[1], past[0]);
+    assert_eq!(
+        records[0]["requirements"][0]["requirement_digest"],
+        "R1-edited"
+    );
+    s.verify_log().expect("intact history");
+}
+
+#[test]
+fn audit_terms() {
+    let dir = Scratch::new("audit-terms");
+    let mut s = dir.store();
+    let link = node(NODE_A);
+    for req in ["R1", "R2"] {
+        let op = json!({"op": "req", "req": req, "state": "waived", "text": "later"});
+        run(&mut s, "human:person", Person, op).expect("waived");
+    }
+    let issue = json!({"op": "add", "kind": "issue", "title": "defer", "requirement": ["R1"]});
+    run(&mut s, "worker", Worker, issue).expect("issue");
+    let mut env = Fake::new();
+    env.terms = "changed";
+    let accept = json!({"op": "residual", "entry": "I1", "text": "new scope"});
+    run_env(&mut s, &env, "human:person", Person, accept).expect("accepted");
+    let keys = [RequirementKey {
+        id: "R1".into(),
+        digest: "R1-changed".into(),
+    }];
+    let section = s
+        .ledger_section(&link, &keys)
+        .expect("section")
+        .expect("text");
+    assert!(section.contains("- R1 unverified (stale waived R1-original)"));
+    assert!(section.contains("- R2 waived (retired R2-original)"));
+    let settle = Settle {
+        node: &link,
+        requirements: &keys,
+        at: &sha("c3"),
+        revision: "second",
+        changeset: None,
+        reason: None,
+    };
+    let tx = s.conn.transaction().expect("tx");
+    settle_in(&tx, "worker", &settle, &env).expect("residual covers new terms");
+    tx.commit().expect("commit");
+    let records = s.ledger_settles(&link).expect("receipts");
+    let rows = &records[0]["requirements"];
+    assert_eq!(rows[0]["state"], "unverified");
+    assert_eq!(rows[0]["requirement_digest"], "R1-changed");
+    for (i, status) in [(1, "stale"), (2, "retired")] {
+        assert_eq!(rows[i]["status"], status);
+        assert_eq!(rows[i]["state"], "waived");
+        assert_eq!(rows[i]["requirement_digest"], format!("R{i}-original"));
+    }
+}
+
+#[test]
+fn verdict_retry() {
+    let dir = Scratch::new("verdict-binding");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    round(&mut s, "c1", "c3", "request");
+    let verdict = json!({"op": "review.verdict", "req": "R1", "state": "met", "at": "c3"});
+    let apply = |s: &mut Store, env: &Fake| {
+        run_env(s, env, "rev", Reviewer, verdict.clone())
+            .expect("verdict")
+            .changed
+    };
+    assert_eq!(apply(&mut s, &env).len(), 2);
+    assert!(apply(&mut s, &env).is_empty());
+    env.terms = "edited";
+    let mut fresh = verdict.clone();
+    fresh["text"] = json!("reviewed the edit");
+    let changed = run_env(&mut s, &env, "rev", Reviewer, fresh.clone());
+    assert!(matches!(changed, Err(EntryError::StaleRequirement { .. })));
+    let close = json!({"op": "review.complete", "round": "V1",
+        "range": "c1..c3", "verdict": "clean"});
+    run_env(&mut s, &env, "rev", Reviewer, close).expect("close");
+    env.round_terms[0].digest = "R1-edited".into();
+    open_from(&mut s, &env, "orchestrator", &["rev"], "m2", ("c1", "c3"));
+    // Someone else has already reached the same conclusion on the edit.
+    run_env(
+        &mut s,
+        &env,
+        "human:person",
+        Person,
+        json!({"op": "req", "req": "R1", "state": "met"}),
+    )
+    .expect("independent verdict");
+    let replay = run_env(&mut s, &env, "rev", Reviewer, verdict.clone());
+    assert!(matches!(replay, Err(EntryError::StaleRequirement { .. })));
+    run_env(&mut s, &env, "rev", Reviewer, fresh.clone()).expect("new review");
+    // An older round with no snapshot cannot authorize even a first verdict.
+    let legacy = "UPDATE entries SET data = json_remove(data, '$.requirement_digests')
+                  WHERE entry_id = 'V2'";
+    assert_eq!(s.conn.execute(legacy, []).expect("legacy round"), 1);
+    let mut other = verdict;
+    other["req"] = json!("R2");
+    let first = run(&mut s, "rev", Reviewer, other);
+    assert!(matches!(first, Err(EntryError::StaleRequirement { .. })));
+    env.terms = "again";
+    let replay = run_env(&mut s, &env, "rev", Reviewer, fresh);
+    assert!(matches!(replay, Err(EntryError::StaleRequirement { .. })));
+    let sql = "SELECT json_extract(l.record, '$.body.snapshot.requirement_digest')
+               FROM entry_events ev JOIN log l ON l.seq = ev.log_seq
+               WHERE ev.entry_id = 'R1' ORDER BY ev.seq";
+    let mut stmt = s.conn.prepare(sql).expect("query");
+    let history = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .expect("digests")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("snapshots");
+    let old = "R1-original";
+    let next = "R1-edited";
+    assert_eq!(history, [old, old, next, next]);
+}
+
+#[test]
+fn req_replay() {
+    for state in ["met", "waived"] {
+        let dir = Scratch::new("req-replay");
+        let mut s = dir.store();
+        let mut env = Fake::new();
+        let mut op = json!({"op": "req", "req": "R1", "state": state, "text": "ok"});
+        run_env(&mut s, &env, "human:person", Person, op.clone()).expect("first");
+        env.terms = "new";
+        let result = run_env(&mut s, &env, "human:person", Person, op.clone());
+        assert!(matches!(result, Err(EntryError::StaleRequirement { .. })));
+        assert_eq!(entry_a(&s, "R1").requirement_digest(), Some("R1-original"));
+        op["text"] = json!("reviewed again");
+        run_env(&mut s, &env, "human:person", Person, op).expect("fresh");
+        assert_eq!(entry_a(&s, "R1").requirement_digest(), Some("R1-new"));
+    }
+}
+
+#[test]
+fn receipt_replay() {
+    let dir = Scratch::new("receipt-binding");
+    let mut s = dir.store();
+    let tx = s.conn.transaction().expect("tx");
+    let link = node(NODE_A);
+    let op = op(json!({"op": "req", "req": "R1", "state": "met"}));
+    let relay = |env: &Fake, message: &str| -> Result<usize, EntryError> {
+        let change = Change {
+            op: &op,
+            actor: "coordinator",
+            class: Coordinator,
+            node: Some(&link),
+            message: Some(message),
+            turn: None,
+            now_ms: 1,
+        };
+        let mut changed = Vec::new();
+        super::reqs::req_change(
+            &tx,
+            &link,
+            "R1",
+            ReqState::Met,
+            Some(sha("c3")),
+            None,
+            Some(&json!({"reviewer": "rev", "message": message})),
+            &change,
+            env,
+            &mut changed,
+        )?;
+        Ok(changed.len())
+    };
+    let mut env = Fake::new();
+    assert_eq!(relay(&env, "m1").expect("first"), 2);
+    assert_eq!(relay(&env, "m1").expect("retry"), 0);
+    env.terms = "edited";
+    assert!(matches!(relay(&env, "m1"), Err(EntryError::BadOp(_))));
+    assert_eq!(relay(&env, "m2").expect("fresh verdict"), 1);
+    env.terms = "";
+    relay(&env, "old").expect("unbound receipt");
+    env.terms = "new";
+    let error = relay(&env, "old").expect_err("legacy replay");
+    assert_eq!(error.code(), Some("entry.bad_transition"));
+    assert!(error.to_string().contains("send a new receipt"));
+    assert_eq!(relay(&env, "m3").expect("new receipt"), 1);
+}
+
+#[test]
+fn stale_refusals() {
+    let dir = Scratch::new("stale-refusals");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    let link = node(NODE_A);
+    let unmet = json!({"op": "req", "req": "R1", "state": "unmet", "at": "c2"});
+    run_env(&mut s, &env, "rev", Reviewer, unmet).expect("review");
+    let mut key = requirement("R1");
+    for terms in ["changed", "original"] {
+        env.terms = terms;
+        key.digest = format!("R1-{terms}");
+        if terms == "original" {
+            let sql = "UPDATE entries SET data = json_remove(data, '$.requirement_digest')";
+            s.conn.execute(sql, []).expect("legacy");
+        }
+        let reqs = &[key.clone(), requirement("R2")];
+        let gate = s
+            .entry_gate(&link.uuid, reqs, &sha("c3"), &env)
+            .expect("gate");
+        assert_eq!(gate.failures[0].reason, "requirements_open");
+        assert_eq!(gate.failures[0].items, ["R1", "R2"]);
+        assert!(gate.failures[0].hint.contains("(R1)"));
+        assert!(gate.failures[0].hint.contains("a reviewer marks"));
+        assert!(gate.failures[0].hint.contains("fresh disposition"));
+        let op = json!({"op": "attest", "entry": "R1", "at": "c3", "commits": ["c3"]});
+        let err = run_env(&mut s, &env, "w", Worker, op).expect_err("stale");
+        assert_eq!(err.code(), Some("entry.bad_transition"));
+        assert!(err.to_string().contains("fresh disposition"));
+        assert!(!entry_a(&s, "R1").data.contains_key("attested"));
+    }
+}
+
+#[test]
+fn delegated_terms() {
+    let dir = Scratch::new("delegated-terms");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    let waive = |ruling: &str| {
+        json!({"op": "req", "req": "R1", "state": "waived", "text": ruling,
+            "for": "human:person", "ruling": ruling})
+    };
+    run_outside(&mut s, "lead", Coordinator, waive("original"), &env).expect("waiver");
+    assert_eq!(entry_a(&s, "R1").data["delegated"][0]["ruling"], "original");
+    env.terms = "edited";
+    let met = json!({"op": "req", "req": "R1", "state": "met"});
+    run_env(&mut s, &env, "rev", Reviewer, met).expect("new verdict");
+    assert!(!entry_a(&s, "R1").data.contains_key("delegated"));
+    for terms in ["third", "fourth"] {
+        env.terms = terms;
+        run_outside(&mut s, "lead", Coordinator, waive(terms), &env).expect("new waiver");
+        let entry = entry_a(&s, "R1");
+        let kept = entry.data["delegated"].as_array().expect("ruling");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["ruling"], terms);
+    }
+}
+
+#[test]
+fn residual_scope() {
+    let dir = Scratch::new("residual-binding");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    let uuid = node(NODE_A).uuid;
+    let mut reqs = [requirement("R1"), requirement("R2")];
+    let gate = |s: &Store, reqs: &[RequirementKey], env: &Fake| {
+        s.entry_gate(&uuid, reqs, &sha("c3"), env).expect("gate")
+    };
+    let issue = json!({"op": "add", "kind": "issue", "title": "later", "requirement": ["R1"]});
+    run(&mut s, "worker", Worker, issue).expect("issue");
+    for entry in ["I1", "R2"] {
+        let accept = json!({"op": "residual", "entry": entry, "text": "later"});
+        run(&mut s, "human:person", Person, accept).expect("residual");
+    }
+    assert!(gate(&s, &reqs, &env).ok());
+    env.terms = "edited";
+    for r in &mut reqs {
+        r.digest = format!("{}-edited", r.id);
+    }
+    let stale = gate(&s, &reqs, &env);
+    assert_eq!(stale.failures[0].items, ["R1", "R2"]);
+    assert!(stale.failures[0].hint.contains("R1, R2"));
+    for entry in ["R1", "R2"] {
+        let accept = json!({"op": "residual", "entry": entry, "text": "new terms"});
+        run_env(&mut s, &env, "human:person", Person, accept).expect("new waiver");
+    }
+    assert!(gate(&s, &reqs, &env).ok());
+}
+
+/// A failing gate writes nothing. A passing one records what it checked.
 #[test]
 fn a_settle_checks_the_gate_and_records_what_it_settled() {
     let dir = Scratch::new("settle");
@@ -3591,7 +3951,7 @@ fn a_settle_checks_the_gate_and_records_what_it_settled() {
     )
     .expect("add");
     let link = node(NODE_A);
-    let reqs = vec!["R1".to_string()];
+    let reqs = [requirement("R1")];
     let at = sha("c3");
     let settle = Settle {
         node: &link,
@@ -3669,7 +4029,7 @@ fn a_settle_checks_the_gate_and_records_what_it_settled() {
     assert_eq!(r["entries"][0]["state"], json!("residual"));
     assert_eq!(
         r["requirements"],
-        json!([{"id": "R1", "state": "met", "sha": Value::Null}])
+        json!([{"id": "R1", "state": "met", "sha": null, "requirement_digest": "R1-original"}])
     );
     // Another node's settle isn't this one's.
     assert!(s.ledger_settles(&node(NODE_B)).expect("other").is_empty());
@@ -3687,6 +4047,16 @@ fn a_settle_checks_the_gate_and_records_what_it_settled() {
     )
     .expect("settles");
     tx.commit().expect("commit");
+    let state_only = Filter {
+        state: Some("unverified".into()),
+        ..Filter::default()
+    };
+    let named = NodeSet::Named(std::slice::from_ref(&link));
+    let pending = s
+        .entry_lists_for_projection(named, &state_only)
+        .expect("before projection");
+    assert!(pending[0].done_reason.is_none());
+    assert!(pending[0].entries.iter().any(|e| e.id == "R1"));
     let listed = s
         .entry_lists(NodeSet::Named(&[link]), &Filter::default())
         .expect("entries");
@@ -5943,7 +6313,7 @@ fn an_attested_unmet_requirement_settles_once_main_holds_its_fix() {
     env.parents.insert("m1", Some("c1"));
     env.sides.insert("m1", "c3");
     let uuid = node(NODE_A).uuid;
-    let reqs = ["R1".to_string()];
+    let reqs = [requirement("R1")];
     let gate =
         |s: &Store, env: &Fake, at: &str| s.entry_gate(&uuid, &reqs, &sha(at), env).expect("gate");
     let reasons = |g: &Gate| g.failures.iter().map(|f| f.reason).collect::<Vec<_>>();
@@ -6099,7 +6469,7 @@ fn an_attested_unmet_requirement_settles_once_main_holds_its_fix() {
             &mut s,
             "rev",
             Reviewer,
-            json!({"op": "req", "req": "R1", "state": state, "at": "c3"}),
+            json!({"op": "req", "req": "R1", "state": state, "at": "c2"}),
         )
         .expect(state);
     }
@@ -6140,7 +6510,7 @@ fn an_attested_landed_requirement_fix_covers_the_reviewed_path_it_changed() {
         env.sides.insert(m, side);
     }
     env.main = Some(vec!["m1"]);
-    let reqs = ["R1".to_string()];
+    let reqs = [requirement("R1")];
     let gate = |s: &Store, env: &Fake, at: &str| {
         s.entry_gate(&node(NODE_A).uuid, &reqs, &sha(at), env)
             .expect("gate")
@@ -6172,6 +6542,29 @@ fn an_attested_landed_requirement_fix_covers_the_reviewed_path_it_changed() {
     assert!(g.ok(), "{:?}", g.failures);
     assert_eq!(g.attested.len(), 1);
     assert_eq!(state(&s, "R1"), "unmet");
+
+    // The old fix no longer covers the walk or the rewritten requirement.
+    env.terms = "edited";
+    let mut edited = reqs;
+    edited[0].digest = "R1-edited".into();
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &edited, &sha("md1"), &env)
+        .expect("gate");
+    assert_eq!(reasons(&g), vec!["not_covered", "requirements_open"]);
+    assert!(g.attested.is_empty());
+    let attest = json!({"op": "attest", "entry": "R1", "at": "d1", "commits": ["d1"]});
+    assert_eq!(
+        code(run_env(&mut s, &env, "w", Worker, attest)),
+        "entry.bad_transition"
+    );
+    let mut unmet = json!({"op": "req", "req": "R1", "state": "unmet", "at": "c3"});
+    let retry = run_env(&mut s, &env, "rev", Reviewer, unmet.clone());
+    assert!(matches!(retry, Err(EntryError::StaleRequirement { .. })));
+    unmet["text"] = json!("reviewed the revised terms");
+    env.round_terms[0].digest = "R1-edited".into();
+    open_from(&mut s, &env, "orchestrator", &["rev"], "m2", ("c1", "c3"));
+    run_env(&mut s, &env, "rev", Reviewer, unmet).expect("fresh review");
+    assert!(!entry_a(&s, "R1").data.contains_key("attested"));
 }
 
 #[test]
@@ -6185,7 +6578,7 @@ fn the_gate_fails_each_condition_alone_and_residuals_settle_what_they_may() {
     round(&mut s, "c1", "c3", "m-round");
     let uuid = node(NODE_A).uuid;
     let gate = |s: &Store, at: &str| {
-        s.entry_gate(&uuid, &["R1".into()], &sha(at), &env)
+        s.entry_gate(&uuid, &[requirement("R1")], &sha(at), &env)
             .expect("gate")
     };
     assert_eq!(gate(&s, "m1").failures[0].reason, "requirements_open");
@@ -6559,7 +6952,7 @@ fn the_ledger_section_strips_back_for_every_kind() {
     let dir = Scratch::new("ledger-writer");
     let mut s = dir.store();
     every_kind(&mut s);
-    let reqs: Vec<String> = ["R1", "R2", "R3"].map(String::from).to_vec();
+    let reqs = ["R1", "R2", "R3"].map(requirement);
     assert_eq!(s.ledger_section(&node(NODE_B), &[]).expect("none"), None);
     let section = s
         .ledger_section(&node(NODE_A), &reqs)
@@ -9615,7 +10008,7 @@ fn the_re_point_hint_searches_the_walk_that_carries_the_verification() {
     assert!(g.ok(), "{:?}", g.failures);
 }
 
-/// RC3 R7 and N3: an existing ledger holding a finding stored `high` (a
+/// An existing ledger holding a finding stored `high` (a
 /// word the write path has always taken) is read by this gate, which fails
 /// `findings_open` on it; the open `info` one fails it too, as every open
 /// finding does. The read leaves every file of the store
@@ -10845,10 +11238,10 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
     use crate::store::{SCHEMA_VERSION, StoreError, Upgrade};
     use rusqlite::OptionalExtension;
 
-    assert_eq!(SCHEMA_VERSION, "9");
+    assert_eq!(SCHEMA_VERSION, "10");
     let dir = Scratch::new("scope-schema-9");
     let db = dir.0.join("mdkg").join("coord.sqlite");
-    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("open schema 9");
+    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("open schema 10");
     let mut env = Fake::new();
     env.parents.insert("a2", Some("e1"));
     env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
@@ -10914,16 +11307,16 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
     assert_eq!(marker, None, "refused write must not set marker");
     drop(s);
 
-    // Reopening a Schema "8" store with Upgrade::Allow upgrades it to "9"
+    // Reopening a Schema "8" store with Upgrade::Allow upgrades it to "10"
     // with a backup copy and permits narrowed scope writes.
-    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("upgrade 8->9");
+    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("upgrade 8->10");
     let schema: String = s
         .conn
         .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
             r.get(0)
         })
         .expect("schema");
-    assert_eq!(schema, "9");
+    assert_eq!(schema, "10");
     run_env(
         &mut s,
         &env,
@@ -10931,7 +11324,7 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
         Worker,
         json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
     )
-    .expect("fix on schema 9");
+    .expect("fix on schema 10");
     let marker: String = s
         .conn
         .query_row(
@@ -10939,7 +11332,7 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
             [super::fixes::NARROWED_SCOPE_META],
             |r| r.get(0),
         )
-        .expect("narrowed marker on schema 9");
+        .expect("narrowed marker on schema 10");
     assert_eq!(marker, "1");
     let before = load(&s.conn, &node(NODE_A).uuid, "F1")
         .expect("load")
@@ -10950,11 +11343,11 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
     // store) is refused on open AND on in-transaction `repoint`, leaving the
     // narrowed finding untouched.
     s.conn
-        .execute("UPDATE meta SET value = '10' WHERE key = 'schema'", [])
+        .execute("UPDATE meta SET value = '11' WHERE key = 'schema'", [])
         .expect("stamp newer");
     match Store::open_with(&db, 1_000, Upgrade::Allow) {
-        Err(StoreError::Schema(v)) => assert_eq!(v, "10"),
-        Err(other) => panic!("expected Schema(10), got {other:?}"),
+        Err(StoreError::Schema(v)) => assert_eq!(v, "11"),
+        Err(other) => panic!("expected Schema(11), got {other:?}"),
         Ok(_) => panic!("older build opened a newer protected store"),
     }
     let err = run_env(
@@ -10966,8 +11359,8 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
     )
     .expect_err("older handle must not repoint a newer protected store");
     assert!(
-        matches!(err, EntryError::Store(StoreError::Schema(ref v)) if v == "10"),
-        "expected Schema(10), got {err:?}"
+        matches!(err, EntryError::Store(StoreError::Schema(ref v)) if v == "11"),
+        "expected Schema(11), got {err:?}"
     );
     let after = load(&s.conn, &node(NODE_A).uuid, "F1")
         .expect("load")
@@ -10975,7 +11368,7 @@ fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_
     assert_eq!(after, before, "refused cross-version repoint wrote nothing");
 }
 
-/// FB-2 R1 & R4: `entry fix` refusals across every refusal code leave the
+/// `entry fix` refusals across every refusal code leave the
 /// ledger sequence, entries, entry_events, log head, and `meta` marker
 /// strictly unchanged — including inside a direct `apply_in` transaction
 /// where `--path` is combined with a later failing check (`--commit` or
@@ -11327,7 +11720,7 @@ fn entry_fix_refusals_leave_ledger_and_meta_unchanged_atomically() {
     assert_eq!(snapshot(&s), before, "unclassed refusal mutated ledger");
 }
 
-/// FB-2 R3: retrying an authorized `entry fix` with the exact same request
+/// Retrying an authorized `entry fix` with the exact same request
 /// is idempotent (at most one effective fix entry for that round and finding,
 /// zero additional events or log records), while any non-identical request on
 /// the fixed finding is refused with `entry.bad_transition` and zero writes.
@@ -11913,7 +12306,7 @@ fn entry_apply_each_isolates_typed_refusals_and_aborts_on_fatal_store_error() {
     );
 }
 
-/// FB-2 M1: pre-Fix-1 supersede events lacking `body.fix_paths` still carry
+/// Older supersede events lacking `body.fix_paths` still carry
 /// their historical `fix_declared_paths` in `body.snapshot`; replaying an
 /// earlier scoped supersede after a later supersede cleared the finding's
 /// current `fix_declared_paths` must still be refused without stripping
@@ -12040,7 +12433,7 @@ fn entry_fix_legacy_event_without_fix_paths_cannot_undo_reopen() {
     );
 }
 
-/// FB-2 M4: on a reopened multi-commit finding, an ordinary `fix` supplying a
+/// On a reopened multi-commit finding, an ordinary `fix` supplying a
 /// new valid path scope for one already-declared commit succeeds while
 /// retaining the other declared commits, whereas replaying a prior scope is
 /// refused.
@@ -12128,7 +12521,7 @@ fn entry_fix_reopened_allows_deliberate_ordinary_rescope_preserving_other_commit
     }
 }
 
-/// FB-2 F1/F3: `Store::open_fix_preflight` preserves `UpgradeRefused`,
+/// `Store::open_fix_preflight` preserves `UpgradeRefused`,
 /// `UpgradeHeld`, and `UpgradeManaged` without mutating the store, and
 /// recovers a hot rollback journal on a `0o600` `RecoveryCopy` beside the
 /// store (cleaned up on drop) leaving live store + `-journal` byte-identical.

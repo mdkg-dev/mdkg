@@ -186,34 +186,53 @@ impl Holds {
     /// [`Holds::hold`] holds every item from an assigning caller. A head whose ancestry can't be read
     /// counts as not merged, so it holds its item `in review`.
     pub fn read(repo: &Repo, open: impl FnOnce() -> Result<Store, GraphError>) -> Self {
+        if let Some(unopened) = Self::unopened(repo) {
+            return unopened;
+        }
+        match open() {
+            Ok(store) => Self::of_store(&store, settle_ref(repo)),
+            Err(e) => Self::didnt_open(&e),
+        }
+    }
+
+    /// What [`Holds::read`] answers before it opens the store: missing
+    /// when the store's file isn't there, unreadable when that can't be
+    /// checked or the file holds no schema. `None` when there's a store to
+    /// open.
+    pub(crate) fn unopened(repo: &Repo) -> Option<Self> {
         let path = mdkg_coord_sqlite::git::store_path(&repo.top);
         match path.as_ref().map(|p| p.try_exists()) {
-            Ok(Ok(false)) => return Self::of(Ledger::Missing),
+            Ok(Ok(false)) => return Some(Self::of(Ledger::Missing)),
             Ok(Ok(true)) => {}
             Ok(Err(_)) | Err(_) => {
-                return Self::unreadable("the coordinator store's file can't be checked");
+                return Some(Self::unreadable(
+                    "the coordinator store's file can't be checked",
+                ));
             }
         }
         match path.as_deref().map(crate::store::uninitialized) {
-            Ok(Ok(false)) => {}
-            Ok(Ok(true)) => {
-                return Self::unreadable(
-                    "the coordinator store holds no schema: it's empty or was cut short",
-                );
-            }
-            Ok(Err(_)) | Err(_) => {
-                return Self::unreadable("the coordinator store's schema can't be read");
-            }
+            Ok(Ok(false)) => None,
+            Ok(Ok(true)) => Some(Self::unreadable(
+                "the coordinator store holds no schema: it's empty or was cut short",
+            )),
+            Ok(Err(_)) | Err(_) => Some(Self::unreadable(
+                "the coordinator store's schema can't be read",
+            )),
         }
-        let store = match open() {
-            Ok(store) => store,
-            Err(e) => {
-                return Self::of(Ledger::Unreadable(format!(
-                    "the coordinator store didn't open ({})",
-                    e.diagnostic.code.as_str()
-                )));
-            }
-        };
+    }
+
+    /// The ledger when the coordinator store didn't open with `e`.
+    pub(crate) fn didnt_open(e: &GraphError) -> Self {
+        Self::unreadable(format!(
+            "the coordinator store didn't open ({})",
+            e.diagnostic.code.as_str()
+        ))
+    }
+
+    /// The ledger read from `store`, each distinct round head's ancestry
+    /// answered against `settle` (the common git directory and a full ref
+    /// name or commit id): none merged when it's `None` or can't be read.
+    pub(crate) fn of_store(store: &Store, settle: Option<(std::path::PathBuf, String)>) -> Self {
         let (Ok(rounds), Ok(heads)) = (store.review_rounds(), store.round_heads()) else {
             return Self::of(Ledger::Unreadable(
                 "the coordinator store's review rounds didn't read".into(),
@@ -225,7 +244,7 @@ impl Holds {
             .chain(rounds.values().filter_map(|r| r.head.as_deref()))
             .collect();
         let distinct: Vec<&str> = distinct.into_iter().collect();
-        let answers = settle_ref(repo)
+        let answers = settle
             .and_then(|(common, settle)| {
                 mdkg_git::history::in_history_of(&common, &distinct, &settle)
                     .ok()
@@ -291,6 +310,21 @@ impl Holds {
     /// answered it.
     fn merged(&self, head: &str) -> bool {
         self.merged.get(head).copied().unwrap_or(false)
+    }
+
+    /// The head of `n`'s latest review round when the ref or commit the
+    /// ancestry was read against holds it: the head [`Holds::hold`] calls
+    /// `merged, not closed`.
+    pub fn landed_head(&self, n: &IndexNode) -> Option<&str> {
+        let uuid = mdkg_coord_sqlite::ledger::NodeLink::of(&n.id)
+            .ok()?
+            .uuid
+            .to_ascii_lowercase();
+        self.rounds
+            .get(&uuid)?
+            .head
+            .as_deref()
+            .filter(|h| self.merged(h))
     }
 }
 
@@ -853,21 +887,21 @@ fn record(view: Option<&View>, n: &IndexNode) -> Option<Value> {
 
 /// Opens review holds for an assigning read, recording any store open error
 /// into `failed` so [`with_failure`] refuses the report instead of answering ok.
-fn read_holds(
-    call: &Call,
-    repo: &Repo,
-    failed: &mut Option<GraphError>,
-    notices: &mut Vec<Diagnostic>,
-) -> Holds {
+pub(crate) fn read_holds(call: &Call, repo: &Repo, failed: &mut Option<GraphError>) -> Holds {
     if let Some(e) = failed {
         return unopened_holds(e);
     }
-    let mut open_err = None;
-    let holds = Holds::read(repo, || {
-        holds_store(call, notices).inspect_err(|e| open_err = Some(e.clone()))
-    });
-    *failed = open_err;
-    holds
+    if let Some(unopened) = Holds::unopened(repo) {
+        return unopened;
+    }
+    match holds_store(call, repo) {
+        Ok(holds) => holds,
+        Err(e) => {
+            let holds = Holds::didnt_open(&e);
+            *failed = Some(e);
+            holds
+        }
+    }
 }
 
 /// The `node.next` operation: the next ready work item nobody else holds,
@@ -917,7 +951,7 @@ fn next_report_with(
     // It hands out work, as `goal next` does: an item a review holds isn't
     // offered, and with the ledger unreadable nothing is.
     let holds = match repo.as_ref() {
-        Some(r) => read_holds(call, r, &mut failed, &mut notices),
+        Some(r) => read_holds(call, r, &mut failed),
         None => failed.as_ref().map_or_else(Holds::absent, unopened_holds),
     };
     let unverified = holds.unverified(Purpose::Assign);
@@ -1062,9 +1096,7 @@ fn current_report(
         .as_ref()
         .map(|r| r.prefix.clone())
         .unwrap_or_default();
-    let holds = opened
-        .as_ref()
-        .map(|r| Holds::read(r, || holds_store(call, &mut notices)));
+    let holds = opened.as_ref().map(|r| read_holds(call, r, &mut None));
     let mut pursued: Vec<&IndexNode> = index
         .nodes
         .iter()
@@ -1182,7 +1214,7 @@ fn current_report(
 }
 
 /// The goal `goal next` names, refused unless it's a goal node.
-fn named_goal(
+pub(crate) fn named_goal(
     index: &Index,
     id: &str,
     notices: &mut Vec<Diagnostic>,
@@ -1200,18 +1232,16 @@ fn named_goal(
     Ok(node.clone())
 }
 
-/// The store [`Holds::read`] reads review rounds from, opened read-only
-/// without creating or upgrading the store ([`Call::open_read_only_store`]).
-pub(crate) fn holds_store(
-    call: &Call,
-    _notices: &mut Vec<Diagnostic>,
-) -> Result<Store, GraphError> {
-    call.open_read_only_store()?.ok_or_else(|| {
-        GraphError::failure(
-            Code::CoordStoreFailed,
-            "this repository has no coordinator store yet",
-        )
-    })
+/// Read review rounds without creating or upgrading the store.
+fn holds_store(call: &Call, repo: &Repo) -> Result<Holds, GraphError> {
+    let settle = settle_ref(repo);
+    call.with_read_only_store(|store| Ok(Holds::of_store(store, settle.clone())))?
+        .ok_or_else(|| {
+            GraphError::failure(
+                Code::CoordStoreFailed,
+                "this repository has no coordinator store yet",
+            )
+        })
 }
 
 /// The `goal.next` operation: the goal's next ready item for the actor,
@@ -1272,7 +1302,7 @@ fn goal_next_report(
     let prefix = repo.prefix.clone();
     // One ledger read: an item a lease or a review holds is reported, not
     // offered; with the ledger unreadable, every item is held.
-    let holds = read_holds(call, &repo, &mut failed, &mut notices);
+    let holds = read_holds(call, &repo, &mut failed);
     diagnostics.extend(holds.unverified(Purpose::Assign));
     let mut passed_over = Vec::new();
     let candidates: Vec<&IndexNode> = index
@@ -1681,8 +1711,7 @@ mod tests {
 
         // If the store disappears before `holds_store` opens, nothing is recreated.
         std::fs::remove_file(&store_path).unwrap();
-        let mut notices = Vec::new();
-        let err = holds_store(&call, &mut notices).unwrap_err();
+        let err = holds_store(&call, &fx.repo()).unwrap_err();
         assert_eq!(err.diagnostic.code, Code::CoordStoreFailed);
         assert!(
             !store_path.exists(),

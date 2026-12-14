@@ -16,6 +16,7 @@ use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::GraphError;
 use mdkg_graph::cache::{self, Cache};
 use mdkg_graph::refwrite::{GraphLock, LockKind, RefWriter};
+pub use mdkg_graph::store_work::discard_materialized_on_exit;
 
 use super::graph::{RefMode, from_write, graph_error, set_bound};
 use super::repo::Repo;
@@ -111,6 +112,16 @@ pub fn bind(
     Ok(Some(root))
 }
 
+/// Reports read the committed tip and leave recovery to the next writer.
+/// The report's own store open checks its schema.
+pub fn bind_report(
+    checkout: &Path,
+    host: &Host<'_>,
+    fx: &mut Effects<'_>,
+) -> Result<Option<PathBuf>, GraphError> {
+    bind_read_only(checkout, host, false, &mut fx.notices)
+}
+
 /// [`bind`] for a `--read-only` read, which writes nothing in the clone: no
 /// cache refresh, no intent replay, no lock file created, no graph folder
 /// made or re-moded. It reads what every read that writes nothing reads
@@ -123,8 +134,7 @@ pub fn bind(
 ///   clone for this command ([`Cache::materialize`]), removed when it ends
 ///   ([`MaterializedGuard`]). An assigning read (`goal next`) also
 ///   uses the tip when the clone has a cache, even if the cache is stale.
-/// - Pending graph write intents are reported in a `store.read_only`
-///   warning and left for a writer.
+/// - Pending graph write intents are reported and left for a writer.
 ///
 /// `host` is what the caller passes ([`Host`]; the tip's files go under
 /// its temporary folder); the warning about pending intents goes to
@@ -175,8 +185,8 @@ pub fn bind_read_only(
                 Diagnostic::warning(
                     Code::GraphIntents,
                     format!(
-                        "{pending} graph write intent(s) await replay; this preview left them \
-                         pending, so the graph ref may not hold the latest write yet"
+                        "{pending} graph write intent(s) await replay. The graph ref may not \
+                         hold the latest write yet"
                     ),
                 )
                 .with_hint(format!(
@@ -205,16 +215,9 @@ pub fn bind_read_only(
             BIN
         )));
     }
-    // The temporary folder as it really is: it may be a link.
-    let temp = std::fs::canonicalize(host.temp).unwrap_or_else(|_| host.temp.to_path_buf());
-    let folder = temp.join(format!(
-        "{}{}",
-        cache::MATERIALIZED_PREFIX,
-        mdkg_format::Uuid7::now()
-    ));
-    // Register cleanup only after `materialize` succeeds: `Cache::materialize`
-    // owns cleanup if it created `folder` and failed while populating blobs, so
-    // an exclusive-create collision never deletes an entry this call didn't make.
+    let folder = materialized_folder(host.temp);
+    // The command guard takes over only after a successful copy. The cache
+    // handles partial copies and never removes a pre-existing folder.
     let cache = Cache::open_read_only(&top)
         .and_then(|c| c.materialize(&tip, &paths, &folder))
         .map_err(from_write)?;
@@ -232,6 +235,9 @@ pub fn bind_read_only(
     set_bound(mode);
     Ok(Some(root))
 }
+
+pub(crate) use mdkg_graph::cache::materialized_folder;
+pub use mdkg_graph::cache::sweep_materialized;
 
 // The folders [`bind_read_only`] materialized, removed by
 // [`MaterializedGuard`] when the command ends.

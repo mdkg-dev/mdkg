@@ -210,7 +210,7 @@ fn the_full_run_builds_then_runs_every_group() {
     assert_eq!(steps[4].test.last().map(String::as_str), Some("fido2::"));
 }
 
-/// F6: a failed build doesn't stop the group: the doctests and the
+/// A failed build doesn't stop the group: the doctests and the
 /// other builds' tests still run, under the lock, and the group fails.
 #[test]
 fn a_failed_build_still_runs_the_rest_of_the_group() {
@@ -289,7 +289,7 @@ fn a_locked_check_runs_even_when_no_test_build_passes() {
     assert!(!held.get());
 }
 
-/// F8: nextest's options, `--no-run` and the machine's thread count go
+/// Nextest's options, `--no-run` and the machine's thread count go
 /// before a `--`; what follows it stays the test programs'.
 #[test]
 fn focused_runs_keep_the_test_programs_arguments_last() {
@@ -406,7 +406,7 @@ fn focused_build_preserves_rerun_scope() {
     }
 }
 
-/// F1: the metadata write follows no link: a link at the old fixed
+/// The metadata write follows no link: a link at the old fixed
 /// path leaves its target alone, and a linked `target` is refused.
 #[test]
 fn the_metadata_file_follows_no_link() {

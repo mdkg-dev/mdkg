@@ -1,15 +1,11 @@
-//! The known parity gaps on main: each probe here fails today, is listed
-//! with the review finding that found it, and must keep failing until its
-//! owning fix lands. The fix deletes its rows: the harness fails once an
-//! exact row's probe passes, and on a row no failing probe reaches.
+//! Each known parity gap describes how the probe differs from Git.
+//! The harness fails once an exact row's probe passes, or when no failing
+//! probe reaches a row.
 //!
 //! `repo` or `label` `*` names every repository or every probe of the
 //! primitive; such a row holds while any probe it names fails. Each
 //! finding names its owner ([`Owner`]): the task whose fix deletes its
-//! rows. Its text is `<task> <finding id>` from the task's ledger (`mdkg entry list
-//! <task>`), `GITPARITY new: ...` for a gap no review had found, or
-//! `DECISION: ...` for a divergence mdkg-git documents on purpose, where a
-//! maintainer ruled the documented answer wins: those rows are permanent.
+//! rows. A permanent row describes an intentional difference from Git.
 //! The reference is mdkg-git's hardened git, the git each primitive
 //! replaced.
 
@@ -76,7 +72,7 @@ pub struct Finding {
 }
 
 /// Who closes a gap: the task whose fix deletes its rows (`item`: its
-/// numbered item, 0 for a review finding the text names), a question
+/// numbered item, 0 for the task itself), a question
 /// waiting on a maintainer, or, for a DECISION row, the ruling its text names.
 #[derive(Debug)]
 pub enum Owner {
@@ -147,93 +143,85 @@ const fn gap(
 const GITSPAWNS: &str = "task-0192f3a4-0000-7000-8000-00000000c123";
 const GITGAPS: &str = "task-0192f3a4-0000-7000-8000-00000000c124";
 
-/// GITSPAWNS: plumbing::update_ref.
+/// Reflog configuration for plumbing::update_ref.
 const SPAWNS_F2: &Finding = &Finding {
-    text: "GITSPAWNS F2: update_ref ignores global and system core.logAllRefUpdates",
+    text: "update_ref ignores global and system core.logAllRefUpdates",
     owner: Owner::Task(GITSPAWNS, 0),
 };
-/// Two later tasks closed with these gaps still open: GITGAPS owns them,
-/// each beside the item of its class.
 const SESSION_F1: &Finding = &Finding {
-    text: "GITSPAWNS-SESSION F1 (open after that task closed; GITGAPS item 2's class): \
-     symbolic_ref stops at a chained HEAD's first hop",
+    text: "symbolic_ref stops at a chained HEAD's first hop",
     owner: Owner::Task(GITGAPS, 2),
 };
 const SESSION_F3: &Finding = &Finding {
-    text: "GITSPAWNS-SESSION F3 (open after that task closed; GITGAPS item 7's class): \
-     own-config reads refuse a config over 1 MiB",
+    text: "own-config reads refuse a config over 1 MiB",
     owner: Owner::Task(GITGAPS, 7),
 };
 const DOCTOR_F5: &Finding = &Finding {
-    text: "GITSPAWNS-DOCTOR F5 (open after that task closed; GITGAPS item 6's class): a \
-     worktree whose HEAD holds garbage passes the in-process check",
+    text: "a worktree whose HEAD holds garbage passes the in-process check",
     owner: Owner::Task(GITGAPS, 6),
 };
 /// Found by this harness.
 const NEW_MISSING_ID: &Finding = &Finding {
-    text: "GITPARITY new: rev_verify answers absent for a full id the \
+    text: "rev_verify answers absent for a full id the \
      repository lacks, where rev-parse --verify prints it",
     owner: Owner::Task(GITGAPS, 4),
 };
 const NEW_DANGLING_SYMREF: &Finding = &Finding {
-    text: "GITPARITY new: ref_exists says a symbolic ref to a missing ref \
+    text: "ref_exists says a symbolic ref to a missing ref \
      exists, where for-each-ref lists none",
     owner: Owner::Task(GITGAPS, 3),
 };
 const NEW_NONUTF8_HEAD: &Finding = &Finding {
-    text: "GITPARITY new: a HEAD naming a non-UTF-8 unborn branch is an \
+    text: "a HEAD naming a non-UTF-8 unborn branch is an \
      error in process, where git reads it as absent",
     owner: Owner::Task(GITGAPS, 5),
 };
 const NEW_GARBAGE_HEAD_COMMON: &Finding = &Finding {
-    text: "GITPARITY new (related to GITSPAWNS-DOCTOR F5): reads \
+    text: "reads \
      through the common folder, and SourceRepo::open, answer for a repository whose HEAD holds \
      garbage, which git refuses to open",
     owner: Owner::Task(GITGAPS, 6),
 };
 const NEW_BRANCHES_CHAIN: &Finding = &Finding {
-    text: "GITPARITY new (related to GITSPAWNS-SESSION F1): \
-     checked_out_branches names a chained HEAD's first hop, where worktree list names the last",
+    text: "checked_out_branches names a chained HEAD's first hop, where worktree list names the last",
     owner: Owner::Task(GITGAPS, 2),
 };
 const NEW_BRANCHES_NONUTF8: &Finding = &Finding {
-    text: "GITPARITY new: checked_out_branches renders a non-UTF-8 branch \
+    text: "checked_out_branches renders a non-UTF-8 branch \
      lossily instead of refusing it",
     owner: Owner::Task(GITGAPS, 2),
 };
 const NEW_SCOPED_EXCLUDES: &Finding = &Finding {
-    text: "GITPARITY new (related to GITSPAWNS-DOCTOR F4): checkout_paths \
+    text: "checkout_paths \
      ignores a global or system core.excludesFile",
     owner: Owner::Question(
-        "Maintainer question #30: checkout_paths and a global or system core.excludesFile (GITGAPS task-0192f3a4-0000-7000-8000-00000000c124 leaves it to that question)",
+        "Maintainer question #30: checkout_paths and a global or system core.excludesFile",
     ),
 };
 const NEW_SHALLOW: &Finding = &Finding {
-    text: "GITPARITY new: in_history_of reads a shallow clone's boundary \
-     commits as parentless, where mdkg's hardened git (the reference, root's ruling 2026-11-21) \
+    text: "in_history_of reads a shallow clone's boundary \
+     commits as parentless, where mdkg's hardened git \
      ignores the shallow file and reads the parents it holds",
     owner: Owner::Task(GITGAPS, 8),
 };
 const NEW_BIG_STORAGE: &Finding = &Finding {
-    text: "GITPARITY new (related to GITSPAWNS-SESSION F3): require_files_ref_storage refuses \
+    text: "require_files_ref_storage refuses \
      a config over 1 MiB, which git reads",
     owner: Owner::Task(GITGAPS, 7),
 };
 const NEW_BIG_CONFIG_PATHS: &Finding = &Finding {
-    text: "GITPARITY new (since main ed4bd9c22; related to GITGAPS item 7): checkout_paths \
+    text: "checkout_paths \
      refuses a repository config over 1 MiB, which git reads",
     owner: Owner::Task(GITGAPS, 7),
 };
 const NEW_IN_COMMON_CONFIG: &Finding = &Finding {
-    text: "GITPARITY new (since main ed4bd9c22; related to GITGAPS item 7): \
-     discover::worktree_in_common refuses a checkout whose config its in-process reader doesn't \
+    text: "discover::worktree_in_common refuses a checkout whose config its in-process reader doesn't \
      read (over 1 MiB, a value that isn't UTF-8), where rev-parse --show-toplevel answers; its doc \
      says such a layout is refused (it never starts git)",
     owner: Owner::Task(GITGAPS, 7),
 };
 const DECIDED_TRACKING_INCLUDE_IF: &Finding = &Finding {
-    text: "DECISION (root, 2026-11-23, GITGAPS D2, permanent). The maintainer approved refusing \
-     includeIf because intent replay only resolves unconditional Git config includes.",
+    text: "DECISION (root, permanent). Refuse includeIf because intent replay only resolves unconditional Git config includes.",
     owner: Owner::Ruling,
 };
 const TRACKING_INCLUDE_IF: &[Differs] = &[
@@ -247,18 +235,17 @@ const TRACKING_INCLUDE_IF: &[Differs] = &[
     ),
 ];
 const NEW_PIN_REFLOG: &Finding = &Finding {
-    text: "GITPARITY new: SourceRepo::pin refuses in a repository whose \
+    text: "SourceRepo::pin refuses in a repository whose \
      config sets core.logAllRefUpdates=always, where update-ref writes the pin and its log",
     owner: Owner::Task(GITGAPS, 9),
 };
 const NEW_PATH_ORDER: &Finding = &Finding {
-    text: "GITPARITY new: path_history lists commits of one date in \
+    text: "path_history lists commits of one date in \
      another order than rev-list",
     owner: Owner::Task(GITGAPS, 12),
 };
 const DECIDED_TORN: &Finding = &Finding {
-    text: "DECISION (root, 2026-11-21: the documented fail-closed refusal \
-     wins; permanent): a torn ref file is an error, never absence; git skips the ref with a \
+    text: "DECISION (root, permanent). A torn ref file is an error, never absence; git skips the ref with a \
      warning",
     owner: Owner::Ruling,
 };
@@ -275,14 +262,12 @@ const TORN_REF_IDS: &[Differs] = &[RefusalFor(
     TORN_LIST_ERROR,
 )];
 const DECIDED_REFTABLE: &Finding = &Finding {
-    text: "DECISION (root, 2026-11-21: the documented fail-closed refusal \
-     wins; permanent): SourceRepo::open refuses a repository keeping its refs in reftable by \
+    text: "DECISION (root, permanent). SourceRepo::open refuses a repository keeping its refs in reftable by \
      contract (source.rs reftable()); git reads it",
     owner: Owner::Ruling,
 };
 const DECIDED_BARE: &Finding = &Finding {
-    text: "DECISION (root, 2026-11-21: the documented fail-closed refusal \
-     wins; permanent): worktree primitives refuse a bare repository (the worktree check); git \
+    text: "DECISION (root, permanent). Worktree primitives refuse a bare repository (the worktree check); git \
      answers for it",
     owner: Owner::Ruling,
 };

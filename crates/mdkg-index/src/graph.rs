@@ -196,7 +196,7 @@ pub fn open_blockers(index: &Index, node: &IndexNode) -> Vec<String> {
     for q in node.edges.blocked_by.iter().chain(from_blocks) {
         // A local prerequisite no node here has (its node is on another
         // branch, a profile C graph's warning) is still open: the dependent
-        // waits for it (RC1 audit I3). A ref into another graph can't be
+        // waits for it. A ref into another graph can't be
         // checked, so it doesn't block.
         if index.get(q).is_none() {
             let written = q

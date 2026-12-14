@@ -24,6 +24,7 @@ struct Cli {
     /// The graph root every call runs against (`--root`).
     root: PathBuf,
     actor: Option<String>,
+    named_by: Option<Named>,
 }
 
 impl mcp::Host for Cli {
@@ -33,6 +34,16 @@ impl mcp::Host for Cli {
         body: Value,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Value {
+        self.answer_traced(op, body, cancel, None)
+    }
+
+    fn answer_traced(
+        &self,
+        op: &'static mdkg_api::OpSpec,
+        body: Value,
+        cancel: Option<Arc<AtomicBool>>,
+        traceparent: Option<&str>,
+    ) -> Value {
         let on = dispatch::On {
             root: &self.root,
             actor: self.actor.clone(),
@@ -40,14 +51,18 @@ impl mcp::Host for Cli {
             options: dispatch::options(mdkg_api::Upgrade::for_this_process(), false),
             transport: mdkg_api::Transport::Mcp,
             idempotency_key: None,
-            // The session's trace, as its tool calls' subprocesses carried it.
-            traceparent: mdkg_api::op::process_traceparent(),
+            // The call's own trace, else the session's, as its tool calls'
+            // subprocesses carried it.
+            traceparent: traceparent
+                .map(str::to_owned)
+                .or_else(mdkg_api::op::process_traceparent),
             leases: mdkg_api::leases::inputs::Admission::paths_and_nodes().with_release_paths(),
             cancel,
             now_ms: None,
             caller_unidentified: false,
         };
-        dispatch::answer(op, body, on).envelope
+        let origin = (self.named_by.is_some(), self.named_by == Some(Named::Flag));
+        dispatch::answer_with_actor(op, body, on, origin).envelope
     }
 }
 
@@ -83,6 +98,7 @@ pub fn serve(
 ) -> u8 {
     let _process_build =
         crate::version::hold_process(root, mdkg_run::builds::Kind::Mcp, Vec::new());
+    let named_by = named.as_ref().map(|(_, by)| *by);
     let Resolved {
         actor,
         note,
@@ -110,9 +126,19 @@ pub fn serve(
     let host = Arc::new(Cli {
         root: root.to_path_buf(),
         actor: actor.clone(),
+        named_by,
     });
+    // A person can abandon outside turns. Keep every other tool, including
+    // mail, out of both discovery and dispatch for that server.
+    let ops = if actor.as_deref().is_some_and(mdkg_api::actor::is_person) {
+        std::slice::from_ref(
+            crate::registry::find("session.transition").expect("session transition"),
+        )
+    } else {
+        crate::registry::ops()
+    };
     let config = mcp::Config {
-        ops: crate::registry::ops(),
+        ops,
         actor,
         no_actor,
         actor_note: Some(note),
@@ -283,6 +309,7 @@ pub(crate) mod tests {
                 let host = Arc::new(Cli {
                     root: root.to_path_buf(),
                     actor: Some("lane-a".into()),
+                    named_by: Some(Named::Env),
                 });
                 let config = mcp::Config {
                     ops,

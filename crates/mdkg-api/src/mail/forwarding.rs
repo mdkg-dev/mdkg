@@ -426,7 +426,7 @@ mod tests {
             (vec!["m-1".to_string()], Some("dev"), Some("orchestrator"))
         );
         // Nothing to forward, or a field given as a null or naming nobody,
-        // is refused at decoding, before any store is opened (review 1 F1).
+        // is refused at decoding, before any store is opened.
         for body in [
             json!({"to": "a"}),
             json!({"ids": [], "to": "a"}),

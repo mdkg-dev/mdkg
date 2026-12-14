@@ -1,4 +1,4 @@
-//! `--ci-env` in process: every refusal of xcheck.md §6.4's table, the R4
+//! `--ci-env` in process: every refusal of xcheck.md §6.4's table, the
 //! seam between the commit and the final inventory, and the commit itself.
 //! The child's `cargo` is a link to `/usr/bin/false`, so a run that gets
 //! past every check runs it and fails (exit 1, "exited with"); a refusal
@@ -10,6 +10,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use super::*;
+
+mod homes;
+mod receipts;
 
 static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -431,190 +434,7 @@ fn digest_mismatches() {
     world.reached_the_child();
 }
 
-#[test]
-fn budgets_and_ci_settings() {
-    let mut world = World::new();
-    let profile = std::fs::read_to_string(&world.profile).unwrap();
-    let with = |extra: &str| profile.replacen('{', &format!("{{{extra}, "), 1);
-    world.set_profile(&with(r#""ci_env_max_entries": 2"#));
-    world.refused(exit::BUDGET, "the entry budget");
-    world.set_profile(&with(r#""ci_env_max_bytes": 3"#));
-    world.refused(exit::BUDGET, "the byte budget");
-    world.set_profile(&with(r#""ci_env_max_bytes": 0"#));
-    world.refused(exit::NOT_CI, "an invalid budget");
-
-    // A lock under ~/ moves under the child's HOME.
-    let lock = world.base().join("tests.lock");
-    world.set_profile(&profile.replacen(&format!("\"{}\"", lock.display()), "\"~/tests.lock\"", 1));
-    let message = world.refused(exit::NOT_CI, "a ~/ lock");
-    assert!(message.contains("absolute path"), "{message}");
-    world.set_profile(&profile.replace("oracle_node", "elsewhere"));
-    world.refused(exit::NOT_CI, "no oracle");
-    world.set_profile(&profile);
-    world.vars.insert("RUSTUP_HOME".into(), "relative".into());
-    world.refused(exit::NOT_CI, "a relative RUSTUP_HOME");
-    world
-        .vars
-        .insert("RUSTUP_HOME".into(), "/opt/rustup".into());
-    std::fs::remove_file(&lock).unwrap();
-    world.refused(exit::NOT_CI, "a configured lock that doesn't exist");
-    // The kernel's taker refuses all but one regular file, after a build.
-    std::fs::create_dir(&lock).unwrap();
-    world.refused(exit::NOT_CI, "a configured lock that's a folder");
-    std::fs::remove_dir(&lock).unwrap();
-    let other = world.base().join("other.lock");
-    std::fs::write(&other, b"").unwrap();
-    std::os::unix::fs::symlink(&other, &lock).unwrap();
-    world.refused(exit::NOT_CI, "a configured lock that's a link");
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::hard_link(&other, &lock).unwrap();
-    world.refused(exit::NOT_CI, "a configured lock with two names");
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::remove_file(&other).unwrap();
-    std::fs::write(&lock, b"").unwrap();
-    let meta = std::fs::metadata(&lock).unwrap();
-    let held = format!("{}:{}", meta.dev(), meta.ino());
-    world.vars.insert("MDKG_TEST_LOCK_HELD".into(), held.into());
-    world.refused(exit::NOT_CI, "under the machine test lock");
-    world.vars.remove("MDKG_TEST_LOCK_HELD");
-
-    // cargo comes from the PATH, outside the export, or not at all.
-    world.vars.insert("PATH".into(), "".into());
-    world.refused(exit::NOT_CI, "an empty PATH");
-    world
-        .vars
-        .insert("PATH".into(), world.dir.join("src").into_os_string());
-    world.refused(exit::NOT_CI, "a PATH only inside the export");
-    let bin = world.base().join("bin");
-    std::fs::remove_file(bin.join("cargo")).unwrap();
-    world
-        .vars
-        .insert("PATH".into(), bin.clone().into_os_string());
-    let message = world.refused(exit::NOT_CI, "no cargo on the PATH");
-    assert!(message.contains("cargo"), "{message}");
-    write(&world.dir.join("cargo"), b"");
-    std::fs::set_permissions(
-        world.dir.join("cargo"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(world.dir.join("cargo"), bin.join("cargo")).unwrap();
-    world.receipt_for(&world.head);
-    let message = world.refused(exit::NOT_CI, "a cargo that resolves into the export");
-    assert!(message.contains("into the export"), "{message}");
-    std::fs::remove_file(bin.join("cargo")).unwrap();
-    std::fs::remove_file(world.dir.join("cargo")).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/false", bin.join("cargo")).unwrap();
-    world.receipt_for(&world.head);
-    world.reached_the_child();
-    std::fs::remove_dir_all(world.dir.join(".git")).unwrap();
-
-    // A <dir> over 64 bytes.
-    let long = world.base().join("a".repeat(MAX_DIR_BYTES));
-    std::fs::rename(&world.dir, &long).unwrap();
-    world.dir = long;
-    world.refused(exit::NOT_CI, "a long <dir>");
-    world.no_git("settings");
-}
-
-/// R6's environment, as planned: exactly the listed names, whatever the
-/// caller's environment holds (the child's own record is
-/// `tests/ci_env.rs`'s golden).
-#[test]
-fn the_child_environment_is_exactly_the_listed_variables() {
-    let mut world = World::new();
-    for (name, value) in [
-        ("RUSTFLAGS", "-C poison"),
-        ("RUSTC_WRAPPER", "/poison"),
-        ("GIT_DIR", "/poison"),
-        ("CARGO_REGISTRIES_POISON_TOKEN", "poison"),
-        ("LANG", "C"),
-        ("CARGO_BUILD_JOBS", "2"),
-        ("FIRST_LAUNCH_WAIT", "5"),
-    ] {
-        world.vars.insert(name.into(), value.into());
-    }
-    let env = |name: &str| world.vars.get(name).cloned();
-    let flags = Flags::default();
-    let args = Args {
-        dir: &world.dir,
-        receipt: None,
-        flags: &flags,
-    };
-    let plan = Plan::resolve(&args, &env).unwrap();
-    let names: Vec<&str> = plan.env.keys().map(|k| k.to_str().unwrap()).collect();
-    assert_eq!(
-        names,
-        [
-            "CARGO_BUILD_JOBS",
-            "CARGO_HOME",
-            "CARGO_TARGET_DIR",
-            "CI",
-            "FIRST_LAUNCH_WAIT",
-            "GIT_CONFIG_NOSYSTEM",
-            "HOME",
-            "LANG",
-            "MDKG_MACHINE_PROFILE",
-            "MDKG_NODE24",
-            "MDKG_TS_CLI",
-            "PATH",
-            "RUSTUP_HOME",
-        ]
-    );
-    assert!(
-        plan.env
-            .values()
-            .all(|v| !v.to_string_lossy().contains("poison"))
-    );
-    assert_eq!(
-        plan.env[OsStr::new("CARGO_TARGET_DIR")],
-        world.dir.join("target")
-    );
-    assert!(plan.seed.starts_with("/tmp"));
-    assert_eq!(plan.env[OsStr::new("HOME")], plan.seed.join("home"));
-}
-
-/// R6: `user.useConfigOnly` reaches the child through the fresh HOME's
-/// `.gitconfig`, never through the command scope (`GIT_CONFIG_COUNT`),
-/// which the launcher refuses to run under (wave rc1-w1 at 9cd7a1bf).
-#[test]
-fn use_config_only_is_in_the_fresh_home_not_the_environment() {
-    let world = World::new();
-    let env = |name: &str| world.vars.get(name).cloned();
-    let flags = Flags::default();
-    let args = Args {
-        dir: &world.dir,
-        receipt: None,
-        flags: &flags,
-    };
-    let plan = Plan::resolve(&args, &env).unwrap();
-    let scoped: Vec<&OsStr> = plan
-        .env
-        .keys()
-        .map(OsString::as_os_str)
-        .filter(|k| {
-            k.to_str()
-                .is_none_or(|k| k.starts_with("GIT_CONFIG") && k != "GIT_CONFIG_NOSYSTEM")
-        })
-        .collect();
-    assert!(scoped.is_empty(), "{scoped:?}");
-    assert_eq!(plan.env[OsStr::new("GIT_CONFIG_NOSYSTEM")], "1");
-    let seed = Seed::new(&plan.seed, None).unwrap();
-    let config = std::fs::read_to_string(seed.base.join("home/.gitconfig")).unwrap();
-    let user: Vec<&str> = config
-        .split('[')
-        .find_map(|section| section.strip_prefix("user]"))
-        .expect("a [user] section")
-        .lines()
-        .map(str::trim)
-        .collect();
-    assert!(user.contains(&"useConfigOnly = true"), "{config}");
-    let base = seed.base.clone();
-    drop(seed);
-    assert!(!base.exists());
-}
-
-/// R4: the bytes committed are the bytes hashed, and a tree that differs
+/// The bytes committed are the bytes hashed, and a tree that differs
 /// from that commit before the run is refused: a file changed after the
 /// commit, an ignored file added under `target/`, a file removed, the
 /// run's `.git` removed, its branch moved.
@@ -664,10 +484,10 @@ fn a_change_between_the_commit_and_the_run_is_refused() {
     world.reached_the_child();
 }
 
-/// The final inventory's walk, at the deepest tree the format allows,
-/// stays within depth + 2 descriptors: at each file's callback it holds
-/// the root and the folders above the file (64 at depth 64), and this run
-/// holds no second descriptor of the root beside them (review 1 F7: 65).
+/// The final inventory holds at most 64 descriptors at a file callback
+/// in a tree at the format's depth limit. The root and the directories
+/// above the file use all 64. A second root descriptor would raise the
+/// count to 65 and fail the test.
 #[test]
 fn the_final_inventory_holds_at_most_depth_plus_two_descriptors() {
     use std::os::unix::fs::MetadataExt as _;

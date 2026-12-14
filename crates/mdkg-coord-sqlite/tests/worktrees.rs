@@ -210,6 +210,40 @@ fn two_worktrees_coordinate_and_settle_through_main() {
 }
 
 #[test]
+fn merge_conflicts_preserves_index_after_touch() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = scratch("merge-conflicts");
+    let repo = &dir.0;
+    test_git::init(repo, "main");
+    sh(repo, &["config", "diff.autoRefreshIndex", "true"]);
+    write(repo, "tracked.txt", "unchanged\n");
+    write(repo, "conflict.txt", "base\n");
+    sh(repo, &["add", "."]);
+    sh(repo, &["commit", "-qm", "initial"]);
+    sh(repo, &["switch", "-q", "-c", "side"]);
+    write(repo, "conflict.txt", "side\n");
+    sh(repo, &["commit", "-qam", "side"]);
+    sh(repo, &["switch", "-q", "main"]);
+    write(repo, "conflict.txt", "main\n");
+    sh(repo, &["commit", "-qam", "main"]);
+    assert!(git::stack_on(repo, "side").is_err());
+
+    fs::File::options()
+        .write(true)
+        .open(repo.join("tracked.txt"))
+        .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(1)))
+        .expect("touch tracked file");
+    let index = repo.join(".git/index");
+    let before = fs::read(&index).expect("index");
+    assert_eq!(
+        git::merge_conflicts(repo).expect("merge conflicts"),
+        Some(vec!["conflict.txt".to_owned()])
+    );
+    assert_eq!(fs::read(&index).expect("index"), before);
+}
+
+#[test]
 fn reading_another_branchs_version_leaves_history_alone() {
     let dir = scratch("checkout-file");
     let repo = dir.0.join("repo");

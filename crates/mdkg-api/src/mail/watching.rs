@@ -680,21 +680,39 @@ pub(super) fn run_wait(
 pub(super) struct MailWait<'a> {
     pub path: &'a std::path::Path,
     pub mailbox: &'a str,
+    pub existing_wake_only: bool,
     pub deadline: std::time::Instant,
     pub timeout: u64,
     pub safety_poll: Option<std::time::Duration>,
     pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
-impl MailWait<'_> {
+impl<'a> MailWait<'a> {
+    pub(super) fn lease(&self, watch: Watch<'a>) -> Option<Lease<'a>> {
+        Some(Lease {
+            name: watch.name?,
+            mailbox: self.mailbox,
+            path: self.path,
+            owner: watch.owner,
+            arm: None,
+        })
+    }
+
     pub fn until<T>(
         &self,
         notes: &std::cell::RefCell<&mut Vec<Diagnostic>>,
         final_drain_used: &mut bool,
         check: impl FnMut() -> Result<Option<T>, GraphError>,
     ) -> Result<mdkg_coord_sqlite::wake::Waited<T>, GraphError> {
-        let mut waiter = mdkg_coord_sqlite::wake::Waiter::arm_for(self.path, Some(self.mailbox))
-            .with_safety_poll(self.safety_poll);
+        use mdkg_coord_sqlite::wake::Waiter;
+
+        let mailbox = Some(self.mailbox);
+        let mut waiter = if self.existing_wake_only {
+            Waiter::arm_for_existing(self.path, mailbox)
+        } else {
+            Waiter::arm_for(self.path, mailbox)
+        }
+        .with_safety_poll(self.safety_poll);
         let _bell = self
             .cancel
             .and_then(|flag| crate::sub::CancelBell::on(flag, &mut waiter));
@@ -1036,7 +1054,7 @@ mod tests {
         ));
 
         // Atomic path swap AFTER preflight (during inbox_from_for_actor, before
-        // inbox_data assembly finishes) must still be rejected as Stale (F2).
+        // inbox_data assembly finishes) must still be rejected as Stale.
         let replacement = dir.join("replacement.sqlite");
         let _other =
             Store::open_with(&replacement, 60_000, mdkg_coord_sqlite::Upgrade::Allow).unwrap();
@@ -1412,6 +1430,7 @@ mod tests {
         let wait = MailWait {
             path: &path,
             mailbox: "b",
+            existing_wake_only: true,
             deadline: std::time::Instant::now() - std::time::Duration::from_millis(1),
             timeout: 1,
             safety_poll: None,

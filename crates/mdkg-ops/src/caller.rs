@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// The variable marking every process a turn starts, with an id of the
 /// turn's own: the launcher finds what the agent left running by it, in
-/// whatever session it ended up (review of 7e6f4b7).
+/// whatever session it ended up.
 pub const TURN_MARK: &str = "MDKG_RUN_TURN";
 
 /// The variable naming the actor a process acts as when no `--as` does

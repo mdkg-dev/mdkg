@@ -123,5 +123,11 @@ async function selfTest() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) &&
-    process.argv[2] === "--self-test") await selfTest();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const option = process.argv[2];
+  if (option === "-h" || option === "--help") {
+    console.log("Usage: node scripts/check-opencode-safety.mjs --self-test");
+  } else if (option === "--self-test") {
+    await selfTest();
+  }
+}

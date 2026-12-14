@@ -20,6 +20,8 @@ use super::local::{Dispatch, Identity, Request, root};
 use super::run::{self, Signals};
 use super::start::{self, Answer, Env, Options};
 
+#[cfg(debug_assertions)]
+mod cancel;
 mod mail;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -158,15 +160,7 @@ impl Fixture {
 
     fn start_on(&self, listen: Option<&str>, answer: Answer) -> Running {
         let ready = self.ready_on(listen, answer).expect("serve starts");
-        let data = ready.data().clone();
-        let flag = Arc::new(AtomicBool::new(false));
-        let signals = Signals::manual(flag.clone());
-        let thread = std::thread::spawn(move || run::run(ready, &signals));
-        Running {
-            data,
-            flag,
-            thread: Some(thread),
-        }
+        Running::from_ready(ready)
     }
 }
 
@@ -183,6 +177,18 @@ struct Running {
 }
 
 impl Running {
+    fn from_ready(ready: start::Ready) -> Self {
+        let data = ready.data().clone();
+        let flag = Arc::new(AtomicBool::new(false));
+        let signals = Signals::manual(flag.clone());
+        let thread = std::thread::spawn(move || run::run(ready, &signals));
+        Self {
+            data,
+            flag,
+            thread: Some(thread),
+        }
+    }
+
     fn signal(&self) {
         self.flag.store(true, Ordering::SeqCst);
     }
@@ -234,6 +240,117 @@ fn send(socket: &str, req: &Outgoing) -> (u16, Value) {
         head.status,
         serde_json::from_slice(&body).unwrap_or(Value::Null),
     )
+}
+
+#[derive(Clone, Copy)]
+enum AgentsFifo {
+    Journal,
+    Index,
+    State,
+}
+
+fn agents_request() -> Outgoing {
+    let mut request = Outgoing::new("GET", "/v1/agents", None);
+    request.header("Mdkg-Actor", "reader").unwrap();
+    request
+}
+
+fn agents_answers_with_fifo_at(location: AgentsFifo) {
+    use mdkg_run::turn::index::{self, Line, Start};
+    use rustix::fs::{Mode, OFlags};
+    use std::fs;
+
+    let f = Fixture::new();
+    let config_path = f.repo.join(".mdkg/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    config["agents"] = json!({"lane": {}});
+    fs::write(config_path, config.to_string()).unwrap();
+    git(&f.repo, &["add", ".mdkg/config.json"]);
+    git(&f.repo, &["commit", "-qm", "configure lane"]);
+    let run_dir = f.common().join("mdkg/run");
+    let path = match location {
+        AgentsFifo::Journal => {
+            let turn_id = uuid::Uuid::now_v7().to_string();
+            // A live launcher makes status consult both journal readers.
+            index::append(
+                &run_dir,
+                "lane",
+                &Line::Start(Start {
+                    turn_id: turn_id.clone(),
+                    number: 1,
+                    files: "turn-1".into(),
+                    started_at: "2026-12-08T00:00:00Z".into(),
+                    supervisor_id: None,
+                    host: mdkg_session::host::this_host().unwrap_or_default(),
+                    pid: std::process::id(),
+                    pid_started_at: None,
+                    pid_start_token: None,
+                    cause: None,
+                    session_start: None,
+                }),
+            )
+            .unwrap();
+            mdkg_session::journal::path(&run_dir, "lane", &turn_id)
+        }
+        AgentsFifo::Index => index::path(&run_dir, "lane"),
+        AgentsFifo::State => mdkg_session::state::state_path(&run_dir, "lane"),
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let r = f.start(Answer::Production);
+    let mut client = ClientConnection::new(Box::new(UnixStream::connect(&r.data.socket).unwrap()));
+    let request = agents_request();
+    let limit = Duration::from_secs(1);
+    let started = Instant::now();
+    let answer = client.send(&request, limit).and_then(|()| {
+        let head = client.read_head(limit.saturating_sub(started.elapsed()))?;
+        let body = client.read_body(&head, 1 << 20, limit.saturating_sub(started.elapsed()))?;
+        Ok((head.status, body))
+    });
+    if answer.is_err() {
+        // Release a worker blocked in the FIFO open before stopping serve.
+        // Unlink while holding the writer so another reader cannot open the pipe.
+        let writer = rustix::fs::open(&path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty());
+        let _ = fs::remove_file(&path);
+        drop(writer);
+    }
+    let (status, body) = answer.expect("agents status answers within one second");
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 200, "{body}");
+    let lane = body["data"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["name"] == "lane")
+        .expect("status reports the fixture agent");
+    if matches!(location, AgentsFifo::Journal) {
+        assert_eq!(lane["current_turn"]["number"], 1);
+        assert_eq!(lane["current_turn"]["output_after"], 0);
+    }
+    drop(client);
+    assert_eq!(r.stop(), 0);
+}
+
+#[test]
+fn agents_answers_with_a_fifo_journal() {
+    agents_answers_with_fifo_at(AgentsFifo::Journal);
+}
+
+#[test]
+fn agents_answers_with_a_fifo_index() {
+    agents_answers_with_fifo_at(AgentsFifo::Index);
+}
+
+#[test]
+fn agents_answers_with_a_fifo_state_file() {
+    agents_answers_with_fifo_at(AgentsFifo::State);
 }
 
 /// Production's root, and a slow route that sets a flag once it has
@@ -847,6 +964,115 @@ fn loopback_runs_the_actor_half_of_the_turn_check() {
     assert_eq!(r.stop(), 0);
 }
 
+/// `GET /v1/events` passes serve's ingress as every route does, in its
+/// order (a browser's or foreign Host's request, then the token, then the
+/// turn check), and then names its actor as an operation must: none, or a
+/// blank one, is refused, never served as the checkout's own actor.
+#[test]
+fn the_events_stream_needs_the_token_and_an_actor_in_the_ingress_order() {
+    let f = Fixture::new();
+    let turn: super::local::TurnCheck = Arc::new(|_, actor| {
+        if actor == "a-agent" {
+            Err("a live turn runs as a-agent".into())
+        } else {
+            Ok(())
+        }
+    });
+    let routes = Arc::new(super::local::Routes {
+        identity: Identity {
+            serve_id: "test".into(),
+            graph_id: "test".into(),
+        },
+        watch: super::events::Watch::new(
+            Arc::new(super::binary::Binary::fixed(Path::new("/nonexistent"))),
+            f.repo.clone(),
+        ),
+        ops: None,
+    });
+    let addr = format!("127.0.0.1:{}", free_port());
+    let r = f.start_on(Some(&addr), Answer::WithTurns(routes, turn));
+    let token =
+        std::fs::read_to_string(r.data.token_file.as_deref().expect("file")).expect("token");
+    let bearer = format!("Bearer {}", token.trim());
+    let host = addr.as_str();
+    let events = |headers: &[(&str, &str)]| raw_to(&addr, "GET", "/v1/events?after=start", headers);
+    let code = |v: &Value| {
+        v["diagnostics"][0]["code"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    };
+
+    let (status, v) = events(&[("host", host), ("mdkg-actor", "lane-b")]);
+    assert_eq!(
+        (status, code(&v)),
+        (401, "api.unauthenticated".into()),
+        "{v}"
+    );
+    // Refused for its Origin first, as on every route, the token unchecked.
+    let (status, v) = events(&[
+        ("host", host),
+        ("origin", "http://evil.example"),
+        ("mdkg-actor", "lane-b"),
+    ]);
+    assert_eq!(
+        (status, code(&v)),
+        (403, "api.origin_refused".into()),
+        "{v}"
+    );
+    let (status, v) = events(&[
+        ("host", "evil.example"),
+        ("authorization", &bearer),
+        ("mdkg-actor", "lane-b"),
+    ]);
+    assert_eq!(
+        (status, code(&v)),
+        (403, "api.origin_refused".into()),
+        "{v}"
+    );
+    let (status, v) = events(&[
+        ("host", host),
+        ("authorization", &bearer),
+        ("mdkg-actor", "a-agent"),
+    ]);
+    assert_eq!(
+        (status, code(&v)),
+        (403, "api.actor_not_allowed".into()),
+        "{v}"
+    );
+    let op = super::events::routed("GET", "/v1/events").expect("routed");
+    let want = crate::ops_exec::served::require_actor(op, "").expect_err("refused");
+    let want = &want.diagnostics[0];
+    for actor in [None, Some("  ")] {
+        let mut headers = vec![("host", host), ("authorization", bearer.as_str())];
+        if let Some(actor) = actor {
+            headers.push(("mdkg-actor", actor));
+        }
+        let (status, v) = events(&headers);
+        assert_eq!(
+            (status, code(&v)),
+            (400, "usage.invalid_arguments".into()),
+            "{v}"
+        );
+        assert_eq!(v["diagnostics"][0]["message"], want.message.as_str(), "{v}");
+        assert_eq!(
+            v["diagnostics"][0]["hint"],
+            want.hint.as_deref().expect("a hint"),
+            "{v}"
+        );
+    }
+    let (status, v) = send(
+        &r.data.socket,
+        &Outgoing::new("GET", "/v1/events", Some("after=start".into())),
+    );
+    assert_eq!(
+        (status, code(&v)),
+        (400, "usage.invalid_arguments".into()),
+        "{v}"
+    );
+    assert_eq!(r.stop(), 0);
+}
+
 #[test]
 fn a_replaced_program_refuses_the_spawn_and_drains_serve() {
     use std::os::unix::fs::PermissionsExt;
@@ -866,10 +1092,9 @@ fn a_replaced_program_refuses_the_spawn_and_drains_serve() {
     std::fs::write(&next, "#!/bin/sh\nexit 2\n").expect("next");
     std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("mode");
     std::fs::rename(&next, &program).expect("replace");
-    let (status, v) = send(
-        &r.data.socket,
-        &Outgoing::new("GET", "/v1/events", Some("after=start".into())),
-    );
+    let mut events = Outgoing::new("GET", "/v1/events", Some("after=start".into()));
+    events.header("Mdkg-Actor", "lane-b").expect("actor");
+    let (status, v) = send(&r.data.socket, &events);
     assert_eq!(status, 503, "{v}");
     assert_eq!(v["diagnostics"][0]["code"], "api.draining");
     // serve drains on its own, cleanly, and its names go.

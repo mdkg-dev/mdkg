@@ -6118,7 +6118,8 @@ mod watched {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nset -eu\ncase \"${{1-}}\" in -p) cat > /dev/null; cat fake-replay; exit 1;; esac\n\
+                "#!/bin/sh\nset -eu\ncase \"${{1-}}\" in -p) cat > /dev/null; cat fake-replay; \
+                 [ ! -e fake-replay-stderr ] || cat fake-replay-stderr >&2; exit 1;; esac\n\
                  exec '{fixture}' \"$@\"\n"
             ),
         )
@@ -6239,6 +6240,93 @@ mod watched {
         );
         assert!(kept.reached);
         assert_eq!(kept.reading.window.as_deref(), Some("weekly"));
+    }
+
+    /// T3 (R2): a failed Claude turn with no result event, whose stderr
+    /// ends with its limit wording, is limit_reached and offers the key. A
+    /// window it names with digits mdkg doesn't map (`4815162342-hour`) is
+    /// no window, with the reason, and its digits reach neither the
+    /// diagnostic, the receipt's limit, the kept record nor the journal; a
+    /// `5-hour` limit reads `five_hour`.
+    #[test]
+    fn a_claude_limit_named_only_on_stderr_keeps_no_digits_of_its_window() {
+        let digits = "4815162342";
+        for (wording, window, reason) in [
+            (
+                format!("{digits}-hour"),
+                serde_json::Value::Null,
+                "Claude's limit text, with no rejected rate_limit_event, gives no window, used_pct, reset_at",
+            ),
+            (
+                "5-hour".to_string(),
+                serde_json::json!("five_hour"),
+                "Claude's limit text, with no rejected rate_limit_event, gives no used_pct, reset_at",
+            ),
+        ] {
+            let mut f = WatchFixture::new();
+            let mut agent = f.setup.agent("lane", Harness::Claude, Role::Worker);
+            let options = replaying(&f, "fake-claude.sh");
+            fs::write(
+                f.setup.work.join("fake-replay"),
+                concat!(
+                    r#"{"type":"system","subtype":"init","session_id":"00000000-0000-4000-8000-000000000002"}"#,
+                    "\n"
+                ),
+            )
+            .unwrap();
+            fs::write(
+                f.setup.work.join("fake-replay-stderr"),
+                format!("starting\nYou've hit your {wording} limit\n"),
+            )
+            .unwrap();
+            let mut mail = f.mail();
+            let error = watched_turn(&mut f, &mut mail, &mut agent, &options).unwrap_err();
+            assert_eq!(error.code, "run.limit_reached", "{wording}: {error:?}");
+            let hint = error.hint.clone().unwrap_or_default();
+            assert!(hint.contains("subscription limit reached"), "{hint}");
+            assert!(!error.message.contains(digits), "{}", error.message);
+            assert!(!hint.contains(digits), "{hint}");
+            // The fault's limit and the receipt's: no window, with why.
+            assert_eq!(mail.faults.len(), 1, "{wording}");
+            let limit = mail.faults[0].limit.as_ref().expect("the fault's limit");
+            assert_eq!(limit["window"], window, "{wording}: {limit}");
+            assert_eq!(limit["reason"], reason, "{wording}: {limit}");
+            assert!(!limit.to_string().contains(digits), "{limit}");
+            let receipts: Vec<_> = fs::read_dir(f.dir.join("receipts").join("lane"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+                .collect();
+            assert_eq!(receipts.len(), 1);
+            let body = fs::read_to_string(receipts[0].path()).unwrap();
+            assert!(!body.contains(digits), "{body}");
+            let line = body.lines().find(|l| l.starts_with('{')).unwrap();
+            let data: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(data["result"]["code"], "run.limit_reached");
+            assert_eq!(data["result"]["limit"], *limit);
+            assert!(
+                !data["result"]["limit"].to_string().contains(digits),
+                "{}",
+                data["result"]["limit"]
+            );
+            // The kept record, read and on disk.
+            let (status, problems) = mdkg_run::turn::limit::status(&f.dir, &[Harness::Claude]);
+            assert!(problems.is_empty(), "{problems:?}");
+            let kept = status[0].last.as_ref().expect("kept");
+            assert!(kept.reached);
+            assert_eq!(kept.reading.window.as_deref(), window.as_str(), "{wording}");
+            for entry in fs::read_dir(f.dir.join("limits")).unwrap().flatten() {
+                let text = fs::read_to_string(entry.path()).unwrap();
+                assert!(!text.contains(digits), "{}: {text}", entry.path().display());
+            }
+            // The journal: the stderr lines' classes, never their text.
+            let index = turn::index::read(&f.dir, "lane").expect("index");
+            let id = &index.entries.last().expect("turn entry").start.turn_id;
+            let journal =
+                fs::read_to_string(mdkg_session::journal::path(&f.dir, "lane", id)).unwrap();
+            assert!(!journal.contains(digits), "{journal}");
+            assert!(!journal.contains("hit your"), "{journal}");
+        }
     }
 
     /// A reply the secret filter refused is a fault to reports_to and to

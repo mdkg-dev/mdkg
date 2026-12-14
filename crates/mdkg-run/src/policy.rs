@@ -151,7 +151,7 @@ pub struct Auth {
     pub prefer: Prefer,
     /// Permits `mdkg agents use-key`, which bills one turn on the key. It
     /// never uses the key automatically: not for a harness that isn't
-    /// logged in, and not after a usage limit (decided 2026-10-29).
+    /// logged in, and not after a usage limit.
     pub api_key_fallback: bool,
 }
 
@@ -634,7 +634,7 @@ mod tests {
         );
     }
 
-    /// A fresh session per task is the default (decided 2026-11-13); an
+    /// A fresh session per task is the default; an
     /// agent's own policy, in its committed definition, turns it off with
     /// `resume`, and either kind runs.
     #[test]
@@ -821,8 +821,8 @@ mod tests {
         assert!(m.contains("only by the launcher"), "{m}");
     }
 
-    /// The launcher refuses what the kernel's shape check passes (C11, G5
-    /// option b): a well-formed `env.allow` name it never passes, which
+    /// The launcher refuses what the kernel's shape check passes:
+    /// a well-formed `env.allow` name it never passes, which
     /// `config set` no longer refuses, is refused when `agents up` reads
     /// the policy. Every shape error is refused here too, by the same check
     /// and message.

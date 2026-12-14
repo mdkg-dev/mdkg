@@ -1,7 +1,7 @@
 //! A config newer than this build reads (`schema_version` 4, or version 3
 //! with format "0.8") is refused by every command that reads a graph,
 //! before anything is written: no coordinator store, record, worktree,
-//! branch, agent state or planned file (RC1 blocker S1). A released binary
+//! branch, agent state or planned file. A released binary
 //! can't learn this refusal later, so it's checked once, up front.
 
 mod common;
@@ -100,9 +100,9 @@ fn state(repo: &Path, home: &Path) -> (Vec<String>, bool, String, String) {
     )
 }
 
-/// Lane 5's reproduction on RC1 (`run newbie --worktree` made
-/// agent/newbie, its worktree and its state before failing), and every
-/// other command that wrote first: msg, install, claim.
+/// `run newbie --worktree` must refuse before creating `agent/newbie`,
+/// its worktree or its state. `msg`, `install` and `claim` must also refuse
+/// before writing anything.
 #[test]
 fn a_newer_config_is_refused_before_any_side_effect() {
     let commands: &[&[&str]] = &[
@@ -128,7 +128,7 @@ fn a_newer_config_is_refused_before_any_side_effect() {
         &["status"],
         &["list"],
         // A store's verify would open (and make) the store; migrate's apply
-        // would write its lock (Tier 1 round 1 of 044d9f8).
+        // would write its lock.
         &["verify"],
         &[
             "migrate",

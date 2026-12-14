@@ -15,6 +15,17 @@ runner, `cargo run --quiet --locked -p mdkg-xtask -- <command>`.
   committed in process, then `check` runs in `<dir>` under a cleared
   environment. Refusals exit 10-19 before anything runs; a run passes the
   inner check's 0, 1, 3 or 75 on. The outer run never takes the test lock.
+- `export-check [--rules <file>] [--receipt <file>] <out>`: the public
+  export's content policy over a written export folder, and with `--rules`
+  the private leak rules too (their `[[binary_fixture]]` pins are the only
+  pin map: without them every binary file is refused). With `--receipt`,
+  a wave's receipt check: this checkout must be exactly the receipt's head
+  and `<out>` the tree it hashed, before the scan and after; refusals exit
+  10-18 as `--ci-env`'s, findings exit 1. A room adds it as a host check
+  marked `export_receipt: true`, run from the worktree at the head:
+  `"argv": ["cargo", "run", "--quiet", "--locked", "-p", "mdkg-xtask",
+  "--", "export-check", "--rules", "scripts/export-private-rules.toml",
+  "--receipt", "{receipt}", "{export}"]`.
 - `test <nextest args>`: a focused run, built first, then run under the
   machine test lock. A lock timeout exits 75.
 - `machine`: each machine limit, its source, and the existing test lock’s device and inode.

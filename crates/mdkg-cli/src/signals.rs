@@ -62,6 +62,7 @@ pub(crate) fn forward_to_git(which: Forwarded) {
             SIGINT => mdkg_git::children::Forward::Int,
             _ => mdkg_git::children::Forward::Term,
         });
+        mdkg_api::leases::bind::discard_materialized_on_exit();
         // Ends the process by `signal`, as its default action would.
         if signal_hook::low_level::emulate_default_handler(signal).is_err() {
             signal_hook::low_level::exit(128 + signal);
@@ -81,9 +82,9 @@ impl Drop for CancelGuard {
     }
 }
 
-/// Makes SIGINT and SIGTERM set `cancel` while a stream is opening (such as a
-/// K8 idle-WAL watch waiting for a busy or half-pair store to become readable,
-/// K8 N4 / F5). A second signal takes the default action. Drop the guard once
+/// Makes SIGINT and SIGTERM set `cancel` while a stream is opening, such as an
+/// idle-WAL watch waiting for a busy or half-pair store to become readable.
+/// A second signal takes the default action. Drop the guard once
 /// `open_stream` returns so [`stop_subscription`] owns steady-state signals.
 pub(crate) fn cancel_while_opening(cancel: &Arc<AtomicBool>) -> CancelGuard {
     let mut ids = Vec::new();

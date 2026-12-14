@@ -28,6 +28,7 @@ mod readme;
 mod shipped;
 pub use fetched::{Fetched, missing_config_hint};
 use fetched::{LEGACY_PERSONAL_REF, PERSONAL_REF, refuse_fork};
+pub(crate) use readme::converts_to_graph_only_ref_guide;
 use readme::previous_checkout_readme;
 pub use readme::{
     StockRefGuide, checkout_readme, is_graph_only_checkout_readme, is_stock_checkout_readme,
@@ -932,10 +933,7 @@ fn init_setup(
     }
     // The work choice comes first, so a prompt never runs after the keys are
     // written, and the preview shows what the run does.
-    let work = match args.work {
-        Some(w) => w,
-        None => args.work()?,
-    };
+    let work = args.work()?;
     let mut args = args.clone();
     args.work = Some(work);
     let args = &args;
@@ -990,6 +988,8 @@ fn init_setup(
     }
     let common = crate::leases::graph::git::common_dir(&top)
         .map_err(|e| graph_error("graph.io", e.to_string()))?;
+    // Setup takes the graph lock and edits info/exclude before creation opens the store.
+    crate::store::preflight_upgrade_at(&crate::store::store_in(&common), &top)?;
     let config_file = common.join("config");
     let get = |key: &str| mdkg_git::own_config_value(&common, key).ok().flatten();
     let before: Vec<(&str, Option<String>)> = SETUP_KEYS.iter().map(|k| (*k, get(k))).collect();
@@ -1744,8 +1744,8 @@ fn check_pattern(
     }
 }
 
-/// Why init won't write a branch pattern: the launcher's rules, then
-/// mdkg's branches being ASCII (RELEASE_NOTES) with no `"` to escape.
+/// For the configurable branch patterns described in CHANGELOG.md, init
+/// checks the launcher's rules, then requires ASCII with no `"` to escape.
 fn init_branch_problem(pattern: &str) -> Option<&'static str> {
     branch_problem(pattern).or_else(|| {
         let sample = pattern.replace(AGENT, "agent");

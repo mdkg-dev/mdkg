@@ -150,6 +150,9 @@ codes! {
     GoalNoneActive => "goal.none_active", "No goal is active.";
     GoalNotGoal => "goal.not_goal", "The node given where a goal is needed (goal next, activate, pause, done; graph critical-path) isn't a goal.";
     GoalLedgerUnreadable => "goal.ledger_unreadable", "The coordinator store exists but its review rounds can't be read: `next` and `goal next` offer nothing (each item is passed over, `review history unreadable`), and the ready set, the critical path and `goal current` show their items unverified.";
+    GoalScopeEmpty => "goal.scope_empty", "`validate --ready` named a goal whose scope holds no task, so nothing is ready to pull.";
+    GoalScopeBlocked => "goal.scope_blocked", "`validate --ready` found a scope item with unresolved prerequisites.";
+    GoalLandedNotClosed => "goal.landed_not_closed", "`validate --ready` found a scope task whose latest reviewed head is in the code base (`mdkg.mainRef`, else `main`) and whose gate passes there, but which isn't done.";
 
     EdgeMissingTarget => "edge.missing_target", "An edge points at a node that doesn't exist.";
     EdgePrevNextAsymmetric => "edge.prev_next_asymmetric", "A prev or next edge has no matching edge back.";
@@ -197,12 +200,13 @@ codes! {
     CoordNodeDone => "coord.node_done", "The claimed node is already done.";
     CoordClaimedInTurn => "coord.claimed_in_turn", "The actor claimed this node during its running turn: its next turn starts fresh on it, and this one can't write it.";
     CoordContainsAbandoned => "coord.contains_abandoned", "A changeset's commit contains abandoned work, which would reach main with it.";
-    CoordStoreFailed => "coord.store_failed", "The coordinator store can't be opened or read.";
+    CoordStoreFailed => "coord.store_failed", "The coordinator store can't be opened or read. On schema 9, `status`, `list`, `search` and `session list` return `coord.store_failed` with the upgrade cause.";
     CoordStoreRestored => "coord.store_restored", "The restored store is older than this build: the next command that opens the store for writing with upgrades allowed copies and upgrades it.";
     CoordStoreUpgraded => "coord.store_upgraded", "This command upgraded the coordinator store, after copying it as it was beside it; `store restore` brings the copy back.";
     CoordStoreTooNew => "coord.store_too_new", "The coordinator store was written by a newer build than this one, so it is refused untouched.";
-    CoordStoreUpgradeNeeded => "coord.store_upgrade_needed", "The coordinator store is older than this build, and opening it would upgrade it, which this caller didn't allow; nothing changed.";
+    CoordStoreUpgradeNeeded => "coord.store_upgrade_needed", "The coordinator store is older than this build, and opening it would upgrade it, which this caller didn't allow. On schema 9, `channel list` returns `coord.store_upgrade_needed`. The store is unchanged.";
     CoordStoreWeakSync => "coord.store_weak_sync", "This command created the coordinator store with a plain fsync only (MDKG_STORE_PLAIN_FSYNC=1), where the file system refused the full barrier: a weaker guarantee.";
+    CoordStoreNotLocal => "coord.store_not_local", "The filesystem isn't known to be local. For a WAL store, mdkg refuses writes, the schema 9 to 10 upgrade and ordinary reports such as `status`, even with both side files present. Strict non-snapshot reads such as `status --read-only` open the store read-only without checking locality. Opening a rollback-mode store can produce this warning instead.";
     CoordAuthorityFailed => "coord.authority_failed", "The configured lease authority can't be trusted, run or understood; nothing was granted locally, though the authority may have acted.";
     CoordAuthorityRemote => "coord.authority_remote", "Leases are held by a lease authority; status shows only the local store.";
     CoordAuthorityNote => "coord.authority_note", "A diagnostic from the lease authority with a code this build doesn't know; the message starts with that code.";
@@ -217,7 +221,7 @@ codes! {
     EdgePrivateTarget => "edge.private_target", "A committed node names a profile C work node, which git never holds, so every fresh clone breaks: work refers to design, never the other way round.";
     EdgeBlocksAncestor => "edge.blocks_ancestor", "A node is blocked by a parent, epic or goal above it (written as its blocked_by, or the ancestor's blocks): the two could only wait on each other, so the ready set ignores the edge.";
 
-    MsgHumanActor => "msg.human_actor", "A command a human:* mailbox can't run (a human only acks, reads their own mail and threads, leaves channels and sends mail as themselves), a $MDKG_ACTOR naming anyone but that human, or a --from naming a human.";
+    MsgHumanActor => "msg.human_actor", "A command a human:* mailbox can't run (a human may ack, read their own mail and threads, leave channels and, outside turns, send mail or abandon a session), a $MDKG_ACTOR naming anyone but that human, or a --from naming a human.";
     MsgReservedActor => "msg.reserved_actor", "An actor can't be named role:* or run:*; hold a role with a lease instead.";
     MsgBadKind => "msg.bad_kind", "The message kind isn't one this build knows, or is one only mdkg sends (receipt, fault).";
     MsgBadId => "msg.bad_id", "A message id, mailbox, channel, role, turn or agent name isn't well formed; a claimed path, or a node in a folder named like a role or a turn, would overlap one; or a role or turn claim is ambiguous with a workspace alias.";
@@ -259,6 +263,7 @@ codes! {
     EntryBadTransition => "entry.bad_transition", "The entry's state doesn't allow this op; terminal entries take none.";
     EntryNotAllowed => "entry.not_allowed", "The actor's class (worker, reviewer, person, coordinator, other) may not make this op.";
     EntryFixAfterRange => "entry.fix_after_range", "A reopen's reviewed SHA doesn't hold the finding's fix: the fix landed after the range.";
+    EntryReopenOutOfScope => "entry.reopen_out_of_scope", "A finding isn't in the verify round's declared scope. Open a separate follow-up finding or node.";
     EntryNotCovered => "entry.not_covered", "A SHA doesn't hold a finding's fix, or the gated head doesn't hold a verified fix or its reviewed chain.";
     EntryRangeMismatch => "entry.range_mismatch", "A review.complete names a range other than its round's.";
     EntryRangeNotAncestor => "entry.range_not_ancestor", "A review range's head doesn't descend from its base.";
@@ -296,6 +301,8 @@ codes! {
     RunCwdOutside => "run.cwd_outside", "An agent's folder must be one of the repository's worktrees.";
     RunHarnessOrphaned => "run.harness_orphaned", "An agent's earlier harness still runs with no launcher, or can't be shown gone; no new turn of the agent starts until it ends.";
     InstallUnmergeable => "install.unmergeable", "A config file can't be merged safely, so install left it alone.";
+    InstallUndoConcurrentChange => "install.undo_concurrent_change", "The undo record is pending or changed during the preview. Retry after install or skills sync finishes.";
+    InstallUndoNamesUnverified => "install.undo_names_unverified", "The undo preview couldn't verify the restore names without probing the filesystem.";
     InstallUnsupportedLayout => "install.unsupported_layout", "install needs the graph at the top of its worktree.";
     InstallLegacyProjections => "install.legacy_projections", "The config has no projections key, so install uses the legacy default list; in a future release a config without the key lists none.";
     InitExists => "init.exists", "The folder already has an mdkg graph (.mdkg/config.json).";
@@ -538,8 +545,10 @@ codes! {
     SessionBadTransition => "session.bad_transition", "The session transition table refuses this move from the session's state.";
     SessionBadReason => "session.bad_reason", "The reason doesn't fit the state moved to.";
     SessionKeyReused => "session.key_reused", "An open key was used before, for a session with other fields.";
-    SessionTaskBusy => "session.task_busy", "A live session already has this task and type.";
-    SessionTurnMismatch => "session.turn_mismatch", "The turn named isn't the session's open turn.";
+    SessionTaskBusy => "session.task_busy", "A live session already has this task and type (a reviewer: this lane, or no lane on either).";
+    SessionAbandonConflict => "session.abandon_conflict", "The request differs from the recorded abandonment.";
+    SessionStateMismatch => "session.state_mismatch", "The session isn't in the expected state.";
+    SessionTurnMismatch => "session.turn_mismatch", "The turn named isn't the session's current turn.";
     SessionEnded => "session.ended", "The session is done or closed: it can hold no new lease. An external session that is done, closed or interrupted can hold no queue claim.";
     SessionLeaseWait => "session.lease_wait", "A resume found a lease the session gave up while waiting held by someone else: a lease request went to each holder.";
     // The graph's work queue (0.7.6). Its writes are fenced by the session incarnation (`session.no_incarnation`, `session.stale_incarnation`).

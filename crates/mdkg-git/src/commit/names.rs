@@ -1,7 +1,4 @@
-//! Named paths spelled one way only (KCOMMITGAPS R3,
-//! docs/design/kcommitgaps.md): where the disk may treat two spellings
-//! as one file, a named path that another spelling would alias refuses,
-//! before anything is read for it.
+//! Reject aliases before reading paths the disk may treat as the same file.
 //!
 //! - **What git does.** `core.ignoreCase` makes git fold ASCII case only
 //!   (`fspathcmp` is `strcasecmp`, its name hash folds `A-Z`). Git built
@@ -492,7 +489,7 @@ mod tests {
         }
     }
 
-    /// KCOMMITGAPS F3 (review 1), on Apple: HFS+ ignores the zero-width
+    /// On Apple, HFS+ ignores the zero-width
     /// joiner when it compares names, so `READ\u{200d}ME.md` in HEAD or in
     /// the index aliases `README.md` there; and a name holding one has two
     /// spellings itself.
@@ -547,7 +544,7 @@ mod tests {
     }
 
     /// The fold is full case folding, not a lowercase: each pair is one
-    /// name to the file system (F5, review 2).
+    /// name to the file system.
     #[test]
     fn the_fold_is_full_case_folding() {
         for (a, b) in [
@@ -567,7 +564,7 @@ mod tests {
         assert_ne!(super::fold("a").0, super::fold("b").0);
     }
 
-    /// F5 (review 2), on Apple with core.ignoreCase off: a name the file
+    /// On Apple with core.ignoreCase off, a name the file
     /// system's case fold takes for one in HEAD or the index refuses, not
     /// only one a lowercase would: `Strasse.md` beside `Straße.md`, `start.md`
     /// beside `ſtart.md`, `σ.md` beside `ς.md`.

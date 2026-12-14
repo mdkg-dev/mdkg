@@ -2248,7 +2248,7 @@ fn held_turn_with_receipts(
     let managed_codex_worker =
         opts.mail_triggered && harness == Harness::Codex && role == Role::Worker;
     let held_nodes = (opts.fresh_per_task || opts.mail_triggered)
-        .then(|| mail.held_nodes(&name).ok())
+        .then(|| mail.starting_nodes(&name, opts.dry_run).ok())
         .flatten();
     let held_before = held_nodes
         .as_ref()
@@ -4848,7 +4848,7 @@ mod tests {
         }
     }
 
-    /// Round 5: a folder deeper than git lists is refused, not walked.
+    /// A folder deeper than git lists is refused, not walked.
     #[test]
     fn a_folder_deeper_than_git_lists_is_refused() {
         let (base, repo, common, _pin) = repo_on("deepwalk", "agent/w");
@@ -4863,7 +4863,7 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
-    /// Round 5: a folder removed while the walk opens it is skipped; one
+    /// A folder removed while the walk opens it is skipped; one
     /// replaced by another folder is the new one; one replaced by a file
     /// can't be walked.
     #[test]

@@ -1382,7 +1382,7 @@ fn fresh_tip(repo: &Path, graph: &GraphRef) -> Result<String, Error> {
         Error::new(
             "graph.ref_missing",
             format!(
-                "the graph ref {} doesn't exist; run `{BIN} install`",
+                "the graph ref {} doesn't exist. If there's no graph yet, run `{BIN} init`",
                 graph.name
             ),
         )

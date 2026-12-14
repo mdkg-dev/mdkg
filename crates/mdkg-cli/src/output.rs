@@ -158,9 +158,8 @@ pub use mdkg_api::shown::{shown, shown_body, shown_path};
 /// escaped, but a `\n` in mdkg's own multi-line guidance starts a new
 /// line, indented by `indent` so it reads as part of the hint (e2e B8).
 /// Only hints: a message's file name can hold a newline, and printed as
-/// a line break it could forge a line of mdkg's own (review of
-/// 58b3610e). A producer of multi-line guidance escapes the newlines in
-/// the data it interpolates.
+/// a line break it could forge a line of mdkg's own. A producer of
+/// multi-line guidance escapes the newlines in the data it interpolates.
 pub fn shown_lines(s: &str, indent: &str) -> String {
     s.split('\n')
         .map(shown_path)

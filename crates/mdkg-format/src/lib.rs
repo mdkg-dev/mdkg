@@ -18,6 +18,7 @@ pub mod actor;
 pub mod canonical;
 pub mod diag;
 pub mod error;
+pub mod fence;
 pub mod frontmatter;
 pub mod fs;
 pub mod glob;

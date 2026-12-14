@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn a_person_only_walk_refuses_when_the_top_cant_be_identified() {
-        // F1: 30, a child of pid 1, has a readable environment with no
+        // 30, a child of pid 1, has a readable environment with no
         // mark, but whether it's the user manager can't be read (its
         // cgroup read failed): the checked walk refuses rather than read
         // past it to pid 1.

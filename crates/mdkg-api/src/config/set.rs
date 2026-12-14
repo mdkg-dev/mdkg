@@ -1179,6 +1179,8 @@ fn record(
         projection::verify_opened_redirect(target, &opened.top)?;
     }
     let store_path = mdkg_coord_sqlite::git::store_path(&opened.top).map_err(git_error)?;
+    // Ref binding can create a lock and intents before it calls open_store.
+    crate::store::preflight_upgrade_at(&store_path, &opened.top)?;
     let open_store = || -> Result<mdkg_coord_sqlite::Store, GraphError> {
         crate::store::unreachable_store(&store_path)?;
         call.open_store_at(&store_path)?.ok_or_else(|| {
@@ -1952,11 +1954,10 @@ mod tests {
         assert!(ok.changed());
     }
 
-    /// The one case `config set` no longer refuses (C11, G5 option b): an
-    /// `env.allow` name of the right shape that only a launcher refuses
-    /// (a provider key, a variable only the launcher sets). The kernel
-    /// checks the policy's shape; `agents up` refuses the name when it
-    /// reads the policy (mdkg-run's policy tests).
+    /// `config set` accepts a well-formed `env.allow` name that only a
+    /// launcher refuses, such as a provider key or a variable only the
+    /// launcher sets. The kernel checks the policy's shape, and `agents up`
+    /// refuses the name when it reads the policy (mdkg-run's policy tests).
     #[test]
     fn an_env_allow_name_only_the_launcher_refuses_is_left_to_agents_up() {
         for name in ["ANTHROPIC_API_KEY", mdkg_git::TRUSTED_WORKTREE_ENV] {
@@ -2097,11 +2098,9 @@ mod tests {
         assert!(check_agents(&parts("agents.defaults"), &good, &break_defaults).is_err());
     }
 
-    /// G5's one exception (C11, option b), seen from the rule above: a
-    /// launcher-only `env.allow` name is a value `config set` no longer
-    /// judges, so a policy holding one isn't already broken for it, and a
-    /// change that breaks that policy's shape is refused. Before C11 the
-    /// launcher's refusal of the old policy let such a change through.
+    /// A launcher-only `env.allow` name doesn't make the existing policy
+    /// invalid to `config set`, so a change that would break the policy's
+    /// shape is refused.
     #[test]
     fn a_launcher_only_name_doesnt_make_a_policy_already_broken() {
         let parts = |k: &str| k.split('.').map(str::to_owned).collect::<Vec<_>>();

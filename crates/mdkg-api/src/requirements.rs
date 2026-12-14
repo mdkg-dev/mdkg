@@ -2,10 +2,10 @@
 //! the graph reads report them (`pack`, `req list`, `entry list`).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
-use mdkg_coord_sqlite::entries::reads::RequirementStateReader;
+use mdkg_coord_sqlite::entries::reads::{LedgerReads, ReqStates, RequirementStateReader};
 use mdkg_coord_sqlite::ledger::NodeLink;
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::IndexNode;
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entries::env::{requirement_reader, requirement_states_unknown};
 use crate::leases::repo::Repo;
+use crate::settled::{UNKNOWN, UNSETTLED};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RelationOut {
@@ -53,7 +54,7 @@ pub use crate::entries::ledger::{RETIRED, UNVERIFIED, with_states};
 /// Format parsed text without claiming that unavailable state is unverified.
 pub fn format_requirements(
     requirements: Vec<Requirement>,
-    states: Option<&HashMap<String, String>>,
+    states: Option<&ReqStates>,
 ) -> Vec<RequirementOut> {
     with_states(requirements, states)
         .into_iter()
@@ -89,6 +90,7 @@ pub fn format_requirements(
 pub struct Ledger {
     repo: Option<Repo>,
     reader: Result<RequirementStateReader, Diagnostic>,
+    settlements: OnceCell<Result<LedgerReads, Diagnostic>>,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -109,6 +111,7 @@ impl Ledger {
             Err(e) => Self {
                 repo: None,
                 reader: Err(requirement_states_unknown(&e)),
+                settlements: OnceCell::new(),
             },
         }
     }
@@ -118,6 +121,7 @@ impl Ledger {
         Self {
             reader: requirement_reader(&repo),
             repo: Some(repo),
+            settlements: OnceCell::new(),
         }
     }
 
@@ -139,16 +143,80 @@ impl Ledger {
         }
     }
 
+    pub(crate) fn view(
+        &self,
+        local: mdkg_graph::Index,
+    ) -> Result<mdkg_graph::Index, mdkg_graph::GraphError> {
+        match &self.repo {
+            Some(repo) => crate::entries::env::requirement_view(repo, local),
+            None => Ok(local),
+        }
+    }
+
+    /// Keep the pack's search index local. Select the authoritative body
+    /// for each included requirement before rendering text and states.
+    pub(crate) fn pack_bodies(
+        &self,
+        nodes: &mut [IndexNode],
+    ) -> Result<(), mdkg_graph::GraphError> {
+        let Some(repo) = &self.repo else {
+            return Ok(());
+        };
+        let Some(graph) = crate::entries::env::requirement_authority(repo)? else {
+            return Ok(());
+        };
+        for node in nodes {
+            if let Ok(id) = mdkg_format::NodeId::parse(&node.id)
+                && let Some(current) = graph.by_uuid(id.uuid())
+                && (current.body != node.body || current.status != node.status)
+                && (current.body.contains("Requirements") || node.body.contains("Requirements"))
+            {
+                node.body.clone_from(&current.body);
+                node.status.clone_from(&current.status);
+                node.path.clone_from(&current.path);
+            }
+        }
+        Ok(())
+    }
+
     /// Each requirement id's state, or why it is unknown. A node without a
     /// 0.7 id has no ledger, so nothing is recorded for it. Entries are
     /// keyed by the node's folder as its lease key spells it.
     #[allow(clippy::result_large_err)]
-    pub fn states(&self, node: &IndexNode) -> Result<HashMap<String, String>, Diagnostic> {
+    pub fn states(&self, node: &IndexNode) -> Result<ReqStates, Diagnostic> {
         let reader = self.reader.as_ref().map_err(Clone::clone)?;
         if NodeLink::of(&node.id).is_err() {
-            return Ok(HashMap::new());
+            return Ok(ReqStates::new());
         }
-        reader.states(&self.folder(node)?, &node.id)
+        let states = reader.states(&self.folder(node)?, &node.id)?;
+        self.project(node, states)
+    }
+
+    /// Consult settlement evidence at most once per read, and only for
+    /// done nodes that actually have legacy rows.
+    #[allow(clippy::result_large_err)]
+    fn project(&self, node: &IndexNode, mut states: ReqStates) -> Result<ReqStates, Diagnostic> {
+        // Pack annotates done nodes by whole-file revision. Even a notes
+        // edit can change that status while the receipt still proves the terms.
+        if matches!(node.status.as_deref(), Some("done" | UNSETTLED | UNKNOWN))
+            && states.values().any(|v| v.digest.is_none())
+            && let Some(repo) = &self.repo
+        {
+            let reader = self.reader.as_ref().map_err(Clone::clone)?;
+            let reads = self
+                .settlements
+                .get_or_init(|| reader.ledger_reads())
+                .as_ref()
+                .map_err(Clone::clone)?;
+            for (id, settled) in crate::entries::ledger::settled_states(repo, node, reads) {
+                if let Some(row) = states.get_mut(&id)
+                    && row.digest.is_none()
+                {
+                    *row = settled;
+                }
+            }
+        }
+        Ok(states)
     }
 
     /// The node's folder as its lease key spells it.
@@ -169,20 +237,17 @@ impl Ledger {
 
     /// [`Self::states`] for many nodes from one store read.
     #[allow(clippy::result_large_err)]
-    pub fn states_of(
-        &self,
-        nodes: &[&IndexNode],
-    ) -> Result<Vec<HashMap<String, String>>, Diagnostic> {
+    pub fn states_of(&self, nodes: &[&IndexNode]) -> Result<Vec<ReqStates>, Diagnostic> {
         let reader = self.reader.as_ref().map_err(Clone::clone)?;
         let mut all = reader.states_all()?;
         nodes
             .iter()
             .map(|node| {
                 let Ok(link) = NodeLink::of(&node.id) else {
-                    return Ok(HashMap::new());
+                    return Ok(ReqStates::new());
                 };
                 let key = (self.folder(node)?.to_lowercase(), link.uuid);
-                Ok(all.remove(&key).unwrap_or_default())
+                self.project(node, all.remove(&key).unwrap_or_default())
             })
             .collect()
     }
@@ -202,7 +267,7 @@ pub fn states_or_warn(
     ledger: &Ledger,
     node: &IndexNode,
     warnings: &mut Vec<Diagnostic>,
-) -> Option<HashMap<String, String>> {
+) -> Option<ReqStates> {
     match ledger.states(node) {
         Ok(states) => Some(states),
         Err(d) => {
@@ -305,7 +370,8 @@ fn list_report(
     }
     let root = call.files()?;
     let config = mdkg_graph::config::load(root)?;
-    let graph = mdkg_graph::index::build(root, &config)?;
+    let ledger = Ledger::of_call(call, root);
+    let graph = ledger.view(mdkg_graph::index::build(root, &config)?)?;
     let mut warnings: Vec<Diagnostic> = Vec::new();
     // The nodes named, in order and once each; or with `all`, every node
     // whose body has requirements.
@@ -344,7 +410,6 @@ fn list_report(
             ));
         }
     }
-    let ledger = Ledger::of_call(call, root);
     if !req.all && req.node.len() == 1 {
         let (node, parsed) = nodes.pop().expect("one node named");
         let states = states_or_warn(&ledger, node, &mut warnings);
@@ -395,14 +460,24 @@ mod tests {
         assert_eq!(unknown[1].state, None);
         assert!(unknown[1].retired);
 
-        let mut states = HashMap::new();
+        let mut states = ReqStates::new();
         let unverified = format_requirements(parsed.clone(), Some(&states));
         assert_eq!(unverified[0].state.as_deref(), Some("unverified"));
         assert_eq!(unverified[1].state, None);
-        states.insert("R1".to_string(), "met".to_string());
-        states.insert("R2".to_string(), "met".to_string());
-        let met = format_requirements(parsed, Some(&states));
+        for r in &parsed {
+            states.insert(
+                r.id.clone(),
+                mdkg_coord_sqlite::entries::reads::RecordedRequirement {
+                    state: "met".into(),
+                    digest: Some(r.digest()),
+                },
+            );
+        }
+        let met = format_requirements(parsed.clone(), Some(&states));
         assert_eq!(met[0].state.as_deref(), Some("met"));
         assert_eq!(met[1].state, None);
+        states.get_mut("R1").expect("R1").digest = None;
+        let legacy = format_requirements(parsed, Some(&states));
+        assert_eq!(legacy[0].state.as_deref(), Some("unverified"));
     }
 }

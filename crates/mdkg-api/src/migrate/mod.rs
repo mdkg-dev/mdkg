@@ -10,8 +10,8 @@
 //! - `--restore-history` with `--dry-run` or `--apply <hash>` brings back
 //!   into git the work history a migration moved to the store.
 
-// Migrating a branch against an already-migrated main: cut from 0.7.1
-// (decided 2026-10-28). Only `migrated_main_of` is used.
+// Migrating a branch against an already-migrated main: cut from 0.7.1. Only
+// `migrated_main_of` is used.
 #[allow(dead_code)]
 mod against;
 mod apply;
@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::migration_fs::{partial_of, write_atomic_private};
+use crate::migration_fs::{partial_of, remove_owned_tree, write_atomic_private};
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::GraphError;
 use schemars::JsonSchema;
@@ -65,6 +65,9 @@ pub struct Faults {
     pub restore_mid_file: bool,
     pub restore_after_writes: Option<String>,
     pub restore_fail_index: bool,
+    /// A source folder (its absolute path) whose copy keeps 0700 when the
+    /// apply builds a new graph folder, so the mode check fails.
+    pub skip_mode: Option<String>,
 }
 
 impl Faults {
@@ -155,7 +158,15 @@ pub(crate) fn plan_op(call: &Call, req: &PlanRequest) -> Report<MigrateData> {
 }
 
 pub(crate) fn apply_op(call: &Call, req: &ApplyRequest) -> Report<MigrateData> {
-    in_checkout(call, |notices| {
+    let preflight = || {
+        if req.restore_history {
+            return Ok(());
+        }
+        checkout::roots_preflight(call, |repo, root_dir| {
+            apply_roots_preflight(repo, call.folder(), root_dir, &req.apply)
+        })
+    };
+    in_checkout(call, preflight, |notices| {
         if !req.restore_history {
             return apply_plan(
                 call,
@@ -178,7 +189,11 @@ pub(crate) fn apply_op(call: &Call, req: &ApplyRequest) -> Report<MigrateData> {
 }
 
 pub(crate) fn rollback_op(call: &Call, req: &RollbackRequest) -> Report<MigrateData> {
-    in_checkout(call, |notices| rollback(call, req.force, notices))
+    in_checkout(
+        call,
+        || checkout::roots_preflight(call, rollback_roots_preflight),
+        |notices| rollback(call, req.force, notices),
+    )
 }
 
 pub(crate) fn status_op(call: &Call, _: &StatusRequest) -> Report<MigrateData> {
@@ -198,12 +213,18 @@ fn require_restore_options(
     Ok(())
 }
 
+/// Runs `preflight`, then `run` under the graph writers' lock
+/// ([`checkout::prepare`]): a graph root this user can't write is refused
+/// before that lock is taken or a crashed writer's journal is recovered.
 fn in_checkout(
     call: &Call,
+    preflight: impl FnOnce() -> Result<(), GraphError>,
     run: impl FnOnce(&mut Vec<Diagnostic>) -> Result<Report<MigrateData>, GraphError>,
 ) -> Report<MigrateData> {
     let mut notices = Vec::new();
-    let result = checkout::prepare(call).and_then(|_writer| run(&mut notices));
+    let result = preflight()
+        .and_then(|()| checkout::prepare(call))
+        .and_then(|_writer| run(&mut notices));
     let mut report = result.unwrap_or_else(crate::op::failed);
     for notice in notices {
         if !report.diagnostics.contains(&notice) {
@@ -439,8 +460,8 @@ fn load_plan_summary(path: &Path, hash: &str) -> Result<(Plan, Vec<String>), Gra
             format!("the stored plan {} {why}", path.display()),
         )
     };
-    let bytes =
-        verify::read_regular_no_follow(path).map_err(|e| bad(format!("can't be read: {e}")))?;
+    let bytes = crate::migration_fs::read_regular_no_follow(path)
+        .map_err(|e| bad(format!("can't be read: {e}")))?;
     let stored: StoredPlanOnly =
         serde_json::from_slice(&bytes).map_err(|e| bad(format!("can't be read: {e}")))?;
     if stored.hash != hash {
@@ -1271,6 +1292,67 @@ fn store_path(repo: &Repo) -> Result<PathBuf, GraphError> {
     mdkg_coord_sqlite::git::store_path(&repo.top).map_err(git_error)
 }
 
+/// The graph roots an apply of `hash` would move, checked before its lock
+/// is taken, so a refusal makes nothing at all (no migration folder, no
+/// lock): a resumed migration's journaled folders, or a new one's graph
+/// folders. Read only. Anything else (a journal that can't be read or
+/// verified, another plan's migration, a finished one) is left to the
+/// checks under the lock, which also check the roots again.
+fn apply_roots_preflight(
+    repo: &Repo,
+    root: &Path,
+    root_dir: &Path,
+    hash: &str,
+) -> Result<(), GraphError> {
+    match Journal::load(root_dir) {
+        Ok(Some(j)) if !matches!(j.stage, Stage::Done | Stage::RolledBack) => {
+            if j.stage == Stage::RollingBack
+                || j.plan != hash
+                || !journal_verified(repo, root_dir, &j)
+            {
+                return Ok(());
+            }
+            apply::roots_writable(j.folders().iter().map(|f| f.graph_dir.as_path()))
+        }
+        Ok(Some(j)) if j.stage == Stage::Done && j.plan == hash => Ok(()),
+        Ok(_) => match graph_folders(repo, root) {
+            Ok(folders) => apply::roots_writable(folders.iter().map(|(_, dir)| dir.as_path())),
+            // Reported under the lock.
+            Err(_) => Ok(()),
+        },
+        Err(_) => Ok(()),
+    }
+}
+
+fn nothing_to_roll_back() -> GraphError {
+    GraphError::not_found(
+        Code::MigrateNotMigrated,
+        "this worktree has no migration to roll back",
+    )
+}
+
+/// [`apply_roots_preflight`] for a rollback: the roots a rollback of the
+/// journaled migration would move, checked before its lock is taken.
+fn rollback_roots_preflight(repo: &Repo, root_dir: &Path) -> Result<(), GraphError> {
+    match Journal::load(root_dir) {
+        Ok(Some(j)) if j.stage != Stage::RolledBack && journal_verified(repo, root_dir, &j) => {
+            let roots = apply::rollback_roots(&j);
+            apply::roots_writable(roots.iter().map(PathBuf::as_path))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the journal's folder and every graph and staging path in it
+/// are the ones derived from this worktree, so a preflight names only
+/// those (the locked path verifies them again, and refuses any other).
+fn journal_verified(repo: &Repo, root_dir: &Path, j: &Journal) -> bool {
+    verify::verify_journal_folder(&repo.top, root_dir, j).is_ok()
+        && j.folders()
+            .iter()
+            .all(|f| verify::verify_staging_path(&repo.top, &j.plan, f).is_ok())
+}
+
 fn apply_plan(
     call: &Call,
     hash: &str,
@@ -1282,6 +1364,9 @@ fn apply_plan(
     let repo = open_repo(call, root)?;
     let root_dir = apply::folder_root(&repo)?;
     verify::verify_migration_root(&repo.top, &root_dir)?;
+    // A graph root its owner can't write is refused before the lock (or
+    // anything else) is made, and again under it below.
+    apply_roots_preflight(&repo, root, &root_dir, hash)?;
     let _lock = apply::lock(&root_dir)?;
     let journal = Journal::load(&root_dir)?;
     let unfinished = journal
@@ -1320,6 +1405,7 @@ fn apply_plan(
             let folder = verify::verify_journal_folder(&repo.top, &root_dir, j)?;
             let p = load_plan_for_apply(&folder.join("plan.json"), hash)?;
             resumable(&p)?;
+            apply::roots_writable(j.folders().iter().map(|f| f.graph_dir.as_path()))?;
             (p, j.clone(), folder)
         }
         None => {
@@ -1336,6 +1422,8 @@ fn apply_plan(
             }
             let (_, source) = source_for(call, history)?;
             let graph_folders = graph_folders(&repo, root)?;
+            // Every graph root must be ours to move before anything is made.
+            apply::roots_writable(graph_folders.iter().map(|(_, dir)| dir.as_path()))?;
             let p = plan::plan(&source).map_err(plan_error)?;
             check_inside(&p, &graph_folders)?;
             let now = p.hash();
@@ -1426,14 +1514,17 @@ fn apply_plan(
             };
             // Verify every derived staging and backup path before clearing
             // stale folders from an earlier rolled-back attempt.
+            // Each is removed through no link below its trusted folder: git's
+            // common folder for the backups, the worktree for the stages.
+            let common = apply::common_dir(&repo.top)?;
             let mut stale = Vec::new();
             for (i, f) in j.folders().iter().enumerate() {
                 let (_, staging_root) = verify::verify_staging_path(&repo.top, &now, f)?;
-                stale.push(j.copy_of(i));
-                stale.push(partial_of(&j.copy_of(i)));
-                stale.push(staging_root);
+                stale.push((common.as_path(), j.copy_of(i)));
+                stale.push((common.as_path(), partial_of(&j.copy_of(i))));
+                stale.push((repo.top.as_path(), staging_root));
             }
-            for stale in stale {
+            for (trusted, stale) in stale {
                 if let Ok(meta) = fs::symlink_metadata(&stale) {
                     if meta.file_type().is_symlink() {
                         return Err(GraphError::failure(
@@ -1441,7 +1532,7 @@ fn apply_plan(
                             format!("refusing to remove symbolic link {}", stale.display()),
                         ));
                     }
-                    fs::remove_dir_all(&stale).map_err(|e| {
+                    remove_owned_tree(trusted, &stale).map_err(|e| {
                         GraphError::failure(
                             Code::IoWriteFailed,
                             format!("clearing {}: {e}", stale.display()),
@@ -1494,12 +1585,15 @@ fn rollback(
     let repo = open_repo(call, call.folder())?;
     let root_dir = apply::folder_root(&repo)?;
     verify::verify_migration_root(&repo.top, &root_dir)?;
+    rollback_roots_preflight(&repo, &root_dir)?;
+    // No migration folder: nothing to roll back, and no lock (or folder)
+    // made to say so.
+    if fs::symlink_metadata(&root_dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(nothing_to_roll_back());
+    }
     let _lock = apply::lock(&root_dir)?;
     let Some(mut journal) = Journal::load(&root_dir)? else {
-        return Err(GraphError::not_found(
-            Code::MigrateNotMigrated,
-            "this worktree has no migration to roll back",
-        ));
+        return Err(nothing_to_roll_back());
     };
     let folder = verify::verify_journal_folder(&repo.top, &root_dir, &journal)?;
     let (p, _) = load_plan_summary(&folder.join("plan.json"), &journal.plan)?;

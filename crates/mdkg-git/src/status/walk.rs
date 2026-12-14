@@ -616,7 +616,7 @@ fn walk_checkout_at(
     let precompose =
         cfg!(target_os = "macos") && config.boolean("core.precomposeUnicode") == Some(true);
     // The repository opens isolated, so an include isn't followed: what it
-    // names could set an excludes file (review 1 F5).
+    // names could set an excludes file.
     let includes = ["include", "includeIf"].iter().any(|name| {
         config
             .plumbing()
@@ -675,8 +675,8 @@ fn walk_tree(
     walker.run(top, spent, sink)
 }
 
-/// The folder `folder` names, as the export digest opens its root (review
-/// 1 F1): trailing slashes dropped, since one makes `O_NOFOLLOW` follow a
+/// The folder `folder` names, as the export digest opens its root:
+/// trailing slashes dropped, since one makes `O_NOFOLLOW` follow a
 /// final link on Darwin; a final `.` or `..` refused, since it names a
 /// folder through its parent; and the descriptor must be the folder an
 /// `lstat` of the same name sees. With `id`, anything else is
@@ -781,7 +781,7 @@ impl Listing {
             if let Some(folder) = folder
                 && entry.flags.contains(Flags::SKIP_WORKTREE)
             {
-                // Looked up as the index's other paths are (review 1 F14).
+                // Looked up as the index's other paths are.
                 out.skipped_rules.insert(key(folder), entry.id);
             }
         }
@@ -818,7 +818,7 @@ impl Rules {
         at: &Path,
         spent: &mut Spent,
     ) -> Result<(), Refusal> {
-        // Bounded before the parser keeps them (review 1 F9).
+        // Bounded before the parser keeps them.
         spent.patterns_fit(pattern_lines(&bytes), at)?;
         self.search
             .add_patterns_buffer(&bytes, source, root, gix::ignore::search::Ignore::default())
@@ -839,8 +839,7 @@ impl Rules {
 /// with the options [`Rules::push`] parses them with, one pattern at a time
 /// and none kept, so the bound is checked before the list is built and is
 /// exactly the patterns parsed: a byte-order mark, a comment, a blank line
-/// of any whitespace and either line end are read as the parser reads them
-/// (review V2 F20, V3 F24).
+/// of any whitespace and either line end are read as the parser reads them.
 fn pattern_lines(bytes: &[u8]) -> u64 {
     let parse = gix::ignore::search::Ignore::default();
     gix::ignore::parse(bytes, parse.support_precious).count() as u64
@@ -1209,7 +1208,7 @@ impl Walker<'_> {
         };
         if nested(fd.as_fd(), &rel)? {
             // In an ignored folder entered along the scope, it stays
-            // ignored (review 1 F13); above the scope it is still the
+            // ignored; above the scope it is still the
             // nested repository the scope is in.
             let class = if ignored && under {
                 Class::IgnoredFolder
@@ -1299,7 +1298,7 @@ const MARKER_CAP: u64 = 4096;
 /// Whether the folder `folder` (at `rel`) is a nested repository, as git's
 /// `is_nonbare_repository_dir` tells one, read without following a link:
 /// where git would follow one (a `.git` link, or a `.git` file naming a
-/// link), the answer is [`Layout::NestedLink`] (review 1 F7).
+/// link), the answer is [`Layout::NestedLink`].
 fn nested(folder: BorrowedFd<'_>, rel: &Path) -> Result<bool, Refusal> {
     let at = rel.join(".git");
     let stat = match rustix::fs::statat(folder, ".git", AtFlags::SYMLINK_NOFOLLOW) {
@@ -1340,7 +1339,7 @@ fn nested(folder: BorrowedFd<'_>, rel: &Path) -> Result<bool, Refusal> {
 /// `None` when there's none there; a link in its place is
 /// [`Layout::NestedLink`]. As the whole-tree top is opened: trailing
 /// slashes are dropped (one makes `O_NOFOLLOW` follow a final link on
-/// Darwin; 1a04 review V2 F7), a final `.` is refused (it names the folder
+/// Darwin), a final `.` is refused (it names the folder
 /// before it, which may be a link), and the folder held must be the one
 /// an `lstat` of the name sees. An `O_NOFOLLOW` open of a link fails with
 /// `ELOOP`, or with `ENOTDIR` on Darwin.
@@ -1421,7 +1420,7 @@ fn git_folder(git: BorrowedFd<'_>, at: &Path) -> Result<bool, Refusal> {
         None => None,
     };
     let common = common.as_ref().map_or(git, |c| c.as_fd());
-    // Looked at without following a link: git follows one (review 1 F7).
+    // Looked at without following a link: git follows one.
     let is_folder = |name: &str| -> Result<bool, Refusal> {
         match rustix::fs::statat(common, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => match Disk::of(&stat).kind() {

@@ -60,6 +60,7 @@ fn isolated(cmd: &mut Command) -> &mut Command {
         .env_remove("MDKG_MIGRATE_CRASH_AFTER_SWAPS")
         .env_remove("MDKG_MIGRATE_RESTORE_CRASH_AFTER_WRITES")
         .env_remove("MDKG_MIGRATE_RESTORE_FAIL_INDEX")
+        .env_remove("MDKG_MIGRATE_SKIP_MODE")
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -949,6 +950,436 @@ fn rollback_never_installs_a_partial_copy() {
     let (code, out) = run(&repo, &["migrate", "--rollback", "--force"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(snapshot(&repo), before);
+}
+
+/// `migrate --rollback`, failed if it runs past five seconds: on timeout
+/// the write end of `fifo` is opened (without blocking), which releases a
+/// reader stuck opening it, and the run is killed.
+fn rollback_within_deadline(repo: &Path, fifo: &Path) -> (i32, Value) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::time::{Duration, Instant};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    isolated(&mut cmd)
+        .arg("--root")
+        .arg(repo)
+        .args(["--as", "a", "migrate", "--rollback", "--json"])
+        .env("MDKG_NOW_MS", "1000")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().expect("run mdkg");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                .open(fifo)
+                .ok();
+            child.kill().ok();
+            child.wait().ok();
+            panic!("migrate --rollback blocked past the five-second deadline");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = child.wait_with_output().expect("output");
+    let envelope: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    common::conforms_envelope(&envelope);
+    (status.code().unwrap_or(-1), envelope)
+}
+
+#[test]
+fn rollback_refuses_a_fifo_or_a_socket_in_the_backup_without_blocking() {
+    let dir = scratch();
+    for special in ["fifo", "socket"] {
+        let repo = repo(&dir, special);
+        let hash = dry_run(&repo);
+        let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+        assert_eq!(code, 0, "{out}");
+        let copy = PathBuf::from(out["data"]["backups"]["graph_copy"].as_str().expect("copy"));
+        let migrated = snapshot(&repo);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        // A pipe with no writer, or a socket, left in the backup.
+        let entry = copy.join("work/pipe");
+        let _listener = if special == "fifo" {
+            let made = Command::new("mkfifo").arg(&entry).status().expect("mkfifo");
+            assert!(made.success());
+            None
+        } else {
+            // Bound at a short path (socket paths are limited), then moved in.
+            let short = dir.0.join("s");
+            let listener = std::os::unix::net::UnixListener::bind(&short).expect("socket");
+            fs::rename(&short, &entry).expect("move socket");
+            Some(listener)
+        };
+        let (code, out) = rollback_within_deadline(&repo, &entry);
+        assert_ne!(code, 0, "{special}: {out}");
+        assert!(
+            codes(&out).contains(&"migrate.step_failed".into()),
+            "{special}: {out}"
+        );
+        assert!(
+            out.to_string().contains("work/pipe is a special file"),
+            "{special}: {out}"
+        );
+        // Nothing was exchanged: the migrated graph is still live, as it was.
+        assert_eq!(snapshot(&repo), migrated, "{special}");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head, "{special}");
+        assert!(
+            !repo
+                .join(format!(".mdkg.migrate-{}", &hash[7..19]))
+                .exists(),
+            "{special}: no rollback stage was built"
+        );
+    }
+}
+
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// Every folder under `dir` (itself as `""`), with its permission bits.
+fn folder_modes(dir: &Path) -> BTreeMap<String, u32> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, u32>) {
+        let mode = fs::symlink_metadata(dir)
+            .expect("mode")
+            .permissions()
+            .mode()
+            & 0o777;
+        let rel = dir.strip_prefix(base).expect("rel").to_string_lossy();
+        out.insert(rel.into_owned(), mode);
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let entry = entry.expect("entry");
+            if entry.file_type().expect("type").is_dir() {
+                walk(base, &entry.path(), out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// The folders of `before` that `after` still has keep their modes; the
+/// root and `work` are among them.
+fn same_modes(before: &BTreeMap<String, u32>, after: &BTreeMap<String, u32>, when: &str) {
+    for kept in ["", "work"] {
+        assert!(after.contains_key(kept), "{when}: {kept:?} is there");
+    }
+    for (rel, mode) in after.iter().filter(|(rel, _)| before.contains_key(*rel)) {
+        assert_eq!(*mode, before[rel], "{when}: {rel:?} is {mode:o}");
+    }
+}
+
+/// The legacy graph, private under umask 022: a 0700 root, a read-only
+/// `work` (0500, every node in it, so the migration edits it), a 0750
+/// `work/events` and a 0700 `index`.
+fn private_repo(dir: &Scratch, name: &str) -> PathBuf {
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let repo = repo(dir, name);
+    let graph = repo.join(".mdkg");
+    chmod(&graph.join("work/events"), 0o750);
+    chmod(&graph.join("work"), 0o500);
+    chmod(&graph.join("index"), 0o700);
+    chmod(&graph, 0o700);
+    repo
+}
+
+#[test]
+fn folder_modes_survive_apply_rollback_and_applying_again() {
+    let dir = scratch();
+    let repo = private_repo(&dir, "modes");
+    let graph = repo.join(".mdkg");
+    let before = folder_modes(&graph);
+    let files = snapshot(&repo);
+    let hash = dry_run(&repo);
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    same_modes(&before, &folder_modes(&graph), "applied");
+    assert_eq!(folder_modes(&graph)["work"], 0o500, "the edited folder");
+    let copy = PathBuf::from(out["data"]["backups"]["graph_copy"].as_str().expect("copy"));
+    assert_eq!(folder_modes(&copy), before, "the backup keeps every mode");
+    // The rollback rebuilds its stage from the backup, and removes the
+    // migrated graph (read-only work folder and all).
+    let (code, out) = run(&repo, &["migrate", "--rollback"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(folder_modes(&graph), before, "rolled back");
+    assert_eq!(snapshot(&repo), files);
+    assert!(
+        !repo
+            .join(format!(".mdkg.migrate-{}", &hash[7..19]))
+            .exists()
+    );
+    // Applying the same plan again clears the rolled-back attempt's backup,
+    // read-only folders and all.
+    assert_eq!(dry_run(&repo), hash);
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    same_modes(&before, &folder_modes(&graph), "applied again");
+}
+
+#[test]
+fn a_folder_whose_mode_didnt_come_back_fails_before_its_swap() {
+    let dir = scratch();
+    let repo = private_repo(&dir, "skip");
+    let graph = repo.join(".mdkg");
+    let (before, files) = (folder_modes(&graph), snapshot(&repo));
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let hash = dry_run(&repo);
+    let events = graph.join("work/events");
+    let (code, out) = run_with(
+        &repo,
+        &["migrate", "--apply", &hash],
+        None,
+        &[("MDKG_MIGRATE_SKIP_MODE", events.to_str().expect("utf-8"))],
+    );
+    let out = out.expect("JSON");
+    assert_ne!(code, 0, "{out}");
+    assert!(codes(&out).contains(&"migrate.step_failed".into()), "{out}");
+    assert!(
+        out.to_string().contains("doesn't have its permissions"),
+        "{out}"
+    );
+    // The live graph is as it was, its modes too; HEAD never moved.
+    assert_eq!(folder_modes(&graph), before);
+    assert_eq!(snapshot(&repo), files);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    // Without the fault the same apply finishes.
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    same_modes(&before, &folder_modes(&graph), "applied");
+}
+
+#[test]
+fn a_later_folder_s_mode_failure_rolls_back_the_one_already_swapped() {
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let dir = scratch();
+    let repo = two_ws_repo(&dir, "two");
+    let (root, api) = (repo.join(".mdkg"), repo.join("services/api/.mdkg"));
+    for graph in [&root, &api] {
+        chmod(&graph.join("work/events"), 0o750);
+        chmod(graph, 0o700);
+    }
+    let modes = |g: &Path| folder_modes(g);
+    let (root_modes, api_modes) = (modes(&root), modes(&api));
+    let files = ws_graph_files(&repo);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let hash = dry_run(&repo);
+    // The API's folder swaps first; the root's, last, fails its mode check.
+    let events = root.join("work/events");
+    let (code, out) = run_with(
+        &repo,
+        &["migrate", "--apply", &hash],
+        None,
+        &[("MDKG_MIGRATE_SKIP_MODE", events.to_str().expect("utf-8"))],
+    );
+    let out = out.expect("JSON");
+    assert_ne!(code, 0, "{out}");
+    assert!(codes(&out).contains(&"migrate.step_failed".into()), "{out}");
+    assert_ne!(ws_graph_files(&repo), files, "the API's folder was swapped");
+    assert_eq!(modes(&root), root_modes, "the failing folder is unchanged");
+    // The journal recorded the first swap; rollback restores it.
+    let (code, out) = run(&repo, &["migrate", "--rollback"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(ws_graph_files(&repo), files);
+    assert_eq!(modes(&root), root_modes);
+    assert_eq!(modes(&api), api_modes);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+}
+
+#[test]
+fn a_graph_root_its_owner_cant_write_is_refused_up_front() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can write any folder, so nothing is refused
+    }
+    let dir = scratch();
+    let repo = private_repo(&dir, "ro-root");
+    let graph = repo.join(".mdkg");
+    chmod(&graph, 0o500);
+    let (before, files) = (folder_modes(&graph), snapshot(&repo));
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let hash = dry_run(&repo);
+    let made = |repo: &Path| (paths_under(&repo.join(".git/mdkg")), paths_under(repo));
+    let fingerprint = made(&repo);
+    // With no migration folder, a rollback has nothing to do and makes
+    // nothing to say so: no folder, no lock.
+    let (code, out) = run(&repo, &["migrate", "--rollback"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        codes(&out).contains(&"migrate.not_migrated".into()),
+        "{out}"
+    );
+    assert_eq!(made(&repo), fingerprint, "the rollback made nothing");
+    let refused = |out: &Value| {
+        assert!(codes(out).contains(&"migrate.step_failed".into()), "{out}");
+        let text = out.to_string();
+        assert!(text.contains(&graph.display().to_string()), "{out}");
+        assert!(text.contains("write permission"), "{out}");
+    };
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_ne!(code, 0, "{out}");
+    refused(&out);
+    // Nothing made, staged or changed.
+    assert_eq!(folder_modes(&graph), before);
+    assert_eq!(snapshot(&repo), files);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert!(
+        !repo
+            .join(format!(".mdkg.migrate-{}", &hash[7..19]))
+            .exists()
+    );
+    // No file or folder made anywhere: no migration folder, no lock.
+    assert_eq!(
+        made(&repo),
+        fingerprint,
+        "nothing made under .git/mdkg or the worktree"
+    );
+    // Writable, it migrates; read-only again, the rollback is refused the
+    // same way, before anything moves.
+    chmod(&graph, 0o700);
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    chmod(&graph, 0o500);
+    let (migrated, head) = (snapshot(&repo), git(&repo, &["rev-parse", "HEAD"]));
+    // The apply's migration lock is removed first, so a rollback that took
+    // it before refusing would show.
+    let locks = migrate_locks(&repo);
+    assert_eq!(locks.len(), 1, "{locks:?}");
+    fs::remove_file(&locks[0]).expect("unlock");
+    let fingerprint = made(&repo);
+    let (code, out) = run(&repo, &["migrate", "--rollback"]);
+    assert_ne!(code, 0, "{out}");
+    refused(&out);
+    assert_eq!(snapshot(&repo), migrated);
+    assert!(migrate_locks(&repo).is_empty(), "no migration lock made");
+    assert_eq!(made(&repo), fingerprint, "the rollback made nothing either");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(folder_modes(&graph)[""], 0o500);
+    chmod(&graph, 0o700);
+}
+
+#[test]
+fn a_registered_graph_checkout_refuses_an_unwritable_root_before_the_writers_lock() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can write any folder, so nothing is refused
+    }
+    let dir = scratch();
+    let repo = repo(&dir, "registered");
+    let hash = dry_run(&repo);
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&repo, &["install"]);
+    assert_eq!(code, 0, "{out}");
+    let checkout = repo.join(".worktrees/graph");
+    let writers = repo.join(".git/mdkg/graph-worktree.lock");
+    // Install makes the writers' lock file; one that's gone is made again
+    // by whatever takes the lock, so a refusal that took it would show.
+    assert!(writers.is_file(), "install made the writers' lock");
+    fs::remove_file(&writers).expect("unlock");
+    let graph = checkout.join(".mdkg");
+    chmod(&graph, 0o500);
+    let made = |repo: &Path| (paths_under(&repo.join(".git/mdkg")), paths_under(repo));
+    let fingerprint = made(&repo);
+    let (code, out) = run(&checkout, &["migrate", "--apply", &hash]);
+    assert_ne!(code, 0, "{out}");
+    assert!(codes(&out).contains(&"migrate.step_failed".into()), "{out}");
+    let text = out.to_string();
+    assert!(text.contains(&graph.display().to_string()), "{out}");
+    assert!(text.contains("write permission"), "{out}");
+    assert!(!writers.exists(), "no writers' lock made");
+    assert_eq!(made(&repo), fingerprint, "nothing made anywhere");
+    chmod(&graph, 0o700);
+}
+
+/// The migration locks under `.git/mdkg/migrate/<key>/lock`.
+fn migrate_locks(repo: &Path) -> Vec<PathBuf> {
+    let Ok(list) = fs::read_dir(repo.join(".git/mdkg/migrate")) else {
+        return Vec::new();
+    };
+    list.map(|e| e.expect("entry").path().join("lock"))
+        .filter(|lock| fs::symlink_metadata(lock).is_ok())
+        .collect()
+}
+
+/// Every path under `dir`, folders included, with its kind (`d`, `f`,
+/// `l` or `o`); `.git` is left out unless `dir` is in it. A missing `dir`
+/// has none.
+fn paths_under(dir: &Path) -> std::collections::BTreeSet<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeSet<String>) {
+        let Ok(list) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in list {
+            let entry = entry.expect("entry");
+            let path = entry.path();
+            let rel = path.strip_prefix(base).expect("rel").to_string_lossy();
+            if rel == ".git" {
+                continue;
+            }
+            let kind = entry.file_type().expect("type");
+            let tag = if kind.is_symlink() {
+                'l'
+            } else if kind.is_dir() {
+                'd'
+            } else if kind.is_file() {
+                'f'
+            } else {
+                'o'
+            };
+            out.insert(format!("{tag} {rel}"));
+            if kind.is_dir() {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+#[test]
+fn rollback_rebuilds_a_stage_its_owner_cant_read() {
+    let dir = scratch();
+    let repo = private_repo(&dir, "unreadable-stage");
+    let graph = repo.join(".mdkg");
+    let (before, files) = (folder_modes(&graph), snapshot(&repo));
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let hash = dry_run(&repo);
+    let (code, out) = run(&repo, &["migrate", "--apply", &hash]);
+    assert_eq!(code, 0, "{out}");
+    let copy = PathBuf::from(out["data"]["backups"]["graph_copy"].as_str().expect("copy"));
+    // Stopped once rolling back, before any folder came back.
+    let (code, _) = run_env(&repo, &["migrate", "--rollback"], Some("rolling-back"));
+    assert_ne!(code, 0);
+    // The stage a later stop leaves (the backup's copy), whose owner then
+    // took read permission away: an unlistable root, an unreadable folder.
+    let stage_root = repo.join(format!(".mdkg.migrate-{}", &hash[7..19]));
+    let stage = stage_root.join(".mdkg");
+    fs::create_dir_all(&stage_root).expect("stage root");
+    let copied = Command::new("cp")
+        .arg("-Rp")
+        .arg(&copy)
+        .arg(&stage)
+        .status()
+        .expect("cp");
+    assert!(copied.success());
+    chmod(&stage.join("work"), 0o000);
+    chmod(&stage, 0o300);
+    let (code, out) = run(&repo, &["migrate", "--rollback"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        folder_modes(&graph),
+        before,
+        "rebuilt with the backup's modes"
+    );
+    assert_eq!(snapshot(&repo), files);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+    assert!(!stage_root.exists(), "the unreadable stage is gone");
 }
 
 #[test]

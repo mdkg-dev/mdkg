@@ -435,7 +435,7 @@ fn status_command() {
     );
 }
 
-/// F4: an inherited child marker never reaches a probe or the real
+/// An inherited child marker never reaches a probe or the real
 /// config: it is refused before the scrub is bypassed.
 #[test]
 fn inherited_marker_is_refused() {
@@ -467,7 +467,7 @@ fn non_utf8_gate() {
     });
 }
 
-/// F17: a refusal that left a write behind fails, even beside a gap row
+/// A refusal that left a write behind fails, even beside a gap row
 /// on its verdict held active.
 #[test]
 fn refusal_state_is_unexcused() {

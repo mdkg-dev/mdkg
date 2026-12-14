@@ -280,6 +280,10 @@ impl Ledger {
 
     /// `mdkg --as <actor> <args> --json`, which must succeed: its envelope.
     fn ok(&self, actor: &str, args: &[&str]) -> Value {
+        self.expect_code(actor, args, 0)
+    }
+
+    fn expect_code(&self, actor: &str, args: &[&str], code: i32) -> Value {
         let out = self
             .env(&mut Command::new(BIN))
             .args(["--root", self.repo.to_str().expect("root"), "--as", actor])
@@ -294,7 +298,7 @@ impl Ledger {
                 String::from_utf8_lossy(&out.stderr)
             )
         });
-        assert_eq!(out.status.code(), Some(0), "mdkg {args:?}: {v:#}");
+        assert_eq!(out.status.code(), Some(code), "mdkg {args:?}: {v:#}");
         v
     }
 
@@ -337,6 +341,80 @@ impl Ledger {
             .unwrap_or_else(|| panic!("no text result: {reply}"));
         serde_json::from_str(text).expect("an envelope")
     }
+}
+
+#[test]
+fn duplicate_active_ids_block_the_gate_in_either_order() {
+    let f = Ledger::new("# Requirements\n- R1: Save it.\n");
+    let id = LEDGER_NODE;
+    let gate = |code| f.expect_code("rev", &["entry", "gate", id], code);
+    f.ok("rev", &["entry", "req", id, "R1", "--state", "met"]);
+    gate(0);
+
+    let graph = ".worktrees/graph";
+    let path = f.repo.join(graph).join(".mdkg/work/task-ledger.md");
+    let original = std::fs::read_to_string(&path).expect("node");
+    let edit = |items: &str| {
+        std::fs::write(&path, original.replace("- R1: Save it.", items)).expect("edit");
+        f.git(&["-C", graph, "commit", "-qam", "edit requirements"]);
+    };
+    edit("- R1 (retired): Drop it.\n- R1: Save it.");
+    gate(0);
+    let listed = f.ok("rev", &["req", "list", id]);
+    assert_eq!(listed["data"]["requirements"][0]["state"], Value::Null);
+    assert_eq!(listed["data"]["requirements"][1]["state"], "met");
+    for items in [
+        "- R1: Save it.\n- R1: Drop it.",
+        "- R1: Drop it.\n- R1: Save it.",
+        "- R1: Save it.\n- R1: Save it.",
+    ] {
+        edit(items);
+        let out = gate(2);
+        let failure = &out["data"]["failures"][0];
+        assert_eq!(failure["reason"], "requirements_open");
+        assert_eq!(failure["items"], serde_json::json!(["R1"]));
+        let hint = failure["hint"].as_str().expect("gate hint");
+        assert!(hint.contains("duplicate") && hint.contains("R1"));
+        assert!(hint.contains("remove or retire"));
+
+        let list = f.ok("rev", &["entry", "list", id]);
+        let show = f.ok("rev", &["entry", "show", id, "R1"]);
+        for entry in [&list["data"]["entries"][0], &show["data"]["entry"]] {
+            assert_eq!(entry["state"], "unverified", "{items}");
+            assert!(entry.get("verified").is_none());
+        }
+        assert!(codes(&show).contains(&"entry.bad_transition"));
+        let reqs = f.ok("rev", &["req", "list", id]);
+        let pack = f.ok("rev", &["pack", id]);
+        for rows in [
+            &reqs["data"]["requirements"],
+            &pack["data"]["requirements"][0]["requirements"],
+        ] {
+            let rows = rows.as_array().expect("requirements");
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                assert_eq!(row["state"], "unverified", "{items}");
+            }
+        }
+    }
+    // A refused verdict leaves the binding and history intact.
+    let show = || f.ok("rev", &["entry", "show", id, "R1"]);
+    let before = show();
+    let args = ["entry", "req", id, "R1", "--state", "unmet"];
+    let refused = f.expect_code("rev", &args, 5);
+    let error = refused["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .find(|d| d["code"] == "entry.bad_transition")
+        .expect("stale verdict");
+    let message = error["message"].as_str().expect("error");
+    assert!(message.contains("duplicate") && message.contains("R1"));
+    edit("- R1: Save it.");
+    gate(0);
+    let restored = show();
+    assert_eq!(restored["data"]["entry"]["state"], "met");
+    assert_eq!(restored["data"]["history"], before["data"]["history"]);
 }
 
 /// States recorded in an existing store reach `req list` and `pack`: met

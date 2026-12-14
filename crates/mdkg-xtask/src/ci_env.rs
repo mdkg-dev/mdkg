@@ -20,22 +20,27 @@
 //! built from the candidate's own checkout, so it holds "before the
 //! export's build and tests run".
 
-use std::collections::BTreeMap;
+mod plan;
+use plan::{Plan, Seed};
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::os::fd::{AsFd as _, OwnedFd};
+#[cfg(test)]
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
+#[cfg(test)]
+use mdkg_api::export_receipt::Limits;
 use mdkg_api::export_receipt::{
-    self, Digested, FileId, Kind, Limits, NEVER, Receipt, ReceiptError, Refusal,
+    self, Digested, FileId, Kind, NEVER, Receipt, ReceiptError, Refusal,
 };
-use mdkg_api::host::ProfileValue;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags};
 
 use crate::check::Failure;
-use crate::env::{GIT_USER_EMAIL, GIT_USER_NAME, seed_git_config};
-use crate::machine::{Flags, Machine};
+use crate::env::{GIT_USER_EMAIL, GIT_USER_NAME};
+use crate::machine::Flags;
 
 /// The refusals' exit codes.
 pub mod exit {
@@ -49,7 +54,11 @@ pub mod exit {
     /// The receipt's head isn't HEAD, or the checkout isn't exactly HEAD.
     pub const HEAD: u8 = 13;
     /// A link, `.git`, FIFO, socket, device, unreadable or ignored entry,
-    /// no regular file, or `<dir>` itself a link.
+    /// no regular file, or `<dir>` itself a link. Also invalid script
+    /// exclusion inputs (guard configuration, export policy or script
+    /// baseline, including a baseline over 1 MiB) or failure to open
+    /// the source repository, list its tree or read its objects while
+    /// computing script exclusions.
     pub const TREE: u8 = 14;
     /// The tree's digest isn't the receipt's.
     pub const DIGEST: u8 = 15;
@@ -58,9 +67,10 @@ pub mod exit {
     /// The tree changed during the run.
     pub const CHANGED: u8 = 17;
     /// Not CI-like: the profile, lock or oracle moves under the new HOME,
-    /// the oracle is missing, no absolute `RUSTUP_HOME`, or a long `<dir>`.
+    /// the oracle is missing, no absolute `RUSTUP_HOME`, a long `<dir>`,
+    /// or the host cannot resolve `/tmp` for the fresh homes.
     pub const NOT_CI: u8 = 18;
-    /// A write failed.
+    /// A write failed or no seed name was free.
     pub const WRITE: u8 = 19;
     /// The machine test lock was busy (the inner check's own code).
     pub const BUSY: u8 = 75;
@@ -122,7 +132,7 @@ pub fn run(root: &Path, args: &Args<'_>, env: Env<'_>) -> Result<(), Failure> {
     // 4-8. Init, digest, compare, ignores and the commit: no process.
     let mut claimed = Claimed(None);
     let (digested, own_git, commit) = mdkg_git::children::without_spawn(|| {
-        export_commit(&plan, root_fd, tree, &receipt, seconds, &mut claimed)
+        export_commit(root, &plan, root_fd, tree, &receipt, seconds, &mut claimed)
     })
     .map_err(|e| stop(exit::WRITE, format!("the export's commit: {e}")))??;
     after_commit();
@@ -236,8 +246,14 @@ fn read_receipt(path: Option<&Path>) -> Result<Receipt, Failure> {
             )
         })?;
     Receipt::parse(&bytes).map_err(|e| match e {
-        ReceiptError::Unsupported(_) => stop(exit::SCHEMA, format!("{shown}: {e}")),
-        ReceiptError::Invalid(_) => stop(exit::INVALID, format!("{shown}: {e}")),
+        ReceiptError::Unsupported(_) => stop(
+            exit::SCHEMA,
+            format!(
+                "{shown}: unsupported receipt schema (expected {})",
+                export_receipt::SCHEMA
+            ),
+        ),
+        ReceiptError::Invalid(why) => stop(exit::INVALID, format!("{shown}: {why}")),
     })
 }
 
@@ -304,9 +320,21 @@ fn refused(e: Refusal) -> Failure {
     stop(code, format!("the export: {e}"))
 }
 
+fn strip_trailing_slashes(dir: &Path) -> &OsStr {
+    use std::os::unix::ffi::OsStrExt as _;
+    let bytes = dir.as_os_str().as_bytes();
+    let end = bytes.iter().rposition(|b| *b != b'/').map_or(0, |i| i + 1);
+    if end == 0 && !bytes.is_empty() {
+        OsStr::new("/")
+    } else {
+        OsStr::from_bytes(&bytes[..end])
+    }
+}
+
 /// `<dir>` is still the folder held at step 3 (exit 17).
 fn same_root(dir: &Path, held: FileId) -> Result<(), Failure> {
-    match rustix::fs::statat(CWD, dir, AtFlags::SYMLINK_NOFOLLOW) {
+    let trimmed = strip_trailing_slashes(dir);
+    match rustix::fs::statat(CWD, trimmed, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(now) if FileId::of(&now) == held => Ok(()),
         _ => Err(stop(
             exit::CHANGED,
@@ -335,6 +363,7 @@ impl Drop for Claimed {
 /// and the commit. `root_fd` closes once `.git` is made, so the walk
 /// holds at most depth + 2 descriptors.
 fn export_commit(
+    root: &Path,
     plan: &Plan,
     root_fd: OwnedFd,
     tree: export_receipt::Tree,
@@ -354,11 +383,23 @@ fn export_commit(
     let fresh = claimed.0.insert(fresh);
     let paths: Vec<(Vec<u8>, Kind)> = tree.paths().map(|(p, k)| (p.to_vec(), k)).collect();
     let mut ignores: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let baseline = crate::export::baseline_path(root)
+        .map_err(|e| stop(exit::TREE, format!("source guard configuration: {e}")))?;
+    let mut rows = Ok(None);
     let digested = tree
         .digest_each(
             &mut |file| {
                 if file.path == b".gitignore" || file.path.ends_with(b"/.gitignore") {
                     ignores.push((file.path.to_vec(), file.bytes.to_vec()));
+                }
+                if baseline.as_ref().is_some_and(|p| p.as_bytes() == file.path) {
+                    if file.bytes.len() as u64 > crate::export::MAX_REWRITE {
+                        // A visitor error means a failed write. Keep this
+                        // input refusal separate and finish hashing the tree.
+                        rows = Err(stop(exit::TREE, "script baseline exceeds 1 MiB"));
+                        return Ok(());
+                    }
+                    rows = Ok(Some(file.bytes.to_vec()));
                 }
                 fresh.add(file.path, file.executable, file.bytes, file.stat)
             },
@@ -376,6 +417,7 @@ fn export_commit(
             ),
         ));
     }
+    let rows = rows?;
     let rules: Vec<(&[u8], &[u8])> = ignores
         .iter()
         .map(|(p, b)| (p.as_slice(), b.as_slice()))
@@ -401,7 +443,8 @@ fn export_commit(
         offset_minutes: 0,
         reflog_seconds: None,
     };
-    let message = format!("CI-like export of {}\n", receipt.head());
+    let message = crate::export::ci_message(root, receipt.head(), rows.as_deref())
+        .map_err(|e| stop(exit::TREE, format!("script exclusion inputs: {e}")))?;
     let commit = fresh
         .commit(&ident, seconds, &message)
         .map_err(|e| stop(exit::WRITE, format!("the export's commit: {e}")))?;
@@ -469,259 +512,6 @@ fn final_file() {
 #[cfg(not(test))]
 fn final_file() {}
 
-/// What step 2 resolved: the budgets, the canonical `<dir>`, the child's
-/// whole environment, and where the fresh homes go.
-#[derive(Debug)]
-struct Plan {
-    limits: Limits,
-    dir: PathBuf,
-    env: BTreeMap<OsString, OsString>,
-    seed: PathBuf,
-    cargo_home: Option<PathBuf>,
-    cargo: PathBuf,
-}
-
-fn not_ci(message: impl std::fmt::Display) -> Failure {
-    stop(exit::NOT_CI, format!("not CI-like: {message}"))
-}
-
-fn absolute(value: Option<OsString>) -> Option<PathBuf> {
-    value.map(PathBuf::from).filter(|p| p.is_absolute())
-}
-
-impl Plan {
-    /// Resolves the child's environment from the caller's (step 2, exit
-    /// 18), then checks it with the child's own profile read.
-    fn resolve(args: &Args<'_>, env: Env<'_>) -> Result<Plan, Failure> {
-        let set = |name: &str| env(name).filter(|v| !v.is_empty());
-        let outer = Machine::load(args.flags, &|name| env(name)).map_err(not_ci)?;
-        outer
-            .lock
-            .check_reentrancy(set("MDKG_TEST_LOCK_HELD").as_deref())
-            .map_err(|e| {
-                not_ci(format!(
-                    "{e}: --ci-env never runs under the machine test lock"
-                ))
-            })?;
-        let limits = mdkg_api::host::export_receipt_limits_of(&outer.settings).map_err(not_ci)?;
-        let home = absolute(set("HOME")).ok_or_else(|| not_ci("no absolute HOME"))?;
-        let dir = args
-            .dir
-            .canonicalize()
-            .map_err(|e| stop(exit::TREE, format!("{}: {e}", args.dir.display())))?;
-        if dir.as_os_str().len() > MAX_DIR_BYTES {
-            return Err(not_ci(format!(
-                "{} is over {MAX_DIR_BYTES} bytes: export into a short folder under /tmp (the tests' socket paths must fit)",
-                dir.display()
-            )));
-        }
-        let seed =
-            seed_name().map_err(|e| stop(exit::WRITE, format!("a fresh home under /tmp: {e}")))?;
-        let mut child: BTreeMap<OsString, OsString> = BTreeMap::new();
-        let mut put = |name: &str, value: &OsStr| {
-            child.insert(name.into(), value.to_owned());
-        };
-        put("HOME", seed.join("home").as_os_str());
-        put("CARGO_HOME", seed.join("cargo").as_os_str());
-        put("CARGO_TARGET_DIR", dir.join("target").as_os_str());
-        let rustup = match set("RUSTUP_HOME") {
-            Some(value) => {
-                absolute(Some(value)).ok_or_else(|| not_ci("RUSTUP_HOME isn't absolute"))?
-            }
-            None => home.join(".rustup"),
-        };
-        put("RUSTUP_HOME", rustup.as_os_str());
-        let path = crate::env::trusted_path(&dir, &env("PATH").unwrap_or_default());
-        let cargo = trusted_cargo(&dir, &path)?;
-        put("PATH", &path);
-        // `user.useConfigOnly` lives in the fresh HOME's `.gitconfig`
-        // (`Seed`), never in `GIT_CONFIG_COUNT`: the launcher refuses to
-        // run under a command-scope git config.
-        for (name, value) in [("CI", "true"), ("GIT_CONFIG_NOSYSTEM", "1")] {
-            put(name, OsStr::new(value));
-        }
-        let oracle = |limit: &crate::machine::Limit<PathBuf>| {
-            limit
-                .value
-                .clone()
-                .filter(|p| p.is_absolute() && std::fs::metadata(p).is_ok_and(|m| m.is_file()))
-        };
-        let (Some(node), Some(cli)) = (oracle(&outer.oracle_node), oracle(&outer.oracle_cli))
-        else {
-            return Err(not_ci(
-                "the 0.6.0 oracle is required: set MDKG_NODE24 (Node 24) and MDKG_TS_CLI (mdkg@0.6.0's dist/cli.js), or the profile's oracle_node and oracle_cli, to existing files",
-            ));
-        };
-        put("MDKG_NODE24", node.as_os_str());
-        put("MDKG_TS_CLI", cli.as_os_str());
-        let profile = match &outer.profile {
-            Some((path, _)) if path.is_absolute() => path.clone(),
-            _ => {
-                return Err(not_ci(
-                    "no absolute machine profile path (MDKG_MACHINE_PROFILE or HOME)",
-                ));
-            }
-        };
-        put("MDKG_MACHINE_PROFILE", profile.as_os_str());
-        if let Some(jobs) = &outer.jobs.value {
-            put("CARGO_BUILD_JOBS", OsStr::new(jobs));
-        }
-        if let Some(threads) = &outer.test_threads.value {
-            put("NEXTEST_TEST_THREADS", OsStr::new(threads));
-        }
-        let first_launch = set("FIRST_LAUNCH_DIR").map(PathBuf::from).or_else(|| {
-            let Some(ProfileValue::String(text)) = outer.settings.get("first_launch_dir") else {
-                return None;
-            };
-            match text.strip_prefix("~/") {
-                Some(rest) => Some(home.join(rest)),
-                None => Some(PathBuf::from(text)).filter(|p| !p.as_os_str().is_empty()),
-            }
-        });
-        if let Some(dir) = &first_launch {
-            put("FIRST_LAUNCH_DIR", dir.as_os_str());
-        }
-        if let Some(wait) = set("FIRST_LAUNCH_WAIT") {
-            put("FIRST_LAUNCH_WAIT", &wait);
-        }
-        for name in PASSED {
-            if let Some(value) = env(name) {
-                put(name, &value);
-            }
-        }
-        preflight(&outer, &child)?;
-        let cargo_home = absolute(set("CARGO_HOME")).or_else(|| Some(home.join(".cargo")));
-        Ok(Plan {
-            limits,
-            dir,
-            env: child,
-            seed,
-            cargo_home,
-            cargo,
-        })
-    }
-}
-
-/// The absolute `cargo` the child runs: the first regular executable on
-/// the trusted PATH, resolving outside the export (exit 18). An empty
-/// PATH would leave a bare `cargo` to the export's own folder.
-fn trusted_cargo(dir: &Path, path: &OsStr) -> Result<PathBuf, Failure> {
-    if path.is_empty() {
-        return Err(not_ci(
-            "no PATH folder is left outside the export: run with cargo on an absolute PATH",
-        ));
-    }
-    let root = std::fs::metadata(dir)
-        .map(|m| (m.dev(), m.ino()))
-        .map_err(|e| stop(exit::TREE, format!("{}: {e}", dir.display())))?;
-    let cargo = std::env::split_paths(path)
-        .map(|folder| folder.join("cargo"))
-        .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
-        .ok_or_else(|| not_ci("no cargo executable on the PATH outside the export"))?;
-    if crate::env::within(&cargo, root) {
-        return Err(not_ci(format!(
-            "{} resolves into the export",
-            cargo.display()
-        )));
-    }
-    Ok(cargo)
-}
-
-/// The child's own reading of the profile, with its exact environment,
-/// resolves the outer's test lock and oracle (exit 18): a `~/` in the
-/// profile would move under the new HOME.
-fn preflight(outer: &Machine, child: &BTreeMap<OsString, OsString>) -> Result<(), Failure> {
-    let inner = Machine::load(&Flags::default(), &|name| {
-        child.get(OsStr::new(name)).cloned()
-    })
-    .map_err(|e| not_ci(format!("the child's machine profile: {e}")))?;
-    let absolute_paths = "name it by an absolute path in the machine profile";
-    if inner.lock.path != outer.lock.path {
-        return Err(not_ci(format!(
-            "the machine test lock is {} for the child but {} here: {absolute_paths}",
-            inner.lock.path.display(),
-            outer.lock.path.display()
-        )));
-    }
-    // A profile's or a required lock is never created by its taker (the
-    // kernel lock), and the taker refuses a directory, a symlink or a
-    // linked file: the inner check would fail after its build.
-    if outer.lock.configured_path || outer.lock.required {
-        let outer_ids = outer.lock.identities().map_err(|e| {
-            not_ci(format!(
-                "the machine test lock {}: {e}; a configured lock is provisioned as one regular file per slot, never made by its taker",
-                outer.lock.path.display()
-            ))
-        })?;
-        if inner.lock.identities().ok().as_ref() != Some(&outer_ids) {
-            return Err(not_ci("the machine test lock changed while it was read"));
-        }
-    }
-    if inner.oracle_node.value != outer.oracle_node.value
-        || inner.oracle_cli.value != outer.oracle_cli.value
-    {
-        return Err(not_ci(format!(
-            "the child resolves another 0.6.0 oracle: {absolute_paths}"
-        )));
-    }
-    Ok(())
-}
-
-/// A name for the fresh homes, `/tmp/mci.<pid><n>`, free when chosen;
-/// [`Seed::new`] claims it.
-fn seed_name() -> std::io::Result<PathBuf> {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let candidate = PathBuf::from(format!("/tmp/mci.{pid:x}{n}"));
-        if std::fs::symlink_metadata(&candidate).is_err() {
-            return Ok(candidate);
-        }
-    }
-    Err(std::io::Error::other("no free name"))
-}
-
-/// The child's fresh HOME and CARGO_HOME (step 9), removed on drop:
-/// `home/.gitconfig` with CI's identity and `user.useConfigOnly` (on
-/// macOS git otherwise makes one up from the account and host name), and
-/// `cargo/` linking only the caller's download caches. The caller's Cargo
-/// config, credentials and installed programs stay out.
-#[derive(Debug)]
-struct Seed {
-    base: PathBuf,
-}
-
-impl Seed {
-    fn new(base: &Path, cargo_home: Option<&Path>) -> std::io::Result<Seed> {
-        use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new().mode(0o700).create(base)?;
-        let seed = Seed {
-            base: base.to_owned(),
-        };
-        std::fs::create_dir(base.join("home"))?;
-        seed_git_config(&base.join("home/.gitconfig"))?;
-        std::fs::create_dir(base.join("cargo"))?;
-        if let Some(cargo_home) = cargo_home {
-            for cache in CARGO_CACHES {
-                let source = cargo_home.join(cache);
-                if std::fs::symlink_metadata(&source).is_ok() {
-                    std::os::unix::fs::symlink(&source, base.join("cargo").join(cache))?;
-                }
-            }
-        }
-        Ok(seed)
-    }
-}
-
-impl Drop for Seed {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.base) {
-            eprintln!("warning: couldn't remove {}: {e}", self.base.display());
-        }
-    }
-}
-
 /// Step 11: `xtask check` in the export, through check.rs's one spawn
 /// site, with exactly the planned environment.
 fn run_child(plan: &Plan) -> Result<(), Failure> {
@@ -763,6 +553,8 @@ fn run_child(plan: &Plan) -> Result<(), Failure> {
         format!("ci-env: the export's xtask check exited with {status}"),
     ))
 }
+
+pub mod receipted;
 
 #[cfg(test)]
 mod tests;

@@ -47,6 +47,66 @@ pub mod working;
 pub(crate) use budget::Spent;
 pub use budget::{Budget, Layout, Limit, Refusal};
 
+/// A worktree diff needs Git's stat-only change filtering, which can refresh
+/// the index even with optional locks disabled. Let it refresh a private copy.
+#[derive(Debug)]
+pub struct DiffIndex(PathBuf);
+
+impl DiffIndex {
+    /// Keep the content check on and any refreshed index self-contained.
+    pub const OPTIONS: [&str; 4] = [
+        "-c",
+        "diff.autoRefreshIndex=true",
+        "-c",
+        "core.splitIndex=false",
+    ];
+
+    /// Copy the active index, including an alternate index selected by a hook.
+    /// A missing index stays missing, which Git interprets as an empty index.
+    pub fn copy_from(source: &Path) -> io::Result<Self> {
+        use std::fs::{DirBuilder, File};
+        use std::hash::{BuildHasher as _, RandomState};
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let id = RandomState::new().hash_one(std::process::id());
+        let dir = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("mdkg-diff-{id:016x}"));
+        DirBuilder::new().mode(0o700).create(&dir)?;
+        let private = Self(dir);
+        if let Some(fd) = admin_file(source)? {
+            let mut original = File::from(fd);
+            let mut copy = File::create_new(private.path())?;
+            io::copy(&mut original, &mut copy)?;
+            // A newer index timestamp could hide a same-size edit made
+            // within the original index's timestamp resolution.
+            copy.set_modified(original.metadata()?.modified()?)?;
+        }
+        Ok(private)
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.0.join("index")
+    }
+
+    /// Use the same checked worktree as the hardened command.
+    pub fn run(dir: &Path, git: crate::Git, args: &[&str]) -> io::Result<std::process::Output> {
+        let index = Self::copy_from(&crate::checkout_for(dir)?.git_dir.join("index"))?;
+        git.env("GIT_INDEX_FILE", index.path())
+            .args(Self::OPTIONS)
+            .args(args)
+            .run(None)
+    }
+}
+
+impl Drop for DiffIndex {
+    fn drop(&mut self) {
+        std::fs::remove_file(self.0.join("index.lock")).ok();
+        std::fs::remove_file(self.path()).ok();
+        std::fs::remove_dir(&self.0).ok();
+    }
+}
+
 /// A worktree's tracked changes, as git's reads give them: paths relative
 /// to the worktree's top, each once, in no set order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

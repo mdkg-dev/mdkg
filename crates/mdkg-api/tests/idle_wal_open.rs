@@ -1,4 +1,4 @@
-//! K8 API acceptance and regression tests in a process that forbids every
+//! Idle-WAL API tests in a process that forbids every
 //! store write (`forbid_store_writes`, as the CLI's `--read-only` does).
 //!
 //! Each test runs its read-only body in an isolated child invocation so both
@@ -149,7 +149,7 @@ fn plain_sent_cursors(store: &Path, mailbox: Option<&str>) -> Vec<(String, Strin
     out
 }
 
-/// Pipe-synchronized child writer process for cross-process K8 API tests
+/// Pipe-synchronized child writer process for cross-process idle-WAL API tests
 /// (can write after the parent calls `forbid_store_writes()`).
 struct ChildWriter {
     child: Child,
@@ -289,8 +289,7 @@ fn open_with_options(
     request: WatchRequest,
 ) -> mdkg_api::sub::Subscribed<StreamEvent, WatchRefusal> {
     let spec = mdkg_api::find("msg.watch").unwrap();
-    // F2: standard `OpenOptions::default().read_only(true)` — no special
-    // extra boolean needed.
+    // Use the standard read-only open options.
     let options = OpenOptions::default().read_only(true);
     Kernel::new(kernel_options)
         .open_for(root, options, spec, &inputs)
@@ -320,7 +319,7 @@ fn open(
     open_with_options(root, Options::default(), inputs, request)
 }
 
-/// N4 & F5: the open waits while the store is busy (another connection holds
+/// The open waits while the store is busy (another connection holds
 /// EXCLUSIVE), creating nothing; cancellation via `mdkg_api::sub::cancel`
 /// ends it immediately with `api.draining` (deterministic, no sleep/elapsed
 /// assertions), an expired `CallInputs::deadline` ends it with `api.draining`,
@@ -421,7 +420,7 @@ fn k8_open_cancelled_while_busy() {
     });
 }
 
-/// R5 & F7: 2×PAGE+1 backlog (600 messages) where the first 300 messages are
+/// A 600-message backlog in which the first 300 messages are
 /// dropped completely by the mailbox filter (filtering out an entire 256-event
 /// page!), followed by 300 matching messages. Everything arrives with no
 /// writer and no side files created, and every cursor equals the plain/strict
@@ -491,7 +490,7 @@ fn k8_backlog_past_one_page() {
     });
 }
 
-/// R4 & F7: seeded with 3 events. Commits before arming are never delivered;
+/// The store starts with three events. Commits before arming are never delivered;
 /// a commit during capture (while open waits to admit its start) arrives at
 /// most once; a commit right after open returns is delivered exactly once;
 /// exact cursors match the plain reader; and no later duplicates arrive.
@@ -589,7 +588,7 @@ fn k8_from_now_both_sides() {
     });
 }
 
-/// N2 & F7 (`k8_closer_rings`): E is committed by a writer, then another
+/// A writer commits E, then another
 /// exclusive lock (or the closer) makes the watch's look busy; when the
 /// writer closes leaving the store idle, its watchers-only close ring wakes
 /// the busy watch (with NO safety poll enabled!) and delivers E.
@@ -680,7 +679,7 @@ fn k8_closer_rings() {
     });
 }
 
-/// R5 & F7: a held writer appends E to the WAL with rings suppressed (so the
+/// A held writer appends E to the WAL with rings suppressed (so the
 /// main file's stat does not change AND no doorbell ring arrives). The
 /// opt-in safety look (`wake_safety_poll`) delivers E.
 #[test]
@@ -790,7 +789,7 @@ fn k8_held_writer_wal_append_safety_look() {
     });
 }
 
-/// §6 & F7: a half-pair (`-wal` without `-shm`) causes the open to wait,
+/// A half-pair (`-wal` without `-shm`) causes the open to wait,
 /// creating no `-shm`, and attaches `store.read_would_create` at Info ONCE
 /// per watch once a writer makes the store readable.
 #[test]

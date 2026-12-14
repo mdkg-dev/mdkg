@@ -1,9 +1,47 @@
-//! Folder syncs, so the entries made or removed in a folder survive a
-//! crash: the one home for them. `sync_all` is `F_FULLFSYNC` on macOS.
+//! Regular-file opens and folder syncs. `sync_all` is `F_FULLFSYNC` on macOS.
 
 use std::fs::File;
 use std::io;
 use std::path::Path;
+
+#[cfg(all(unix, any(feature = "settings-fs", feature = "directory-fd")))]
+#[derive(Debug)]
+pub(crate) struct NotRegularFile;
+
+#[cfg(all(unix, any(feature = "settings-fs", feature = "directory-fd")))]
+impl std::fmt::Display for NotRegularFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a regular file")
+    }
+}
+
+#[cfg(all(unix, any(feature = "settings-fs", feature = "directory-fd")))]
+impl std::error::Error for NotRegularFile {}
+
+/// Opens a regular file without following a link at the leaf or waiting
+/// for a FIFO writer. Returns `None` if the file is absent.
+#[cfg(all(unix, any(feature = "settings-fs", feature = "directory-fd")))]
+pub fn open_regular(path: &Path) -> io::Result<Option<File>> {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::io::Errno;
+
+    let fd = match rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, NotRegularFile));
+    }
+    let flags = rustix::fs::fcntl_getfl(&file)?;
+    rustix::fs::fcntl_setfl(&file, flags - OFlags::NONBLOCK)?;
+    Ok(Some(file))
+}
 
 /// Synchronize a directory after publishing or removing an entry.
 pub fn sync_dir(path: impl AsRef<Path>) -> io::Result<()> {

@@ -8,6 +8,9 @@
 //!   (comma-separated), `channel` (repeatable), `mailbox`. Anything else,
 //!   or a repeated `after` or `mailbox`, is refused. `Last-Event-ID` is
 //!   never read: a client resumes with `after`.
+//! - **The actor** is the request's `Mdkg-Actor`, required as an
+//!   operation's is; on loopback the call's caller is unidentified. It
+//!   names who reads, never what: the query alone selects.
 //! - **A refusal at the start** (a bad or reset cursor) is the envelope
 //!   `msg watch` gives, with its failure's status.
 //! - **The frames:** an event's SSE `id:` is its `cursor` when it's
@@ -36,7 +39,7 @@ use mdkg_wire::codec::{RequestHead, Response};
 use serde_json::json;
 
 use super::binary::Binary;
-use super::local::{envelope, refusal};
+use super::local::{Peer, envelope, refusal};
 
 /// The events stream's row when `method path` is its served route: the
 /// merged table's `msg.watch` ([`crate::registry::ops`]), so the stream
@@ -170,40 +173,31 @@ impl Watch {
         Self { binary, root }
     }
 
-    /// Opens the stream for the request, as `actor` (the checkout's
-    /// default actor, as the CLI's, when the request names none): a
-    /// stream, or the envelope its start refused with.
+    /// Opens the stream for the request, as `actor`, the request's
+    /// `Mdkg-Actor` (none, or a blank one, is refused as an operation's
+    /// is: never the checkout's own actor), from `peer`: a stream, or the
+    /// envelope its start refused with. Its query alone selects what it
+    /// streams.
     pub fn open(
         &self,
         op: &'static OpSpec,
         head: &RequestHead,
         actor: Option<&str>,
+        peer: Peer,
     ) -> Result<Stream, Response> {
         let req = request(head)?;
+        let actor = actor.unwrap_or_default();
+        crate::ops_exec::served::require_actor(op, actor).map_err(|report| Response {
+            status: mdkg_ops::codes::http_status(Some(op), &report),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: report
+                .data
+                .map(|data| serde_json::to_vec(&data).unwrap_or_default())
+                .unwrap_or_default(),
+        })?;
         // Once serve's program was replaced, nothing more opens: it drains.
         self.binary.program()?;
-        let actor = actor.map(str::to_owned).or_else(|| {
-            crate::coord::Repo::open(&self.root)
-                .ok()
-                .map(|repo| repo.actor(None))
-        });
-        let on = crate::dispatch::On {
-            root: &self.root,
-            actor,
-            caller: mdkg_api::Caller {
-                mark: None,
-                actor: None,
-                ..mdkg_api::Caller::this_process()
-            },
-            options: crate::dispatch::options(mdkg_api::Upgrade::for_this_process(), false),
-            transport: mdkg_api::Transport::Http,
-            idempotency_key: None,
-            traceparent: None,
-            leases: mdkg_api::leases::inputs::Admission::paths_and_nodes(),
-            cancel: None,
-            now_ms: None,
-            caller_unidentified: false,
-        };
+        let on = self.on(actor, peer);
         let (sub, notes) =
             crate::dispatch::open_stream::<_, _, mdkg_api::events::WatchRefusal>(op, req, on, None)
                 .map_err(|report| {
@@ -236,6 +230,28 @@ impl Watch {
             stop,
             last: None,
         })
+    }
+
+    /// The call a stream runs as: `actor`, and on loopback, which has no
+    /// peer pid, with its caller unidentified, as an operation's call is.
+    fn on(&self, actor: &str, peer: Peer) -> crate::dispatch::On<'_> {
+        crate::dispatch::On {
+            root: &self.root,
+            actor: Some(actor.to_owned()),
+            caller: mdkg_api::Caller {
+                mark: None,
+                actor: None,
+                ..mdkg_api::Caller::this_process()
+            },
+            options: crate::dispatch::options(mdkg_api::Upgrade::for_this_process(), false),
+            transport: mdkg_api::Transport::Http,
+            idempotency_key: None,
+            traceparent: None,
+            leases: mdkg_api::leases::inputs::Admission::paths_and_nodes(),
+            cancel: None,
+            now_ms: None,
+            caller_unidentified: peer == Peer::Loopback,
+        }
     }
 }
 
@@ -380,6 +396,24 @@ mod tests {
         assert!(routed_in(others, "GET", "/v1/events").is_none());
     }
 
+    /// A stream runs as the actor its request names, and on loopback with
+    /// its caller unidentified, as an operation's call does.
+    #[test]
+    fn a_stream_runs_as_its_request_s_actor_unidentified_on_loopback() {
+        let watch = Watch::new(
+            Arc::new(super::super::binary::Binary::fixed(std::path::Path::new(
+                "/nonexistent",
+            ))),
+            PathBuf::from("/nonexistent"),
+        );
+        let on = watch.on("alice", Peer::Loopback);
+        assert_eq!(on.actor.as_deref(), Some("alice"));
+        assert!(on.caller_unidentified);
+        let on = watch.on("alice", Peer::Unix { pid: Some(1) });
+        assert_eq!(on.actor.as_deref(), Some("alice"));
+        assert!(!on.caller_unidentified);
+    }
+
     #[test]
     fn each_value_is_passed_as_data_whatever_it_starts_with() {
         let req = request(&head(
@@ -406,7 +440,7 @@ mod tests {
         }
     }
 
-    /// K8 F6: GET /v1/events accepts `idle_wal` omitted (default `refuse`),
+    /// GET /v1/events accepts `idle_wal` omitted (default `refuse`),
     /// `idle_wal=refuse`, and `idle_wal=wait`, and a writable served watch
     /// treats all three identically (a no-op on a writable open).
     #[test]

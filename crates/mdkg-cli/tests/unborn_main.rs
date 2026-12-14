@@ -1,4 +1,4 @@
-//! A repository with no commit yet (RC1 B7): main is unborn, holds
+//! A repository with no commit yet: main is unborn, holds
 //! nothing, and work starts anyway: `new`, `claim` and `status` run before
 //! the first commit. A configured main that's missing beside other
 //! branches is still refused as misnamed.

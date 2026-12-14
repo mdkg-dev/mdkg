@@ -150,6 +150,34 @@ impl Launcher<'_> {
     }
 }
 
+/// The agent's live node leases in the launcher's pinned store. A preview
+/// needs no receipt baseline and an absent store holds no leases.
+pub fn preview_held_nodes(
+    path: &std::path::Path,
+    agent: &str,
+    now: u64,
+) -> Result<Vec<mdkg_session::mail::HeldNode>, RunError> {
+    let state = Store::with_read_only_snapshot(path, |store| store.coordinator())
+        .map_err(|e| RunError::failure(Code::CoordStoreFailed.as_str(), e.to_string()))?;
+    let Some(state) = state else {
+        return Ok(Vec::new());
+    };
+    let mut nodes: Vec<_> = state
+        .leases()
+        .filter(|l| l.owner == agent && l.confirmed && l.status == mdkg_coord::Status::Active)
+        .filter(|l| l.deadline > now)
+        .filter_map(|l| {
+            Some(mdkg_session::mail::HeldNode {
+                key: l.node.clone()?,
+                scope: l.scope.to_string(),
+            })
+        })
+        .collect();
+    nodes.sort_by(|a, b| (&a.key, &a.scope).cmp(&(&b.key, &b.scope)));
+    nodes.dedup();
+    Ok(nodes)
+}
+
 /// The store's activity cursor now, for a turn's receipt to read from.
 pub fn receipt_baseline(
     at: &Launcher<'_>,

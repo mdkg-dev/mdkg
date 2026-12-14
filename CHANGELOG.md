@@ -1,5 +1,398 @@
 # Changelog
 
+## 0.7.10
+
+### Upgrading from 0.7.9
+
+**The coordinator store upgrade from schema 9 to schema 10 is one way.**
+Mail stays at version 5 (`9+msg5` to `10+msg5`). **0.7.9 refuses a
+schema-10 store.** Stop all clients, launchers and services that use the
+store before installing 0.7.10. Update every client before resuming work.
+
+1. Allow space for one store-sized copy per upgrade. Before changing
+   the schema, mdkg saves a snapshot beside the store and verifies its
+   integrity, identity and schema. If verification fails, the upgrade stops.
+2. Check `coordination.store.managed` in the machine-local
+   `config.local.json` beside the store. If the setting is absent or
+   false, the first writable CLI open upgrades the store automatically.
+   If true, the store is managed. A service that embeds `mdkg-api`
+   upgrades it when the new build activates the store at startup with
+   `Upgrade::Allow`.
+3. Standalone `mdkg serve` opens no store at startup. Like the CLI, it
+   needs `--allow-store-upgrade` to upgrade a managed store on the first
+   writable open. To upgrade it yourself, keep the service stopped and
+   run `mdkg --allow-store-upgrade renew`. Reports never trigger an
+   upgrade. A nonempty `MDKG_REFUSE_STORE_UPGRADE` other than `0` blocks
+   upgrades by standalone processes even with the flag.
+4. Run `mdkg store snapshots` and note the exact schema-9 filename
+   for this upgrade.
+
+**Breaking change for stores on filesystems with unconfirmed locking.**
+Keep the Git directory on a local disk with known POSIX locking. If
+mdkg cannot confirm locking for a store in write-ahead log (WAL) mode,
+the following operations fail with `coord.store_not_local` even when
+both `-wal` and `-shm` exist.
+
+- Writable opens, including `renew`, `claim`, `done`, `msg send` and
+  `agents up`. This blocks the schema-9 upgrade even with
+  `mdkg --allow-store-upgrade renew`.
+- Ordinary reports such as `status`, `list`, `search`, `session list`
+  and `msg inbox`, and local `holds` checks. Mail and event waits stop
+  immediately if they receive this error.
+- Snapshot reads such as `channel list`, `agents events` and `msg digest`,
+  even with `--read-only`.
+
+With `--read-only`, non-snapshot reads open a live WAL store without
+checking locality. When both side files are absent, `status` and
+`msg inbox` fail with `store.read_idle_wal`. `msg wait` can keep waiting.
+`show`, `list` and `search` warn with `store.read_only` and omit
+coordinator data.
+
+A writer creating a store or opening one in rollback mode can succeed
+with a `coord.store_not_local` warning. Once it switches the store to
+WAL, the next writable open on that filesystem fails.
+
+**Before committing an `agy` agent definition, upgrade every mdkg binary
+and Git hook that reads the graph.** The 0.7.9 launcher validates all
+definitions together. One `agy` definition breaks operations that need
+the full set, including startup and status for other agents, identity
+capture and agent entry operations. Listing agents can still work, and
+`goal current` can warn and continue.
+
+When installed, the 0.7.9 `pre-commit` and `pre-push` hooks reject
+commits and pushes for everyone, including people, once the graph they
+read contains an `agy` definition. Identity capture fails before the
+hooks can apply actor-specific rules. A person can bypass the relevant
+hook for one commit or push with Git's `--no-verify`. This also skips
+other checks in that hook. After a successful commit, the same identity
+failure stops `post-commit` before `lease.committed` runs. The hook warns
+and committed file leases stay held until they expire or the holder
+releases them. Remove or convert `agy` definitions before rolling back.
+Restoring the store leaves committed definitions in Git.
+
+### Rolling back to 0.7.9
+
+**Restore first, then reinstall.** Restoring removes all changes since
+that snapshot from the active store. Allow roughly twice the current
+store size in free space beside it for the retained backup and temporary
+rollback journal. SQLite may also need the size of the incoming snapshot
+in its temporary directory. On one volume with similar-sized stores,
+plan for roughly three times the store size in free space at peak.
+
+**Use 0.7.10 to restore the schema-9 snapshot before running any earlier mdkg client.**
+Even when 0.7.9 refuses schema 10 with exit 4, `install` or
+`install --undo` can create `.git/mdkg/run` and `renew` can populate
+the graph cache. These leftovers are harmless and need no cleanup.
+The 0.7.9 `work localize --dry-run` can rewrite Git index metadata without
+changing staged content.
+
+1. Stop every process using the store, including `mdkg serve`, MCP
+   servers and launchers. If upgrades are allowed, a running 0.7.10
+   `mdkg serve` upgrades the restored store again on its next write.
+2. With 0.7.10, run `mdkg store snapshots` in each affected repository.
+   Select the automatic schema-9 copy for this upgrade. Standalone
+   snapshots cannot be restored this way.
+3. Run `mdkg store restore <absolute-snapshot-path>` with the exact
+   absolute path listed by `mdkg store snapshots`, including any number
+   in the filename. A bare filename can select a same-named copy in the
+   working directory instead.
+4. Reinstall 0.7.9 everywhere. Keep services stopped while you refresh
+   the project files. A 0.7.10 writer could upgrade the store again.
+5. If you installed the 0.7.10 workflow skill, 0.7.9 `mdkg doctor --strict`
+   exits 2 for the version mismatch. Save any local additions, then use
+   0.7.9 to run `mdkg skills add mdkg-workflow --replace`. Reapply your
+   additions and run `mdkg install` to refresh mirrors and projections.
+   Check `mdkg doctor --strict` again before restarting services.
+
+### Client updates
+
+- **Refresh `mdkg-workflow` on existing graphs.** Save any local additions,
+  then run `mdkg skills add mdkg-workflow --replace` to install 0.7.10.
+  Reapply your additions and run `mdkg install` to refresh mirrors and
+  projections. `mdkg doctor` warns while the older skill is installed.
+- **Update Rust callers of `mdkg-api`.** The requirement helpers
+  `requirements::format_requirements`, `with_states`, `Ledger::states`,
+  `Ledger::states_of` and `states_or_warn` now use `ReqStates` in place
+  of `HashMap<String, String>`. Update struct literals for the new fields
+  in `session::ListData`, `search::SearchData`, `derived::Opened` and
+  `pack::Sources`.
+  Supply `pending_wave` on `entries::ops::GateRequest` and
+  `entries::records::GateData` (`None` for ordinary checks), `ready` on
+  `validate::ValidateRequest` and `validate::ValidateData`, and
+  `professional` on `doctor::CheckContext`.
+  Update session request and response literals for lanes, transition
+  checks and receipts. Supply `traceparent` on `reach::Calling` and
+  `reach::Line` (`None` when unknown).
+- **Update session callers.** Use `done/report` for ordinary endings,
+  including quits from Running and lanes ending their own sessions.
+  Harness clearing still requires a reason. Only the current coordinator
+  acting as itself or a named `human:*` may abandon. Both must run outside
+  agent turns on the host that owns the session. Supply `expected_from`,
+  `expected_turn`, `cause` (`launcher_lost` or `superseded`) and operator
+  `attestation`, plus the current incarnation for managed sessions. Update
+  Rust transition literals and pass the actor to session vetting. Successful
+  abandonment returns a receipt. Show and list expose `abandonment_cause`.
+- **Upgrade both ends of a reach route.** Rust callers constructing
+  `reach::Calling` or `reach::Line` must supply `actor_origin`. Use `None`
+  when unknown. Reach and loopback HTTP cannot verify the caller's ancestry
+  and refuse abandonment. The far end enforces this refusal, so a 0.7.9
+  server does not apply it. Use the local CLI, MCP or Unix socket.
+
+### New
+
+- **Agent definitions support the hosted `agy` harness.** The CLI and
+  JSON schemas accept it when adding, editing and listing agents. Only
+  the host launches them. With no names, `agents up` skips them with a
+  notice. Naming one for launch or preparation returns `run.unsupported`.
+  In Rust, the harness field in an agent definition now takes
+  `Option<mdkg_session::AgentHarness>`. See the rollout warning above.
+- **Session abandonment returns a receipt.** Use `done/abandoned` for
+  planned, interrupted or parked sessions. The kernel checks state, turn
+  and managed incarnation, cancels pending resumes, releases leases,
+  reopens other claimed work and prevents further claims in one transaction.
+  The receipt records the actor, cause, process identity when available,
+  attestation and affected work. An identical retry returns the same
+  receipt. Session details and lists include `abandonment_cause`.
+  The coordinator and named people must act locally outside agent turns.
+  A person's MCP server exposes only `session_transition` for abandonment.
+- **Concurrent reviewers can work in separate lanes.** A task can have
+  one live reviewer session per lane. A reviewer agent uses its own
+  name. Session transitions can check the expected state and turn.
+  Conditional resumes reclaim parked leases atomically with the move
+  to starting. Unconditional resumes retain partial progress.
+- **Check several tasks at one revision.** `entry gate-many` and
+  `entry landing-order` return per-task results and a common ledger
+  watermark from one read-only snapshot.
+- **Preview coverage for pending fixes.** The single-task `entry.gate`
+  API accepts `pending_wave` with a worker lane and base commit plus an
+  explicit full candidate SHA in `at`. It reports proof only if all
+  uncovered commits are the lane's attested fixes for the final round's
+  findings. A failed proof explains what to correct. The proof never
+  changes the gate verdict, closes a task or settles a fix.
+- **The turn profile for packs** fits one node's goal, requirements,
+  scope exclusions, completion criteria, limits and friction into 2 KiB.
+- **`mdkg validate --ready <goal>`** (also the `graph_validate` MCP
+  tool's `ready` argument) lists each open task in the goal's scope
+  that isn't ready to pull: template text left in, EARS requirements,
+  Out of scope, Limits or Done when missing, a requirement the EARS
+  classifier rejects, or a reviewed head already in the code base
+  (`mdkg.mainRef`, else `main`, read once) with its gate passing at
+  the merge that brought it there, but not done
+  (`goal.landed_not_closed`); an empty scope fails with
+  `goal.scope_empty`, and an all-ready scope exits 0 with the count.
+  It reads the coordinator store read-only and writes nothing to it.
+
+### Fixed & Changed
+
+- **Skill reads and previews leave no persistent skill cache.** mdkg
+  reads committed skills directly from Git blobs and reports symlinked
+  files and folders without following them. Mirror checks flag assets
+  over `index.limits.max_file_bytes` without reading them in full.
+- **Install, skill sync and undo previews take no undo lock.** Sync
+  previews match how the changes would apply without an install record.
+  Undo previews retry if records change and stop if filenames might
+  collide or a sync is pending. Let the sync finish before retrying.
+- **Agent status, turn journals and loop guard records** use nonblocking
+  opens and accept only regular files. Settings errors preserve the
+  underlying cause. An HTTP disconnect cancels agent status collection.
+  Keep the sending half of the socket open until `GET /v1/agents`
+  returns to avoid a possible 503 (`api.draining`).
+- **Git hook repair checks the recorded hook chain.** Installation
+  refuses an empty `core.hooksPath`. Repair and undo stop if the records
+  needed to restore the original paths are missing or invalid. Doctor
+  explains recovery across worktrees, respects Git hook opt-in and
+  identifies tracked files that block integrations. Managed MCP commands
+  must resolve to regular files executable by their owner.
+- **Setup checks upgrade policy earlier.** Setup, install and undo,
+  configuration changes and status refresh check upgrade policy before
+  changing exclusions, creating locks or populating graph caches.
+  Status without observation leaves the graph cache untouched.
+- **Only graph writers clean up abandoned temporary graphs.** Reports,
+  previews, dry runs and read-only calls skip cleanup. Writers require
+  a valid ownership marker and an available directory lock, so a reader
+  in another process namespace keeps its copy.
+- **`agents events`, `channel list`, `msg digest` and `entry gate`**
+  leave WAL recovery to writers and never create missing side files. For
+  `store.read_would_create`, run `mdkg renew` in the same repository
+  without `--read-only`, then retry. Plain status can still recover a
+  hot rollback journal. mdkg refuses a rollback-mode store with stray
+  WAL side files.
+- **Local `holds <path>` checks read a snapshot.** They never create or
+  change a store. An absent store or expired lease counts as unheld.
+  Only `holds --actor` for a named scope accepts `--read-only`.
+- **An idle WAL has its own diagnostic.** For `store.read_idle_wal`,
+  retry while a process holds the store open. For a WAL snapshot
+  refusal with `coord.store_not_local`, check filesystem locking as
+  described under Upgrading from 0.7.9.
+- **The `--read-only` help lists the accepted forms**, including
+  `room list` and agent launch previews with names, `--once` and
+  `--dry-run`. Agent events accept `--wait 0` but reject positive waits
+  and `--follow`. Other additions include due queue items, local store
+  verification, channel lists, graph migration previews and unnamed JSON
+  mail event streams with `--idle-wal wait`.
+- **Wave previews work on fresh graph refs.** Outside an agent turn,
+  a person can preview a receipt before the graph cache exists. Run
+  `mdkg main wave <wave> --dry-run --base <SHA> --head <SHA> --as human:<name>`
+  with the wave name, its starting and ending commits and your
+  lowercase name (for example, `human:alex`).
+  In ref mode, reports including lease statistics read the committed
+  tip without replaying pending writes. Git previews leave the index
+  and split index alone.
+- **Mail waits that skip read marks** reuse an existing wake directory
+  or poll. Event waits mark mail shown only after writing the complete
+  answer and fail on output errors.
+- **Review checks respect scope.** Verification waits for open reviews,
+  applies every relevant scope at a shared head and tracks the assigned
+  reviewer across role changes. A scoped verification can reopen only
+  the named findings. Ambiguous requirement IDs are rejected before
+  writing.
+- **Goal checks distinguish missing references from an empty scope**
+  and report unresolved prerequisites. Foreign listings warn about
+  dangling scope references while validation remains strict.
+- **Ref-mode setup guides explain the first code commit** and how to
+  start agents from the code checkout. When converting a stock 0.7.8
+  checkout, mdkg selects the graph-only guide if the workflow skill is
+  absent. Either `SKILL.md` or legacy `SKILLS.md` keeps the full guide.
+  Doctor distinguishes a completed sync from remote approval alone.
+- **HTTP event streams require a nonblank `Mdkg-Actor` header.**
+  The stdio server limits frame size and queued work and cancels long
+  polls on disconnect. MCP tools declare read-only and destructive hints
+  and label untrusted output. MCP, HTTP and stdio calls can each supply
+  their own `traceparent`.
+- **Graph commits normalize committer names and email addresses**
+  using Git's trimming rules before checking the signature.
+- **Turn logs classify harness stderr.** Claude and OpenCode status
+  events include a class and line number. The original text stays in
+  the turn's local stderr file.
+- **Local files use private permissions** for new stores, migration
+  copies and machine enrollment settings. Migration and work
+  localization check graph root write access before taking the writer
+  lock and preserve folder permissions when publishing copies.
+  Migration rejects replaced directories, symlinks and special files.
+- **Public export checks follow the export policy.** The script guard
+  omits baseline rows only for source scripts excluded by that policy.
+  Unlisted scripts and stale rows still fail. Receipt checks bind the
+  scan to the exported revision and detect tree changes. Release checks
+  scan every supplied binary for private strings and redact rule text.
+- **Developer checks follow library changes.** The fast check includes
+  dependent crates when a manifest, build script or library input outside
+  `src` changes. An unmatched nested `Cargo.toml` triggers a full check.
+- **Fenced code in a node no longer breaks or hides the rest of a pack.**
+  Context packs and source excerpts now share a Markdown fence scanner
+  that handles lists, block quotes, Setext headings and CRLF line endings.
+  It isolates content beyond the nesting limit in a data fence so it
+  cannot hide later pack content. Section edits reject replacement text
+  that exceeds the nesting limit.
+- **`pack` with sources closes every fence within the token budget.**
+  When it truncates a node body, the next decision stays visible.
+- **Graph node creation respects the registered writer.**
+  In checkout mode, if a graph checkout is registered, the CLI, MCP
+  and HTTP server refuse to create graph nodes from any other checkout.
+  This applies to `new` for nodes committed to the graph, `batch` plans
+  that create nodes (including `--dry`) and `done --checkpoint` on
+  unfinished nodes that are not themselves checkpoints. They check
+  registration before taking a lease, recording a receipt or changing
+  files and again before linking staged files into place.
+- **Requirement verdicts and review requests now bind to canonical
+  requirement terms.** These are the requirement's statement, typed
+  relations and `verify` clause. Changing those terms invalidates earlier
+  `met`, `waived` and `unmet` verdicts and any residuals tied to that
+  requirement. Edits elsewhere in the node preserve them. `entry attest`
+  rejects fixes for stale `unmet` verdicts, and gate and landing checks
+  no longer count fixes already attested against those verdicts.
+  Unsettled legacy verdicts and residuals need fresh dispositions, and
+  unbound review requests and receipts must be replaced. Existing
+  settlements stay intact. Legacy views need matching digest evidence or
+  a recoverable original revision. These verdicts need no separate migration.
+- **`session list` reports filtered `running` and `unresolved` counts.**
+  Counts use each session's recorded state. `running` includes `starting`
+  and `running`. `unresolved` includes `interrupted`, `parked`, `held`,
+  `planned` and `waiting`. Text output adds a `total:` footer. The v1
+  schema accepts older replies without counts. Rust API users must update
+  `session::ListData` literals for the two new `Option<usize>` fields. `counts()`
+  derives missing counts from the listed rows.
+- **A read-only search says which index it read.** A `--read-only`
+  `search` now gives `data.index`: `read: "saved"` when it read the
+  saved derived index as it stands, with `stale: true` when that index
+  is behind the graph (a hit's receipt may then describe newer text
+  than the one that matched) and `built_at`, the graph tip (the
+  checkout's `HEAD` commit) it was last synced at; or `read: "memory"`
+  when it built a current index in memory for the search, as it always
+  does in ref mode, whose graph cache keeps no saved index. The stale index's `store.read_only` warning
+  names that tip too. A search that writes the index gives no
+  `data.index`, and its output is unchanged. Each sync that writes the
+  index (`search`, `pack --query`, `index status` and `index rebuild`)
+  records the tip in the index's existing `meta` table with a digest
+  of the rows it left (and none when `HEAD` moved while the graph was
+  read), so an index last synced by an earlier build names no tip
+  rather than a wrong one, and a read-only search builds a current
+  index in memory rather than read such an index once it's stale; the
+  index schema and its file name are unchanged. The `search` v1 schema only gains fields. Rust
+  API users: `SearchData` and `pack::Sources` gained fields,
+  `derived::read` and `Db::open_synced_then` take the tip, and
+  `derived::Opened` carries the `IndexRead`.
+- **Git identity for graph commits.** Over the CLI and MCP, `context pin`,
+  `context unpin`, `context prune`, `context render` and a handover's
+  checkpoint prefer `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`
+  independently, even with `GIT_CONFIG_GLOBAL=/dev/null`. Unset fields
+  fall back to `committer.*`, then `user.*`. A missing name or email
+  still causes `graph.identity_unset`. `GIT_AUTHOR_*` and `EMAIL` don't
+  select the committer.
+- **`mdkg config set` uses different commit paths by graph mode.** In
+  ref mode the graph record writer requires `committer.*` or `user.*`
+  in Git config and ignores inherited identity overrides. In checkout
+  mode `git commit` needs both an author and a committer. Configure
+  `user.name` and `user.email` or supply both `GIT_AUTHOR_*` and
+  `GIT_COMMITTER_*` names and email addresses.
+- **Reports leave schema 9 unchanged**, even with `--allow-store-upgrade`.
+  On a local store awaiting upgrade, ordinary `status`, `list`, `search`
+  and `session list` return `coord.store_failed` with the upgrade as the
+  cause. `channel list` returns `coord.store_upgrade_needed`. Both cases
+  exit 4. Mail waits that mark messages or manage a named watch still
+  open the store for writing.
+
+### Known issues
+
+**Legacy tasks after migration.** `mdkg doctor` ignores the committed
+legacy baseline. As in 0.7.9, it reports `ERR` for the graph check and
+exits 2 for tasks that pass only with the baseline. Use
+`mdkg validate --legacy` to check the migration. See the
+[migration guide](docs/migrating-from-0.6.md#check).
+
+**Files left by previews, refusals and reports.** These side effects
+leave committed coordinator data, the store schema and Git refs unchanged.
+
+- After a crash, reports such as `channel list`, `msg digest`, `entry gate` and `msg pending` recover a hot rollback journal as SQLite requires before reading, then switch the store to WAL.
+- On a cold WAL store, `msg inbox --no-mark --lease-requests` creates the `-wal` and `-shm` files.
+- If the configured graph ref is missing, `init` creates `.git/mdkg/graph` even when a managed store or `MDKG_REFUSE_STORE_UPGRADE` blocks the upgrade.
+- With a custom graph ref, `init --dry-run` can create `.git/mdkg/graph`
+  or restrict the graph directory and its parent to owner access.
+- An upgrade refusal during `migrate --apply <hash> --work-history store`
+  can leave a lock file behind. It does not block a retry.
+- After a repository moves, `store snapshots` can create SQLite's
+  `-wal` and `-shm` files beside the store.
+- `source outdated` can create a bare Git repository in the source cache.
+- On an uncached graph ref, `search` can save a pinned local source's
+  blobs and metadata in the source cache only when it reads the source
+  through a pointer node that resolves. A pin alone leaves the cache untouched.
+- On an uncached graph ref, `source status`, `source diff <node>`,
+  `pack <node>` and `show <node>` can cache source blobs and metadata.
+
+**Launch previews, logs and hooks**
+
+- As in 0.7.9, running `mdkg install --setup local --enable hooks:git` before a graph exists, then `mdkg init --graph-only` and `mdkg install`, leaves the Git hooks uninstalled. `mdkg doctor --strict` misses this.
+- `agents up <name> --once --dry-run` checks WAL locality even with `--read-only`. The lease check returns `coord.store_failed` on refusal, but the CLI can report `coord.store_not_local` first.
+- As in 0.7.9, turn logs have predictable names and follow symlinks.
+  Keep their directory writable only by trusted users.
+- Hook repair catches mistakes by comparing hooks with records a worker
+  can rewrite. This check provides no security boundary.
+- As in 0.7.9, generated hooks use an absolute path if the search for
+  `mdkg` on `PATH` finds another binary, fails or reaches an empty or
+  relative entry first. This avoids running an older binary. To generate
+  shared hooks, run `mdkg` from `PATH` with its absolute directory first.
+- `mdkg doctor` can report a hook projection as healthy even if the
+  binary it names is missing. Check the path after moving the binary.
+
 ## 0.7.9
 
 ### Upgrading from 0.7.8
@@ -83,8 +476,7 @@
 - **`show` resolves a pointer node's target.** A regular `show` of a
   pointer node now reads its target for the receipt, and like `pack`
   and `search` it may fill the shared source cache. A `--read-only`
-  `search` or `show`, and any read at a graph ref's tip, reads pointer
-  targets without ever writing that cache.
+  `search` or `show` reads pointer targets without writing that cache.
 - **A locked idle store reports busy.** When a strict read-only read of
   an idle WAL store waits out its deadline while a writer holds the
   store, it now fails with SQLite's ordinary busy error, as any other
@@ -338,7 +730,7 @@
   `commit unknown`. The PyPI workflow no longer sets a global
   `safe.directory '*'`.
 - **Graph commits made in process use your Git identity.** `context
-  pin`, `unpin`, `prune` and `render`, and `config set`'s projection,
+  pin`, `unpin`, `prune` and `render`
   read the committer from your Git config files as `git` does
   (`$GIT_CONFIG_GLOBAL`, or `~/.gitconfig` and the XDG one, and the
   system file unless `GIT_CONFIG_NOSYSTEM` is true), over the CLI and

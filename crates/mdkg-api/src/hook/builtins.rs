@@ -159,7 +159,7 @@ pub trait HookHost {
     /// its verdict, when it has one.
     fn hosted(&self, rule: &Rule, name: &str, e: &HookEvent) -> Option<Said>;
     /// Where the store's owner answers, when the session's checkout reaches
-    /// its graph's store on another machine (REACH1 R8, REACHHOOKS): the
+    /// its graph's store on another machine: the
     /// mail notice and the edit guard ask it; the other rules that read
     /// the store say `remote.hook_unsupported` and allow, reading nothing.
     fn routed(&self) -> Option<&dyn Reached> {
@@ -965,7 +965,7 @@ mod tests {
     }
 
     /// A record that never holds: a block is never given from it, so a
-    /// failing record can't loop the reminder (review of dc22004).
+    /// failing record can't loop the reminder.
     struct Forgetful;
 
     impl Reminded for Forgetful {
@@ -1180,7 +1180,7 @@ mod tests {
         assert_eq!(stop_audit(&input, &stored, &Refused), None);
     }
 
-    /// V5 F8, the reviewer's scenario: the record holds set B and its
+    /// The record holds set B and its
     /// folder turns read-only; a quiet Stop on set A blocks (its write
     /// fails); when the files go back to B, the next quiet Stop blocks too,
     /// since the last block named A and the record never learnt it.

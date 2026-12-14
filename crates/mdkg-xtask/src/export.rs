@@ -14,11 +14,10 @@
 //! export-public.sh lists exactly these and archives only them, so it
 //! removes nothing afterwards.
 //!
-//! [`project`] (`xtask export-project`, run on the folder the script
-//! wrote) changes the only files whose content the export changes: the
-//! `script-files` baseline loses each row naming a path that isn't
-//! shipped, so the public tree's guard finds no stale rows, and
-//! `conformance/passing.txt` loses the lines of each dropped case.
+//! [`project`] (`xtask export-project`) removes a baseline row only for a
+//! regular file classified as a script at the source commit and excluded
+//! by its policy. Missing paths and non-scripts remain for the guard to
+//! report. It also removes dropped cases from `conformance/passing.txt`.
 //!
 //! Filesystem traversal (the hazard class): the only files read or written
 //! are in the export folder the caller names, and that folder came from the
@@ -48,7 +47,7 @@ const MAX_POLICY: u64 = 65536;
 /// The conformance suite's list of passing cases.
 const PASSING: &str = "conformance/passing.txt";
 /// The largest file the projection rewrites.
-const MAX_REWRITE: u64 = 1 << 20;
+pub(crate) const MAX_REWRITE: u64 = 1 << 20;
 
 /// `scripts/export-public.policy`: literal paths in three sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +199,82 @@ pub fn list(repo: &Path, commit: &str) -> Result<(), String> {
     out.flush().map_err(|e| format!("stdout: {e}"))
 }
 
+const CI_SUBJECT: &str = "CI-like export of ";
+const EXCLUSIONS: &str = "\n\nExcluded source scripts: ";
+
+/// The wave hashes the export before --ci-env runs. Carry only the exact
+/// excluded source rows in the fresh commit, outside the receipted tree.
+/// A producer that already projected the rows needs no special input.
+pub(crate) fn ci_message(
+    root: &Path,
+    head: &str,
+    baseline: Option<&[u8]>,
+) -> Result<String, String> {
+    let mut message = format!("{CI_SUBJECT}{head}");
+    if let Some(bytes) = baseline {
+        let text = std::str::from_utf8(bytes).map_err(|_| "script baseline isn't UTF-8")?;
+        let export = shipped(root, head)?;
+        let (_, excluded) = source_projection(root, head, text, &export.shipped)?;
+        if !excluded.is_empty() {
+            message.push_str(EXCLUSIONS);
+            message.push_str(&serde_json::to_string(&excluded).map_err(|e| e.to_string())?);
+        }
+    }
+    message.push('\n');
+    Ok(message)
+}
+
+/// Use only the outer run's explicit exclusions. Neither the export index
+/// nor a dirty working tree decides which rows the source policy dropped.
+pub(crate) fn check_tree(
+    root: &Path,
+    request: &guard::GuardRequest,
+) -> Result<mdkg_api::Report<guard::GuardData>, String> {
+    let ordinary = || guard::check_repository(root, request);
+    if request.base.is_some() {
+        return Ok(ordinary());
+    }
+    let repo = SourceRepo::confined(root).map_err(|e| format!("open the checkout: {e}"))?;
+    let Some(head) = repo.head_commit().map_err(|e| format!("read HEAD: {e}"))? else {
+        return Ok(ordinary());
+    };
+    let message = repo
+        .commit_message(&head)
+        .map_err(|e| format!("read {head}: {e}"))?;
+    let Some((source, json)) = std::str::from_utf8(&message)
+        .ok()
+        .and_then(|m| m.strip_prefix(CI_SUBJECT))
+        .and_then(|m| m.split_once(EXCLUSIONS))
+    else {
+        return Ok(ordinary());
+    };
+    if !matches!(source.len(), 40 | 64)
+        || !source
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Ok(ordinary());
+    }
+    let commit = mdkg_git::children::without_spawn(|| mdkg_git::plumbing::commit_head(root, &head))
+        .and_then(|r| r)
+        .map_err(|e| format!("read export commit: {e}"))?;
+    if !commit.is_some_and(|c| c.parents.is_empty()) {
+        return Ok(ordinary());
+    }
+    for path in crate::leaks::EXPORT_TOOLS {
+        if repo
+            .read_regular_file(&head, path, crate::leaks::tree::MAX_FILE as u64)
+            .map_err(|e| format!("read {path}: {e}"))?
+            .is_some()
+        {
+            return Ok(ordinary());
+        }
+    }
+    let excluded =
+        serde_json::from_str(json).map_err(|e| format!("export script exclusions: {e}"))?;
+    Ok(guard::check_export_repository(root, request, &excluded))
+}
+
 /// `xtask export-project`: rewrites, in the export of `commit` that `out`
 /// holds, the `script-files` baseline and `conformance/passing.txt`.
 pub fn project(repo: &Path, commit: &str, out: &Path) -> Result<(), String> {
@@ -207,9 +282,12 @@ pub fn project(repo: &Path, commit: &str, out: &Path) -> Result<(), String> {
     let export = shipped(repo, commit)?;
     if let Some(baseline) = baseline_path(out)? {
         let dropped = rewrite(&root, &baseline, |text| {
-            project_rows(text, &export.shipped).map(|(text, n)| (n > 0).then_some((text, n)))
+            source_projection(repo, commit, text, &export.shipped)
+                .map(|(text, rows)| (!rows.is_empty()).then_some((text, rows.len())))
         })?;
-        println!("export-project: {baseline}: removed {dropped} row(s) for paths not shipped");
+        println!(
+            "export-project: {baseline}: removed {dropped} row(s) for excluded source scripts"
+        );
     }
     if !export.policy.drop_cases.is_empty() {
         let dropped = rewrite(&root, PASSING, |text| {
@@ -224,7 +302,7 @@ pub fn project(repo: &Path, commit: &str, out: &Path) -> Result<(), String> {
 /// The `script-files` baseline's path in the exported tree, from its
 /// `guard.toml` (read by the guard's own reader, which refuses links):
 /// `None` without a `guard.toml`.
-fn baseline_path(out: &Path) -> Result<Option<String>, String> {
+pub(crate) fn baseline_path(out: &Path) -> Result<Option<String>, String> {
     let config = guard::CONFIG;
     match std::fs::symlink_metadata(out.join(config)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -312,36 +390,62 @@ fn rewrite(
     Ok(count)
 }
 
-/// `text` (a `script-files` baseline of `[[script]]` rows) without the
-/// rows whose `path` isn't in `shipped`, each kept row and the file's
-/// leading comment unchanged; and how many rows went.
-pub fn project_rows(text: &str, shipped: &BTreeSet<Vec<u8>>) -> Result<(String, usize), String> {
+/// A row is removable only if its source is an actual script at the
+/// specified commit and the policy excludes it. A typo or deleted script
+/// stays in the baseline, even when it falls outside every keep path.
+fn source_projection(
+    repo: &Path,
+    commit: &str,
+    text: &str,
+    shipped: &BTreeSet<Vec<u8>>,
+) -> Result<(String, BTreeSet<String>), String> {
+    let source = SourceRepo::of_checkout(repo).map_err(|e| format!("the repository: {e}"))?;
+    project_rows(text, |path| {
+        if shipped.contains(path.as_bytes()) {
+            return Ok(false);
+        }
+        let Some(bytes) = source
+            .read_regular_file(commit, path, crate::leaks::tree::MAX_FILE as u64)
+            .map_err(|e| format!("script at {commit}: {e}"))?
+        else {
+            return Ok(false);
+        };
+        guard::is_script(Path::new(path), || Ok(bytes.starts_with(b"#!")))
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Retain the original order, comments and formatting of the kept rows.
+fn project_rows(
+    text: &str,
+    exclude: impl Fn(&str) -> Result<bool, String>,
+) -> Result<(String, BTreeSet<String>), String> {
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|_| "the baseline isn't valid TOML".to_owned())?;
     let Some(rows) = doc.get_mut("script") else {
-        return Ok((text.to_owned(), 0));
+        return Ok((text.to_owned(), BTreeSet::new()));
     };
     let rows = rows
         .as_array_of_tables_mut()
         .ok_or("expected [[script]] rows")?;
-    let mut gone = Vec::with_capacity(rows.len());
+    let mut dropped = BTreeSet::new();
     for row in rows.iter() {
         let path = row
             .get("path")
             .and_then(|path| path.as_str())
             .ok_or("a [[script]] row has no path")?;
-        gone.push(!shipped.contains(path.as_bytes()));
+        if exclude(path)? {
+            dropped.insert(path.to_owned());
+        }
     }
-    let dropped = gone.iter().filter(|gone| **gone).count();
-    if dropped == 0 {
-        return Ok((text.to_owned(), 0));
+    if dropped.is_empty() {
+        return Ok((text.to_owned(), BTreeSet::new()));
     }
     // The file's leading comment is the first row's prefix: it stays at
     // the top whichever rows go.
     let lead = rows.get(0).and_then(|row| row.decor().prefix().cloned());
-    let mut gone = gone.into_iter();
-    rows.retain(|_| !gone.next().unwrap_or(false));
+    rows.retain(|row| !row["path"].as_str().is_some_and(|p| dropped.contains(p)));
     if let (Some(lead), Some(first)) = (lead, rows.get_mut(0)) {
         first.decor_mut().set_prefix(lead);
     }

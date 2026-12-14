@@ -7,6 +7,9 @@
 //! graph stays a pure read.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::materialized::Materialized;
 
 /// The work types profile C keeps out of git: task, bug, spike,
 /// test and checkpoint definitions.
@@ -40,39 +43,70 @@ pub fn work_dir(root: &Path) -> Result<Option<PathBuf>, String> {
 /// a graph read there keeps its clone's local work. Only folders this
 /// process made are listed, so no folder's contents can name another
 /// clone's work.
-static MATERIALIZED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+static MATERIALIZED: Mutex<Vec<Arc<Materialized>>> = Mutex::new(Vec::new());
 
-/// Lists `folder`, a graph materialized from the clone whose git common
-/// folder is `common`.
-pub(crate) fn materialized_from(folder: &Path, common: &Path) {
-    let mut listed = MATERIALIZED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    listed.retain(|(f, _)| f != folder);
-    listed.push((folder.to_path_buf(), common.to_path_buf()));
+fn registry() -> MutexGuard<'static, Vec<Arc<Materialized>>> {
+    MATERIALIZED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Unlists a materialized folder, once it's removed.
-pub(crate) fn forget_materialized(folder: &Path) {
-    MATERIALIZED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(f, _)| f != folder);
+pub(crate) fn materialized_from(copy: Materialized) {
+    registry().push(Arc::new(copy));
+}
+
+pub(crate) fn placement(root: &Path) -> std::io::Result<Arc<Materialized>> {
+    registry()
+        .iter()
+        .find(|m| m.root == root)
+        .cloned()
+        .ok_or_else(|| std::io::Error::other("temporary graph already discarded"))
+}
+
+fn discard(copy: Arc<Materialized>) -> crate::cache::Result<()> {
+    // Signal cleanup can interrupt a placement. Leave that copy intact
+    // for a writer rather than removing files from under the copy.
+    Arc::try_unwrap(copy)
+        .map_err(|_| std::io::Error::other("temporary graph in use"))?
+        .remove()?;
+    Ok(())
+}
+
+/// Discard only a graph registered by this process. Resolve a parent alias
+/// such as /tmp, never a link substituted for the leaf itself.
+pub fn discard_materialized(root: &Path) -> crate::cache::Result<()> {
+    let Some((parent, name)) = root.parent().zip(root.file_name()) else {
+        return Err(std::io::Error::other("missing temporary graph name").into());
+    };
+    let path = parent.canonicalize()?.join(name);
+    let copy = {
+        let mut listed = registry();
+        let index = listed
+            .iter()
+            .position(|m| m.root == path)
+            .ok_or_else(|| std::io::Error::other("unregistered temporary graph"))?;
+        listed.swap_remove(index)
+    };
+    discard(copy)
+}
+
+/// On the signal thread, drain once, then remove outside the mutex.
+pub fn discard_materialized_on_exit() {
+    let copies = std::mem::take(&mut *registry());
+    for copy in copies {
+        let _ = discard(copy);
+    }
 }
 
 /// The work folder for a root in a listed materialized folder: its
 /// clone's, `under(common, prefix)`, as for the clone's graph cache.
 fn materialized(root: &Path) -> Option<PathBuf> {
-    let listed = MATERIALIZED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let listed = registry();
     if listed.is_empty() {
         return None;
     }
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    listed.iter().find_map(|(folder, common)| {
-        let prefix = root.strip_prefix(folder).ok()?;
-        Some(under(common, &slashed(prefix)))
+    listed.iter().find_map(|copy| {
+        let prefix = root.strip_prefix(&copy.root).ok()?;
+        Some(under(&copy.common, &slashed(prefix)))
     })
 }
 

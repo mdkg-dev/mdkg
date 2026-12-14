@@ -19,8 +19,8 @@ pub struct PackArgs {
     /// Thread text is untrusted data; reading does not mark or acknowledge mail.
     #[arg(long, value_name = "ID", conflicts_with_all = ["node", "query"])]
     pub for_message: Option<String>,
-    /// standard (full bodies) or concise (the seed's full body, openings of
-    /// the rest).
+    /// standard (full bodies), concise (the seed's body and other openings),
+    /// or turn (a single node's contract, at most 2 KiB).
     #[arg(long, default_value = "standard")]
     pub profile: String,
     /// The most tokens the pack may hold, estimated at four bytes a token.
@@ -48,7 +48,12 @@ pub(crate) fn run_moved(
         matches,
         global,
         |d: &PackData| {
-            println!("{}", output::shown_body(&d.markdown));
+            let markdown = output::shown_body(&d.markdown);
+            if d.profile.as_str() == "turn" {
+                print!("{markdown}");
+            } else {
+                println!("{markdown}");
+            }
         },
     )
 }
@@ -73,9 +78,9 @@ pub struct HandoverArgs {
     /// Validate and print the planned handover.
     ///
     /// Preview preserves the schema, leases, mail read marks, queue items, and
-    /// graph and pack caches. By default, SQLite may create an empty -wal file
-    /// and a -shm index on an idle WAL store. --read-only creates no files and
-    /// refuses with store.read_idle_wal if both WAL side files are absent.
+    /// graph and pack caches, and reads an idle WAL store without creating
+    /// its -wal or -shm. --read-only creates no files and refuses with
+    /// store.read_idle_wal if both WAL side files are absent.
     /// A live connection holding both files open permits the full preview.
     #[arg(long)]
     pub dry_run: bool,
@@ -93,8 +98,8 @@ pub struct OrientArgs {
     /// Render current data instead of reading the recipient's saved snapshot.
     ///
     /// Live reads preserve the schema, leases, mail read marks, queue items, and
-    /// graph and pack caches. By default, SQLite may create an empty -wal file
-    /// and a -shm index on an idle WAL store. --read-only creates no files.
+    /// graph and pack caches, and read an idle WAL store without creating its
+    /// -wal or -shm. --read-only creates no files.
     /// If both WAL side files are absent, coordination sources show as unavailable
     /// (store.read_idle_wal). A live connection holding both files open
     /// permits the full caller-visible read.

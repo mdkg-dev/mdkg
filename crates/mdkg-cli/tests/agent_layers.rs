@@ -1021,3 +1021,127 @@ fn use_key_redacts_a_configured_credential_on_the_cli_and_over_mcp() {
 
 #[path = "../../mdkg-git/tests/support/git.rs"]
 mod test_git;
+
+/// A host's shipped reviewer template for agy, which that host launches.
+fn reviewer_agy() -> Value {
+    json!({
+        "schema": "mdkg.agent.v1",
+        "harness": "agy",
+        "role": "reviewer",
+        "model": "gemini-4-neon-high",
+        "effort": "high",
+        "instructions": "Reviewer in this room. The person starts you per review with a prompt \
+            naming the task and its range; follow .mdkg/skills/review-candidate/SKILL.md. \
+            Read-only; record findings, verdicts and the round as yourself only.",
+        "reports_to": "orchestrator",
+        "mode": "auto"
+    })
+}
+
+#[test]
+fn agy_definitions_round_trip_through_add_edit_and_list_but_never_launch_here() {
+    let f = Fixture::new();
+    let template = f.dir.join("reviewer-agy.json");
+    f.write(&template, &reviewer_agy());
+    let added = f.ok(&[
+        "agents",
+        "add",
+        "r-neon-1",
+        "--file",
+        template.to_str().unwrap(),
+    ]);
+    assert_eq!(added["data"]["definition"]["harness"], "agy", "{added}");
+    let definition = f.graph.join(".mdkg/agents/r-neon-1.json");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&definition).unwrap()).unwrap() };
+    let written = read();
+    for (key, value) in reviewer_agy().as_object().unwrap() {
+        assert_eq!(&written[key], value, "{key}");
+    }
+    f.ok(&["agents", "edit", "r-neon-1", "--model", "gemini-4-neon-low"]);
+    let edited = read();
+    assert_eq!(edited["harness"], "agy");
+    assert_eq!(edited["model"], "gemini-4-neon-low");
+    // The flag takes it too, for either role.
+    f.ok(&[
+        "agents",
+        "add",
+        "w-neon-1",
+        "--harness",
+        "agy",
+        "--role",
+        "worker",
+    ]);
+    f.ok(&[
+        "agents",
+        "edit",
+        "w-neon-1",
+        "--harness",
+        "agy",
+        "--effort",
+        "high",
+    ]);
+    // A reviewer stays read-only whichever host runs it.
+    let out = f.cli(
+        &f.graph,
+        &["agents", "edit", "r-neon-1", "--sandbox", "workspace-write"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(read(), edited);
+    let list = f.ok(&["agents", "list"]);
+    let listed = |name: &str| {
+        list["data"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} listed: {list}"))
+    };
+    assert_eq!(listed("r-neon-1")["harness"], "agy");
+    assert_eq!(listed("r-neon-1")["role"], "reviewer");
+    assert_eq!(listed("w-neon-1")["harness"], "agy");
+    // Reads of the graph keep working with it committed.
+    f.ok(&["agents", "status"]);
+    // This launcher never runs it: named, it's refused, typed.
+    for name in ["r-neon-1", "w-neon-1"] {
+        let out = f.cli(&f.graph, &["agents", "up", name, "--once"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            report["diagnostics"][0]["code"], "run.unsupported",
+            "{report}"
+        );
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains("harness agy"), "{message}");
+        assert!(!f.repo.join(format!(".git/mdkg/run/{name}.json")).exists());
+        assert!(!f.repo.join(format!(".worktrees/{name}")).exists());
+    }
+}
+
+#[test]
+fn up_without_names_leaves_agy_agents_out_and_runs_the_others() {
+    let f = Fixture::new();
+    let template = f.dir.join("reviewer-agy.json");
+    f.write(&template, &reviewer_agy());
+    f.ok(&[
+        "agents",
+        "add",
+        "r-neon-1",
+        "--file",
+        template.to_str().unwrap(),
+    ]);
+    f.ok(&[
+        "agents",
+        "add",
+        "worker",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+    ]);
+    let out = f.cli(&f.graph, &["agents", "up", "--once"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("r-neon-1"), "{stdout}");
+    assert!(!f.repo.join(".git/mdkg/run/r-neon-1.json").exists());
+}

@@ -148,9 +148,7 @@ pub(crate) fn show_text(v: &Value) -> String {
                             }
                             let nested =
                                 std::iter::once(output::shown_path(&format!("{k}:"))).chain(fields);
-                            // Coordination records keep every non-ASCII
-                            // character escaped, as below (review of
-                            // 6baee0b9).
+                            // Coordination records escape every non-ASCII character, as below.
                             if key == "coordination" {
                                 lines.extend(nested.map(|l| crate::output::shown(&l)));
                             } else {
@@ -334,11 +332,42 @@ fn print_validate(report: Report<ValidateData>, shown: Warnings) -> u8 {
         }
     }
     match &report.data {
+        Some(d) if d.ready.is_some() => print_ready(
+            d,
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Code::GoalScopeEmpty),
+        ),
         Some(d) if d.errors == 0 => println!("validation ok"),
         Some(d) => eprintln!("validation failed with {} error(s)", d.errors),
         None => {}
     }
     code
+}
+
+/// Text `validate --ready`'s verdict: the count of ready scope tasks, or
+/// the ones that aren't, each with its problems.
+fn print_ready(d: &ValidateData, empty_scope: bool) {
+    let Some(r) = &d.ready else { return };
+    for t in &r.not_ready {
+        eprintln!("not ready: {} ({})", t.id, t.problems.join(", "));
+    }
+    if r.not_ready.is_empty() && d.errors == 0 {
+        println!(
+            "ready: {} of {} open scope task(s) in {} ({} done)",
+            r.ready, r.tasks, r.goal, r.done
+        );
+    } else if empty_scope {
+        eprintln!("not ready: goal {} has an empty scope", r.goal);
+    } else if r.tasks > 0 {
+        eprintln!(
+            "not ready: {} of {} open scope task(s) in {}",
+            r.not_ready.len(),
+            r.tasks,
+            r.goal
+        );
+    }
 }
 
 #[cfg(test)]

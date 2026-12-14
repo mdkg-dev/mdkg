@@ -37,8 +37,36 @@ any running supervisor separately.
 ```
 
 The [JSON Schema](../schemas/mdkg.agent.v1.json) describes the fields.
-`harness` is `claude`, `codex` or `opencode`; `role` is `worker` or
-`reviewer`. `your-model-id` stands for a model id the harness accepts. A worker without `cwd` gets its own worktree. A relative
+`harness` is `claude`, `codex`, `opencode` or `agy`; `role` is `worker` or
+`reviewer`. `agy` is a hosted harness: its host launches its lanes, never
+this launcher. `agents add`, `edit` and `list` take it like the others, and
+the shared rules still apply (`mode` is `auto`, a reviewer takes no
+`sandbox` or `approvals`, `effort` is one this launcher knows), but its
+native `sandbox` and `approvals` values are its host's to check. `agents
+up` without names leaves an agy agent out and notes it on standard error;
+naming one is refused with `run.unsupported`, even when this launcher saved
+state for that name. A build that predates a harness refuses a
+definition naming it with `usage.invalid_arguments` ("unknown variant"),
+never a crash, and it refuses far more than that one agent. An older mdkg
+reads every definition at once, so a single committed agy definition
+breaks operations that require the full set of valid definitions, including
+`agents up` (bare or named), `agents status`, identity capture and agent
+entry operations. In 0.7.9, `goal current` can warn and continue.
+Installed 0.7.9 `pre-commit` and `pre-push` hooks refuse commits and
+pushes for everyone, including people. They cannot identify the actor
+when the graph they read contains an `agy` definition, so they stop
+before applying actor-specific rules. A person can bypass the relevant
+hook for one commit or push with Git's `--no-verify`. This also skips
+other checks in that hook. After a successful commit, the same identity
+failure stops `post-commit` before `lease.committed` runs. The hook warns
+and committed file leases stay held until they expire or the holder
+releases them.
+
+**Rollout.** Commit an agy definition to a graph only once every mdkg
+binary and every installed hook that reads that graph runs a release
+that knows agy. Until then, keep agy definitions out of the graph.
+
+`your-model-id` stands for a model id the harness accepts. A worker without `cwd` gets its own worktree. A relative
 `cwd` is resolved from the launcher's checkout. `reports_to` defaults
 to `orchestrator` and names the actor receiving turn receipts and faults,
 including turn errors and refused replies.

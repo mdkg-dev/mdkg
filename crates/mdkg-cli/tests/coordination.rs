@@ -393,6 +393,51 @@ fn status_does_not_create_a_missing_coordinator() {
 }
 
 #[test]
+fn store_read_holds_leaves_observation_to_renew() {
+    if common::rerun_without_launcher_env("store_read_holds_leaves_observation_to_renew") {
+        return;
+    }
+    let (_dir, repo, work, _) = two_worktrees();
+    let (_, claim) = run(&work, "worker", 0, &["claim", "task-1"]);
+    let lease = claim["data"]["lease"]["id"].as_str().expect("lease");
+    edit(&work, T1, "Body text.", "Updated.");
+    sh(&work, &["commit", "-q", "-am", "update task"]);
+    commit_lease(&work, "worker", lease, T1, 1);
+    let path = "src/lib.rs";
+    assert_eq!(run(&work, "worker", 2, &["claim", path]).0, 0);
+    let (_, held) = run(&work, "worker", 3, &["holds", path]);
+    assert_eq!(held["data"]["holds"], true, "{held}");
+    sh(&repo, &["merge", "-q", "--ff-only", "a"]);
+
+    let db = repo.join(".git/mdkg/coord.sqlite");
+    let state = || {
+        Store::with_read_only(&db, |store| store.coordinator())
+            .expect("read")
+            .expect("store")
+    };
+    assert_eq!(state().settlement_queue().len(), 1);
+    let (code, out) = run(&work, "worker", TTL + 10, &["holds", path]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["holds"], false, "{out}");
+    let unchanged = state();
+    assert_eq!(unchanged.settlement_queue().len(), 1);
+    let active = unchanged
+        .leases()
+        .find(|l| l.scope == Scope::new(path))
+        .expect("path lease");
+    assert_eq!(active.status, mdkg_coord::Status::Active);
+
+    assert_eq!(run(&work, "worker", TTL + 11, &["renew"]).0, 0);
+    let observed = state();
+    assert!(observed.settlement_queue().is_empty());
+    let expired = observed
+        .leases()
+        .find(|l| l.scope == Scope::new(path))
+        .expect("path lease");
+    assert_eq!(expired.status, mdkg_coord::Status::Expired);
+}
+
+#[test]
 fn status_records_observation_but_projects_expiry() {
     if common::rerun_without_launcher_env("status_records_observation_but_projects_expiry") {
         return;
@@ -1573,7 +1618,7 @@ fn a_broken_agent_definition_blocks_no_claim_or_send() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// Review of 9b00cc5d: `lease request` mails the holder, so a committed
+/// `lease request` mails the holder, so a committed
 /// `ack_grace_days` that refuses every send refuses it too.
 #[test]
 fn lease_request_refuses_an_invalid_ack_grace() {
@@ -2255,7 +2300,7 @@ fn a_new_path_is_exclusive_until_it_exists_and_is_released() {
     }
 }
 
-/// Review round 2 of ffe9008: a new path is shared where the config shares
+/// A new path is shared where the config shares
 /// the whole folder it would be (`src/**`), and under a shared default.
 #[test]
 fn a_new_path_is_shared_where_the_whole_folder_is() {
@@ -2277,7 +2322,7 @@ fn a_new_path_is_shared_where_the_whole_folder_is() {
     assert_eq!(out["data"]["lease"]["mode"], "shared", "{out}");
 }
 
-/// Review round 3 of 1932559: a top-level name that exists only in another
+/// A top-level name that exists only in another
 /// worktree is a path, not an unknown node id.
 #[test]
 fn a_top_level_file_in_another_worktree_claims_by_its_bare_name() {
@@ -2296,7 +2341,7 @@ fn a_top_level_file_in_another_worktree_claims_by_its_bare_name() {
     );
 }
 
-/// Review round 4 of 1932559: in a bare clone with worktrees, the bare
+/// In a bare clone with worktrees, the bare
 /// repository's git folder isn't a worktree, so its files (`config`,
 /// `hooks/`) neither claim as paths nor hide a missing one.
 #[test]
@@ -2373,7 +2418,7 @@ fn a_bare_repository_s_git_folder_is_not_a_worktree() {
     assert_eq!(code, 5, "a holds it");
 }
 
-/// Review round 3 of 1932559, fail closed: under a shared default,
+/// Under a shared default,
 /// `claim --new` of a name an exclusive glob could reach inside is
 /// exclusive, so two actors can't both hold the folder that will hold an
 /// exclusive file. The cost: a new file is exclusive too, until its holder
@@ -2638,7 +2683,7 @@ fn no_coordinator_exit(dir: &Path) -> i32 {
     if store_above(dir) { 4 } else { 0 }
 }
 
-/// Review round 2 of 1bca39d: a stray `.git` folder isn't a repository.
+/// A stray `.git` folder isn't a repository.
 /// `next` runs in-process now, and opening its graph refuses the folder
 /// with HEAD missing, as `list` and `claim` do, so nothing is granted.
 #[test]
@@ -2918,7 +2963,7 @@ fn a_node_moved_on_one_base_is_one_lease() {
     assert_eq!(code, 5, "{out}");
 }
 
-/// Audit I1: a lease's scope and owner reach other actors, so neither may
+/// A lease's scope and owner reach other actors, so neither may
 /// hold hidden characters, and a holder is data, never prose.
 #[test]
 fn lease_text_cant_carry_instructions() {
@@ -3043,7 +3088,7 @@ fn the_lease_cap_is_the_graphs_committed_setting() {
     assert_eq!(codes(&out), vec!["config.invalid".to_string()], "{out}");
 }
 
-/// Review 1 F3 and F4: every command that takes a lease of its own is held
+/// Every command that takes a lease of its own is held
 /// to the same cap through the one capped claim: `node edit`'s lease on
 /// the node, `config set`'s on the config and `agents add`'s on the
 /// definition are refused at a cap of 1 while another lease is held, and
@@ -3159,7 +3204,7 @@ fn node_folders_arent_leased_wholesale() {
     }
 }
 
-/// Review round 1 of audit-core: `new` checks the leases on the file it
+/// `new` checks the leases on the file it
 /// creates, so a lease on some other file in the folder blocks nothing, and
 /// one on the very file it would create does.
 #[test]
@@ -3183,7 +3228,7 @@ fn new_checks_the_file_it_creates() {
     assert!(!wb.join(&target).exists());
 }
 
-/// Review round 1 of audit-core: a lease on a node's new name taken before
+/// A lease on a node's new name taken before
 /// the move doesn't renew into the node another actor holds; a stored
 /// scope is checked after links resolve; `update` checks its owner's name
 /// and keeps it out of prose; no lease covers any `.mdkg` folder; and your
@@ -3241,7 +3286,7 @@ fn round_one_lease_regressions() {
     }
 }
 
-/// Review round 2 of audit-core: what an older build stored unchecked (a
+/// What an older build stored unchecked (a
 /// folder lease over node files, a scope with control characters) is
 /// shown escaped in `status`, isn't renewed, and no file with such a name
 /// is recorded under a lease.
@@ -3310,7 +3355,7 @@ fn older_stores_text_is_escaped_and_not_recorded() {
     }
 }
 
-/// Review round 2 of audit-core: a node is keyed by the node folder its
+/// A node is keyed by the node folder its
 /// file is in and its bare id, so a folder that is both a workspace of the
 /// root graph and a graph of its own keys its nodes once; a folder holding
 /// a graph isn't leased wholesale; `next` doesn't offer a node held under
@@ -3362,7 +3407,7 @@ fn one_key_per_node_whichever_graph_opens_it() {
     assert_ne!(out["data"]["node"]["id"], "task-1", "{out}");
 }
 
-/// Review round 3 of audit-core: no folder lease over a graph further
+/// No folder lease over a graph further
 /// down; a workspace's custom node-folder name doesn't refuse unrelated
 /// folders, and an existing file is a file; a graph that can't be
 /// indexed still leases plain paths.
@@ -3404,7 +3449,7 @@ fn folder_rules_see_graphs_above_and_below() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// Round 6 and the Codex pass of audit-core: a node folder that doesn't
+/// A node folder that doesn't
 /// exist yet is refused however it's spelled; a file in a node folder that
 /// doesn't exist yet is leased; another graph's node is exclusive even
 /// under a shared default; `holds` says no for a lease this build wouldn't

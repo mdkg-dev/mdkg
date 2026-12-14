@@ -724,7 +724,7 @@ fn orig_head(g: &Path) -> Option<String> {
 /// written: with directory renames on, git puts a graph file added under
 /// a folder main moved out of `.mdkg/` where main moved it, a path the
 /// graph side never named. Refused with both branches, the graph
-/// checkout and its ORIG_HEAD untouched (review 1, F1).
+/// checkout and its ORIG_HEAD untouched.
 #[test]
 fn only_mdkg_sync_judges_the_merge_before_writing_it() {
     let f = fixture();
@@ -768,7 +768,7 @@ fn only_mdkg_sync_judges_the_merge_before_writing_it() {
     assert!(f.top.join("docs/notes/y.md").is_file());
 }
 
-/// The other way round (review 1, F2): main moves a folder into `.mdkg/`
+/// The other way round: main moves a folder into `.mdkg/`
 /// and the graph side adds a file under its old name, which the merge puts
 /// under `.mdkg/`. Everything main gains is under `.mdkg/`, so it passes.
 #[test]

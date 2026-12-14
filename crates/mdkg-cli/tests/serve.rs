@@ -9,6 +9,8 @@
 
 #![cfg(unix)]
 
+#[path = "serve/abandon.rs"]
+mod abandon;
 mod common;
 
 use std::io::{BufRead, BufReader};
@@ -488,9 +490,15 @@ fn loopback_listens_with_a_token_file_and_refuses_other_addresses() {
 
 /// `msg watch --json`'s first `n` lines from the log's start.
 fn watch_lines(f: &Fixture, n: usize) -> Vec<String> {
+    watch_lines_of(f, &[], n)
+}
+
+/// [`watch_lines`] of `msg watch` with `args` too.
+fn watch_lines_of(f: &Fixture, args: &[&str], n: usize) -> Vec<String> {
     let mut child = f
         .mdkg()
         .args(["msg", "watch", "--json", "--after", "start"])
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -512,16 +520,21 @@ fn watch_lines(f: &Fixture, n: usize) -> Vec<String> {
     lines
 }
 
+/// `GET <path>?<query>` as the actor `watcher`: the stream's selection is
+/// its query alone, so it is graph-wide, as `msg watch`'s is.
+fn events_request(path: &str, query: Option<&str>) -> Outgoing {
+    let mut req = Outgoing::new("GET", path, query.map(str::to_owned));
+    req.header("Mdkg-Actor", "watcher").expect("actor");
+    req
+}
+
 /// `GET <path>` on the socket, as an event stream.
 fn events(socket: &Path, path: &str, query: Option<&str>) -> mdkg_wire::client_conn::Events {
     let mut c = ClientConnection::new(Box::new(
         std::os::unix::net::UnixStream::connect(socket).expect("connect"),
     ));
-    c.send(
-        &Outgoing::new("GET", path, query.map(str::to_owned)),
-        Duration::from_secs(10),
-    )
-    .expect("send");
+    c.send(&events_request(path, query), Duration::from_secs(10))
+        .expect("send");
     let head = c.read_head(Duration::from_secs(10)).expect("head");
     if head.status != 200 {
         let body = c.read_body(&head, 1 << 20, Duration::from_secs(10));
@@ -568,7 +581,7 @@ fn events_are_msg_watch_lines_and_a_drain_ends_them_with_a_last_error() {
         std::os::unix::net::UnixStream::connect(&socket).expect("connect"),
     ));
     c.send(
-        &Outgoing::new("GET", "/v1/events", Some("after=nope".into())),
+        &events_request("/v1/events", Some("after=nope")),
         Duration::from_secs(10),
     )
     .expect("send");
@@ -594,6 +607,53 @@ fn events_are_msg_watch_lines_and_a_drain_ends_them_with_a_last_error() {
         Err(d) => assert_eq!(d[0].code.as_str(), "api.draining", "{d:?}"),
         other => panic!("not a last error frame: {other:?}"),
     }
+    assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
+}
+
+/// The served stream selects by its query, never by its reader:
+/// `mailbox=lane-c`, asked as `watcher`, gives lane-c's mail, the lines
+/// `msg watch --mailbox lane-c` prints, and none of lane-b's, before the
+/// stream opens or while it runs.
+#[test]
+fn a_served_stream_selects_the_querys_mailbox_not_its_actors() {
+    use mdkg_ops::wire::EventStream;
+    let f = Fixture::new();
+    let send = |to: &str, text: &str| {
+        let (exit, v) = f.run(&["msg", "send", "--to", to, "--kind", "note", "--text", text]);
+        assert_eq!(exit, 0, "{v}");
+    };
+    for (to, text) in [
+        ("lane-b", "for-b-1"),
+        ("lane-c", "for-c-1"),
+        ("lane-b", "for-b-2"),
+        ("lane-c", "for-c-2"),
+    ] {
+        send(to, text);
+    }
+    let expected = watch_lines_of(&f, &["--mailbox", "lane-c"], 2);
+    assert_eq!(expected.len(), 2);
+    for (line, text) in expected.iter().zip(["for-c-1", "for-c-2"]) {
+        assert!(line.contains(text) && !line.contains("for-b"), "{line}");
+    }
+    let s = f.serve(&[]);
+    let mut stream = events(
+        &s.socket(),
+        "/v1/events",
+        Some("after=start&mailbox=lane-c"),
+    );
+    let mut next = || stream.next_event().expect("event").expect("an event");
+    for line in &expected {
+        assert_eq!(&next().data, line, "the msg watch line itself");
+    }
+    // Live: lane-b's mail is passed over, lane-c's arrives.
+    send("lane-b", "for-b-3");
+    send("lane-c", "for-c-3");
+    let live = next().data;
+    assert!(
+        live.contains("for-c-3") && !live.contains("for-b"),
+        "{live}"
+    );
+    s.signal("-TERM");
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
@@ -633,7 +693,7 @@ fn an_event_streams_diagnostics_reach_serves_log() {
 
 /// A served stream whose open passes over a saved replay state (one in
 /// another replay format) logs the note before its first wait, even when
-/// its filter selects nothing yet (KM2b slice 3 V6 F2): as `msg watch`'s
+/// its filter selects nothing yet: as `msg watch`'s
 /// child did when serve ran it.
 #[test]
 fn an_idle_served_stream_logs_a_passed_over_replay_state_before_it_waits() {
@@ -692,6 +752,18 @@ fn ask(
     actor: Option<&str>,
     body: Option<&Value>,
 ) -> (u16, Value) {
+    ask_with(socket, method, path, actor, body, &[])
+}
+
+/// [`ask`] with `headers` added to the request.
+fn ask_with(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    actor: Option<&str>,
+    body: Option<&Value>,
+    headers: &[(&str, &str)],
+) -> (u16, Value) {
     let io = std::os::unix::net::UnixStream::connect(socket).expect("connect");
     let mut c = ClientConnection::new(Box::new(io));
     let (path, query) = match path.split_once('?') {
@@ -701,6 +773,9 @@ fn ask(
     let mut req = Outgoing::new(method, path, query);
     if let Some(actor) = actor {
         req.header("Mdkg-Actor", actor).expect("actor");
+    }
+    for &(name, value) in headers {
+        req.header(name, value).expect("header");
     }
     if let Some(body) = body {
         req.header("Content-Type", "application/json")
@@ -2254,6 +2329,204 @@ fn a_served_request_does_not_inherit_the_server_s_traceparent() {
     assert!(!text.contains(inherited), "{text}");
 }
 
+/// The `traceparent` of each `lease.claim` record, by the path it claimed,
+/// from the store `f` exports.
+fn claim_traces(f: &Fixture) -> std::collections::BTreeMap<String, Option<String>> {
+    let bundle = f.dir.join("traces.jsonl");
+    let (code, out) = cli_as(
+        f,
+        "serve-test",
+        &["export", "--work", "--out", bundle.to_str().expect("utf-8")],
+    );
+    assert_eq!(code, 0, "{out}");
+    let text = std::fs::read_to_string(&bundle).expect("bundle");
+    std::fs::remove_file(&bundle).ok();
+    let mut traces = std::collections::BTreeMap::new();
+    for record in text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|r| r["kind"] == "lease.claim")
+    {
+        let Some(path) = record["subject"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find_map(|s| s.strip_prefix("path:"))
+            .filter(|path| path.starts_with("src/trace-"))
+        else {
+            continue;
+        };
+        let trace = record["body"]["traceparent"].as_str().map(String::from);
+        assert!(
+            traces.insert(path.to_owned(), trace).is_none(),
+            "one claim of {path}: {text}"
+        );
+    }
+    traces
+}
+
+/// W3C trace context on every way in: the CLI's
+/// `--traceparent`, an MCP tool call's `_meta.traceparent`, an HTTP
+/// request's `traceparent` header and a `serve --stdio` request line's
+/// `traceparent` each stamp the records of that one call. The next call on
+/// the same server, naming none or one that isn't valid, carries none of
+/// it: an MCP call carries its session's trace again, and a served request
+/// none (never serve's own).
+#[test]
+fn every_surface_stamps_a_supplied_traceparent_on_its_own_call_only() {
+    use std::io::Write as _;
+    let f = Fixture::new();
+    let trace = |n: u8| format!("00-{:032x}-{:016x}-01", 0xa000 + u32::from(n), 0xb0 + n);
+    let (cli, mcp, http, stdio) = (trace(1), trace(2), trace(3), trace(4));
+    let (session, server) = (trace(5), trace(6));
+    let invalid = "00-xyz";
+    let quiet = |mut command: Command| {
+        command.env_remove("TRACEPARENT");
+        command
+    };
+
+    // CLI: a command's flag stamps its records; the next command's carry none.
+    for (path, flag) in [
+        ("src/trace-cli-a.rs", Some(&cli)),
+        ("src/trace-cli-b.rs", None),
+    ] {
+        let mut command = quiet(f.mdkg_as("lane-cli"));
+        if let Some(flag) = flag {
+            command.args(["--traceparent", flag]);
+        }
+        let out = command
+            .args(["claim", "--new", path, "--json"])
+            .output()
+            .expect("claim");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    // MCP: a call's `_meta` stamps that call; the next carries the
+    // session's own trace again.
+    let mut child = quiet(f.mdkg_as("lane-mcp"))
+        .args(["--traceparent", &session, "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("mcp");
+    let mut input = child.stdin.take().expect("stdin");
+    let mut output = BufReader::new(child.stdout.take().expect("stdout"));
+    for (id, path, meta) in [
+        (1, "src/trace-mcp-a.rs", Some(json!({ "traceparent": mcp }))),
+        (2, "src/trace-mcp-b.rs", None),
+        (
+            3,
+            "src/trace-mcp-c.rs",
+            Some(json!({ "traceparent": invalid })),
+        ),
+    ] {
+        let mut params =
+            json!({ "name": "lease_claim", "arguments": { "target": path, "new": true } });
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        let call = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params });
+        writeln!(input, "{call}").expect("call");
+        input.flush().expect("call");
+        let mut reply = String::new();
+        output.read_line(&mut reply).expect("reply");
+        let reply: Value = serde_json::from_str(&reply).expect("one JSON reply");
+        assert_eq!(reply["id"], id, "{reply}");
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+    drop(input);
+    assert!(child.wait().expect("mcp exits").success());
+
+    // HTTP: a request's header stamps that request; the next, without one
+    // or with one that isn't valid, carries none, never serve's own.
+    let s = f.serve_with(
+        Path::new(env!("CARGO_BIN_EXE_mdkg")),
+        &["--traceparent", &server],
+        &[("TRACEPARENT", &server)],
+    );
+    let graph = s.data()["graph_id"].as_str().expect("graph id").to_owned();
+    for (path, header) in [
+        ("src/trace-http-a.rs", Some(http.as_str())),
+        ("src/trace-http-b.rs", None),
+        ("src/trace-http-c.rs", Some(invalid)),
+    ] {
+        let headers: Vec<(&str, &str)> = header.map(|h| ("traceparent", h)).into_iter().collect();
+        let (status, claimed) = ask_with(
+            &s.socket(),
+            "POST",
+            "/v1/leases",
+            Some("lane-http"),
+            Some(&json!({ "target": path, "new": true })),
+            &headers,
+        );
+        assert_eq!(status, 201, "{claimed}");
+    }
+    s.signal("-TERM");
+    assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
+
+    // stdio: a request line's trace stamps that request; the next line's
+    // carries none, never the process's own.
+    let mut far = quiet(f.mdkg_as("serve-test"))
+        .args(["--traceparent", &server, "serve", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("serve --stdio");
+    let mut input = far.stdin.take().expect("stdin");
+    let mut output = BufReader::new(far.stdout.take().expect("stdout"));
+    for (id, path, line_trace) in [
+        ("a", "src/trace-stdio-a.rs", Some(stdio.as_str())),
+        ("b", "src/trace-stdio-b.rs", None),
+        ("c", "src/trace-stdio-c.rs", Some(invalid)),
+    ] {
+        let mut line = json!({
+            "v": 1, "id": id, "graph": graph, "op": "lease.claim",
+            "body": { "target": path, "new": true }, "actor": "lane-stdio",
+        });
+        if let Some(t) = line_trace {
+            line["traceparent"] = json!(t);
+        }
+        writeln!(input, "{line}").expect("request");
+        input.flush().expect("request");
+        let mut reply = String::new();
+        output.read_line(&mut reply).expect("reply");
+        let reply: Value = serde_json::from_str(&reply).expect("one JSON reply");
+        assert_eq!(
+            (reply["id"].as_str(), reply["exit"].as_u64()),
+            (Some(id), Some(0)),
+            "{reply}"
+        );
+    }
+    drop(input);
+    assert!(far.wait().expect("serve --stdio exits").success());
+
+    let got = claim_traces(&f);
+    let want: std::collections::BTreeMap<String, Option<String>> = [
+        ("src/trace-cli-a.rs", Some(&cli)),
+        ("src/trace-cli-b.rs", None),
+        ("src/trace-mcp-a.rs", Some(&mcp)),
+        ("src/trace-mcp-b.rs", Some(&session)),
+        ("src/trace-mcp-c.rs", Some(&session)),
+        ("src/trace-http-a.rs", Some(&http)),
+        ("src/trace-http-b.rs", None),
+        ("src/trace-http-c.rs", None),
+        ("src/trace-stdio-a.rs", Some(&stdio)),
+        ("src/trace-stdio-b.rs", None),
+        ("src/trace-stdio-c.rs", None),
+    ]
+    .into_iter()
+    .map(|(path, trace)| (path.to_owned(), trace.cloned()))
+    .collect();
+    assert_eq!(got, want);
+}
+
 /// A request that runs in serve's own process (a moved operation) carries
 /// no trace either: `serve --traceparent` stamps serve's own records, never
 /// a caller's. A CLI read keeps its own. Here inbox reads' `msg.shown`
@@ -2326,6 +2599,149 @@ fn a_served_in_process_read_does_not_carry_the_server_s_traceparent() {
     assert_eq!(trace("lane-cli"), [Some(cli.to_string())], "{text}");
     assert_eq!(trace("lane-http"), [None], "{text}");
     assert!(!text.contains(server), "{text}");
+}
+
+/// A listing's deferred `msg.shown` mark, written once its reply reached
+/// the client, is that call's record: it carries the call's own trace
+/// (F1). An MCP `inbox` naming `_meta.traceparent` marks with it and the
+/// next call's mark with the session's trace again; a served mailbox wait
+/// or events wait with a `traceparent` header marks with it, and the next
+/// request's with none.
+#[test]
+fn a_deferred_shown_mark_carries_its_own_call_s_traceparent() {
+    use std::io::Write as _;
+    let f = Fixture::new();
+    let trace = |n: u8| format!("00-{:032x}-{:016x}-01", 0xc000 + u32::from(n), 0xd0 + n);
+    let (mcp, http, events, session, server) = (trace(1), trace(2), trace(3), trace(4), trace(5));
+    let send = |to: &str, id: &str| {
+        let (code, sent) = cli_as(
+            &f,
+            "lane-x",
+            &[
+                "msg", "send", "--to", to, "--kind", "note", "--text", "hi", "--id", id,
+            ],
+        );
+        assert_eq!(code, 0, "{sent}");
+    };
+
+    // MCP: each listing is acked before the next, so its mark is in (an
+    // ack waits for the marks of listings already answered).
+    let mut child = f
+        .mdkg_as("lane-mcp")
+        .env_remove("TRACEPARENT")
+        .args(["--traceparent", &session, "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("mcp");
+    let mut input = child.stdin.take().expect("stdin");
+    let mut output = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut id = 0;
+    let mut call = |name: &str, arguments: Value, meta: Option<&str>| {
+        id += 1;
+        let mut params = json!({ "name": name, "arguments": arguments });
+        if let Some(t) = meta {
+            params["_meta"] = json!({ "traceparent": t });
+        }
+        let call = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params });
+        writeln!(input, "{call}").expect("call");
+        input.flush().expect("call");
+        let mut reply = String::new();
+        output.read_line(&mut reply).expect("reply");
+        let reply: Value = serde_json::from_str(&reply).expect("one JSON reply");
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply.to_string()
+    };
+    for (message, meta) in [("mcp-a", Some(mcp.as_str())), ("mcp-b", None)] {
+        send("lane-mcp", message);
+        assert!(call("inbox", json!({}), meta).contains(message));
+        call("ack", json!({ "ids": [message] }), None);
+    }
+    drop(input);
+    assert!(child.wait().expect("mcp exits").success());
+
+    // HTTP: a mailbox wait, then an events wait, each acked before the
+    // next request (the ack waits for the mailbox's delivered mark).
+    let s = f.serve_with(
+        Path::new(env!("CARGO_BIN_EXE_mdkg")),
+        &["--traceparent", &server],
+        &[("TRACEPARENT", &server)],
+    );
+    let waits = [
+        (
+            "http-a",
+            "lane-http",
+            "/v1/mailboxes/lane-http:wait?timeout=10",
+            Some(http.as_str()),
+        ),
+        (
+            "http-b",
+            "lane-http",
+            "/v1/mailboxes/lane-http:wait?timeout=10",
+            None,
+        ),
+        (
+            "events-a",
+            "lane-ev",
+            "/v1/events:wait?mailbox=lane-ev&after=start&types=mdkg.message.sent&timeout=10",
+            Some(events.as_str()),
+        ),
+    ];
+    for (message, actor, path, header) in waits {
+        send(actor, message);
+        let headers: Vec<(&str, &str)> = header.map(|h| ("traceparent", h)).into_iter().collect();
+        let (status, waited) = ask_with(&s.socket(), "GET", path, Some(actor), None, &headers);
+        assert_eq!(status, 200, "{waited}");
+        assert!(waited.to_string().contains(message), "{waited}");
+        let (status, acked) = ask(
+            &s.socket(),
+            "POST",
+            &format!("/v1/mailboxes/{actor}:ack"),
+            Some(actor),
+            Some(&json!({ "ids": [message] })),
+        );
+        assert_eq!(status, 200, "{acked}");
+        assert_eq!(acked["data"]["acked"][0]["messageId"], message, "{acked}");
+    }
+    s.signal("-TERM");
+    assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
+
+    let bundle = f.dir.join("shown.jsonl");
+    let (code, out) = cli_as(
+        &f,
+        "serve-test",
+        &["export", "--work", "--out", bundle.to_str().expect("utf-8")],
+    );
+    assert_eq!(code, 0, "{out}");
+    let text = std::fs::read_to_string(&bundle).expect("bundle");
+    let mut got = std::collections::BTreeMap::new();
+    for record in text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|r| r["kind"] == "msg.shown")
+    {
+        let trace = record["body"]["traceparent"].as_str().map(String::from);
+        for shown in record["body"]["shown"].as_array().into_iter().flatten() {
+            let message = shown["message_id"].as_str().expect("message id").to_owned();
+            assert!(
+                got.insert(message, trace.clone()).is_none(),
+                "shown once: {text}"
+            );
+        }
+    }
+    let want: std::collections::BTreeMap<String, Option<String>> = [
+        ("mcp-a", Some(&mcp)),
+        ("mcp-b", Some(&session)),
+        ("http-a", Some(&http)),
+        ("http-b", None),
+        ("events-a", Some(&events)),
+    ]
+    .into_iter()
+    .map(|(message, trace)| (message.to_owned(), trace.cloned()))
+    .collect();
+    assert_eq!(got, want, "{text}");
+    assert!(!text.contains(&server), "{text}");
 }
 
 #[test]
@@ -2671,7 +3087,7 @@ fn serve_cancels_wait_on_client_disconnect_and_stop() {
 
     // And one whose client sent bytes before it went.
     let mut raw = std::os::unix::net::UnixStream::connect(&socket).expect("connect");
-    raw.write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    raw.write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\nMdkg-Actor: watcher\r\n\r\n")
         .expect("send");
     assert_eq!(
         until_waiters(&f, base + 1, long),
@@ -2969,6 +3385,80 @@ fn supervisor_lifecycle_events_replay_over_serve_as_on_the_cli() {
     assert_eq!(http, cli);
     assert_eq!(status, 400, "{http}");
     assert_ne!(exit, 0, "{cli}");
+    s.signal("-TERM");
+    assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
+}
+
+#[test]
+fn http_creation_requires_writer() {
+    let f = Fixture::new();
+    let config: Value =
+        serde_json::from_str(&f.git(&["show", "HEAD:.mdkg/config.json"])).expect("graph config");
+    let gid = config["graph_id"].as_str().expect("graph id");
+    let writer = f.repo.join(".worktrees/writer");
+    f.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "mdkg-sync",
+        ".worktrees/writer",
+    ]);
+    f.git(&["config", &format!("mdkg.graph.{gid}.worktree"), "writer"]);
+    let s = f.serve(&[]);
+    let socket = s.socket();
+    let refs = f.git(&["show-ref", "--head"]);
+    let index = std::fs::read(f.common().join("index")).expect("code index");
+    let batch = json!({"nodes": [{"key": "A", "type": "task", "title": "Batch item"}]});
+    for (endpoint, body) in [
+        (
+            "nodes",
+            json!({"node_type": "task", "title": ["Task"], "request_id": "http-task"}),
+        ),
+        (
+            "nodes",
+            json!({"node_type": "chk", "title": ["Checkpoint"], "request_id": "http-chk"}),
+        ),
+        (
+            "nodes",
+            json!({"node_type": "dec", "title": ["Decision"], "request_id": "http-dec"}),
+        ),
+        ("nodes:batch", json!({"data": batch, "dry": true})),
+        ("nodes:batch", json!({"data": batch})),
+    ] {
+        let route = format!("/v1/graphs/{gid}/{endpoint}");
+        let (status, out) = ask(&socket, "POST", &route, Some("lane-a"), Some(&body));
+        assert!(!(200..300).contains(&status), "{route}: {out}");
+        assert_eq!(out["ok"], false, "{route}: {out}");
+        assert_eq!(code(&out), "config.invalid", "{route}: {out}");
+        assert!(
+            out["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(writer.to_str().unwrap()),
+            "{out}"
+        );
+        assert!(!f.common().join("mdkg/requests").exists());
+        assert!(!f.common().join("mdkg/coord.sqlite").exists());
+    }
+    assert_eq!(f.git(&["show-ref", "--head"]), refs);
+    assert_eq!(
+        std::fs::read(f.common().join("index")).expect("code index"),
+        index
+    );
+    for dir in [".", ".worktrees/writer"] {
+        let changes = f.git(&[
+            "--no-optional-locks",
+            "-C",
+            dir,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            ".mdkg",
+        ]);
+        assert!(changes.is_empty(), "{dir}: {changes}");
+    }
     s.signal("-TERM");
     assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
@@ -3352,11 +3842,11 @@ fn a_session_end_clears_its_harness_session_over_the_socket() {
     let s = f.serve(&[]);
     let path = format!("/v1/sessions/{id}:transition");
     let end = |body: Value| ask(&s.socket(), "POST", &path, Some("lane-http"), Some(&body));
-    let (status, refused) = end(json!({"to": "done", "reason": "abandoned",
+    let (status, refused) = end(json!({"to": "done", "reason": "report",
                                        "clear_harness_session": true}));
     assert_eq!(status, 400, "{refused}");
     assert_eq!(code(&refused), "usage.invalid_arguments", "{refused}");
-    let (status, cleared) = end(json!({"to": "done", "reason": "abandoned",
+    let (status, cleared) = end(json!({"to": "done", "reason": "report",
                                        "clear_harness_session": true,
                                        "harness_session_reason": "resume_conflict"}));
     assert_eq!(status, 200, "{cleared}");
@@ -3675,7 +4165,7 @@ fn http_flag_shaped_recipients_refuse_without_opening_or_mutating_store() {
     assert_eq!((msgs, dels), (2, 2));
 }
 
-/// K8 F6: GET /v1/events accepts `idle_wal` omitted (default), `idle_wal=refuse`,
+/// GET /v1/events accepts `idle_wal` omitted (default), `idle_wal=refuse`,
 /// and `idle_wal=wait` as a no-op on a writable served watch, delivering the
 /// same events, and rejects invalid values with `usage.invalid_arguments`.
 #[test]
@@ -3712,7 +4202,7 @@ fn k8_served_events_accepts_idle_wal_values() {
         std::os::unix::net::UnixStream::connect(&socket).expect("connect"),
     ));
     c.send(
-        &Outgoing::new("GET", "/v1/events", Some("idle_wal=bogus".into())),
+        &events_request("/v1/events", Some("idle_wal=bogus")),
         Duration::from_secs(10),
     )
     .expect("send");

@@ -7,7 +7,7 @@
 //! the supervisor's waits at once; it lets a turn in flight finish,
 //! finishes the agent's watch, deletes the request and marks the agent
 //! stopped. A request naming a supervisor that died first is honoured by
-//! the next `agents up` for the agent (DECISION 1, 2026-11-13): it takes
+//! the next `agents up` for the agent: it takes
 //! the request over and drains the agent before any turn, and the
 //! `agents up` after that starts it.
 //!

@@ -121,7 +121,7 @@ fn file_gate(metadata: &Metadata) -> Arc<RwLock<()>> {
 
 pub(crate) fn with_source_gate<T>(path: &Path, read: impl FnOnce() -> T) -> io::Result<T> {
     let metadata = fs::metadata(path)?;
-    // This thread holds the gate exclusively for this file (K8 N1): the
+    // This thread holds the gate exclusively for this file: the
     // probe runs inside that hold, and taking the gate again would refuse.
     // If `path` moved to another inode while this thread holds the gate on
     // the old one, fail instead of probing an unlocked replacement.
@@ -154,7 +154,7 @@ thread_local! {
 
 /// Runs `look` holding the gate of the file at `path` exclusively, marked
 /// as held on this thread, so a strict open inside it runs its probe under
-/// this hold instead of refusing itself (K8 N1). Passes the locked file's
+/// this hold instead of refusing itself. Passes the locked file's
 /// `(dev, ino)` so the look can verify its opened handle matches the gated
 /// inode. Excludes captures and every other probe of the file in
 /// this process, whose raw descriptor's close would drop the look's POSIX
@@ -255,12 +255,23 @@ pub(crate) fn gate_timed_out(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|inner| inner.is::<GateDeadline>())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: [`known_local_fs`] calls every filesystem not known-local
+    /// on this thread, as a network one reads.
+    pub(crate) static NOT_LOCAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Whether the store at `path` (or its nearest existing ancestor when
 /// absent) is on a known-local filesystem, whose POSIX locks SQLite's
 /// locking relies on (as capture checks its source). Preserves non-ENOENT
 /// path errors instead of hiding them behind an unsupported-filesystem
-/// refusal (K8 F3).
+/// refusal.
 pub(crate) fn known_local_fs(path: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    if NOT_LOCAL.with(std::cell::Cell::get) {
+        return Ok(false);
+    }
     match rustix::fs::statfs(path) {
         Ok(stat) => return Ok(local_filesystem(&stat)),
         Err(rustix::io::Errno::NOENT) => {}

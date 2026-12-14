@@ -186,9 +186,13 @@ fn page_error(e: PageError) -> GraphError {
 }
 
 /// The store, or the session's not-found when there's none.
-fn read_store(call: &Call, id: &str) -> Result<mdkg_coord_sqlite::Store, GraphError> {
-    let (store, _) = call.graph()?.open_store_or_read_only()?;
-    store.ok_or_else(|| super::session_error(SessionError::NotFound(id.to_string())))
+fn read_store<T>(
+    call: &Call,
+    id: &str,
+    mut read: impl FnMut(&mdkg_coord_sqlite::Store) -> Result<T, PageError>,
+) -> Result<T, GraphError> {
+    call.with_read_only_store(|store| read(store).map_err(page_error))?
+        .ok_or_else(|| super::session_error(SessionError::NotFound(id.to_string())))
 }
 
 /// `session.turns`: one page of a session's turns.
@@ -196,9 +200,9 @@ pub(crate) fn turns(call: &Call, req: &PageRequest) -> Report<TurnsData> {
     let ran = (|| {
         let limit = limit(req.limit)?;
         let id = req.session.trim();
-        let page = read_store(call, id)?
-            .session_turns_page(id, req.after.as_deref(), limit)
-            .map_err(page_error)?;
+        let page = read_store(call, id, |store| {
+            store.session_turns_page(id, req.after.as_deref(), limit)
+        })?;
         Ok(TurnsData {
             session: id.into(),
             turns: page.rows.into_iter().map(Into::into).collect(),
@@ -214,9 +218,9 @@ pub(crate) fn events(call: &Call, req: &PageRequest) -> Report<EventsData> {
     let ran = (|| {
         let limit = limit(req.limit)?;
         let id = req.session.trim();
-        let page = read_store(call, id)?
-            .session_events_page(id, req.after.as_deref(), limit)
-            .map_err(page_error)?;
+        let page = read_store(call, id, |store| {
+            store.session_events_page(id, req.after.as_deref(), limit)
+        })?;
         Ok(EventsData {
             session: id.into(),
             events: page.rows.into_iter().map(Into::into).collect(),

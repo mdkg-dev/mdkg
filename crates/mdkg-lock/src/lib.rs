@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(blocking_slot(7, 1), 0);
     }
 
-    // F1: an interrupted read during inspection goes back to the round, whose
+    // An interrupted read during inspection goes back to the round, whose
     // retry checks the budget, instead of looping here.
     #[test]
     fn an_interrupted_inspection_read_returns_to_the_round() {
@@ -1042,7 +1042,7 @@ mod tests {
         }
     }
 
-    // R2 (F4): three independent holder processes get three distinct slots
+    // Three independent holder processes get three distinct slots
     // without waiting; a fourth process waits on its chosen slot, misses
     // another slot freed meanwhile (the accepted cost), and gets the chosen
     // slot when its holder releases it.
@@ -1181,7 +1181,7 @@ mod tests {
             std::fs::rename(&paths[chosen], &old).unwrap();
             File::create_new(&paths[chosen]).unwrap();
             if released {
-                // F3: the replacement stays held, so only a round that
+                // The replacement stays held, so only a round that
                 // reopens every slot can find the other slot freed.
                 let replacement = take(&paths[chosen], Duration::from_secs(5)).unwrap();
                 let other = (chosen + 1) % 3;

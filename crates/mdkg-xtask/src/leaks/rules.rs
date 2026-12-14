@@ -16,7 +16,14 @@
 //!   text; any other file that isn't UTF-8 fails the scan.
 //!
 //! Every field is required, an unknown one is refused, and so is an empty
-//! string or a duplicate rule id, allow entry or fixture path.
+//! string or a duplicate rule id, allow entry or fixture path. No error
+//! quotes the file: a table is named as `[[rule]] #N` (or `[[allow]]`,
+//! `[[binary_fixture]]`) with its line and column, an unknown key or field
+//! by its position, and a TOML syntax error by its position alone. An id
+//! that spells any rule's pattern is refused too: in any case, with or
+//! without separators or the pattern's punctuation, in any view the
+//! scanner reads, word edges ignored. Binary findings name a private rule
+//! as `#N` instead of its id.
 //!
 //! Matching: `exact` finds `pattern` where it doesn't continue a word: if
 //! its first character is an ASCII letter or digit, the character before
@@ -31,7 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use toml_edit::{DocumentMut, Item, Table};
+use toml_edit::{Document, Item, Table};
 
 mod encoded;
 mod views;
@@ -185,7 +192,7 @@ fn right_boundary_chars(orig: &[char], end: usize) -> bool {
 }
 
 impl Rule {
-    fn needle(&self) -> String {
+    pub(super) fn needle(&self) -> String {
         if self.case_insensitive {
             self.pattern.chars().map(fold_char).collect()
         } else {
@@ -193,14 +200,41 @@ impl Rule {
         }
     }
 
+    /// Marks UTF-8 bytes that can start this prepared needle, including folded
+    /// spellings. A binary run without any of these bytes cannot match.
+    pub(super) fn mark_start_bytes(&self, needle: &str, starts: &mut [bool; 256]) {
+        let Some(&first) = needle.as_bytes().first() else {
+            return;
+        };
+        starts[usize::from(first)] = true;
+        if self.case_insensitive {
+            starts[usize::from(first.to_ascii_uppercase())] = true;
+            for ch in ['\u{212a}', '\u{17f}', '\u{130}', '\u{131}'] {
+                if needle.starts_with(fold_char(ch)) {
+                    starts[usize::from(ch.encode_utf8(&mut [0; 4]).as_bytes()[0])] = true;
+                }
+            }
+        }
+    }
+
     /// The byte spans in `text.original` where the rule matches. Every
     /// occurrence is tried, overlapping ones too: one the word edges reject
     /// doesn't hide the next.
     pub(crate) fn spans_in(&self, text: &Folded<'_>) -> Vec<(usize, usize)> {
-        let needle = self.needle();
-        if needle.is_empty() {
-            return Vec::new();
-        }
+        self.matching_spans(text, &self.needle()).collect()
+    }
+
+    pub(super) fn matches_in(&self, text: &Folded<'_>, needle: &str) -> bool {
+        self.matching_spans(text, needle).next().is_some()
+    }
+
+    /// Lazily, the spans of `needle` (this rule's [`Rule::needle`]) in
+    /// `text.original` that pass the rule's word edges.
+    pub(super) fn matching_spans<'a>(
+        &'a self,
+        text: &'a Folded<'_>,
+        needle: &'a str,
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
         let first = needle
             .chars()
             .next()
@@ -214,24 +248,30 @@ impl Rule {
         } else {
             text.original
         };
-        let mut out = Vec::new();
         let mut from = 0;
-        while let Some(found) = hay[from..].find(needle.as_str()) {
-            let (h_start, h_end) = (from + found, from + found + needle.len());
-            let (start, end) = if self.case_insensitive {
-                (text.to_orig(h_start), text.to_orig(h_end))
-            } else {
-                (h_start, h_end)
-            };
-            let open =
-                self.kind == Kind::Substring || !first || left_boundary_at(text.original, start);
-            let close = self.kind != Kind::Exact || !last || right_boundary_at(text.original, end);
-            if open && close {
-                out.push((start, end));
+        std::iter::from_fn(move || {
+            if needle.is_empty() {
+                return None;
             }
-            from = h_start + hay[h_start..].chars().next().map_or(1, char::len_utf8);
-        }
-        out
+            while let Some(found) = hay[from..].find(needle) {
+                let (h_start, h_end) = (from + found, from + found + needle.len());
+                from = h_start + hay[h_start..].chars().next().map_or(1, char::len_utf8);
+                let (start, end) = if self.case_insensitive {
+                    (text.to_orig(h_start), text.to_orig(h_end))
+                } else {
+                    (h_start, h_end)
+                };
+                let open = self.kind == Kind::Substring
+                    || !first
+                    || left_boundary_at(text.original, start);
+                let close =
+                    self.kind != Kind::Exact || !last || right_boundary_at(text.original, end);
+                if open && close {
+                    return Some((start, end));
+                }
+            }
+            None
+        })
     }
 
     /// Whether the rule matches anywhere in `chars`, allowing separator-derived
@@ -314,21 +354,58 @@ impl std::fmt::Display for Finding {
 
 const SECTIONS: [&str; 3] = ["rule", "allow", "binary_fixture"];
 
-/// Parses and validates the rules file's text.
+/// 1-based `(line, column)` for a byte offset in `text`, without quoting `text`.
+fn line_col(text: &str, byte_offset: usize) -> (usize, usize) {
+    let mut end = byte_offset.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut chars = text[..end].chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
+            }
+            line += 1;
+            col = 1;
+        } else if c == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+/// Parses and validates the rules file's text. Refusal messages report safe
+/// location and schema metadata only, never raw TOML lines or input values.
 pub fn parse(text: &str) -> Result<Rules, String> {
-    let doc: DocumentMut = text.parse().map_err(|e| format!("not TOML: {e}"))?;
+    // The parser's own message quotes the offending line, which may hold a
+    // pattern: give only where it is.
+    let doc = Document::parse(text).map_err(|e| match e.span() {
+        Some(span) => format!("not TOML at {}", position(text, span.start)),
+        None => "not TOML".to_owned(),
+    })?;
+    // No error quotes the file: a key, an id, a kind, a pattern or a path
+    // may repeat private text. Each names its place by index and position.
     for (key, _) in doc.as_table().iter() {
         if !SECTIONS.contains(&key) {
             return Err(format!(
-                "unknown key {key:?} (expected [[rule]], [[allow]], [[binary_fixture]])"
+                "unknown key at {} (expected [[rule]], [[allow]], [[binary_fixture]])",
+                key_place(text, doc.as_table(), key)
             ));
         }
     }
     let mut rules = Vec::new();
-    let mut ids = BTreeSet::new();
+    let mut places = Vec::new();
+    let mut ids = BTreeMap::new();
     for (n, table) in tables(&doc, "rule")?.into_iter().enumerate() {
-        let at = format!("[[rule]] #{}", n + 1);
+        let at = place(text, "rule", n, table);
         exact_keys(
+            text,
             table,
             &at,
             &[
@@ -345,25 +422,28 @@ pub fn parse(text: &str) -> Result<Rules, String> {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
         {
             return Err(format!(
-                "{at}: id {id:?} must be lowercase letters, digits, '.', '_' or '-'"
+                "{at}: id must be lowercase letters, digits, '.', '_' or '-'"
             ));
         }
-        if !ids.insert(id.clone()) {
-            return Err(format!("{at}: duplicate rule id {id:?}"));
+        if let Some(first) = ids.insert(id.clone(), n) {
+            return Err(format!(
+                "{at}: duplicate rule id (the id of [[rule]] #{})",
+                first + 1
+            ));
         }
         let kind = match string(table, &at, "kind")?.as_str() {
             "exact" => Kind::Exact,
             "prefix" => Kind::Prefix,
             "substring" => Kind::Substring,
-            other => {
+            _ => {
                 return Err(format!(
-                    "{at} ({id}): kind {other:?} is not \"exact\", \"prefix\" or \"substring\""
+                    "{at}: kind is not \"exact\", \"prefix\" or \"substring\""
                 ));
             }
         };
         let pattern = string(table, &at, "pattern")?;
         if pattern.contains(['\n', '\r']) {
-            return Err(format!("{at} ({id}): a pattern is one line"));
+            return Err(format!("{at}: a pattern is one line"));
         }
         rules.push(Rule {
             id,
@@ -372,46 +452,124 @@ pub fn parse(text: &str) -> Result<Rules, String> {
             case_insensitive: boolean(table, &at, "case_insensitive")?,
             normalize_escapes: boolean(table, &at, "normalize_escapes")?,
         });
+        places.push(at);
     }
     if rules.is_empty() {
         return Err("no [[rule]] entries".into());
     }
+    if let Some((n, m)) = id_revealing_a_needle(&rules) {
+        return Err(format!(
+            "{}: its id contains the pattern of {}; give it an id that contains \
+             no rule's pattern",
+            places[n], places[m]
+        ));
+    }
     let mut allows = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     for (n, table) in tables(&doc, "allow")?.into_iter().enumerate() {
-        let at = format!("[[allow]] #{}", n + 1);
-        exact_keys(table, &at, &["path", "text", "reason", "owner"])?;
+        let at = place(text, "allow", n, table);
+        exact_keys(text, table, &at, &["path", "text", "reason", "owner"])?;
         let allow = Allow {
             path: relative(table, &at)?,
             text: string(table, &at, "text")?,
             reason: string(table, &at, "reason")?,
             owner: string(table, &at, "owner")?,
         };
-        if !seen.insert((allow.path.clone(), allow.text.clone())) {
-            return Err(format!("{at}: duplicate allow entry for {}", allow.path));
+        if let Some(first) = seen.insert((allow.path.clone(), allow.text.clone()), n) {
+            return Err(format!(
+                "{at}: duplicate allow entry (the path and text of [[allow]] #{})",
+                first + 1
+            ));
         }
         allows.push(allow);
     }
     let mut fixtures = BTreeMap::new();
+    let mut fixture_at = BTreeMap::new();
     for (n, table) in tables(&doc, "binary_fixture")?.into_iter().enumerate() {
-        let at = format!("[[binary_fixture]] #{}", n + 1);
-        exact_keys(table, &at, &["path", "sha256", "reason"])?;
+        let at = place(text, "binary_fixture", n, table);
+        exact_keys(text, table, &at, &["path", "sha256", "reason"])?;
         let path = relative(table, &at)?;
         let sha = string(table, &at, "sha256")?;
         if !is_hex(&sha, 64) {
-            return Err(format!(
-                "{at} ({path}): sha256 must be 64 lowercase hex digits"
-            ));
+            return Err(format!("{at}: sha256 must be 64 lowercase hex digits"));
         }
         string(table, &at, "reason")?;
-        if fixtures.insert(path.clone(), sha).is_some() {
-            return Err(format!("{at}: duplicate binary fixture {path}"));
+        if let Some(first) = fixture_at.insert(path.clone(), n) {
+            return Err(format!(
+                "{at}: duplicate binary fixture (the path of [[binary_fixture]] #{})",
+                first + 1
+            ));
         }
+        fixtures.insert(path, sha);
     }
     Ok(Rules {
         rules,
         allows,
         fixtures,
+    })
+}
+
+/// `[[<section>]] #N (line L, column C)` for the `n`th table (from 0).
+fn place(text: &str, section: &str, n: usize, table: &Table) -> String {
+    match table.span() {
+        Some(span) => format!("[[{section}]] #{} ({})", n + 1, position(text, span.start)),
+        None => format!("[[{section}]] #{}", n + 1),
+    }
+}
+
+/// Where `key` of `table` is written, as `line L, column C`, without the
+/// key itself.
+fn key_place(text: &str, table: &Table, key: &str) -> String {
+    match table.key(key).and_then(toml_edit::Key::span) {
+        Some(span) => position(text, span.start),
+        None => "position unknown".to_owned(),
+    }
+}
+
+/// `line L, column C` (from 1) of byte `at` in `text`.
+fn position(text: &str, at: usize) -> String {
+    let (line, column) = line_col(text, at);
+    format!("line {line}, column {column}")
+}
+
+/// The first rule `n` whose id spells rule `m`'s pattern, as `(n, m)`.
+/// Stricter than the scanner on purpose: every rule is tried as a
+/// case-blind substring, through every view the scanner reads (escapes
+/// included, whatever the rule's own flags), both as written and with its
+/// punctuation and spaces taken out, against the id both as written and
+/// with its separators taken out. So no case, separator or word edge hides
+/// a pattern in an id.
+fn id_revealing_a_needle(rules: &[Rule]) -> Option<(usize, usize)> {
+    fn squash(s: &str) -> String {
+        s.chars().filter(|c| c.is_alphanumeric()).collect()
+    }
+    let mut origin = Vec::new();
+    let mut loose = Vec::new();
+    for (m, rule) in rules.iter().enumerate() {
+        for pattern in [rule.pattern.clone(), squash(&rule.pattern)] {
+            if pattern.is_empty() {
+                continue;
+            }
+            origin.push(m);
+            loose.push(Rule {
+                id: String::new(),
+                kind: Kind::Substring,
+                pattern,
+                case_insensitive: true,
+                normalize_escapes: true,
+            });
+        }
+    }
+    let loose = Rules {
+        rules: loose,
+        allows: Vec::new(),
+        fixtures: BTreeMap::new(),
+    };
+    rules.iter().enumerate().find_map(|(n, rule)| {
+        [rule.id.clone(), squash(&rule.id)]
+            .iter()
+            .find_map(|id| loose.matching_rule(id))
+            .map(|k| (n, origin[k]))
     })
 }
 
@@ -422,18 +580,22 @@ pub(crate) fn is_hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn tables<'a>(doc: &'a DocumentMut, key: &str) -> Result<Vec<&'a Table>, String> {
-    match doc.get(key) {
+fn tables<'a>(doc: &'a Document<&str>, key: &str) -> Result<Vec<&'a Table>, String> {
+    match doc.as_table().get(key) {
         None => Ok(Vec::new()),
         Some(Item::ArrayOfTables(array)) => Ok(array.iter().collect()),
         Some(_) => Err(format!("{key} must be an array of tables ([[{key}]])")),
     }
 }
 
-fn exact_keys(table: &Table, at: &str, keys: &[&str]) -> Result<(), String> {
+fn exact_keys(text: &str, table: &Table, at: &str, keys: &[&str]) -> Result<(), String> {
     for (key, _) in table.iter() {
         if !keys.contains(&key) {
-            return Err(format!("{at}: unknown field {key:?}"));
+            return Err(format!(
+                "{at}: an unknown field ({}); expected {}",
+                key_place(text, table, key),
+                keys.join(", ")
+            ));
         }
     }
     for key in keys {
@@ -470,7 +632,7 @@ fn relative(table: &Table, at: &str) -> Result<String, String> {
         .split('/')
         .any(|c| c.is_empty() || c == "." || c == "..")
     {
-        return Err(format!("{at}: path {path:?} isn't a plain relative path"));
+        return Err(format!("{at}: path isn't a plain relative path"));
     }
     Ok(path)
 }
@@ -561,10 +723,20 @@ impl Rules {
     /// Whether any rule matches `text` across direct, normalized, collapsed,
     /// or encoded views.
     fn matches_any(&self, text: &str) -> bool {
+        self.matching_rule(text).is_some()
+    }
+
+    /// The index of a rule matching `text` across direct, normalized,
+    /// collapsed, or encoded views, if any does.
+    fn matching_rule(&self, text: &str) -> Option<usize> {
         {
             let folded = Folded::new(text);
-            if self.rules.iter().any(|r| !r.spans_in(&folded).is_empty()) {
-                return true;
+            if let Some(index) = self
+                .rules
+                .iter()
+                .position(|r| r.matches_in(&folded, &r.needle()))
+            {
+                return Some(index);
             }
         }
         let escape_rules: Vec<(usize, &Rule)> = self
@@ -574,33 +746,36 @@ impl Rules {
             .filter(|(_, r)| r.normalize_escapes)
             .collect();
         if escape_rules.is_empty() {
-            return false;
+            return None;
         }
         {
             let (joined, offsets) = normalized(text);
             let view = views::View::new(joined, offsets);
-            if escape_rules
+            if let Some(&(index, _)) = escape_rules
                 .iter()
-                .any(|&(_, r)| view.spans(r).next().is_some())
+                .find(|&&(_, r)| view.spans(r).next().is_some())
             {
-                return true;
+                return Some(index);
             }
         }
         {
             let view = views::collapsed(text);
-            if escape_rules
+            if let Some(&(index, _)) = escape_rules
                 .iter()
-                .any(|&(_, r)| view.spans(r).next().is_some())
+                .find(|&&(_, r)| view.spans(r).next().is_some())
             {
-                return true;
+                return Some(index);
             }
         }
-        !encoded::scan_encoded(text, &line_starts(text), &escape_rules).is_empty()
+        encoded::scan_encoded(text, &line_starts(text), &escape_rules)
+            .into_iter()
+            .map(|(_, _, index)| index)
+            .min()
     }
 
     /// Sanitizes `surface` so a failure message never discloses text matching
     /// any private rule (e.g. a flagged directory or file name).
-    fn sanitize_surface(&self, surface: &str) -> String {
+    pub(super) fn sanitize_surface(&self, surface: &str) -> String {
         let (base, suffix) = SURFACE_SUFFIXES
             .iter()
             .find_map(|&tag| surface.strip_suffix(tag).map(|head| (head, tag)))

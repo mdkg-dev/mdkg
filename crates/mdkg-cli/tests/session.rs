@@ -10,6 +10,9 @@ use serde_json::Value;
 
 mod common;
 
+#[path = "session/abandon.rs"]
+mod abandon;
+
 const TASK: &str = "task-01920000-0000-7000-8000-0000000000aa";
 
 struct Fixture(common::temp::Root);
@@ -358,7 +361,12 @@ fn a_graph_with_no_sessions_lists_none() {
     let f = Fixture::new();
     let d = f.ok(&["session", "list"]);
     assert_eq!(d["sessions"], serde_json::json!([]));
+    assert_eq!(d["running"], 0);
+    assert_eq!(d["unresolved"], 0);
     assert!(d.get("incarnation").is_none(), "{d}");
+    let (listed, exit) = f.text(&["session", "list"]);
+    assert_eq!(exit, 0, "{listed}");
+    assert_eq!(listed, "no sessions\ntotal: 0 running, 0 unresolved\n");
     let (v, exit) = f.run(&["session", "show", "01a1e500-0000-7000-8000-000000000001"]);
     assert_eq!(code(&v), "session.not_found", "{v}");
     assert_eq!(exit, 3, "{v}");
@@ -422,6 +430,8 @@ fn kill_boot_and_gap_settle_at_the_next_boot() {
         .collect();
     assert_eq!(pids.len(), 2, "{live}");
     assert_eq!(live["incarnation"], 1);
+    assert_eq!(live["running"], 2);
+    assert_eq!(live["unresolved"], 0);
     // The service is killed and comes back on the same machine boot.
     let booted = f.boot("boot-a");
     assert_eq!(booted["rebooted"], false);
@@ -448,6 +458,105 @@ fn kill_boot_and_gap_settle_at_the_next_boot() {
     assert_eq!(rebooted["rebooted"], true);
     assert_eq!(rebooted["settled"][0]["reason"], "boot");
     assert_eq!(rebooted["settled"][0]["turn"], 2);
+}
+
+/// `--lane`: a task holds one live reviewer session per lane, shown in
+/// the session; a duplicate lane is `session.task_busy` (exit 5), and a
+/// lane on a worker is refused.
+#[test]
+fn reviewer_lanes_share_a_task_through_the_cli() {
+    let f = Fixture::new();
+    f.boot("boot-a");
+    let open = |key: &str, kind: &str, lane: &str| {
+        f.run(&[
+            "session",
+            "open",
+            "--incarnation",
+            "1",
+            "--key",
+            key,
+            "--type",
+            kind,
+            "--task",
+            TASK,
+            "--lane",
+            lane,
+        ])
+    };
+    let (r1, _) = open("r1", "reviewer", "r-astra-1");
+    assert_eq!(r1["data"]["session"]["lane"], "r-astra-1", "{r1}");
+    let (r2, exit) = open("r2", "reviewer", "r-neon-1");
+    assert_eq!(
+        (r2["data"]["session"]["lane"].clone(), exit),
+        ("r-neon-1".into(), 0)
+    );
+    let (dup, exit) = open("r3", "reviewer", "r-astra-1");
+    assert_eq!((code(&dup), exit), ("session.task_busy", 5), "{dup}");
+    let (worker, _) = open("w1", "worker", "r-astra-1");
+    assert_eq!(code(&worker), "usage.invalid_arguments", "{worker}");
+}
+
+/// F6: a committed reviewer agent opening its own reviewer session runs
+/// in the lane of its name. Another spelling of itself is refused
+/// (`api.actor_not_allowed`) rather than opening a second live session on
+/// the task; leaving the lane out takes its name, so a second open is
+/// `session.task_busy`. The service still names a lane for an agent.
+#[test]
+fn a_reviewer_agents_own_session_is_bound_to_its_lane() {
+    let f = Fixture::new();
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-qm", "init"]);
+    let (added, _) = f.run_as(
+        "launcher",
+        None,
+        &[
+            "agents",
+            "add",
+            "r-neon-1",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    // `agents add` commits the definition.
+    assert_eq!(added["ok"], true, "{added}");
+    f.boot("boot-a");
+    let open = |actor: &str, key: &str, lane: Option<&str>| {
+        let mut args = vec![
+            "session",
+            "open",
+            "--incarnation",
+            "1",
+            "--key",
+            key,
+            "--type",
+            "reviewer",
+            "--task",
+            TASK,
+        ];
+        args.extend(lane.map(|l| ["--lane", l]).into_iter().flatten());
+        f.run_as(actor, None, &args)
+    };
+    for other in ["neon", "r_neon_1", "r-astra-1"] {
+        let (refused, _) = open("r-neon-1", &format!("k-{other}"), Some(other));
+        assert_eq!(code(&refused), "api.actor_not_allowed", "{refused}");
+    }
+    let (own, exit) = open("r-neon-1", "k1", None);
+    assert_eq!(
+        (own["data"]["session"]["lane"].clone(), exit),
+        ("r-neon-1".into(), 0),
+        "{own}"
+    );
+    let (again, exit) = open("r-neon-1", "k2", Some("r-neon-1"));
+    assert_eq!((code(&again), exit), ("session.task_busy", 5), "{again}");
+    // The service opening a session for another lane still names it.
+    let (managed, exit) = open("svc", "k3", Some("r-astra-1"));
+    assert_eq!(
+        (managed["data"]["session"]["lane"].clone(), exit),
+        ("r-astra-1".into(), 0),
+        "{managed}"
+    );
 }
 
 #[test]
@@ -672,7 +781,7 @@ fn active_lease(f: &Fixture, scope: &str) -> Option<Value> {
 }
 
 /// A session's leases have no TTL; a wait for review gives up the
-/// committed, clean ones (DECISION 1, 2026-11-16) and keeps a dirty one;
+/// committed, clean ones and keeps a dirty one;
 /// a resume claims them back, waiting while someone else holds one; the
 /// session's end releases the rest; and an ended session holds nothing new.
 #[test]
@@ -705,7 +814,7 @@ fn a_session_holds_leases_until_it_ends_and_gives_up_committed_ones_while_waitin
     );
 
     // a.rs committed straight after the claim, most often in the claim's
-    // own second, which counts too (LEASEPARKSCAN R2); b.rs left dirty.
+    // own second, which counts too; b.rs left dirty.
     fs::write(f.0.join("src/a.rs"), "a2\n").expect("a2");
     f.git(&["add", "src/a.rs"]);
     f.git(&["commit", "-q", "-m", "a"]);
@@ -827,7 +936,7 @@ fn a_session_holds_leases_until_it_ends_and_gives_up_committed_ones_while_waitin
     assert_eq!(code(&v), "session.not_found", "{v}");
 }
 
-/// Each lease is judged in its own worktree (LEASEPARKSCAN review 1 F1):
+/// Each lease is judged in its own worktree:
 /// a session holding a path on two branches, committed in one worktree
 /// and left dirty in the other, gives up only the committed one at its
 /// wait for review, whichever worktree it waits from.
@@ -928,7 +1037,7 @@ fn wait_for_review_from(f: &Fixture, id: &str, cwd: &std::path::Path) -> usize {
     waiting["released"].as_array().map_or(0, Vec::len)
 }
 
-/// Review 2 F4: a `--cwd` in another repository never frees a lease,
+/// A `--cwd` in another repository never frees a lease,
 /// though that repository committed and left clean a path of the same
 /// name after the claim; the lease's own path is still dirty.
 #[test]
@@ -946,7 +1055,7 @@ fn a_wait_from_another_repository_parks_nothing() {
     assert!(active_lease(&f, "src/a.rs").is_some(), "still held");
 }
 
-/// Review 2 F4: a `--cwd` in a subfolder of the worktree is judged at the
+/// A `--cwd` in a subfolder of the worktree is judged at the
 /// worktree's top, so an edit git status can't see (a skip-worktree
 /// file's) still keeps the lease, however the index lists paths there.
 #[test]
@@ -961,7 +1070,7 @@ fn a_wait_from_a_subfolder_is_judged_at_the_worktree_top() {
     assert!(active_lease(&f, "src/a.rs").is_some(), "still held");
 }
 
-/// Review 2 F5: a branch checked out in two worktrees (`worktree add -f`)
+/// A branch checked out in two worktrees (`worktree add -f`)
 /// is judged in both: a lease held on it is given up only when it's clean
 /// in each.
 #[test]
@@ -1072,7 +1181,7 @@ fn an_external_session_survives_a_boot_and_needs_no_incarnation() {
     assert_eq!(code(&v), "usage.invalid_arguments", "{v}");
 }
 
-/// K1 R1 (review 1 F2): the text `session show` and `session list` print
+/// The text `session show` and `session list` print
 /// name each session's owner, managed as well as external.
 #[test]
 fn text_show_and_list_name_the_owner() {
@@ -1097,6 +1206,7 @@ fn text_show_and_list_name_the_owner() {
     let (listed, exit) = f.text(&["session", "list"]);
     assert_eq!(exit, 0, "{listed}");
     let mut lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.pop(), Some("total: 0 running, 2 unresolved"));
     lines.sort_unstable();
     let mut want = vec![
         format!("{managed} worker planned [managed]"),
@@ -1177,7 +1287,7 @@ fn session_boot_dispositions_cli_roundtrip_crash_recovery_and_atomicity() {
     assert_eq!(exit, 3, "{err}");
     assert_eq!(code(&err), "session.not_found", "{err}");
 
-    // Observed turn mismatch aborts the entire boot atomically (F1).
+    // Observed turn mismatch aborts the entire boot atomically.
     let bad_turn_file = f.0.join("bad-turn-dispositions.json");
     fs::write(
         &bad_turn_file,
@@ -1287,6 +1397,172 @@ fn session_boot_dispositions_cli_roundtrip_crash_recovery_and_atomicity() {
     ]);
     let remaining = f.ok(&["session", "list", "--boot-dispositions"]);
     assert_eq!(remaining["sessions"], serde_json::json!([]), "{remaining}");
+}
+
+#[test]
+fn transition_expected_from_and_turn_cli_checks_and_zero_writes() {
+    let f = Fixture::new();
+    let boot1 = f.boot("boot-a");
+    assert_eq!(boot1["incarnation"], 1);
+    let s1 = f.open(1, "k-cas", None);
+    let s2 = f.open(1, "k-omit", None);
+
+    // Start and run turn 1 using --expected-from / --expected-turn.
+    f.ok(&[
+        "session",
+        "transition",
+        &s1,
+        "--to",
+        "starting",
+        "--expected-from",
+        "planned",
+        "--expected-turn",
+        "0",
+        "--key",
+        "l-1",
+        "--incarnation",
+        "1",
+    ]);
+    f.ok(&[
+        "session",
+        "transition",
+        &s1,
+        "--to",
+        "running",
+        "--expected-from",
+        "starting",
+        "--expected-turn",
+        "1",
+        "--turn",
+        "1",
+        "--pid",
+        "101",
+        "--pid-start",
+        "st-1",
+        "--boot-id",
+        "boot-a",
+        "--incarnation",
+        "1",
+    ]);
+
+    let events_before = f.ok(&["session", "events", &s1])["events"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    // State mismatch refuses with session.state_mismatch and writes nothing.
+    let (state_err, state_code) = f.run(&[
+        "session",
+        "transition",
+        &s1,
+        "--to",
+        "done",
+        "--expected-from",
+        "interrupted",
+        "--expected-turn",
+        "1",
+        "--reason",
+        "report",
+        "--incarnation",
+        "1",
+    ]);
+    assert_ne!(state_code, 0);
+    assert_eq!(code(&state_err), "session.state_mismatch", "{state_err}");
+
+    // Turn mismatch refuses with session.turn_mismatch and writes nothing.
+    let (turn_err, turn_code) = f.run(&[
+        "session",
+        "transition",
+        &s1,
+        "--to",
+        "done",
+        "--expected-from",
+        "running",
+        "--expected-turn",
+        "2",
+        "--reason",
+        "report",
+        "--incarnation",
+        "1",
+    ]);
+    assert_ne!(turn_code, 0);
+    assert_eq!(code(&turn_err), "session.turn_mismatch", "{turn_err}");
+    assert_eq!(
+        turn_err["diagnostics"][0]["message"], "turn 2 isn't the session's current turn (1)",
+        "{turn_err}"
+    );
+
+    let events_after = f.ok(&["session", "events", &s1])["events"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(events_after, events_before);
+    assert_eq!(
+        f.ok(&["session", "show", &s1])["session"]["state"],
+        "running"
+    );
+
+    // Matching both expected fields succeeds.
+    let done = f.ok(&[
+        "session",
+        "transition",
+        &s1,
+        "--to",
+        "done",
+        "--expected-from",
+        "running",
+        "--expected-turn",
+        "1",
+        "--reason",
+        "merge_ready",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(done["session"]["state"], "done", "{done}");
+
+    // Omitting expected fields behaves identically to before, including legacy
+    // `starting -> running` turn-mismatch wording ("open turn").
+    f.start(1, &s2, "l-omit");
+    let (legacy_turn_err, legacy_turn_code) = f.run(&[
+        "session",
+        "transition",
+        &s2,
+        "--to",
+        "running",
+        "--turn",
+        "9",
+        "--pid",
+        "200",
+        "--pid-start",
+        "st",
+        "--boot-id",
+        "boot-a",
+        "--incarnation",
+        "1",
+    ]);
+    assert_ne!(legacy_turn_code, 0);
+    assert_eq!(
+        code(&legacy_turn_err),
+        "session.turn_mismatch",
+        "{legacy_turn_err}"
+    );
+    assert_eq!(
+        legacy_turn_err["diagnostics"][0]["message"], "turn 9 isn't the session's open turn (1)",
+        "{legacy_turn_err}"
+    );
+    f.running(1, &s2, 1);
+    let omit = f.ok(&[
+        "session",
+        "transition",
+        &s2,
+        "--to",
+        "done",
+        "--reason",
+        "report",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(omit["session"]["state"], "done", "{omit}");
 }
 
 impl Fixture {

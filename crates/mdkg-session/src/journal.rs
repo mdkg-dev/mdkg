@@ -205,14 +205,8 @@ pub fn read(run_dir: &Path, agent: &str, turn_id: &str) -> std::io::Result<Optio
     if uuid::Uuid::parse_str(turn_id).is_err() {
         return Ok(None);
     }
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path(run_dir, agent, turn_id))
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(mut file) = mdkg_format::fs::open_regular(&path(run_dir, agent, turn_id))? else {
+        return Ok(None);
     };
     let mut bytes = Vec::new();
     (&mut file).take(CAP).read_to_end(&mut bytes)?;
@@ -249,14 +243,8 @@ fn newest_from(
     if uuid::Uuid::parse_str(turn_id).is_err() {
         return Ok(None);
     }
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path(run_dir, agent, turn_id))
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(mut file) = mdkg_format::fs::open_regular(&path(run_dir, agent, turn_id))? else {
+        return Ok(None);
     };
     let len = file.metadata()?.len();
     let mut window = first.max(1);
@@ -319,17 +307,11 @@ impl Tail {
             return Ok(None);
         }
         if self.file.is_none() {
-            match fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                .open(&self.path)
-            {
-                Ok(file) => self.file = Some(file),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e),
-            }
+            self.file = mdkg_format::fs::open_regular(&self.path)?;
         }
-        let file = self.file.as_mut().expect("opened above");
+        let Some(file) = self.file.as_mut() else {
+            return Ok(None);
+        };
         file.seek(SeekFrom::Start(self.offset))?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)?;

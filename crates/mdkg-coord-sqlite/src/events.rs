@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 
 use crate::{StoreError, log, mail, store};
 
+mod reader;
 mod subjects;
+pub use reader::head;
 use subjects::{message_subjects, review_agents};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,10 +261,12 @@ struct Channel {
 /// A transient read transaction for every poll, with replay state retained
 /// outside SQLite. No records, schema upgrades, purges or mark-shown
 /// effects; a reader opened with [`Checkpoints::save`] writes only saved
-/// replay states. A clone stages a read that may yet be discarded (K8).
+/// replay states. A clone stages a read that may yet be discarded.
 #[derive(Debug, Clone)]
 pub struct Reader {
     path: PathBuf,
+    /// Strict waits need a live WAL on every poll, including after a writer closes.
+    wait: bool,
     position: Option<Cursor>,
     // Cursors publish a short anchor; internal chain links use the full hash.
     full_hash: Option<String>,
@@ -388,53 +392,16 @@ struct Snapshot {
     replace: bool,
 }
 
-fn read_only(path: &Path) -> Result<Connection, StoreError> {
-    store::Store::open_read_only_connection(path)?.ok_or(StoreError::ReadAbsent)
-}
-
-/// A read-only head query for consumers which already own their resource
-/// snapshot. For lease/status snapshots, use Store::coordinator_with_cursor.
-pub fn head(path: &Path) -> Result<String, StoreError> {
-    let conn = read_only(path)?;
-    let tx = conn.unchecked_transaction()?;
-    let head = head_in(&tx)?.encode();
-    tx.finish()?;
-    Ok(head)
-}
-
 impl Reader {
-    /// None follows new records; `start` replays all history. Every other
-    /// value must be an opaque cursor previously returned by this store.
-    /// Uses and saves no replay state ([`Checkpoints::none`]).
-    pub fn open(path: &Path, graph: &str, after: Option<&str>) -> Result<Self, ReadError> {
-        Self::open_with(path, graph, after, Checkpoints::none())
-    }
-
-    /// [`Reader::open`], starting from the newest state this build saved
-    /// at or before the cursor, so only the records after it are replayed,
-    /// never the whole history before the cursor. With
-    /// [`Checkpoints::save`] it saves states as it passes them. A saved
-    /// state that doesn't parse, or whose replay fails, is passed over: the
-    /// reader replays from the start instead, and a saving reader saves a
-    /// good state in its place.
-    pub fn open_with(
-        path: &Path,
-        graph: &str,
-        after: Option<&str>,
-        checkpoints: Checkpoints,
-    ) -> Result<Self, ReadError> {
-        Self::open_on(&read_only(path)?, path, graph, after, checkpoints)
-    }
-
-    /// [`Reader::open_with`] through `conn`, a read-only connection to the
-    /// store at `path` its caller opened (an idle look's, K8).
-    pub fn open_on(
+    // A scoped read can be retried. Publish checkpoints only after the
+    // accepted read has released the store lock.
+    fn prepare(
         conn: &Connection,
         path: &Path,
         graph: &str,
         after: Option<&str>,
         checkpoints: Checkpoints,
-    ) -> Result<Self, ReadError> {
+    ) -> Result<(Self, Vec<Snapshot>), ReadError> {
         let tx = conn.unchecked_transaction()?;
         let head = head_in(&tx)?;
         let target = match after {
@@ -452,6 +419,7 @@ impl Reader {
         let fresh = Replay::new(graph, ttl_in(&tx)?);
         let mut reader = Self {
             path: path.into(),
+            wait: false,
             position: None,
             full_hash: None,
             origin: head.clone(),
@@ -514,8 +482,7 @@ impl Reader {
             }
         }
         tx.finish()?;
-        reader.save(saves);
-        Ok(reader)
+        Ok((reader, saves))
     }
 
     /// Replays from the reader's position to `target`, queueing the states
@@ -618,24 +585,20 @@ impl Reader {
         self.position.as_ref().map(Cursor::encode)
     }
 
-    /// The events after the reader's position, at most `limit`. When the
-    /// reader started from a saved state and this read fails, it replays
-    /// from the start to its position once (a saving reader saves a good
-    /// state in place of the one it started from) and reads again.
-    pub fn poll(&mut self, limit: usize) -> Result<Page, ReadError> {
-        self.poll_on(&read_only(&self.path)?, limit)
-    }
-
-    /// [`Reader::poll`] through `conn`, a read-only connection to this
-    /// reader's store its caller opened (an idle look's, K8).
-    pub fn poll_on(&mut self, conn: &Connection, limit: usize) -> Result<Page, ReadError> {
-        match self.poll_once(conn, limit) {
+    fn read_page(
+        &mut self,
+        conn: &Connection,
+        limit: usize,
+        saves: &mut Vec<Snapshot>,
+    ) -> Result<Page, ReadError> {
+        match self.poll_once(conn, limit, saves) {
             Err(ReadError::Store(e)) if self.from_save.is_some() => {
                 let redo = self.from_save.take();
                 self.passed_over =
                     redo.map(|seq| format!("the state saved at record {seq} didn't replay ({e})"));
-                self.replay_from_start(conn, redo)?;
-                self.poll_once(conn, limit)
+                saves.clear();
+                self.replay_from_start(conn, redo, saves)?;
+                self.poll_once(conn, limit, saves)
             }
             result => result,
         }
@@ -643,7 +606,12 @@ impl Reader {
 
     /// Replays from the start to the reader's position, queueing the state
     /// after `redo` to replace the saved one there.
-    fn replay_from_start(&mut self, conn: &Connection, redo: Option<u64>) -> Result<(), ReadError> {
+    fn replay_from_start(
+        &mut self,
+        conn: &Connection,
+        redo: Option<u64>,
+        saves: &mut Vec<Snapshot>,
+    ) -> Result<(), ReadError> {
         let Some(target) = self.position.clone() else {
             return Ok(());
         };
@@ -654,14 +622,17 @@ impl Reader {
         self.position = None;
         self.full_hash = None;
         self.replayed = 0;
-        let mut saves = Vec::new();
-        self.replay_to(&tx, &head, &target, redo, &mut saves)?;
+        self.replay_to(&tx, &head, &target, redo, saves)?;
         tx.finish()?;
-        self.save(saves);
         Ok(())
     }
 
-    fn poll_once(&mut self, conn: &Connection, limit: usize) -> Result<Page, ReadError> {
+    fn poll_once(
+        &mut self,
+        conn: &Connection,
+        limit: usize,
+        saves: &mut Vec<Snapshot>,
+    ) -> Result<Page, ReadError> {
         let tx = conn.unchecked_transaction()?;
         let head = head_in(&tx)?;
         check_cursor(&tx, self.position.as_ref().unwrap_or(&self.origin), &head)?;
@@ -683,7 +654,6 @@ impl Reader {
             position.as_ref().map_or(0, |c| c.seq as i64),
             i64::try_from(limit.max(1)).unwrap_or(i64::MAX)
         ])?;
-        let mut saves = Vec::new();
         while let Some(row) = rows.next()? {
             let (record, hash) = read_record(row, position.as_ref(), full_hash.as_deref())?;
             events.push(replay.event(&tx, &record, &hash, &head)?);
@@ -709,7 +679,6 @@ impl Reader {
         self.position = position;
         self.full_hash = full_hash;
         self.replay = replay;
-        self.save(saves);
         Ok(Page {
             events,
             head: head.encode(),
@@ -3283,7 +3252,28 @@ mod tests {
             if native {
                 crate::restore(&f.path(), &backup).unwrap();
             } else {
+                // The scoped follower leaves no side files. Simulate a
+                // manual copy over a store that still has both of them.
+                for end in ["-wal", "-shm"] {
+                    let side = crate::store::side_path(&f.path(), end);
+                    assert!(!side.exists(), "the follower created {end}");
+                    std::fs::write(side, []).unwrap();
+                }
                 std::fs::copy(&backup, f.path()).unwrap();
+                // Both readers and writers refuse a rollback snapshot
+                // until the stray pair is moved aside.
+                assert!(matches!(
+                    follower.poll(10),
+                    Err(ReadError::Store(StoreError::StrayWalPair))
+                ));
+                assert!(matches!(
+                    Store::open_with(&f.path(), 1000, Upgrade::Allow),
+                    Err(StoreError::StrayWalPair)
+                ));
+                for end in ["-wal", "-shm"] {
+                    std::fs::remove_file(crate::store::side_path(&f.path(), end)).unwrap();
+                }
+                drop(f.store());
             }
             assert!(matches!(
                 follower.poll(10),

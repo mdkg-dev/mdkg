@@ -1,8 +1,6 @@
-//! The kernel's checkout-changes export (task 1a04 R5;
-//! docs/design/checkout-changes.md §1 and §7): a checkout's changes, and
-//! the lease audit over them, read in process only. No process starts, a
-//! layout the in-process reads don't answer is a typed refusal and never
-//! handed to git, and a budget refusal is never a partial answer. Every
+//! The kernel reads checkout changes and audits their leases in process.
+//! Unsupported layouts return a typed refusal without starting git.
+//! Exceeding the budget discards any partial results. Every
 //! host's stop audit, including the CLI's, calls [`audit`]; nothing reads the
 //! process's environment here: [`changes`] places its checkout with no
 //! trust pins and in-process discovery only, and [`audit`] with the room's
@@ -27,8 +25,7 @@ use crate::hook::live::Budget;
 /// ([`Layout::Conversion`]): this read claims git's exact answer. It takes
 /// no room inputs, so it reads none: no trust pins, no caller home for
 /// config includes, no main-ref override, and discovery in process only,
-/// for the whole read, a moved checkout's recheck included (1a04 review V2
-/// F21).
+/// for the whole read, a moved checkout's recheck included.
 pub fn changes(checkout: &Path, budget: &Budget) -> Result<CheckoutChanges, Refusal> {
     let trust = mdkg_git::WorktreeTrust::default();
     scoped(&trust, false, None, None, || {
@@ -236,7 +233,7 @@ impl AuditError {
 ///
 /// Every step reads `inputs`, never the process: its trust pins, its
 /// discovery answer, its home (for config includes) and its main ref (the
-/// lease half's observation; 1a04 review V2 F19). The placement and
+/// lease half's observation). The placement and
 /// the walk start no process: a discovery override, or a placement that
 /// would need git, is
 /// [`Layout::Discovery`]; leases a lease authority holds are
@@ -407,8 +404,8 @@ mod tests {
         }
     }
 
-    /// The coordinator store is opened once for every changed path (review 1
-    /// F17), and a discovery override refuses before anything is read.
+    /// The audit opens the coordinator store only once across all changed
+    /// paths. A discovery override refuses before any store read.
     #[test]
     fn the_audit_opens_the_store_once_and_refuses_an_override() {
         let fx = fixture();

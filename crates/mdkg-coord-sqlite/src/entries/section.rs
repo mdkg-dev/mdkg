@@ -224,6 +224,17 @@ pub fn render_ledger_section(
     by: &std::collections::HashMap<String, LedgerBy>,
     requirements: &[String],
 ) -> String {
+    render_section(node_id, upto, entries, by, requirements, |_| None)
+}
+
+pub(super) fn render_section(
+    node_id: &str,
+    upto: u64,
+    entries: &[Entry],
+    by: &std::collections::HashMap<String, LedgerBy>,
+    requirements: &[String],
+    historical: impl Fn(&Entry) -> Option<&'static str>,
+) -> String {
     let mut lines: Vec<(char, u64, String)> = Vec::new();
     let number = |id: &str| -> Option<(char, u64)> {
         let letter = id.chars().next()?;
@@ -248,6 +259,10 @@ pub fn render_ledger_section(
             if !matches!(e.state.as_str(), "unverified" | "met" | "unmet" | "waived") {
                 continue;
             }
+            let status = historical(e);
+            if status == Some("stale") {
+                line.push_str(" unverified (stale");
+            }
             line.push(' ');
             line.push_str(&e.state);
             if e.state == "met"
@@ -255,6 +270,14 @@ pub fn render_ledger_section(
             {
                 line.push('@');
                 line.push_str(&sha12(sha));
+            }
+            if let Some(status) = status {
+                if status == "retired" {
+                    line.push_str(" (retired");
+                }
+                line.push(' ');
+                line.push_str(&ledger_text(e.requirement_digest().unwrap_or("unbound")));
+                line.push(')');
             }
         } else {
             if let Some(s) = e.severity.as_deref().filter(|s| !s.is_empty()) {

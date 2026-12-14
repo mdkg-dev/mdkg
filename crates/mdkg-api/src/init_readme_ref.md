@@ -1,5 +1,15 @@
 ## Start agents
 
+Workers need a first code commit on the current branch. Alternatively,
+use `git config mdkg.mainRef <ref>` to name a ref that resolves to a code
+commit in this clone. With only the graph commit, `mdkg agents up` refuses
+with `run.no_base`.
+
+Review staged files first. Git includes them in the initial commit.
+If `mdkg.mainRef` already resolves to a code commit, skip the `if` block.
+For a single pass, replace the last command with the handoff and `--once`
+commands below.
+
 Keep `mdkg` and your chosen harness on PATH. This graph lives on its graph
 ref, not in a checkout: there is no `.mdkg` folder to commit and no graph
 checkout to create. Run install to project the enabled integrations into
@@ -11,6 +21,9 @@ definition to the graph ref, and launch it from the code checkout. For
 example, using Claude:
 
 ```sh
+if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+    git commit --allow-empty -m "Initial code commit"
+fi
 mdkg install
 mdkg agents add worker --harness claude --role worker
 mdkg agents up worker

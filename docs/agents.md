@@ -1127,9 +1127,18 @@ A read-shaped command can maintain local state:
   pending graph intents without replaying or publishing them.
   `status --no-observe` skips the observation write: settlement is still
   projected for the output, but the store isn't written.
-- `holds` still calls `Repo::observe`: it persists settlement observations
-  and due lease expiry. It can therefore change the coordinator without
-  editing a node.
+  Plain `status` can recover a hot SQLite rollback journal. It leaves WAL
+  recovery to a writer, as other reports do. If a committed `-wal` has
+  no `-shm`, `status` exits 1 with `store.read_would_create` and leaves
+  the files unchanged. Run a writing command such as `renew` with the
+  same `--root` and without `--read-only`, then retry the report.
+- A local `holds` check reads a snapshot. With no store it reports no
+  lease. A lease past its deadline no longer counts, even if a writer has
+  yet to record its expiry. The check leaves settlement and expiry records
+  unchanged.
+  Only `holds --actor` accepts `--read-only` because it always checks
+  the local store. A path check can delegate to a lease authority,
+  and the delegation protocol does not pass along that flag.
 - `search`, `pack --query` and `index status` sync the derived cache in
   `<git common dir>/mdkg/index/`; `index rebuild` rebuilds it deliberately.
   When that cache can't be written, these reads build it in memory for the
@@ -1138,12 +1147,12 @@ A read-shaped command can maintain local state:
   they still open it read/write, as other coordinator-backed reads do.
 - `msg inbox`, `msg wait` and `msg thread` mark the messages they list as
   **shown**, not acked, and delete bodies whose retention is over. Pass
-  `--no-mark` to leave the mail unchanged: nothing is marked, nothing is
-  purged and no record is written. Its store open is still the writable
-  one, so a first read can create the store (and its first record), and
-  an existing store can be upgraded or recovered from a crash; a reader
-  that must not write the store at all uses `--read-only` (below). A body
-  due for purging is listed as
+  `--no-mark` to skip marking and purging. Ordinary `--no-mark` reads,
+  including unnamed waits, neither create nor upgrade the store. A named
+  `msg wait --watch <name>` takes a lease and can create or upgrade the
+  store. With `msg inbox --no-mark --lease-requests`, a stale request
+  can still open a writer to send a reminder. Use `--read-only` (below)
+  to forbid store writes. A body due for purging is listed as
   `purged`, by the same rule the purge uses (past its TTL, past its ack
   grace, or once a human's hold is over), so the listing matches what a
   marking read would show. The next marking read, ack or send deletes it.
@@ -1177,6 +1186,21 @@ turn orders the mail it loaded in memory and picks its one conversation
 from it; a digest turn picks none and sends what it read from every page,
 grouped, as far as its budget allows (see [mail
 order](#waking-agents-agents-up-and-the-turn-policy)).
+
+### Filesystem locking and WAL snapshots
+
+Keep the repository's Git directory on a local disk with known POSIX
+locking. On a filesystem not known to be local, the probe refuses a
+WAL store with `coord.store_not_local` even when both side files exist.
+This blocks writes, the schema 9 to 10 upgrade, ordinary reports such as
+`status` and local `holds` checks. Starting a supervisor cannot resolve
+the locking issue. A writable open of a rollback-mode store can succeed
+with a warning before subsequent opens encounter the WAL header.
+
+Strict non-snapshot reads such as `status --read-only` open the store
+read-only without checking locality. Snapshot reads such as
+`channel list --read-only` and `msg digest --read-only` still check.
+Event and mail waits stop if they encounter `coord.store_not_local`.
 
 ### Reading with `--read-only`
 
@@ -1231,13 +1255,9 @@ mdkg --read-only msg thread <id> --json
   them; `mdkg index status` without the flag brings it up to date. With
   no index kept, or one a process has open, `search` builds one in memory
   for the read and keeps nothing.
-- Only these reads run with it: `status`, `show`, `list`, `search`, `goal
-  next`, `msg inbox`, `msg wait`, `msg thread`, `context show`, `entry
-  standing`, `main contains`, `main receipt`, `main wave --dry-run`,
-  `agents status`, `holds --actor`, `msg pending`, `msg answered` and
-  `msg digest`. (The refusal's own list leaves out the last five, which
-  run all the same.) Every
-  other command, `mcp` and `serve` included, is refused with
+- The [global options](commands.md#mdkg) list the commands that accept
+  `--read-only` and their restrictions. Every other command, including
+  `mcp` and `serve`, is refused with
   `store.read_only` (exit 1) before it runs, so nothing else can change the
   store, the graph or git under the flag. Run those without `--read-only`.
 - A read that finds the store needs an upgrade or crash recovery is refused
@@ -1893,7 +1913,8 @@ turn; a synthesized `turn.ended`'s resumes with the next turn), a `time`, a
 | `tool.started` | `{class, name, call_id, summary}`; `class` is `edit`, `shell`, `read`, `mcp` or `other`; `call_id` is the harness's own id for the call (Claude's `tool_use` id; OpenCode's `callID`, else its tool part's `id`), or null |
 | `tool.ended` | `{class, name, call_id, ok}`: within one turn, a non-null `call_id` names the `tool.started` it ends; with a null one the pairing is unknown |
 | `usage` | `{input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, cost_usd, session_cost_usd, session_total_tokens, session_id, breakdown, limit, limit_reason}`: this turn's own tokens and cost beside the session's running totals and id (see below) |
-| `status`, `error` | `{text}`, harness notices; a stderr line is a `status` |
+| `status` (Claude or OpenCode stderr) | `{text, source, class, kind?, level?, bytes, line}` for each nonblank line |
+| Other `status` events and `error` | `{text}`, harness or launcher notices |
 | `turn.ended` | `{outcome}`, plus `output_gone: true` when its journal was purged first |
 | `agent.state` | `{state}`, on an agent follow only; `turn` and `seq` are null |
 | `native` | `{harness, event}`, a native event no mapping covers; only with `--native` |
@@ -1905,6 +1926,14 @@ gives text, tool parts and usage summed over its steps; Codex runs without
 footer as `usage`, and its `-o` reply as `text` once the harness exits,
 with no tool events. Output text is the agent's, untrusted, and on an
 API-key turn the redacted text the launcher wrote.
+
+For Claude and OpenCode stderr, `source` is `stderr` and `text` is a fixed
+sentence for the line's `class`. Only the turn's local `.stderr` file
+contains the line's words. Use `line` to find them, counting from 1 and
+including blank lines. `bytes` counts UTF-8 bytes after lossy decoding
+and removal of trailing carriage returns. A `runtime_warning` includes
+`kind` only for a recognized Node.js warning name. A `harness_log`
+includes its `level` (`DEBUG`, `INFO`, `WARN` or `ERROR`).
 
 A `usage` event's tokens and `cost_usd` are the turn's own. Claude's
 `total_cost_usd` and Codex's `tokens used` are their session's running

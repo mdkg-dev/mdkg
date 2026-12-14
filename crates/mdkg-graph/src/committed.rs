@@ -250,22 +250,30 @@ fn load(
             .filter(|path| !crate::discovery::is_core_page(path))
             .filter_map(|path| files.get(path)),
     )?;
-    let index = index::build_from(Path::new(""), &config, &schemas, &documents, |path| {
-        // Machine-local work is read from its folder (absolute paths);
-        // everything else from the commit.
-        if path.is_absolute() {
-            return std::fs::read_to_string(path).map_err(|e| {
-                GraphError::failure(
-                    Code::IoReadFailed,
-                    format!("failed to read {}: {e}", path.display()),
-                )
-            });
-        }
-        let entry = files
-            .get(path)
-            .ok_or_else(|| invalid("missing captured document"))?;
-        Ok(String::from_utf8_lossy(bodies.get(&entry.oid)?).into_owned())
-    })?;
+    let allow_missing_scope_refs = strict.is_none();
+    let index = index::build_from_with(
+        Path::new(""),
+        &config,
+        &schemas,
+        &documents,
+        allow_missing_scope_refs,
+        |path| {
+            // Machine-local work is read from its folder (absolute paths);
+            // everything else from the commit.
+            if path.is_absolute() {
+                return std::fs::read_to_string(path).map_err(|e| {
+                    GraphError::failure(
+                        Code::IoReadFailed,
+                        format!("failed to read {}: {e}", path.display()),
+                    )
+                });
+            }
+            let entry = files
+                .get(path)
+                .ok_or_else(|| invalid("missing captured document"))?;
+            Ok(String::from_utf8_lossy(bodies.get(&entry.oid)?).into_owned())
+        },
+    )?;
     Ok(Snapshot { config, index })
 }
 

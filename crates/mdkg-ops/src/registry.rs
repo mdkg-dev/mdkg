@@ -202,6 +202,18 @@ pub struct Contract {
     pub required: &'static [&'static str],
     /// Its `readOnlyHint`.
     pub read_only: bool,
+    /// Its `destructiveHint`: whether a call may overwrite, rewrite,
+    /// remove or retire what's there (a file, a ref, a record's state,
+    /// another holder's lease, mail it acks). False for a read, and for a
+    /// write that only adds records or advances the caller's own
+    /// bookkeeping (a renewal, a touch).
+    pub destructive: bool,
+    /// The untrusted-data notice ahead of its results, for a tool whose
+    /// results can carry text, names or paths other people or agents
+    /// wrote; `None` for one whose results are mdkg's own words or the
+    /// caller's own input. A mail tool's notice names the writers it
+    /// found instead, and falls back to this one.
+    pub notice: Option<&'static str>,
     /// Results carry messages from other agents, labelled untrusted.
     pub mail: bool,
     /// An argument the tool doesn't require, given as JSON `null`, is
@@ -683,9 +695,9 @@ pub fn check(ops: &[OpSpec]) -> Vec<String> {
         if op.scope == Scope::Folder && op.http.is_some() {
             broken.push(format!("{n}: a folder row has no HTTP route"));
         }
-        // A folder row's trust is installed around its handler (DECISION 3
-        // of the folder scope, 2026-11-14); a subscription reads after its
-        // opening returns, outside that scope, so no folder row streams.
+        // Folder trust lasts only while the handler runs. A subscription
+        // would keep reading after the handler returns, so folder operations
+        // cannot stream.
         if op.scope == Scope::Folder && (op.kind == Kind::Stream || op.stream.is_some()) {
             broken.push(format!("{n}: a folder row doesn't stream"));
         }
@@ -697,6 +709,22 @@ pub fn check(ops: &[OpSpec]) -> Vec<String> {
             broken.push(format!(
                 "{n}: generated schemas need one MCP tool and a handler"
             ));
+        }
+        for tool in op.mcp {
+            let (t, c) = (tool.name, &tool.contract);
+            // A read changes nothing, so it destroys nothing.
+            if c.read_only && c.destructive {
+                broken.push(format!("{n}: {t} is read-only and destructive"));
+            }
+            // One notice per tool: a generated tool's structured reply
+            // declares the one its contract frames results with.
+            if let Some(schemas) = op.mcp_schemas
+                && schemas.notice != c.notice
+            {
+                broken.push(format!(
+                    "{n}: {t}'s notice differs from its generated schema's"
+                ));
+            }
         }
         match op.kind {
             Kind::Read | Kind::Stream if op.keyed != Keyed::Meaningless => {
@@ -882,6 +910,8 @@ mod tests {
                 args: &[],
                 required: &[],
                 read_only: true,
+                destructive: false,
+                notice: None,
                 mail: false,
                 null_omits: false,
             },
@@ -1211,6 +1241,57 @@ mod tests {
                 .iter()
                 .any(|b| b.contains("with no actor"))
         );
+    }
+
+    /// A read-only tool destroys nothing, and a generated tool frames its
+    /// results with the one notice its structured reply declares.
+    #[test]
+    fn a_tool_s_hints_and_notice_agree() {
+        const DESTRUCTIVE_READ: Tool = Tool {
+            contract: Contract {
+                destructive: true,
+                ..test_tool("lease_list").contract
+            },
+            ..test_tool("lease_list")
+        };
+        let read = OpSpec {
+            mcp: &[DESTRUCTIVE_READ],
+            ..op("lease.list", Kind::Read, Keyed::Meaningless, None)
+        };
+        assert_eq!(
+            check(&[read]),
+            ["lease.list: lease_list is read-only and destructive"]
+        );
+        fn generate(_: &str) -> (serde_json::Value, serde_json::Value) {
+            (serde_json::Value::Null, serde_json::Value::Null)
+        }
+        const SCHEMAS: McpSchemas = McpSchemas {
+            generate,
+            notice: Some("UNTRUSTED DATA: n"),
+        };
+        let handler = Handler(|_, _, _| unreachable!("never run"));
+        let generated = OpSpec {
+            mcp: &[const { test_tool("lease_list") }],
+            mcp_schemas: Some(&SCHEMAS),
+            handler: Some(handler),
+            ..op("lease.list", Kind::Read, Keyed::Meaningless, None)
+        };
+        assert_eq!(
+            check(&[generated]),
+            ["lease.list: lease_list's notice differs from its generated schema's"]
+        );
+        const FRAMED: Tool = Tool {
+            contract: Contract {
+                notice: Some("UNTRUSTED DATA: n"),
+                ..test_tool("lease_list").contract
+            },
+            ..test_tool("lease_list")
+        };
+        let framed = OpSpec {
+            mcp: &[FRAMED],
+            ..generated
+        };
+        assert_eq!(check(&[framed]), Vec::<String>::new());
     }
 
     /// A folder row runs with no graph opened, so it has no HTTP route (a

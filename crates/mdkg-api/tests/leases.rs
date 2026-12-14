@@ -158,7 +158,7 @@ static PROBE_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
     });
 
 /// [`probe`]'s row, registered as a host registers its launcher's
-/// operations: `Call::run` runs only a registry row (TYPEDPRIVATE F1).
+/// operations: `Call::run` runs only a registry row.
 fn probe_op() -> &'static mdkg_api::OpSpec {
     &PROBE_OPS[0]
 }
@@ -371,7 +371,7 @@ fn a_session_bound_lease_is_released_or_claimed_again_only_by_its_session() {
     assert_eq!(held["session"], a.as_str(), "{held}");
 
     // The journal as it stands: no refusal below records anything, so
-    // every build replays it the same (review 1 F4).
+    // every build replays it the same.
     let journal = || {
         mdkg_git::with_worktree_trust(&Default::default(), || {
             let store = Repo::open(&fx.0, None, None)
@@ -395,14 +395,14 @@ fn a_session_bound_lease_is_released_or_claimed_again_only_by_its_session() {
         "lease.claim",
         json!({"target": "src/a.rs", "new": true}),
     ));
-    // Naming A as the holder doesn't make B's call A's (review 1 F3): the
+    // Naming A as the holder doesn't make B's call A's: the
     // caller's session comes from the call, never from the request.
     refused(&run(
         Some(&b),
         "lease.claim",
         json!({"target": "src/a.rs", "new": true, "session": a}),
     ));
-    // B can't end, park or resume A, which would move A's leases (F2).
+    // B can't end, park or resume A, which would move A's leases.
     for (to, reason) in [
         ("done", "merge_ready"),
         ("waiting", "review"),
@@ -471,7 +471,7 @@ fn a_session_bound_lease_is_released_or_claimed_again_only_by_its_session() {
     assert_eq!(released["lease"]["status"], "released", "{released}");
 }
 
-/// LEASECLEAN R1: the edit guard's read, `lease.holds` on a held path
+/// The edit guard's read, `lease.holds` on a held path
 /// (its strict clean test included), and a clean release past the
 /// lease's first quarter, start no process on a plain checkout: no `git
 /// status`, no `ls-files` and no hook-config read.
@@ -696,13 +696,12 @@ fn the_checkout_export_answers_through_mdkg_api_only() {
     ));
 }
 
-/// R5 and R3 at the export's scale (review 1 F17): exactly the default
+/// At the export's scale, exactly the default
 /// 10,000 changed paths are answered, each once, and one more refuses as
 /// `budget_names`, never a partial list. A repository whose leases a lease
 /// authority holds refuses as `leases_delegated` before anything would
-/// start it (review 1 F3). A name that isn't UTF-8, where the filesystem
-/// takes one, refuses as `name_not_utf8` instead of merging into another
-/// (review 1 F6).
+/// start it. A name that isn't UTF-8, where the filesystem
+/// takes one, refuses as `name_not_utf8` instead of merging into another.
 #[test]
 fn the_audit_answers_its_whole_budget_and_refuses_past_it() {
     let fx = Fixture::new();
@@ -781,8 +780,8 @@ fn the_audit_answers_its_whole_budget_and_refuses_past_it() {
     }
 }
 
-/// One folder lease covering several changed paths (review V2 F18,
-/// FOLDERLEASE): the audit answers each held with no process started, and
+/// One folder lease covering several changed paths: the audit answers
+/// each held with no process started, and
 /// reads the folder once. A graph's config untracked in the folder makes
 /// the lease one no claim would be granted now, as `git ls-files --others
 /// --exclude-standard` lists it: every path in it is unheld.
@@ -909,7 +908,7 @@ fn claimed_folder(target: &str, before_claim: impl FnOnce(&Path)) -> (Fixture, R
 /// A folder lease's folder is read under the audit's own budget, never the
 /// default's: a change 70 folders down is answered at a depth of 70 with no
 /// process started, and refused, typed, one folder short of it, with still
-/// none started (1a04 review V3 F18).
+/// none started.
 #[test]
 fn a_folder_lease_is_read_under_the_audits_depth() {
     let (fx, claimed) = claimed_folder("src", |_| {});
@@ -1021,7 +1020,7 @@ fn a_folder_claim_sees_a_nested_repository_in_its_case_checks() {
 }
 
 /// A case-only rename staged inside the folder refuses its claim, as the
-/// git listing did (1a04 review V3 F23). Where the file system tells the
+/// git listing did. Where the file system tells the
 /// two spellings apart the rename isn't case-only to it, so the check is
 /// on a folder that folds case.
 #[test]

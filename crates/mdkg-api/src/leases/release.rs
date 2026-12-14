@@ -245,7 +245,7 @@ fn single(
             _ => local(&repo, inputs, which, notices),
         };
     };
-    // A lease id, or a node (by any handle claim takes: RC1 audit U1)
+    // A lease id, or a node (by any handle claim takes)
     // or a path. A name shaped like a lease id, an authority's
     // `lease-remote-1` included, is read exactly, so no title can
     // shadow it; a handle naming several nodes refuses (exit 7).

@@ -678,7 +678,7 @@ pub(crate) mod tests {
             ),
             "another config environment"
         );
-        // Another repository's folder (F9): its files stamp as they did.
+        // Another repository's folder: its files stamp as they did.
         let other = scratch.join("other");
         std::fs::create_dir_all(other.join("home")).unwrap();
         crate::test_git::init(&other, "main");

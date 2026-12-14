@@ -5,7 +5,8 @@ use super::opening::{open, second_finding};
 use super::rounds::complete_round;
 use super::rows::{load_all, update};
 use super::{
-    Change, Class, Entry, EntryError, Env, Kind, New, ReviewImportEvidence, Verdict, ms, reply,
+    Change, Class, Entry, EntryError, Env, Kind, New, RequirementKey, ReviewImportEvidence,
+    Verdict, ms, reply,
 };
 use crate::ledger::NodeLink;
 use rusqlite::{Connection, params};
@@ -15,8 +16,8 @@ use serde_json::{Map, Value, json};
 #[derive(Debug, Clone, Copy)]
 pub struct Settle<'a> {
     pub node: &'a NodeLink,
-    /// The `R<n>` ids of the node's `# Requirements`.
-    pub requirements: &'a [String],
+    /// The active requirements of the revision being settled.
+    pub requirements: &'a [RequirementKey],
     /// The HEAD the gate checks, a full SHA.
     pub at: &'a str,
     /// The digest of the node file's [`node_revision_text`](super::section::node_revision_text).
@@ -107,23 +108,30 @@ pub fn settle_in(
             })
         })
         .collect();
-    let mut ids: Vec<&str> = settle.requirements.iter().map(String::as_str).collect();
-    for e in entries.iter().filter(|e| e.kind == Kind::Req) {
-        if !ids.contains(&e.id.as_str()) {
-            ids.push(&e.id);
-        }
-    }
-    let requirements: Vec<Value> = ids
-        .into_iter()
-        .map(|id| {
-            let e = entries.iter().find(|e| e.kind == Kind::Req && e.id == id);
+    let mut requirements: Vec<Value> = settle
+        .requirements
+        .iter()
+        .map(|r| {
+            let e = entries.iter().find(|e| r.matches(e));
             json!({
-                "id": id,
+                "id": r.id,
+                "requirement_digest": r.digest,
                 "state": e.map_or("unverified", |e| e.state.as_str()),
                 "sha": e.and_then(|e| e.get_str("at").or_else(|| e.verified_sha())),
             })
         })
         .collect();
+    for e in &entries {
+        if let Some(status) = e.historical_status(settle.requirements) {
+            requirements.push(json!({
+                "id": e.id,
+                "status": status,
+                "state": e.state,
+                "requirement_digest": e.requirement_digest(),
+                "sha": e.get_str("at").or_else(|| e.verified_sha()),
+            }));
+        }
+    }
     let mut body = Map::new();
     body.insert("node".into(), settle.node.id.clone().into());
     body.insert("upto".into(), upto.into());

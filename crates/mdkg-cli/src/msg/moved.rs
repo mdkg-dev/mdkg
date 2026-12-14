@@ -626,7 +626,7 @@ mod tests {
         assert_eq!(super::report_mark(report), Some(69));
     }
 
-    /// Review 1 F3: a body file's path that isn't UTF-8 is refused, never
+    /// A body file's path that isn't UTF-8 is refused, never
     /// changed into another path.
     #[cfg(unix)]
     #[test]

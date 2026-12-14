@@ -330,8 +330,8 @@ pub fn gather(
         foreign,
         workspaces: cfg.workspaces.iter().map(|w| w.alias.clone()).collect(),
         subgraphs: children,
-        // The graph's own root, which install and doctor read them from
-        // (review of 6af00f9): a nested graph has its own.
+        // Install and doctor read them from the graph's own root, so a nested
+        // graph has its own.
         projections: call
             .inputs
             .migration_projections

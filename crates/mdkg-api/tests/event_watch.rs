@@ -693,7 +693,7 @@ fn hold_lock(path: &Path) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Send
     (holder, release)
 }
 
-/// R6 F3: a named watch re-armed while a writer holds the store's lock
+/// A named watch re-armed while a writer holds the store's lock
 /// past a read's own wait (5 s), so its preflight is busy, waits for the
 /// writer instead of refusing, and resumes after its kept position: what
 /// came while it was down, once.
@@ -723,7 +723,7 @@ fn a_named_watch_rearmed_under_a_held_lock_resumes_after_its_kept_position() {
     assert_eq!(messages(&drain(&mut sub, IDLE)), ["m2", "m3"]);
 }
 
-/// R6 F9: a named re-arm cancelled, or past its deadline, before it arms
+/// A named re-arm cancelled, or past its deadline, before it arms
 /// answers `api.draining` and keeps nothing, its `after` included; so does
 /// one whose preflight meets a held lock until its deadline.
 #[test]
@@ -786,7 +786,7 @@ fn a_named_rearm_stopped_before_arming_keeps_nothing_and_answers_draining() {
     assert_eq!(kept(), before);
 }
 
-/// R6 F4, F6: a one-second wait under a writer holding the store's lock
+/// A one-second wait under a writer holding the store's lock
 /// answers no event by about its deadline, from the request's cursor,
 /// with no idle-WAL note: the store's waits end at the caller's deadline.
 #[test]
@@ -1039,7 +1039,7 @@ fn head(event: &StreamEvent) -> Option<String> {
     event.data["head"].as_str().map(str::to_owned)
 }
 
-/// R1 (review 1, F1): a watch that selects the head's moves gets one
+/// A watch that selects the head's moves gets one
 /// event naming the head it starts from (null while it names no commit)
 /// and one at each move, found by the ref's folder watch with no store
 /// write and no timer; one that leaves them out gets none.
@@ -1217,7 +1217,7 @@ fn events_wait_queue_filter_delivers_the_next_queue_commit_for_the_agent() {
     assert_eq!(data.cursor.as_deref(), Some(event.cursor.as_str()));
 }
 
-/// K3 R3: `events.wait` blocks until the first event for the agent after
+/// `events.wait` blocks until the first event for the agent after
 /// its cursor, here a queue item enqueued for it while it waits, past
 /// another agent's item and mail, and answers it with the cursor to wait
 /// from next; mail to the agent's mailbox wakes it too.
@@ -1295,7 +1295,7 @@ fn a_wait_that_times_out_answers_no_event() {
     assert_eq!(empty.failure, Some(ErrorKind::Usage));
 }
 
-/// K3 review 1 F2: the interface's cancel (serve's client gone, MCP's
+/// The interface's cancel (serve's client gone, MCP's
 /// cancel) is an event: an idle cancellable wait takes no timed look at
 /// the flag while it waits, and the cancel's ring stops it at once,
 /// answering `api.draining`.
@@ -1450,8 +1450,12 @@ fn check_inbox_cancellation(case: &str, bell: InboxBell, cancel: InboxCancel) {
             inputs,
         )
         .unwrap();
-    let before = wake::health();
     let store = fx.store();
+    // B7's R1: a no-mark wait reuses an existing doorbell folder and never
+    // makes one, so make it here as a writable waiter leaves it. Arming
+    // without waiting leaves `wake::health` alone.
+    drop(wake::Waiter::arm_for(&store, None));
+    let before = wake::health();
     let canceller = std::thread::spawn(move || {
         let start = Instant::now();
         let armed = loop {
@@ -1514,7 +1518,7 @@ fn check_inbox_cancellation(case: &str, bell: InboxBell, cancel: InboxCancel) {
     );
 }
 
-/// K3 review 1 F1: a backlog the selection leaves out, longer than a page
+/// A backlog the selection leaves out, longer than a page
 /// (256 records), doesn't hold a wait back. A wait of no time answers no
 /// event with the cursor past what it read, so the next one reads on and
 /// finds the match after 300 others, within two calls.

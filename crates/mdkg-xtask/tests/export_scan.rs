@@ -602,3 +602,485 @@ fn broken_local_link_diagnostic_omits_raw_destination_and_query_secrets() {
         "diagnostic leaked query secret: {refused}"
     );
 }
+
+/// A checkout of this repository's shape at `top`, holding `files`,
+/// committed in process (no git started); returns HEAD.
+fn fixture_checkout(top: &Path, files: &[(&str, &[u8])]) -> String {
+    use std::os::fd::AsFd as _;
+    for (path, bytes) in files {
+        let at = top.join(path);
+        std::fs::create_dir_all(at.parent().expect("parent folder")).expect("create folder");
+        std::fs::write(at, bytes).expect("write file");
+    }
+    let fd = std::fs::File::open(top).expect("open the checkout");
+    let mut fresh = mdkg_git::commit::fresh::init(top, fd.as_fd()).expect("init");
+    let mut sorted: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+    sorted.sort_unstable();
+    for path in sorted {
+        let full = top.join(path);
+        let stat = rustix::fs::lstat(&full).expect("stat");
+        let bytes = std::fs::read(&full).expect("read");
+        fresh
+            .add(path.as_bytes(), false, &bytes, &stat)
+            .expect("stage");
+    }
+    let ident = mdkg_git::plumbing::Ident {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        offset_minutes: 0,
+        reflog_seconds: None,
+    };
+    fresh
+        .commit(&ident, 1_750_000_000, "fixture\n")
+        .expect("commit")
+}
+
+#[test]
+fn cli_export_check_receipt_form_checks_a_pinned_export_with_the_heads_rules() {
+    use mdkg_api::export_receipt::{Limits, Receipt, digest};
+    let xtask = env!("CARGO_BIN_EXE_mdkg-xtask");
+    let pinned: &[u8] = b"\x30\x82\x00\x01\xff";
+    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(pinned)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let rules = format!(
+        "[[rule]]\nid = \"synthetic\"\nkind = \"exact\"\npattern = \"zorblax\"\ncase_insensitive = true\nnormalize_escapes = true\n\n[[binary_fixture]]\npath = \"data/fixture.bin\"\nsha256 = \"{sha}\"\nreason = \"fixture\"\n"
+    );
+    let world = Scratch::new("cli-receipt");
+    let outer = world.path().join("o");
+    let head = fixture_checkout(
+        &outer,
+        &[
+            ("crates/mdkg-xtask/Cargo.toml", b"[package]\n"),
+            ("scripts/rules.toml", rules.as_bytes()),
+        ],
+    );
+    let export = world.path().join("x");
+    write_case(
+        &export,
+        &Case {
+            name: "pinned",
+            expected_exit: 0,
+            files: &[("README.md", &["See [guide](docs/guide.md).\n"])],
+            links: &[],
+        },
+    );
+    std::fs::create_dir_all(export.join("data")).expect("mkdir");
+    std::fs::write(export.join("data/fixture.bin"), pinned).expect("write pinned");
+    let profile = world.path().join("machine.json");
+    std::fs::write(&profile, "{}").expect("write profile");
+    let receipt = world.path().join("receipt.json");
+    let tree = digest(&export, &Limits::default()).expect("digest");
+    let json = Receipt::new(&head, &tree.hex).expect("receipt").to_json();
+    std::fs::write(&receipt, json).expect("write receipt");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(xtask)
+            .current_dir(&outer)
+            .env("MDKG_MACHINE_PROFILE", &profile)
+            .arg("export-check")
+            .args(args)
+            .output()
+            .expect("run export-check")
+    };
+
+    // The room's line: the head's rules file, relative to the worktree.
+    let passed = run(&[
+        "--rules".as_ref(),
+        "scripts/rules.toml".as_ref(),
+        "--receipt".as_ref(),
+        receipt.as_os_str(),
+        export.as_os_str(),
+    ]);
+    assert!(passed.status.success(), "{passed:?}");
+    let stdout = String::from_utf8_lossy(&passed.stdout);
+    assert!(
+        stdout.contains(&head) && stdout.contains(&tree.hex),
+        "{stdout}"
+    );
+
+    // The public export alone refuses the pinned binary.
+    let alone = run(&[
+        "--receipt".as_ref(),
+        receipt.as_os_str(),
+        export.as_os_str(),
+    ]);
+    assert_eq!(alone.status.code(), Some(1), "{alone:?}");
+    let stderr = String::from_utf8_lossy(&alone.stderr);
+    assert!(
+        stderr.contains("data/fixture.bin: binary or non-UTF-8"),
+        "{stderr}"
+    );
+
+    // A missing receipt is refused before any scan (exit 10), and the
+    // form without OUT is a usage error.
+    let missing = world.path().join("none.json");
+    let refused = run(&[
+        "--rules".as_ref(),
+        "scripts/rules.toml".as_ref(),
+        "--receipt".as_ref(),
+        missing.as_os_str(),
+        export.as_os_str(),
+    ]);
+    assert_eq!(refused.status.code(), Some(10), "{refused:?}");
+    let usage = run(&["--receipt".as_ref(), receipt.as_os_str()]);
+    assert_eq!(usage.status.code(), Some(2), "{usage:?}");
+}
+
+/// Runs `cmd` with a timeout so a FIFO open that blocks fails the test cleanly
+/// instead of hanging the suite.
+fn run_with_timeout(mut cmd: Command, timeout: std::time::Duration) -> std::process::Output {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn export-check");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("command blocked past {timeout:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_end(&mut stdout);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_end(&mut stderr);
+    }
+    std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+#[test]
+fn cli_export_check_receipt_validates_receipt_and_head_before_rules_and_rejects_special_rules() {
+    use mdkg_api::export_receipt::{Limits, Receipt, digest};
+    let xtask = env!("CARGO_BIN_EXE_mdkg-xtask");
+    let world = Scratch::new("cli-receipt-f1");
+    let outer = world.path().join("o");
+    let valid_rules = "[[rule]]\nid = \"synthetic\"\nkind = \"exact\"\npattern = \"zorblax\"\ncase_insensitive = true\nnormalize_escapes = true\n";
+    let head = fixture_checkout(
+        &outer,
+        &[
+            ("crates/mdkg-xtask/Cargo.toml", b"[package]\n"),
+            ("scripts/rules.toml", valid_rules.as_bytes()),
+        ],
+    );
+    let export = world.path().join("x");
+    write_case(
+        &export,
+        &Case {
+            name: "clean",
+            expected_exit: 0,
+            files: &[("README.md", &["See [guide](docs/guide.md).\n"])],
+            links: &[],
+        },
+    );
+    let profile = world.path().join("machine.json");
+    std::fs::write(&profile, "{}").expect("write profile");
+    let receipt = world.path().join("receipt.json");
+    let tree = digest(&export, &Limits::default()).expect("digest");
+    std::fs::write(
+        &receipt,
+        Receipt::new(&head, &tree.hex).expect("receipt").to_json(),
+    )
+    .expect("write receipt");
+
+    let broken_rules = world.path().join("broken.toml");
+    std::fs::write(&broken_rules, "not valid toml = [\n").expect("write broken");
+    let missing_rules = world.path().join("missing.toml");
+    let fifo_rules = world.path().join("rules.fifo");
+    let made = Command::new("mkfifo")
+        .arg(&fifo_rules)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success(), "mkfifo failed");
+    let link_rules = world.path().join("rules.link");
+    std::os::unix::fs::symlink(outer.join("scripts/rules.toml"), &link_rules).expect("symlink");
+    let oversized_rules = world.path().join("oversized.toml");
+    std::fs::write(&oversized_rules, vec![b'#'; (1 << 20) + 64]).expect("write oversized");
+
+    let run = |rules: &Path, rcpt: &Path| {
+        let mut cmd = Command::new(xtask);
+        cmd.current_dir(&outer)
+            .env("MDKG_MACHINE_PROFILE", &profile)
+            .args(["export-check", "--rules"])
+            .arg(rules)
+            .arg("--receipt")
+            .arg(rcpt)
+            .arg(&export);
+        run_with_timeout(cmd, std::time::Duration::from_secs(5))
+    };
+
+    // 1. Receipt refusal (exit 10, 11, 12) must beat missing/broken/FIFO rules (NOT exit 1 or hang).
+    let missing_receipt = world.path().join("no-receipt.json");
+    let invalid_receipt = world.path().join("bad-receipt.json");
+    std::fs::write(&invalid_receipt, "{not json").expect("write invalid receipt");
+    let schema_receipt = world.path().join("v2-receipt.json");
+    std::fs::write(
+        &schema_receipt,
+        r#"{"schema":"mdkg.export.receipt.v2","anything":1}"#,
+    )
+    .expect("write v2 receipt");
+    let wrong_head_receipt = world.path().join("wrong-head.json");
+    std::fs::write(
+        &wrong_head_receipt,
+        Receipt::new(&"0".repeat(40), &tree.hex)
+            .expect("wrong head receipt")
+            .to_json(),
+    )
+    .expect("write wrong head");
+
+    for (label, rules_path) in [
+        ("missing rules", missing_rules.as_path()),
+        ("broken rules", broken_rules.as_path()),
+        ("fifo rules", fifo_rules.as_path()),
+        ("symlink rules", link_rules.as_path()),
+        ("oversized rules", oversized_rules.as_path()),
+    ] {
+        assert_eq!(
+            run(rules_path, &missing_receipt).status.code(),
+            Some(10),
+            "{label} with missing receipt must exit 10"
+        );
+        assert_eq!(
+            run(rules_path, &invalid_receipt).status.code(),
+            Some(11),
+            "{label} with invalid receipt must exit 11"
+        );
+        assert_eq!(
+            run(rules_path, &schema_receipt).status.code(),
+            Some(12),
+            "{label} with unsupported schema receipt must exit 12"
+        );
+        assert_eq!(
+            run(rules_path, &wrong_head_receipt).status.code(),
+            Some(13),
+            "{label} with wrong-HEAD receipt must exit 13"
+        );
+    }
+
+    // 2. Dirty checkout (exit 13) must beat bad/missing/FIFO rules (NOT exit 1).
+    let dirty_file = outer.join("untracked.txt");
+    std::fs::write(&dirty_file, "dirty\n").expect("write dirty");
+    for (label, rules_path) in [
+        ("missing rules", missing_rules.as_path()),
+        ("broken rules", broken_rules.as_path()),
+        ("fifo rules", fifo_rules.as_path()),
+    ] {
+        let out = run(rules_path, &receipt);
+        assert_eq!(
+            out.status.code(),
+            Some(13),
+            "{label} on dirty checkout must exit 13: {out:?}"
+        );
+    }
+    std::fs::remove_file(&dirty_file).expect("clean dirty");
+
+    // 3. With valid receipt + HEAD, FIFO/symlink/oversized rules fail cleanly (exit 1) without blocking.
+    for (label, rules_path, want) in [
+        ("fifo", fifo_rules.as_path(), "not a regular file"),
+        ("symlink", link_rules.as_path(), "symbolic link"),
+        ("oversized", oversized_rules.as_path(), "over"),
+    ] {
+        let out = run(rules_path, &receipt);
+        assert_eq!(out.status.code(), Some(1), "{label} receipted: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(want), "{label}: {stderr}");
+
+        // Non-receipt export-check also refuses FIFO/symlink/oversized safely without blocking.
+        let mut plain = Command::new(xtask);
+        plain
+            .current_dir(&outer)
+            .args(["export-check", "--rules"])
+            .arg(rules_path)
+            .arg(&export);
+        let plain_out = run_with_timeout(plain, std::time::Duration::from_secs(5));
+        assert_eq!(
+            plain_out.status.code(),
+            Some(1),
+            "{label} plain: {plain_out:?}"
+        );
+        let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
+        assert!(plain_stderr.contains(want), "{label} plain: {plain_stderr}");
+    }
+
+    // 4. Committed oversized rules inside the worktree are also rejected safely.
+    let big_outer = world.path().join("o-big");
+    let big_bytes = vec![b'#'; (1 << 20) + 64];
+    let big_head = fixture_checkout(
+        &big_outer,
+        &[
+            ("crates/mdkg-xtask/Cargo.toml", b"[package]\n"),
+            ("scripts/oversized.toml", &big_bytes),
+        ],
+    );
+    let big_receipt = world.path().join("big-receipt.json");
+    std::fs::write(
+        &big_receipt,
+        Receipt::new(&big_head, &tree.hex)
+            .expect("big receipt")
+            .to_json(),
+    )
+    .expect("write big receipt");
+    let mut big_cmd = Command::new(xtask);
+    big_cmd
+        .current_dir(&big_outer)
+        .env("MDKG_MACHINE_PROFILE", &profile)
+        .args([
+            "export-check",
+            "--rules",
+            "scripts/oversized.toml",
+            "--receipt",
+        ])
+        .arg(&big_receipt)
+        .arg(&export);
+    let big_out = run_with_timeout(big_cmd, std::time::Duration::from_secs(5));
+    assert_eq!(
+        big_out.status.code(),
+        Some(1),
+        "committed oversized: {big_out:?}"
+    );
+    let big_stderr = String::from_utf8_lossy(&big_out.stderr);
+    assert!(
+        big_stderr.contains("leaks.rules_invalid"),
+        "committed oversized: {big_stderr}"
+    );
+}
+
+#[test]
+fn cli_export_check_redacts_sensitive_strings_from_rules_and_receipt_parse_errors() {
+    use mdkg_api::export_receipt::{Limits, Receipt, digest};
+    let xtask = env!("CARGO_BIN_EXE_mdkg-xtask");
+    let world = Scratch::new("cli-redact-f3");
+    let outer = world.path().join("o");
+    let rule_secret = "SYNTH_SECRET_RULE_TOKEN_4242";
+    let receipt_secret = "SYNTH_SECRET_RECEIPT_TOKEN_8484";
+    let bad_rules = format!("[[rule]]\nid = \"s\"\nkind = \"exact\"\npattern = \"{rule_secret}\n");
+    let head = fixture_checkout(
+        &outer,
+        &[
+            ("crates/mdkg-xtask/Cargo.toml", b"[package]\n"),
+            ("scripts/bad-rules.toml", bad_rules.as_bytes()),
+        ],
+    );
+    let export = world.path().join("x");
+    write_case(
+        &export,
+        &Case {
+            name: "clean",
+            expected_exit: 0,
+            files: &[("README.md", &["See [guide](docs/guide.md).\n"])],
+            links: &[],
+        },
+    );
+    let profile = world.path().join("machine.json");
+    std::fs::write(&profile, "{}").expect("write profile");
+    let receipt = world.path().join("receipt.json");
+    let tree = digest(&export, &Limits::default()).expect("digest");
+    std::fs::write(
+        &receipt,
+        Receipt::new(&head, &tree.hex).expect("receipt").to_json(),
+    )
+    .expect("write receipt");
+
+    // 1. Malformed TOML rules (both receipted and plain) must NOT leak the raw TOML line.
+    let receipted_bad_rules = Command::new(xtask)
+        .current_dir(&outer)
+        .env("MDKG_MACHINE_PROFILE", &profile)
+        .args([
+            "export-check",
+            "--rules",
+            "scripts/bad-rules.toml",
+            "--receipt",
+        ])
+        .arg(&receipt)
+        .arg(&export)
+        .output()
+        .expect("run receipted bad rules");
+    assert_eq!(
+        receipted_bad_rules.status.code(),
+        Some(1),
+        "{receipted_bad_rules:?}"
+    );
+    let stderr = String::from_utf8_lossy(&receipted_bad_rules.stderr);
+    assert!(stderr.contains("not TOML at line"), "{stderr}");
+    assert!(
+        !stderr.contains(rule_secret),
+        "receipted rules parse error leaked sensitive string: {stderr}"
+    );
+
+    let plain_bad_rules = Command::new(xtask)
+        .current_dir(&outer)
+        .args(["export-check", "--rules", "scripts/bad-rules.toml"])
+        .arg(&export)
+        .output()
+        .expect("run plain bad rules");
+    assert_eq!(
+        plain_bad_rules.status.code(),
+        Some(1),
+        "{plain_bad_rules:?}"
+    );
+    let stderr = String::from_utf8_lossy(&plain_bad_rules.stderr);
+    assert!(stderr.contains("not TOML at line"), "{stderr}");
+    assert!(
+        !stderr.contains(rule_secret),
+        "plain rules parse error leaked sensitive string: {stderr}"
+    );
+
+    // 2. Malformed receipt JSON (unknown field, wrong type, syntax error, unsupported schema)
+    //    must NOT leak raw input strings to stderr.
+    for (label, content, code) in [
+        (
+            "unknown key",
+            format!(
+                "{{\"schema\":\"mdkg.export.receipt.v1\",\"{receipt_secret}\":1,\"head\":\"{head}\",\"tree_digest\":\"{}\"}}",
+                tree.hex
+            ),
+            11,
+        ),
+        (
+            "wrong type value",
+            format!("{{\"schema\":\"mdkg.export.receipt.v1\",\"head\":[\"{receipt_secret}\"]}}"),
+            11,
+        ),
+        (
+            "syntax error",
+            format!("{{\"schema\":\"mdkg.export.receipt.v1\" {receipt_secret}"),
+            11,
+        ),
+        (
+            "unsupported schema",
+            format!("{{\"schema\":\"{receipt_secret}\"}}"),
+            12,
+        ),
+    ] {
+        std::fs::write(&receipt, &content).expect("write malformed receipt");
+        let out = Command::new(xtask)
+            .current_dir(&outer)
+            .env("MDKG_MACHINE_PROFILE", &profile)
+            .args(["export-check", "--receipt"])
+            .arg(&receipt)
+            .arg(&export)
+            .output()
+            .expect("run malformed receipt");
+        assert_eq!(out.status.code(), Some(code), "{label}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains(receipt_secret),
+            "{label}: receipt error leaked sensitive string: {stderr}"
+        );
+    }
+}

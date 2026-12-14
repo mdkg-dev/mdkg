@@ -48,7 +48,7 @@ pub use refs::{
     FileKind, TreeFile, check_ref_format, commit_of, head, no_commits, ref_exists, rev_verify,
     subtree, symbolic_ref, tree_entry_kind, tree_files,
 };
-pub use status::{Budget, Conversion, Layout, Limit, Refusal};
+pub use status::{Budget, Conversion, DiffIndex, Layout, Limit, Refusal};
 pub use status::{Place, Tracked, committed, tracked, walk, working};
 pub use tracking::{branch_tracked, branch_tracked_in_process};
 

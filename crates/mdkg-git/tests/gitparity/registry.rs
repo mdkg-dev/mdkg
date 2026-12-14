@@ -304,6 +304,15 @@ pub const REGISTRY: &[(&str, Kind)] = &[
     ("source::SourceRepo::has_commit", Parity),
     ("source::SourceRepo::versions", Parity),
     ("source::unified_diff", Not("a text diff")),
+    (
+        "status::DiffIndex::copy_from",
+        Not("copies the active index into a private directory"),
+    ),
+    ("status::DiffIndex::path", Not("the private index path")),
+    (
+        "status::DiffIndex::run",
+        Runs("runs git diff with a private index"),
+    ),
     ("status::tracked", Parity),
     // Its rows were recorded as `status::unlisted`, the loop it replaced,
     // which asked git the same question (worktree.rs `walked`).

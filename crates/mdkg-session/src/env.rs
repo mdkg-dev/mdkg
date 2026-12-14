@@ -2,7 +2,7 @@
 //! process's own, or the set an in-process host gives through its call.
 //! The kernel's call inputs carry it ([`Source`]), and the launcher's
 //! environment filter (mdkg-run's `env::Environment`) reads it; it moved
-//! here from mdkg-run so the kernel names it without the launcher (C16).
+//! here from mdkg-run so the kernel names it without the launcher.
 
 use std::ffi::{OsStr, OsString};
 

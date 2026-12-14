@@ -180,7 +180,7 @@ pub(crate) fn lease_request_report(
         let mut record = lease_record_in(&state, l);
         let to = vec![l.owner.clone()];
         // A path lease its holder has committed and left clean is the
-        // common hold-up (friction 381): the request releases it for its
+        // common hold-up: the request releases it for its
         // holder, and tells the holder once.
         let committed = is_path_lease(l)
             && !is_named_scope(&l.scope)
@@ -266,38 +266,7 @@ pub(crate) fn lease_request_report(
                 }
             }
         }
-        let ask = format!(
-            "If you can, finish or commit what you're doing there and release it \
-             (`{BIN} release <path>`); reply either way."
-        );
-        // Names and the reason are data: the text names neither.
-        let parts = serde_json::json!([
-            {
-                "kind": "text",
-                "text": format!(
-                    "Lease request: another actor needs {}, which your lease {} holds {}. \
-                     The data part says who and why. {ask} \
-                     Once you've committed your work there and left nothing \
-                     uncommitted, the next request releases it for you.",
-                    crate::shown::shown(l.scope.as_str()),
-                    l.id,
-                    blocking_lease_term(l)
-                ),
-            },
-            {
-                "kind": "data",
-                "mediaType": "application/json",
-                "data": {
-                    "kind": "lease_request",
-                    "lease": l.id.to_string(),
-                    "path": l.scope.to_string(),
-                    "requested": plan.scope.to_string(),
-                    "requester": requester,
-                    "reason": reason,
-                    "committed": committed,
-                },
-            },
-        ]);
+        let parts = question_parts(l, &plan.scope, &requester, reason, committed);
         let sent = match crate::mail::send_direct(
             &plan.repo,
             &requester,
@@ -382,6 +351,242 @@ pub(crate) fn lease_request_report(
     });
     report.diagnostics.extend(diagnostics);
     Ok(report)
+}
+
+fn question_parts(
+    lease: &Lease,
+    requested: &mdkg_coord::Scope,
+    requester: &str,
+    reason: &str,
+    committed: bool,
+) -> serde_json::Value {
+    let ask = format!(
+        "If you can, finish or commit what you're doing there and release it \
+         (`{BIN} release <path>`); reply either way."
+    );
+    // Names and the reason are data: the text names neither.
+    serde_json::json!([
+        {
+            "kind": "text",
+            "text": format!(
+                "Lease request: another actor needs {}, which your lease {} holds {}. \
+                 The data part says who and why. {ask} \
+                 Once you've committed your work there and left nothing \
+                 uncommitted, the next request releases it for you.",
+                crate::shown::shown(lease.scope.as_str()),
+                lease.id,
+                blocking_lease_term(lease)
+            ),
+        },
+        {
+            "kind": "data",
+            "mediaType": "application/json",
+            "data": {
+                "kind": "lease_request",
+                "lease": lease.id.to_string(),
+                "path": lease.scope.to_string(),
+                "requested": requested.to_string(),
+                "requester": requester,
+                "reason": reason,
+                "committed": committed,
+            },
+        },
+    ])
+}
+
+/// A clean, committed blocking lease whose holder notice and release can
+/// execute atomically inside a fenced session transition transaction.
+pub(crate) struct PreparedCleanRelease {
+    pub lease: Lease,
+    pub notice: mdkg_coord_sqlite::mail::Outgoing,
+}
+
+/// A blocking lease whose holder must be asked by mail inside a fenced
+/// transaction (because it is uncommitted or cannot be released cleanly).
+pub(crate) struct PreparedAsk {
+    pub lease: Lease,
+    pub question: mdkg_coord_sqlite::mail::Outgoing,
+    pub copy: Option<mdkg_coord_sqlite::mail::Outgoing>,
+}
+
+/// Prepared read-only lease-request actions for a set of blocking leases.
+pub(crate) struct PreparedBlockers {
+    pub ack_grace_days: u32,
+    pub clean_releases: Vec<PreparedCleanRelease>,
+    pub asks: Vec<PreparedAsk>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Inputs for [`prepare_blocker_actions`].
+pub(crate) struct BlockerPrep<'a> {
+    pub repo: &'a super::repo::Repo,
+    pub store: &'a mdkg_coord_sqlite::Store,
+    pub state: &'a mdkg_coord::Coordinator,
+    pub requested: &'a mdkg_coord::Scope,
+    pub requester: &'a str,
+    pub reason: &'a str,
+    pub now: u64,
+}
+
+/// Inspects `blockers` read-only (git worktrees + committed config) and
+/// prepares the exact mail messages and clean-release actions to run inside
+/// a fenced SQLite transaction, writing nothing to the store.
+pub(crate) fn prepare_blocker_actions(
+    prep: &BlockerPrep<'_>,
+    blockers: &[Lease],
+) -> Result<PreparedBlockers, GraphError> {
+    use crate::mail;
+    use mdkg_coord_sqlite::mail::{Outgoing, To};
+    use mdkg_session::mail::NOTICE_KIND;
+
+    let BlockerPrep {
+        repo,
+        store,
+        state,
+        requested,
+        requester,
+        reason,
+        now,
+    } = *prep;
+    let config = repo.committed_config()?;
+    let ack_grace_days = mail::ack_grace_days(&config)?;
+    let retention = mail::retention(&config)?;
+    let human_hold_days = mail::human_hold_days(&config)?;
+    crate::actor::check_actor(requester)?;
+    mail::check_actor_mailbox(requester, true)?;
+    let sender_mailboxes = mail::own_mailboxes(store, requester, now)?;
+
+    let mut diagnostics = Vec::new();
+    let copy_to = match reports_to(repo, requester) {
+        Ok(to) => to,
+        Err(_) => {
+            diagnostics.push(
+                Diagnostic::warning(
+                    Code::ConfigUnreadable,
+                    "your agent definition couldn't be read, so nobody you report to was copied",
+                )
+                .with_hint(format!("`{BIN} doctor` checks the setup")),
+            );
+            None
+        }
+    };
+
+    let mut changes = Changes::default();
+    let mut tops = std::collections::HashMap::new();
+    let mut clean_releases = Vec::new();
+    let mut asks = Vec::new();
+
+    for l in blockers {
+        let committed = is_path_lease(l)
+            && !is_named_scope(&l.scope)
+            && path_state(repo, requester, state, l, now, &mut changes, &mut tops).committed;
+        let context = lease_request_context(&l.id, requester);
+        if committed && clean_in_every_worktree(repo, l, &mut changes) {
+            let notice = (|| -> Result<Outgoing, GraphError> {
+                let parts =
+                    super::engine::released_on_request_parts(l, requested, requester, reason);
+                mail::check_body(&parts)?;
+                mail::check_message_id(&context)?;
+                mail::check_new_mailbox(&l.owner)?;
+                let message_id = super::engine::released_on_request_id(&parts, l);
+                mail::check_message_id(&message_id)?;
+                Ok(Outgoing {
+                    message_id,
+                    context_id: Some(context.clone()),
+                    kind: NOTICE_KIND.to_string(),
+                    sender_mailboxes: sender_mailboxes.clone(),
+                    sender: requester.to_string(),
+                    via: None,
+                    to: To::Mailboxes(vec![l.owner.clone()]),
+                    reference_ids: Vec::new(),
+                    parts,
+                    retention,
+                    human_hold_days,
+                    now_ms: now,
+                })
+            })();
+            match notice {
+                Ok(notice) => {
+                    clean_releases.push(PreparedCleanRelease {
+                        lease: l.clone(),
+                        notice,
+                    });
+                    continue;
+                }
+                Err(e) => {
+                    let mut d = (*e.diagnostic).clone();
+                    d.severity = Severity::Warning;
+                    d.message = format!(
+                        "{} wasn't released on request (its holder's notice couldn't be sent), so its holder was asked: {}",
+                        l.id, d.message
+                    );
+                    diagnostics.push(d);
+                }
+            }
+        }
+        mail::check_new_mailbox(&l.owner)?;
+        mail::check_message_id(&context)?;
+        mail::not_an_import(&context)?;
+        let parts = question_parts(l, requested, requester, reason, committed);
+        mail::check_body(&parts)?;
+        let question = Outgoing {
+            message_id: mail::mint_id(now),
+            context_id: Some(context.clone()),
+            kind: "question".to_string(),
+            sender_mailboxes: sender_mailboxes.clone(),
+            sender: requester.to_string(),
+            via: None,
+            to: To::Mailboxes(vec![l.owner.clone()]),
+            reference_ids: Vec::new(),
+            parts: parts.clone(),
+            retention,
+            human_hold_days,
+            now_ms: now,
+        };
+        let copy = copy_to
+            .as_ref()
+            .filter(|c| **c != l.owner && **c != requester)
+            .and_then(|to| {
+                mail::check_new_mailbox(to).ok()?;
+                let mut copy_parts = parts;
+                if let Some(arr) = copy_parts.as_array_mut() {
+                    arr.insert(
+                        0,
+                        serde_json::json!({
+                            "kind": "text",
+                            "text": "Lease request copy for visibility. The holder was asked directly; the original request follows."
+                        }),
+                    );
+                }
+                mail::check_body(&copy_parts).ok()?;
+                Some(Outgoing {
+                    message_id: mail::mint_id(now),
+                    context_id: Some(context),
+                    kind: NOTICE_KIND.to_string(),
+                    sender_mailboxes: sender_mailboxes.clone(),
+                    sender: requester.to_string(),
+                    via: None,
+                    to: To::Mailboxes(vec![to.clone()]),
+                    reference_ids: Vec::new(),
+                    parts: copy_parts,
+                    retention,
+                    human_hold_days,
+                    now_ms: now,
+                })
+            });
+        asks.push(PreparedAsk {
+            lease: l.clone(),
+            question,
+            copy,
+        });
+    }
+
+    Ok(PreparedBlockers {
+        ack_grace_days,
+        clean_releases,
+        asks,
+        diagnostics,
+    })
 }
 
 /// `lease:<lease id>:<requester>`, kept to what a message id allows: any

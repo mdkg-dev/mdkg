@@ -1426,9 +1426,9 @@ fn read_commands_start_no_git_in(format: &str, include: bool) {
 }
 
 /// `graph changed-paths` finds its repository with no git process where
-/// the config sets `core.worktree` (review V1 F1), and reads a full ref
-/// holding `@` and braces in-process (F2). The CLI's front end and the
-/// worktree trust check answer `core.worktree` in-process too (V2 F3), so
+/// the config sets `core.worktree`, and reads a full ref
+/// holding `@` and braces in-process. The CLI's front end and the
+/// worktree trust check answer `core.worktree` in-process too, so
 /// `changed-paths`, `list` and `graph ready` start no git at all, whether
 /// the setting is absolute or relative to the git folder.
 #[test]
@@ -1934,10 +1934,8 @@ fn a_ref_mode_save_and_its_replay_start_at_most_their_budgets() {
     );
 }
 
-/// A read in a clone whose graph is on a graph ref binds the graph cache
-/// with no git process: when the cache is at the tip, and when it has to
-/// be caught up (here, rebuilt after its manifest is gone, as a clone's
-/// first command builds it).
+/// A report reads the tip without a git process even when the manifest
+/// is missing. Only status refreshes the cache here.
 #[test]
 fn a_ref_mode_read_binds_the_cache_without_git() {
     let s = setup_ref_mode();
@@ -1948,14 +1946,21 @@ fn a_ref_mode_read_binds_the_cache_without_git() {
         .to_owned();
     let manifest = s.0.join("repo/.git/mdkg/graph/cache.json");
     for stale in [false, true] {
-        for args in [&["show", id.as_str()][..], &["list"], &["status"]] {
-            if stale {
-                fs::remove_file(&manifest).expect("manifest");
-            }
+        if stale {
+            fs::remove_file(&manifest).expect("manifest");
+        }
+        let mut warm = !stale;
+        for args in [
+            &["show", id.as_str()][..],
+            &["list"],
+            &["status"],
+            &["list"],
+        ] {
             let (log, value) = observed_with(&s.0, args, &[]);
             assert!(log.is_empty(), "{args:?} (stale: {stale}): {log:#?}");
             assert_eq!(value["ok"], true, "{args:?}: {value}");
-            assert!(manifest.is_file(), "{args:?} left the cache bound");
+            warm |= args[0] == "status";
+            assert_eq!(manifest.is_file(), warm, "{args:?}");
         }
     }
 }

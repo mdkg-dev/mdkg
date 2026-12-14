@@ -15,6 +15,7 @@ use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic};
 use mdkg_git as git;
 use mdkg_ops::Report;
+use mdkg_session::install::apply::lock_undo;
 use mdkg_session::install::{Action, InstallReport, ignore, record};
 use mdkg_session::{Harness, RunError, projection};
 
@@ -61,6 +62,14 @@ pub struct InstallRequest {
     /// The actor the MCP entries install writes start their server as:
     /// `MDKG_ACTOR` in each entry's environment.
     pub mcp_actor: Option<String>,
+}
+
+impl InstallRequest {
+    /// No turn can run through an unsupported root folder. Rolling back
+    /// that registration must remain possible without opening the store.
+    pub fn unbound_rollback(&self, root: &Path) -> bool {
+        self.checkout_mode && !self.undo && mdkg_api::config::root_folder_unsupported(root)
+    }
 }
 
 /// The warning a finished install gives when the config it read has no
@@ -138,11 +147,17 @@ pub fn install(
         mdkg_api::actor::check_mailbox(actor)?;
         mdkg_api::actor::check_actor(actor)?;
     }
+    // Direct callers bypass the CLI's checkout gate. Refuse before moving
+    // stale records, binding the graph or marking the checkout for install.
+    let unbound_rollback = !dry_run && choice.unbound_rollback(root);
+    if !dry_run && !unbound_rollback {
+        mdkg_api::store::preflight_upgrade(root)?;
+    }
     if undo && installs_ref_mode(root, choice) {
         return ref_undo(host, root, actor, dry_run);
     }
     if installs_ref_mode(root, choice) {
-        return ref_install(host, root, actor, choice);
+        return ref_install(host, root, actor, choice, unbound_rollback);
     }
     let repo = (host.open)(root)?;
     // v0.1 installs only where the graph is the worktree's top: elsewhere
@@ -203,19 +218,22 @@ pub fn install(
     let graph =
         mdkg_session::install::worktree::GraphPlan::inspect(&repo.top, &git::main_ref(&repo.top))
             .map_err(graph_error)?;
-    // Validate the entire projection plan before graph setup can create a
-    // checkout or ignore rule. Dry-run planning publishes no projection files.
-    let mut report = crate::install::install_changing_from(
-        &repo.top,
-        &repo.top,
-        &server,
-        &enable,
-        &disable,
-        Some(choice.hooks),
-        true,
-        Some(&dir),
-    )
-    .map_err(graph_error)?;
+    // Apply checks the undo lock and projection plan before graph setup can
+    // create a checkout or ignore rule. A preview validates the same plan.
+    let mut report = {
+        let _held = lock_undo(Some(&dir), dry_run).map_err(graph_error)?;
+        crate::install::install_changing_from(
+            &repo.top,
+            &repo.top,
+            &server,
+            &enable,
+            &disable,
+            Some(choice.hooks),
+            true,
+            Some(&dir),
+        )
+        .map_err(graph_error)?
+    };
     // Check ignore refusals before graph creation can write a branch,
     // worktree registration or ignore line. Dry runs must refuse too.
     let listed = projection::Projections::read(&repo.top).map_err(graph_error)?;
@@ -401,6 +419,7 @@ fn ref_install(
     root: &Path,
     actor: Option<String>,
     choice: &InstallRequest,
+    unbound_rollback: bool,
 ) -> Result<InstallReport, GraphError> {
     projection_changes(choice)?;
     let top = git::toplevel(root).map_err(mdkg_api::store::git_error)?;
@@ -442,22 +461,10 @@ fn ref_install(
     if !choice.checkout_mode && !stale_preview {
         record::check_records(&top, &undo).map_err(graph_error)?;
     }
-    let mut unbound = None;
-    let _turns = if choice.dry_run {
+    let _turns = if choice.dry_run || unbound_rollback {
         None
     } else {
         match held_for_install(host, &top, actor.clone()) {
-            // No command binds a clone whose root graph is registered in
-            // a folder other than `.mdkg`, so no turn runs through it: the
-            // rollback, its way out, goes ahead without them.
-            Err(_) if choice.checkout_mode && mdkg_api::config::root_folder_unsupported(&top) => {
-                unbound = Some(
-                    "no turns were held: no command binds this clone's graph in its \
-                     registered folder"
-                        .to_owned(),
-                );
-                None
-            }
             // The operator may have chosen a conventional ref without a
             // local branch or identity record. Its turns still share the
             // repository's coordinator.
@@ -489,12 +496,17 @@ fn ref_install(
         let notes = setup::checkout_mode(&top, &git::main_ref(&top), choice.dry_run);
         if choice.dry_run {
             (host.bind_read_only)(&top).ok();
-        } else {
+        } else if !unbound_rollback {
             (host.bind)(&top).ok();
         }
         let mut notes = notes?;
         notes.extend(unusable);
-        notes.extend(unbound);
+        if unbound_rollback {
+            notes.push(
+                "no turns were held: no command binds this clone's graph in its registered folder"
+                    .to_owned(),
+            );
+        }
         return Ok(InstallReport {
             changes: Vec::new(),
             notes,
@@ -583,6 +595,7 @@ fn preview_setup_projections(
     let next = listed.with(&enable, &disable);
     let (mut requested, _) =
         crate::install::opted_in(source, top, Some(undo), &next, choice.hooks, &enable);
+    super::hook_files::defer_git_repair(top, &mut requested, choice.hooks, &enable, &disable);
     let professional = setup == setup::Setup::Professional;
     let mut removing = disable;
     if professional {
@@ -789,6 +802,13 @@ fn projections(
         synced = synced.with(&[], &[projection::AGENTS_MD]);
     }
     let mut notes = Vec::new();
+    notes.extend(super::hook_files::defer_git_repair(
+        top,
+        &mut synced,
+        choice.hooks,
+        &enable,
+        &disable,
+    ));
     if !skipped.is_empty() {
         notes.push(crate::install::skipped_note(&skipped));
     }
@@ -938,7 +958,10 @@ fn projections(
     let mut report = if choice.dry_run {
         plan
     } else if professional {
-        let planned = writes(&sync(true)?);
+        let planned = {
+            let _held = lock_undo(Some(&undo), false).map_err(graph_error)?;
+            writes(&sync(true)?)
+        };
         let before: Vec<(String, Option<Vec<u8>>)> = planned
             .iter()
             .map(|(p, l)| (l.clone(), std::fs::read(top.join(p)).ok()))

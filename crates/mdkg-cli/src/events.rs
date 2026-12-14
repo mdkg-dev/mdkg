@@ -1,6 +1,8 @@
 //! `mdkg events`: its arguments and text. The operation is
 //! `mdkg_api::events::wait`.
 
+use std::io::Write as _;
+
 use clap::Subcommand;
 
 pub use mdkg_api::events::WaitData;
@@ -64,17 +66,37 @@ impl EventsCommand {
     }
 }
 
-fn print_wait(d: &WaitData) {
+/// Writes a wait's answer for people: the event, then, for mail delivered
+/// to the reader, its whole body as `msg wait` prints it, then the cursor.
+/// Whether that body was written whole: only then may it be marked shown.
+fn write_wait(out: &mut dyn std::io::Write, d: &WaitData) -> std::io::Result<bool> {
     match &d.event {
-        Some(e) => println!("{} {}", e.kind, e.subjects.join(" ")),
-        None => println!("no event"),
+        Some(e) => writeln!(out, "{} {}", e.kind, e.subjects.join(" "))?,
+        None => writeln!(out, "no event")?,
+    }
+    let message = d
+        .delivery
+        .as_ref()
+        .and(d.event.as_ref())
+        .and_then(|e| {
+            serde_json::from_value::<mdkg_api::mail::MessageRecord>(e.data["message"].clone()).ok()
+        })
+        .filter(|m| m.parts.is_some());
+    if let Some(m) = &message {
+        crate::msg::write_message(out, m)?;
     }
     if let Some(cursor) = &d.cursor {
-        println!("cursor {cursor}");
+        writeln!(out, "cursor {cursor}")?;
     }
+    out.flush()?;
+    Ok(message.is_some())
 }
 
-/// Runs a moved `events` command through the registry's operation.
+/// Runs a moved `events` command through the registry's operation. Mail
+/// delivered to the reader is marked shown once its body is out: in JSON
+/// mode with the envelope, in text mode once [`write_wait`] wrote it whole.
+/// A text answer that couldn't be written (its reader gone, say) marks
+/// nothing and fails the command, said on stderr.
 pub(crate) fn run_moved(
     op: &'static mdkg_api::OpSpec,
     matches: &clap::ArgMatches,
@@ -90,9 +112,27 @@ pub(crate) fn run_moved(
     let report = crate::dispatch::body_report(op, body, global.clone());
     let report = crate::dispatch::typed::<WaitData>(op, report);
     let delivery = report.data.as_ref().and_then(|data| data.delivery.clone());
-    let code = output::emit(command.name(), global.json, report, print_wait);
-    if global.json
-        && code == 0
+    let mut written = Ok(false);
+    let code = output::emit(command.name(), global.json, report, |d| {
+        written = write_wait(&mut std::io::stdout().lock(), d);
+    });
+    let shown = match written {
+        Ok(shown) => shown,
+        Err(e) => {
+            // stderr may be gone too: the exit code says it then.
+            let _ = writeln!(
+                std::io::stderr(),
+                "error: {}: its answer couldn't be written: {e}",
+                command.name()
+            );
+            return match code {
+                0 => mdkg_api::ErrorKind::Failure.exit_code(),
+                code => code,
+            };
+        }
+    };
+    if code == 0
+        && (global.json || shown)
         && let Some(mark) = delivery
     {
         return crate::msg::moved::mark(op, &global, Some(mark.mailbox), vec![mark.listed])

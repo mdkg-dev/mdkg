@@ -1,7 +1,7 @@
 //! Delivery and acknowledgement on separate HTTP connections.
 
 use super::super::binary::Binary;
-use super::super::local::{Dispatch, Peer, Reply, Request};
+use super::super::local::{Delivered, Dispatch, Peer, Reply, Request};
 use super::super::ops::Ops;
 use super::{Answer, Fixture, send};
 use mdkg_wire::client_conn::ClientConnection;
@@ -99,13 +99,13 @@ fn ack_during_receipt(other_mailbox: bool) {
             }
             self.ops.answer(req).into()
         }
-        fn delivered(&self, actor: String, mark: mdkg_api::mail::reads::InboxRequest, peer: Peer) {
+        fn delivered(&self, delivered: Delivered, peer: Peer) {
             self.resume
                 .lock()
                 .unwrap()
                 .recv_timeout(Duration::from_secs(30))
                 .unwrap();
-            self.ops.mark_delivered(actor, mark, peer);
+            self.ops.mark_delivered(delivered, peer);
         }
     }
     let f = Fixture::new();

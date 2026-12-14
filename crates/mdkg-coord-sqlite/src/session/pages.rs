@@ -252,6 +252,22 @@ const IMPORT_MARKERS: &str = "SELECT seq, hash, record FROM log \
          IN ('session.transition', 'log.import') \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END = 'log.import'";
 
+const IMPORT_MARKERS_UNINDEXED: &str = "SELECT seq, hash, record FROM log \
+     WHERE CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END = 'log.import' \
+     ORDER BY seq";
+
+const SESSION_TRANSITIONS_INDEXED: &str = "SELECT seq, hash, record FROM log \
+     WHERE CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END \
+         IN ('session.transition', 'log.import') \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END = 'session.transition' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.session') END = ?1 \
+     ORDER BY seq";
+
+const SESSION_TRANSITIONS_UNINDEXED: &str = "SELECT seq, hash, record FROM log \
+     WHERE CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END = 'session.transition' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.session') END = ?1 \
+     ORDER BY seq";
+
 /// Bounded index-free read-only scan over `(from, window_end]` on a pre-K5
 /// store that lacks `log_session_transitions_by_session`. Seeks the `log`
 /// primary key (`rowid > ?2 AND rowid <= ?3`) and never scans past `?3`.
@@ -322,9 +338,13 @@ fn insert_span(spans: &mut Vec<(u64, u64)>, span: (u64, u64)) {
 }
 
 /// Every seq span `(start, end)` (inclusive) covered by a local `log.import`
-/// marker, using `log_session_transitions_by_session`.
-fn imported_spans_indexed(conn: &Connection, head_seq: u64) -> Result<Vec<(u64, u64)>, StoreError> {
-    let mut stmt = conn.prepare(IMPORT_MARKERS)?;
+/// marker, using `query`.
+fn imported_spans_by_query(
+    conn: &Connection,
+    head_seq: u64,
+    query: &str,
+) -> Result<Vec<(u64, u64)>, StoreError> {
+    let mut stmt = conn.prepare(query)?;
     let mut markers = Vec::new();
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -350,6 +370,72 @@ fn imported_spans_indexed(conn: &Connection, head_seq: u64) -> Result<Vec<(u64, 
         }
     }
     Ok(spans)
+}
+
+/// Every seq span `(start, end)` (inclusive) covered by a local `log.import`
+/// marker, using `log_session_transitions_by_session`.
+fn imported_spans_indexed(conn: &Connection, head_seq: u64) -> Result<Vec<(u64, u64)>, StoreError> {
+    imported_spans_by_query(conn, head_seq, IMPORT_MARKERS)
+}
+
+/// The `from` state recorded by the authoritative local (non-imported)
+/// `session.transition` that started `turn` of `session_id`, if present.
+/// Records inside any `log.import` span are excluded so imported history
+/// can never spoof or shadow the local predecessor state.
+pub(super) fn local_start_from(
+    conn: &Connection,
+    session_id: &str,
+    turn: u64,
+) -> Result<Option<State>, StoreError> {
+    let head_i: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM log", [], |r| r.get(0))?;
+    let head_seq = u64::try_from(head_i).map_err(|_| invalid("negative log seq"))?;
+    if head_seq == 0 {
+        return Ok(None);
+    }
+    let indexed = has_events_index(conn)?;
+    let spans = imported_spans_by_query(
+        conn,
+        head_seq,
+        if indexed {
+            IMPORT_MARKERS
+        } else {
+            IMPORT_MARKERS_UNINDEXED
+        },
+    )?;
+    let mut stmt = conn.prepare(if indexed {
+        SESSION_TRANSITIONS_INDEXED
+    } else {
+        SESSION_TRANSITIONS_UNINDEXED
+    })?;
+    let mut rows = stmt.query([session_id])?;
+    while let Some(row) = rows.next()? {
+        let seq_i: i64 = row.get(0)?;
+        let seq = u64::try_from(seq_i).map_err(|_| invalid("negative log seq"))?;
+        if span_containing(&spans, seq).is_some() {
+            continue;
+        }
+        let hash: String = row.get(1)?;
+        let text: String = row.get(2)?;
+        let record = parse_verified(seq, &hash, &text)?;
+        if record.kind != TRANSITION {
+            continue;
+        }
+        if record.body.get("session").and_then(Value::as_str) != Some(session_id) {
+            continue;
+        }
+        if record.body.get("to").and_then(Value::as_str) != Some(State::Starting.as_str()) {
+            continue;
+        }
+        if record.body.get("turn").and_then(Value::as_u64) != Some(turn) {
+            continue;
+        }
+        return Ok(record
+            .body
+            .get("from")
+            .and_then(Value::as_str)
+            .and_then(State::parse));
+    }
+    Ok(None)
 }
 
 /// Resolves any `Store::import_records` span that could overlap

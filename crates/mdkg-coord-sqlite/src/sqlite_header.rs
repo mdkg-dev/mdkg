@@ -30,6 +30,8 @@ enum FileCall<'a> {
     Unlock(std::ffi::c_int),
     /// `SQLITE_FCNTL_HAS_MOVED`: whether the name now holds another file.
     HasMoved(&'a mut std::ffi::c_int),
+    /// `xCheckReservedLock`: whether a writer holds RESERVED.
+    Reserved(&'a mut std::ffi::c_int),
 }
 
 impl HeaderConnection {
@@ -95,6 +97,20 @@ impl HeaderConnection {
         self.file(FileCall::Unlock(ffi::SQLITE_LOCK_NONE))
     }
 
+    /// Whether a writer holds RESERVED on the main file: SQLite's own test
+    /// before it calls a rollback journal hot. Asked through this handle
+    /// (`xCheckReservedLock`): on unix, true when this process's inode lock
+    /// table is above SHARED (SQLite 3.51 raises it there only from
+    /// RESERVED; a hot-journal recovery from SHARED is refused without it),
+    /// else an `F_GETLK` query of another process's lock on the RESERVED
+    /// byte. It takes no database lock and does not wait for the writer's
+    /// database lock; it takes SQLite's internal inode mutex only.
+    pub(crate) fn reserved_held(&self) -> Result<bool> {
+        let mut held = 0;
+        self.file(FileCall::Reserved(&mut held))?;
+        Ok(held != 0)
+    }
+
     /// Whether the path this connection opened now names another file, or
     /// none (`SQLITE_FCNTL_HAS_MOVED`), read through SQLite's own handle:
     /// no descriptor is opened, so no POSIX lock of this process drops.
@@ -125,15 +141,17 @@ impl HeaderConnection {
         let sqlite_error = |code| Error::SqliteFailure(ffi::Error::new(code), None);
         #[allow(
             unsafe_code,
-            reason = "bounded SQLite-owned header read, plus xLock, xUnlock and \
-                      SQLITE_FCNTL_HAS_MOVED through the same checked pointer"
+            reason = "bounded SQLite-owned header read, plus xLock, xUnlock, \
+                      xCheckReservedLock and SQLITE_FCNTL_HAS_MOVED through the \
+                      same checked pointer"
         )]
         // SAFETY: HeaderConnection opens this non-Sync connection with a private cache,
         // so no other connection shares its pager. MainFile borrows it, preventing close
         // while SQLite and its VFS own the file and method table. We check the returned
         // pointers and callbacks, lend xRead two writable bytes and the file control one
-        // writable int for their synchronous calls, pass xLock and xUnlock only SQLite's
-        // own lock levels, and neither close nor return the file pointer.
+        // writable int for their synchronous calls, as xCheckReservedLock its one
+        // writable int, pass xLock and xUnlock only SQLite's own lock levels, and
+        // neither close nor return the file pointer.
         let rc = unsafe {
             if let FileCall::HasMoved(moved) = call {
                 ffi::sqlite3_file_control(
@@ -175,6 +193,10 @@ impl HeaderConnection {
                     FileCall::Unlock(level) => {
                         methods.xUnlock.ok_or_else(missing)?(file.file.as_ptr(), level)
                     }
+                    FileCall::Reserved(held) => methods.xCheckReservedLock.ok_or_else(missing)?(
+                        file.file.as_ptr(),
+                        ptr::from_mut(held),
+                    ),
                     FileCall::HasMoved(_) => ffi::SQLITE_MISUSE,
                 }
             }

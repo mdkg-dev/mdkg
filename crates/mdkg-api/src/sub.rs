@@ -159,7 +159,7 @@ impl Drop for CancelBell {
 pub type Subscribed<E, R = ()> = Result<Subscription<E>, Report<R>>;
 
 /// A stream operation's events, pulled with [`Subscription::next`]
-/// (DECISION 5, 2026-11-12: blocking, with no async runtime). A read page
+/// (blocking, with no async runtime). A read page
 /// stays buffered here, at most one page, and is never skipped: a
 /// subscription opened again from [`Subscription::cursor`] reads the rest
 /// again.
@@ -224,7 +224,7 @@ impl<E: 'static> Subscription<E> {
     }
 
     /// [`Subscription::new`] handing over a doorbell [`Waiter`] the caller
-    /// already armed before fixing its start position (K8 §4 step 1).
+    /// already armed before fixing its start position.
     pub(crate) fn with_waiter(
         call: &Call,
         after: Option<String>,

@@ -401,21 +401,19 @@ fn write_record(store: &Path, dir: &Path) -> std::io::Result<()> {
 
 /// The folder a waiter binds in, made if need be: beside the store when
 /// sockets fit there, else the short folder its record names, else a new
-/// short folder, recorded. `--read-only` makes nothing.
+/// short folder, recorded. A wait that requires an existing folder makes none.
 #[cfg(unix)]
-fn make(store: &Path) -> Result<PathBuf, String> {
+fn make(store: &Path, existing_only: bool) -> Result<PathBuf, String> {
     let owner = store_owner(store);
-    let read_only = crate::store_writes_forbidden();
+    let no_create = if crate::store_writes_forbidden() {
+        Some("--read-only")
+    } else {
+        existing_only.then_some("this wait")
+    };
     let beside = folder(store);
     if fits(&beside) {
-        if read_only && !beside.exists() {
-            return Err(format!(
-                "--read-only makes no doorbell folder, and {} isn't there yet",
-                beside.display()
-            ));
-        }
-        if read_only {
-            return check_private(&beside, owner).map(|()| beside);
+        if let Some(reason) = no_create {
+            return check_private(&beside, owner, reason).map(|()| beside);
         }
         make_private(&beside, owner)?;
         return Ok(beside);
@@ -423,22 +421,22 @@ fn make(store: &Path) -> Result<PathBuf, String> {
     let too_long = too_long(&beside);
     let recorded = read_record(store, owner);
     if let Ok(Some(dir)) = &recorded {
-        let ready = if read_only {
-            check_private(dir, owner)
+        let ready = if let Some(reason) = no_create {
+            check_private(dir, owner, reason)
         } else {
             make_private(dir, owner)
         };
         match ready {
             Ok(()) => return Ok(dir.clone()),
-            Err(why) if read_only => return Err(format!("{too_long}, and {why}")),
+            Err(why) if no_create.is_some() => return Err(format!("{too_long}, and {why}")),
             // A recorded folder that can't be used is replaced below.
             Err(_) => {}
         }
     }
-    if read_only {
+    if let Some(reason) = no_create {
         return Err(match recorded {
             Err(why) => format!("{too_long}, and {why}"),
-            _ => format!("{too_long}, and --read-only records no short folder"),
+            _ => format!("{too_long}, and {reason} records no short folder"),
         });
     }
     let Some(uid) = owner else {
@@ -530,12 +528,12 @@ pub fn bound(dir: &Path) -> usize {
 
 /// Checks, making nothing, that `dir` is a private folder of `owner`.
 #[cfg(unix)]
-fn check_private(dir: &Path, owner: Option<u32>) -> Result<(), String> {
+fn check_private(dir: &Path, owner: Option<u32>, reason: &str) -> Result<(), String> {
     if usable(dir, owner) {
         Ok(())
     } else if std::fs::symlink_metadata(dir).is_err() {
         Err(format!(
-            "--read-only makes no doorbell folder, and {} isn't there yet",
+            "{reason} makes no doorbell folder, and {} isn't there yet",
             dir.display()
         ))
     } else {
@@ -780,6 +778,8 @@ pub struct Waiter {
     key: Option<u32>,
     /// The store file's device and inode at arming, once it exists.
     file: Option<(u64, u64)>,
+    /// Initial arming and rebinding must use a folder that already exists.
+    existing_only: bool,
     /// The last wait ended on the safety poll.
     after_safety: bool,
     /// A writer didn't ring, or the socket keeps failing: poll from here on.
@@ -957,10 +957,24 @@ impl Waiter {
     /// every commit rings. A waiter that also reads roles' mailboxes arms
     /// for its own: a delivery to a role rings its holders' waiters.
     pub fn arm_for(store: &Path, mailbox: Option<&str>) -> Self {
+        Self::arm_for_with_policy(store, mailbox, false)
+    }
+
+    /// Arms like [`Waiter::arm_for`], using only an existing doorbell folder.
+    /// Initial arming and rebinding both fall back to polling if it is missing.
+    pub fn arm_for_existing(store: &Path, mailbox: Option<&str>) -> Self {
+        Self::arm_for_with_policy(store, mailbox, true)
+    }
+
+    fn arm_for_with_policy(store: &Path, mailbox: Option<&str>, existing_only: bool) -> Self {
         let key = mailbox.map(mailbox_key);
-        let mut waiter = Self::new(Bell::bind(store, key), Some(store.to_path_buf()));
+        let mut waiter = Self::new(
+            Bell::bind(store, key, existing_only),
+            Some(store.to_path_buf()),
+        );
         waiter.key = key;
         waiter.file = file_id(store);
+        waiter.existing_only = existing_only;
         waiter
     }
 
@@ -980,6 +994,7 @@ impl Waiter {
             store,
             key: None,
             file: None,
+            existing_only: false,
             after_safety: false,
             deaf: false,
             deaf_why: None,
@@ -1380,7 +1395,7 @@ impl Waiter {
         {
             // Drop the old bell first: its name may be bound again.
             self.bell = Err(Unarmed(String::new()));
-            self.bell = Bell::bind(&store, self.key);
+            self.bell = Bell::bind(&store, self.key, self.existing_only);
             if let Err(Unarmed(why)) = &self.bell {
                 self.notes.push(Note::Polling(why.clone()));
             }
@@ -1445,12 +1460,12 @@ fn poll_timeout(slice: Option<Duration>) -> Option<rustix::event::Timespec> {
 
 impl Bell {
     #[cfg(unix)]
-    fn bind(store: &Path, key: Option<u32>) -> Result<Self, Unarmed> {
+    fn bind(store: &Path, key: Option<u32>, existing_only: bool) -> Result<Self, Unarmed> {
         if std::env::var(MODE_ENV).is_ok_and(|v| v == "poll") {
             return Err(Unarmed(format!("{MODE_ENV}=poll")));
         }
         // Beside the store, or the short folder when that is too deep.
-        let dir = make(store).map_err(Unarmed)?;
+        let dir = make(store, existing_only).map_err(Unarmed)?;
         sweep(&dir);
         // A live waiter may hold a name that comes up again: never take it
         // over, choose another.
@@ -1473,7 +1488,7 @@ impl Bell {
     }
 
     #[cfg(not(unix))]
-    fn bind(_store: &Path, _key: Option<u32>) -> Result<Self, Unarmed> {
+    fn bind(_store: &Path, _key: Option<u32>, _existing_only: bool) -> Result<Self, Unarmed> {
         Err(Unarmed("the doorbell needs Unix sockets".into()))
     }
 
@@ -1770,7 +1785,7 @@ pub fn ring_mailboxes<S: AsRef<str>>(
 
 /// Rings the watchers of the store at `store` only, never a mail waiter,
 /// and isn't counted as a commit in [`stats`]: a writable connection's
-/// close that left the store idle (K8 N2), so a watch whose look met the
+/// close that left the store idle, so a watch whose look met the
 /// closer's lock looks again. Never fails and never blocks, as [`ring`].
 pub fn ring_watchers_closed(store: &Path) -> usize {
     send_rings(store, &Rung::Mailboxes(BTreeSet::new()))
@@ -2712,7 +2727,7 @@ mod tests {
         assert_eq!(w.wait(t + Duration::from_millis(30), None), Woke::Deadline);
     }
 
-    /// F1: a submodule's store (`<repo>/.git/modules/<a>/<b>/mdkg/`) of 73
+    /// A submodule's store (`<repo>/.git/modules/<a>/<b>/mdkg/`) of 73
     /// bytes still binds beside the store, where the folder name the first
     /// design used did not fit.
     #[test]
@@ -2819,7 +2834,7 @@ mod tests {
         assert!(!record_path(&path).exists());
     }
 
-    /// R1 (review 1, F2): a runtime folder where a folder can be made but
+    /// A runtime folder where a folder can be made but
     /// no socket bound is never recorded; the next one is used.
     #[test]
     fn a_runtime_folder_that_refuses_sockets_is_skipped() {
@@ -2848,7 +2863,7 @@ mod tests {
         assert_eq!(bound(&short), 0);
     }
 
-    /// R1 (review 1, F1): a FIFO at the record's name is refused at once,
+    /// A FIFO at the record's name is refused at once,
     /// never opened in a way that waits for a writer.
     #[test]
     fn a_fifo_record_is_refused_without_blocking() {
@@ -2871,7 +2886,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
-    /// R1 (review 2, minor 1): a record naming another store's folder (a
+    /// A record naming another store's folder (a
     /// repository copied with its `.git`) or any other folder is never
     /// used; the next waiter records this store's own folder.
     #[test]
@@ -3192,7 +3207,7 @@ mod tests {
         quiet(&mut b);
     }
 
-    /// F2: a writer that doesn't ring is found at the first look after the
+    /// A writer that doesn't ring is found at the first look after the
     /// safety poll; the waiter says so once and polls from then on.
     #[test]
     fn a_writer_that_doesnt_ring_is_noted_once_and_the_waiter_polls() {
@@ -3240,13 +3255,14 @@ mod tests {
         };
         assert_eq!(count(), 0);
         c.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        let before = health();
         let began = Instant::now();
         let until = began + Duration::from_millis(600);
         assert_eq!(w.wait(until, None), Woke::Deadline);
         assert!(Instant::now() >= until, "no earlier wake");
         let h = health();
         assert_eq!(h.period_ms, None, "no timer: {h:?}");
-        assert_eq!(h.safety_polls, 0, "{h:?}");
+        assert_eq!(h.safety_polls, before.safety_polls, "{h:?}");
         // The turn's end: one ring for whatever the turn wrote.
         ring(&path);
         assert_eq!(w.wait(soon(), None), Woke::Rung);
@@ -3273,7 +3289,7 @@ mod tests {
         assert_eq!(w.wait(soon(), None), Woke::Rung);
     }
 
-    /// F2: a socket someone removed is bound again at the safety poll, and
+    /// A socket someone removed is bound again at the safety poll, and
     /// rings reach the new one.
     #[test]
     fn a_removed_socket_is_bound_again_at_the_safety_poll() {
@@ -3303,7 +3319,7 @@ mod tests {
         assert!(woke.contains(&Woke::Safety), "{woke:?}");
     }
 
-    /// F4: a store replaced mid-wait is reported once, at the safety poll.
+    /// A store replaced mid-wait is reported once, at the safety poll.
     #[test]
     fn a_replaced_store_is_stale_once() {
         let d = Dir::new();
@@ -3372,7 +3388,7 @@ mod tests {
         assert!(stops.get() <= 8, "{}", stops.get());
     }
 
-    /// F6: a hook never fails a commit, even when the checkpoint it runs is
+    /// A hook never fails a commit, even when the checkpoint it runs is
     /// refused by a reader pinning the WAL, and the WAL stays bounded once
     /// the reader lets go.
     #[test]
@@ -3637,6 +3653,80 @@ mod tests {
             waiter.wait_bounded(Some(past), None, Some(&mut used)),
             Woke::Deadline
         );
+    }
+
+    /// B7 R1: a waiter limited to an existing folder makes none beside the
+    /// store. It binds in one a marking waiter made, and when that folder
+    /// is removed mid-wait it polls from the safety poll on, making none.
+    #[test]
+    fn an_existing_only_waiter_polls_when_its_folder_goes_and_makes_none() {
+        let d = Dir::new();
+        let path = d.store();
+        let _c = writer(&path);
+        let polls_making_none = |w: &mut Waiter| {
+            assert!(w.polls());
+            let notes = w.take_notes();
+            assert!(
+                matches!(&notes[..], [Note::Polling(why)]
+                    if why.contains("this wait makes no doorbell folder")),
+                "{notes:?}"
+            );
+            assert!(!folder(&path).exists(), "no folder made beside the store");
+        };
+        polls_making_none(&mut Waiter::arm_for_existing(&path, Some("a")));
+        // A marking waiter makes the folder; a limited one binds in it.
+        drop(armed(&path, Some("a")));
+        let mut w = Waiter::arm_for_existing(&path, Some("a")).with_safety_poll(Some(SHORT_SAFETY));
+        assert!(!w.polls(), "{:?}", w.take_notes());
+        assert_eq!(sockets(&folder(&path)), 1);
+        std::fs::remove_dir_all(folder(&path)).unwrap();
+        assert_eq!(w.wait(soon(), None), Woke::Safety);
+        polls_making_none(&mut w);
+    }
+
+    /// B7 R1: on a store too deep for sockets beside it, a waiter limited
+    /// to an existing folder makes no short folder and writes no record.
+    /// It binds in a recorded one that is there, and once that folder is
+    /// removed it polls, making none and keeping the record as it was.
+    #[test]
+    fn an_existing_only_waiter_on_a_deep_store_makes_no_short_folder() {
+        let d = Dir::new();
+        let runtime = d.0.join("rt");
+        bases(&[(&runtime, true)]);
+        let path = deep_store(&d, "a");
+        let _c = writer(&path);
+        let mut w = Waiter::arm_for_existing(&path, None);
+        assert!(w.polls());
+        let notes = w.take_notes();
+        assert!(
+            matches!(&notes[..], [Note::Polling(why)]
+                if why.contains("this wait records no short folder")),
+            "{notes:?}"
+        );
+        assert!(!runtime.exists(), "no runtime folder made");
+        assert!(!record_path(&path).exists(), "no record written");
+        assert!(!folder(&path).exists(), "nothing made beside the store");
+        // A marking waiter makes and records a short folder; a limited
+        // waiter reuses it.
+        drop(armed(&path, None));
+        let short = place(&path).folder().unwrap().to_path_buf();
+        assert!(short.starts_with(&runtime), "{}", short.display());
+        let record = std::fs::read(record_path(&path)).unwrap();
+        let mut w = Waiter::arm_for_existing(&path, None).with_safety_poll(Some(SHORT_SAFETY));
+        assert!(!w.polls(), "{:?}", w.take_notes());
+        assert_eq!(sockets(&short), 1);
+        // Removed mid-wait, it isn't made again, at the rebind or the next arm.
+        std::fs::remove_dir_all(&short).unwrap();
+        assert_eq!(w.wait(soon(), None), Woke::Safety);
+        assert!(w.polls());
+        assert!(
+            matches!(&w.take_notes()[..], [Note::Polling(_)]),
+            "one polling note"
+        );
+        assert!(Waiter::arm_for_existing(&path, None).polls());
+        assert!(!short.exists(), "the short folder isn't made again");
+        assert_eq!(std::fs::read(record_path(&path)).unwrap(), record);
+        assert!(!folder(&path).exists());
     }
 
     const SHORT_SAFETY: Duration = Duration::from_millis(50);

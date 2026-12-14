@@ -176,8 +176,10 @@ pub const COMMANDS: &[&str] = &[
     "entry.list",
     "entry.show",
     "entry.gate",
+    "entry.gate-many",
     "entry.standing",
     "entry.landing",
+    "entry.landing-order",
     "review.rounds",
     "entry.update",
     "entry.add",
@@ -459,8 +461,10 @@ fn output_schema(command: &str) -> Option<Schema> {
         "entry.list" => envelope::<crate::entry::ListOutput>(command),
         "entry.show" => envelope::<crate::entry::ShowData>(command),
         "entry.gate" => envelope::<crate::entry::GateData>(command),
+        "entry.gate-many" => envelope::<mdkg_api::entries::records::GateManyData>(command),
         "entry.standing" => envelope::<mdkg_api::entries::ops::StandingData>(command),
         "entry.landing" => envelope::<crate::entry::LandingData>(command),
+        "entry.landing-order" => envelope::<mdkg_api::entries::records::LandingOrderData>(command),
         "review.rounds" => envelope::<mdkg_api::entries::records::RoundsData>(command),
         // `update` and every op subcommand: what each op line changed.
         "entry.update" | "entry.add" | "entry.ask" | "entry.answer" | "entry.decide"

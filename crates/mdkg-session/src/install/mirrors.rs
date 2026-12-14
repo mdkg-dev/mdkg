@@ -3,15 +3,18 @@
 //! skills sync` ([`sync_skills`]), applied and recorded for `install
 //! --undo` as install applies them.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::apply::{execute, hash_of, open_undo_lock, undo_lock_failed, unplanned_entry};
+use super::apply::{
+    check_undo_lock_writable, execute, hash_of, open_undo_lock, undo_lock_failed, unplanned_entry,
+};
 use super::record::{canonical_root, load_manifest};
-use super::source::{SkillsSource, private_skills_copies, skills_source};
+use super::source::{CommittedSkills, SkillBlob, private_skills_state, skills_source};
 use super::{
     Action, CODE_CONFLICT, CODE_READ, Change, InstallReport, Op, Planned, at, file_error,
     files_under, locate, plan_text, pretty, read_at, read_text, rel, same_file, sha256, skill_md,
@@ -43,7 +46,7 @@ pub fn skills(
     let source = from.join(".mdkg").join("skills");
     // The source folder's real path, resolved before anything is listed;
     // its skills and their files are listed and read below it by handle,
-    // with no link followed (reviews of c99eb3b and 08ff0f9).
+    // with no link followed.
     let Some(real) = source_root(from) else {
         return Ok(Vec::new());
     };
@@ -61,7 +64,7 @@ pub fn skills(
     // Skills that are a repository of their own (a clone or a submodule,
     // with a `.git` at the skill's top): another repository's code, so
     // they mirror as [`skill_md::Origin::Other`] whatever `origin` says.
-    let mut own_repository = std::collections::BTreeSet::new();
+    let mut own_repository = BTreeSet::new();
     for (name, raw) in names {
         // Opened again one at a time, closed once listed: a handle kept
         // per skill ran out of descriptors (review of 2d679cd).
@@ -94,7 +97,7 @@ pub fn skills(
     // really is: a mirror loses the name that marks it (`.env/prod/db.txt`
     // becomes `.agents/skills/prod/db.txt`). Nor is a file with other hard
     // links, which could be a secret's under another name. Both are
-    // skipped, with a note (round 4 of the review).
+    // skipped, with a note.
     let canon =
         fs::canonicalize(from).map_err(|e| file_error(CODE_READ, from, from, "resolve", e))?;
     //
@@ -102,8 +105,8 @@ pub fn skills(
     // copies, as for a linked SKILL.md, except of secret files, which are
     // removed. A file skipped for its hard links keeps its earlier mirror
     // copy too (a `cp -al` snapshot of `.mdkg` links every file), while a
-    // secret's is removed (review of 2d679cd; round 6).
-    let mut read: Vec<(String, Vec<SourceFile>, Vec<PathBuf>)> = Vec::new();
+    // secret's is removed.
+    let mut read = Vec::new();
     for (name, files) in listed {
         let shown_of = |f: &Path| crate::digest::clean(&rel(from, &source.join(&name).join(f)));
         let secret_at = |f: &Path| {
@@ -161,40 +164,68 @@ pub fn skills(
                 held.push(f);
                 continue;
             }
-            // Each mirror gets SKILL.md with its includes filled in; one
-            // that doesn't resolve stays a marker, and validate says why.
-            let bytes = if f == Path::new("SKILL.md") {
-                let (filled, unfilled) = skill_md::fill(&bytes, graph);
-                for (include, why) in unfilled {
-                    notes.push(format!(
-                        "{shown} line {}: the include of {}#{} isn't filled ({why}); the \
-                         mirrors keep the marker.",
-                        include.line, include.node, include.section
-                    ));
-                }
-                filled
-            } else {
-                bytes
-            };
             kept.push((f, bytes, mode));
         }
-        read.push((name, kept, held));
+        let origin = if own_repository.contains(&name) {
+            skill_md::Origin::Other
+        } else {
+            origin
+        };
+        read.push(MirrorSkill {
+            name,
+            files: kept,
+            held,
+            origin,
+        });
+    }
+    plan_mirrors(root, mirrors, read, graph, notes)
+}
+
+struct MirrorSkill {
+    name: String,
+    files: Vec<SourceFile>,
+    held: Vec<PathBuf>,
+    origin: skill_md::Origin,
+}
+
+fn plan_mirrors(
+    root: &Path,
+    mirrors: &[&str],
+    mut skills: Vec<MirrorSkill>,
+    graph: &mut skill_md::Graph,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Planned>, RunError> {
+    let skill_md_path = Path::new("SKILL.md");
+    // Fill includes once, from the same graph as these skills.
+    for skill in &mut skills {
+        if let Some((_, bytes, _)) = skill.files.iter_mut().find(|(f, _, _)| f == skill_md_path) {
+            let (filled, unfilled) = skill_md::fill(bytes, graph);
+            let name = crate::digest::clean(&skill.name);
+            for (include, why) in unfilled {
+                notes.push(format!(
+                    ".mdkg/skills/{name}/SKILL.md line {}: the include of {}#{} isn't filled ({why}); the \
+                     mirrors keep the marker.",
+                    include.line, include.node, include.section
+                ));
+            }
+            *bytes = filled;
+        }
     }
     let mut plan = Vec::new();
     for mirror in mirrors {
         let harnesses = skill_md::mirror_harnesses(root, mirror);
-        for (name, source_files, held) in &read {
-            let skill_md_path = Path::new("SKILL.md");
+        for MirrorSkill {
+            name,
+            files: source_files,
+            held,
+            origin,
+        } in &skills
+        {
             let declared = source_files
                 .iter()
                 .find(|(f, _, _)| f == skill_md_path)
                 .map(|(_, bytes, _)| skill_md::declared_scripts(bytes))
                 .unwrap_or_default();
-            let origin = if own_repository.contains(name) {
-                skill_md::Origin::Other
-            } else {
-                origin
-            };
             // What this mirror gets: SKILL.md in its harnesses' words, and
             // each file's exec bit by its origin.
             let files: Vec<SourceFile> = source_files
@@ -208,7 +239,7 @@ pub fn skills(
                     (
                         f.clone(),
                         bytes,
-                        skill_md::mirrored_mode(*mode, f, &declared, origin),
+                        skill_md::mirrored_mode(*mode, f, &declared, *origin),
                     )
                 })
                 .collect();
@@ -216,8 +247,7 @@ pub fn skills(
             let wanted: Vec<PathBuf> = files.iter().map(|(f, _, _)| f.clone()).collect();
             let to = root.join(mirror).join(name);
             // Before the stale pass lists it: a mirror folder linked
-            // elsewhere would make that folder's files stale (audit,
-            // 2026-10-22).
+            // elsewhere would make that folder's files stale.
             refuse_mirror_link(root, &to)?;
             for (f, bytes, want_mode) in files {
                 let (bytes, want_mode) = (bytes.clone(), *want_mode);
@@ -335,6 +365,81 @@ pub fn skills(
             }
         }
     }
+    Ok(plan)
+}
+
+/// Plans mirrors and managed lists from committed files. Links count as
+/// present for retirement checks, so skipping them leaves existing skills in place.
+fn plan_committed_skills(
+    source: &CommittedSkills,
+    root: &Path,
+    mirrors: &[&str],
+    graph: &mut skill_md::Graph,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Planned>, RunError> {
+    let mut present = source.linked_folders.clone();
+    let mut names = Vec::new();
+    let mut skills = Vec::new();
+    for name in &source.linked_folders {
+        let name = crate::digest::clean(name);
+        notes.push(format!(
+            ".mdkg/skills/{name} is a committed symlink and isn't mirrored."
+        ));
+    }
+    let skill_md_path = Path::new("SKILL.md");
+    for (name, files) in &source.folders {
+        if !files.keys().any(|path| path.starts_with(skill_md_path)) {
+            continue;
+        }
+        present.insert(name.clone());
+        let shown = crate::digest::clean(name);
+        match files.get(skill_md_path) {
+            Some(SkillBlob::Regular { .. }) => names.push(name.clone()),
+            Some(SkillBlob::Symlink) => {
+                notes.push(format!(
+                    ".mdkg/skills/{shown}/SKILL.md is a committed symlink, so the skill isn't mirrored."
+                ));
+                continue;
+            }
+            None => continue,
+        }
+        let mut kept = Vec::new();
+        for (path, blob) in files {
+            let rel = format!(".mdkg/skills/{name}/{}", path.display());
+            let shown = crate::digest::clean(&rel);
+            if path.components().count() > MAX_SKILL_DEPTH + 1 {
+                return Err(RunError::failure(
+                    CODE_READ,
+                    format!("{shown} nests folders more than {MAX_SKILL_DEPTH} deep"),
+                ));
+            }
+            let SkillBlob::Regular { data, executable } = blob else {
+                notes.push(format!(
+                    "{shown} is a committed symlink and isn't mirrored."
+                ));
+                continue;
+            };
+            if super::secret::is_secret_blob(&rel, data) {
+                notes.push(format!(
+                    "{shown} is a secret file, so it isn't mirrored (an earlier copy is removed; undo puts it back)."
+                ));
+                continue;
+            }
+            kept.push((
+                path.clone(),
+                data.clone(),
+                Some(if *executable { 0o755 } else { 0o644 }),
+            ));
+        }
+        skills.push(MirrorSkill {
+            name: name.clone(),
+            files: kept,
+            held: Vec::new(),
+            origin: skill_md::Origin::Own,
+        });
+    }
+    let mut plan = plan_mirrors(root, mirrors, skills, graph, notes)?;
+    plan_managed_lists(&names, &present, root, &mut plan, mirrors)?;
     Ok(plan)
 }
 
@@ -472,7 +577,7 @@ pub(crate) fn source_files(
 
 /// Each skill in `.mdkg/skills` (a folder with a SKILL.md), and whether
 /// it's reached through a link. Such a skill isn't mirrored: its files
-/// could come from outside the project (audit, 2026-10-22). The whole
+/// could come from outside the project. The whole
 /// source counts as linked unless it really is in the project (a linked
 /// `.mdkg` too, review of d0a0f84).
 pub(crate) fn source_skills(root: &Path) -> Vec<(String, bool)> {
@@ -496,7 +601,7 @@ pub(crate) fn source_skills(root: &Path) -> Vec<(String, bool)> {
 
 /// The first link on the way to `path` in a skill mirror, the path itself
 /// included: install never follows one there, so a mirror folder linked
-/// elsewhere can't make it write or delete there (audit, 2026-10-22). The
+/// elsewhere can't make it write or delete there. The
 /// one link allowed is a mirror root linked to the other mirror root, a
 /// real folder (`.claude/skills -> ../.agents/skills`, or the reverse).
 pub(crate) fn mirror_link(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -569,7 +674,11 @@ pub fn sync_skills(
     // writes the worktree but not the git folder, where the undo record
     // is, still refreshes them, unrecorded. Install itself, and its undo,
     // keep refusing without the record.
-    let (_held, unrecorded) = match open_undo_lock(undo_dir) {
+    let lock = match (dry_run, undo_dir) {
+        (true, Some(dir)) => check_undo_lock_writable(dir).map(|()| None),
+        _ => open_undo_lock(undo_dir, dry_run),
+    };
+    let (_held, unrecorded) = match lock {
         Ok(held) => (held, None),
         Err(e) if write_refused(&e) => {
             notes.push(format!(
@@ -582,30 +691,30 @@ pub fn sync_skills(
         Err(e) => return Err(undo_lock_failed(e)),
     };
     let mirrors = Projections::read(root)?.mirrors();
-    let SkillsSource {
-        dir: from,
-        mut graph,
-        committed,
-    } = skills_source(root)?;
-    // The output names a source other than the worktree's own files.
-    if let Some(c) = &committed {
+    let mut source = skills_source(root)?;
+    let plan = if let Some(committed) = &source.committed {
         notes.push(format!(
             "projected {}: this linked worktree isn't on {}",
-            c.describe(),
-            c.branch
+            committed.describe(),
+            committed.branch
         ));
-    }
-    // The worktree's own files or the settle branch's commit of them:
-    // both are this repository's skills.
-    let mut plan = skills(
-        &from,
-        root,
-        &mut notes,
-        &mirrors,
-        &mut graph,
-        skill_md::Origin::Own,
-    )?;
-    managed_lists(&from, root, &mut plan, &mirrors)?;
+        plan_committed_skills(committed, root, &mirrors, &mut source.graph, &mut notes)?
+    } else {
+        let from = &source.dir;
+        let mut plan = skills(
+            from,
+            root,
+            &mut notes,
+            &mirrors,
+            &mut source.graph,
+            skill_md::Origin::Own,
+        )?;
+        managed_lists(from, root, &mut plan, &mirrors)?;
+        let mut linked = linked_skill_notes(from);
+        linked.append(&mut notes);
+        notes = linked;
+        plan
+    };
     match unrecorded {
         None => execute(root, &plan, dry_run, undo_dir)?,
         Some(record) => execute_unrecorded(root, &plan, dry_run, record)?,
@@ -618,16 +727,11 @@ pub fn sync_skills(
             action: p.action,
         })
         .collect();
-    let mut all = linked_skill_notes(&from);
-    all.extend(notes);
-    Ok(InstallReport {
-        changes,
-        notes: all,
-    })
+    Ok(InstallReport { changes, notes })
 }
 
 /// What unrecorded syncs wrote in one worktree: each file's contents by
-/// hash, kept in this user's private folder ([`private_skills_copies`]).
+/// hash, kept in this user's private folder ([`private_skills_state`]).
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Unrecorded {
     pub(crate) root: String,
@@ -645,7 +749,7 @@ impl Unrecorded {
 /// Where unrecorded syncs of the project at `canon` (its canonical root)
 /// keep what they wrote, in this user's private folder, made when `create`.
 pub(crate) fn unrecorded_journal(canon: &str, create: bool) -> std::io::Result<PathBuf> {
-    private_skills_copies(create).map(|d| {
+    private_skills_state(create).map(|d| {
         d.join("unrecorded")
             .join(format!("{}.json", sha256(canon.as_bytes())))
     })
@@ -679,9 +783,15 @@ pub(crate) fn execute_unrecorded(
 ) -> Result<(), RunError> {
     let manifest = load_manifest(root, record)?;
     let canon = canonical_root(root)?;
-    let journal = unrecorded_journal(&canon, true)
-        .map_err(|e| RunError::io("can't open this user's temporary folder", e))?;
-    let mut known = load_unrecorded(&journal, &canon);
+    let journal = match unrecorded_journal(&canon, !dry_run) {
+        Ok(path) => Some(path),
+        Err(e) if dry_run && e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(RunError::io("can't open this user's temporary folder", e)),
+    };
+    let mut known = journal
+        .as_ref()
+        .map(|path| load_unrecorded(path, &canon))
+        .unwrap_or_default();
     let changes: Vec<&Planned> = plan
         .iter()
         .filter(|p| matches!(p.op, Op::Write(..) | Op::Remove))
@@ -716,9 +826,9 @@ pub(crate) fn execute_unrecorded(
             return Err(e);
         }
     }
-    if dry_run {
+    let Some(journal) = journal.filter(|_| !dry_run) else {
         return execute(root, plan, true, None);
-    }
+    };
     let save = |u: &Unrecorded| -> Result<(), RunError> {
         let fail = |e: std::io::Error| RunError::io("can't save what this sync wrote", e);
         let dir = journal.parent().unwrap_or(&journal);
@@ -848,13 +958,23 @@ pub fn managed_lists(
 ) -> Result<(), RunError> {
     // Read again, failing on any error: a skill this scan missed would be
     // taken for retired and its mirror removed.
-    let present = present_skills(source)?;
+    let present: BTreeSet<_> = present_skills(source)?.into_iter().collect();
     let mut names: Vec<String> = source_skills(source)
         .into_iter()
         .filter(|(name, linked)| !linked && present.contains(name))
         .map(|(name, _)| name)
         .collect();
     names.sort();
+    plan_managed_lists(&names, &present, root, plan, mirrors)
+}
+
+fn plan_managed_lists(
+    names: &[String],
+    present: &BTreeSet<String>,
+    root: &Path,
+    plan: &mut Vec<Planned>,
+    mirrors: &[&str],
+) -> Result<(), RunError> {
     for mirror in mirrors {
         let path = root.join(mirror).join(MANAGED_LIST);
         refuse_mirror_link(root, &path)?;
@@ -866,7 +986,7 @@ pub fn managed_lists(
         // mirrored files go, through the same checks and undo record. One
         // whose folder keeps something sync doesn't remove (a link) stays
         // on the list, so `skills validate` still reports it.
-        let mut managed = names.clone();
+        let mut managed = names.to_vec();
         for slug in old.as_deref().map(managed_slugs).unwrap_or_default() {
             if names.contains(&slug) {
                 continue;

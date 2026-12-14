@@ -1,7 +1,7 @@
 //! A supervisor killed mid-turn leaves its harness running: the next
 //! supervisor of that agent starts no turn while it may run, reports it
 //! once as `run.harness_orphaned`, and goes on once it ends, or stops its
-//! group at the turn's deadline (DECISIONS D2 (a) and D3, 2026-11-11).
+//! group at the turn's deadline.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;

@@ -32,7 +32,7 @@ pub fn this_binary() -> PathBuf {
 /// The file a shell would run for `name`: the first `PATH` entry holding
 /// an executable file of that name. `None` when an empty or relative entry
 /// comes first, since that one depends on the folder a command runs from,
-/// which differs from agent to agent (review of 16e4ca3).
+/// which differs from agent to agent.
 fn on_path(name: &std::ffi::OsStr) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
     let path = std::env::var_os("PATH")?;

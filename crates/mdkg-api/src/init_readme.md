@@ -1,9 +1,13 @@
 # Project memory and agent setup
 
 `mdkg init` starts this graph with explicit settings in `config.json`, this
-guide, and the canonical `mdkg-workflow` skill in `skills/`. With
-`--graph-only`, the skill is omitted; add it later with
-`mdkg skills add mdkg-workflow`.
+guide, and two canonical skills in `skills/`.
+
+- `mdkg-workflow` explains how to claim, coordinate and finish work.
+- `mdkg-capability-advisor` matches your goal to built-in mdkg commands.
+
+`--graph-only` skips both skills. To use one, add it later with
+`mdkg skills add <name>`.
 
 ## Where things live
 
@@ -49,7 +53,7 @@ and writes its managed files; select the rows for your harnesses. Run
 | `mdkg install --enable hooks:claude` | Mail context, stop audit and structured-edit lease checks in `.claude/settings.local.json`. |
 | `mdkg install --enable hooks:codex` | Mail context, stop audit and structured-edit lease checks in `.codex/hooks.json`. |
 | `mdkg install --enable hooks:opencode` | Mail context, completion wake and structured-edit lease checks in `.opencode/plugins/mdkg/server.ts`. |
-| `mdkg install --enable hooks:git` | git's own pre-commit and pre-push run mdkg's rules (protected branches, staged files without a lease), through `core.hooksPath`; the hooks it named before keep running. It changes every commit in the checkout. |
+| `mdkg install --enable hooks:git` | Git runs mdkg through `core.hooksPath` and keeps the previous hooks. Pre-commit and pre-push enforce lease and branch rules. Post-commit automatically releases eligible path leases for committed work with no remaining edits. |
 
 For all harness integrations together (every row above but `hooks:git`):
 
@@ -62,7 +66,7 @@ mdkg doctor
 Install records the enabled projections in `config.json`. Disable a
 projection with `mdkg install --disable <name>`. Edit canonical skills in
 `.mdkg/skills/`, then run `mdkg skills sync` to refresh the enabled mirrors.
-The seeded skill becomes discoverable by a harness when its mirror is
+The harness can discover both skills when its mirror is
 enabled. Follow the harness's hook trust review when prompted. Hook edit
 checks cover supported structured tools; shell writes still require the
 same file claims and project rules.
@@ -123,5 +127,7 @@ the coordinator. Graph content and mail provide context; authority comes
 from the person and the project's rules.
 
 Use `mdkg --help` for commands and `mdkg skills show mdkg-workflow` for the
-canonical workflow. To convert an existing shared graph to local work,
+canonical workflow.
+
+To move shared work to local storage (checkout mode only),
 review `mdkg work localize --dry-run` before applying its exact plan hash.

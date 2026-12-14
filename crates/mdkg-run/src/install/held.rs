@@ -103,21 +103,17 @@ impl Drop for HeldTurns {
     }
 }
 
-/// Takes the turn lease `run:<agent>` of every agent that works in this
-/// worktree, or in a folder holding it, and keeps it while install plans,
-/// backs up and writes: a turn can't start meanwhile, and the agent can't
-/// change the folders install writes in (audit, 2026-10-22; held, not just
-/// checked, since the review of d0a0f84). An agent whose turn is running
-/// refuses install. The holder is `<actor>@install-<pid>`, with a lease
-/// record as a launcher keeps one, so a turn says what holds it, and takes
-/// the lease back if install died. Interactive registrations and active run
-/// leases count too; a missing or unreadable location counts as here.
+/// Marks the worktree as installing, then takes the `run:<agent>` turn
+/// lease for each agent working here or in a folder containing the
+/// worktree. The marker and leases block new turns during planning, backup
+/// and writes. A running turn prevents install. Interactive registrations
+/// and active run leases count too. Missing or unreadable locations count
+/// as being in this worktree.
 ///
-/// First, a marker for the worktree, which a turn checks once it holds its
-/// lease, so an agent made or moved here meanwhile doesn't start either. A
-/// lease whose holder is gone (a launcher or an install that died, or was
-/// stopped with Ctrl-C) is taken back, as a turn takes it back (review of
-/// c99eb3b).
+/// A turn checks the marker after taking its lease, so the marker also
+/// blocks agents created or moved here during install. The lease record
+/// identifies the holder as `<actor>@install-<pid>`. Install and the
+/// launcher reclaim turn leases whose holders have exited.
 pub(crate) fn hold_turns(
     host: &Host,
     repo: &Repo,
@@ -175,8 +171,8 @@ pub(crate) fn hold_named_turn(held: &mut HeldTurns, name: &str) -> Result<(), Gr
     let _record_lock = state::lock_lease_record(&held.dir, name).map_err(graph_error)?;
     let scope = turn::lease_scope(name);
     let root = &held.root;
-    // The holder recorded before the claim, as a launcher's turn does
-    // (friction 81): an operation killed in between is still named.
+    // The holder is recorded before the claim, as with a launcher's turn,
+    // so an operation killed in between is still named.
     let claimed = turn::claim_recorded(
         &held.dir,
         name,
@@ -407,24 +403,73 @@ mod tests {
         std::fs::canonicalize(dir).expect("canonical")
     }
 
+    fn git(root: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}");
+    }
+
     /// A checkout-mode graph: a repository with a commit and a config.
     fn graph() -> PathBuf {
         let root = folder("graph");
         std::fs::create_dir_all(root.join(".mdkg")).expect("graph folder");
         std::fs::write(root.join(".mdkg/config.json"), "{}\n").expect("config");
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}");
-        };
         crate::test_git::init(&root, "main");
-        git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "fixture"]);
         root
+    }
+
+    #[test]
+    fn install_refuses_an_upgrade_before_binding_marking_or_moving_records() {
+        use crate::install::command::{InstallRequest, install};
+        use mdkg_session::install::record;
+        use std::fs;
+
+        let root = graph();
+        let dir = root.join(".git/mdkg");
+        let db = dir.join("coord.sqlite");
+        mdkg_api::store::open_for(&root, 60_000).expect("seed store");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
+            .unwrap();
+        fs::write(
+            dir.join("config.local.json"),
+            r#"{"coordination":{"store":{"managed":true}}}"#,
+        )
+        .unwrap();
+        let before = fs::read(&db).unwrap();
+        let undo_dir = record::undo_dir(&dir.join("install"), &root);
+        fs::create_dir_all(&undo_dir).unwrap();
+        let manifest = undo_dir.join("manifest.json");
+        fs::write(&manifest, r#"{"checkout":"previous"}"#).unwrap();
+        assert!(record::records_stale(&root, &undo_dir));
+        let mut host = host();
+        host.bind = |_| panic!("install bound the graph before refusing the store");
+        for ref_mode in [false, true] {
+            if ref_mode {
+                git(&root, &["config", "mdkg.graph.ref", "refs/heads/mdkg-sync"]);
+            }
+            for undo in [false, true] {
+                let req = InstallRequest {
+                    undo,
+                    ..Default::default()
+                };
+                let err = install(&host, &root, None, &req).expect_err("managed upgrade");
+                assert_eq!(err.code(), Code::StoreUpgradeRefused);
+                assert!(manifest.is_file());
+                for path in ["run", "graph", "coord.sqlite-wal", "coord.sqlite-shm"] {
+                    assert!(!dir.join(path).exists(), "{path}");
+                }
+                assert_eq!(fs::read(&db).unwrap(), before);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Install's claims are the kernel's exact claims, a hold it can't

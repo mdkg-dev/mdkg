@@ -185,7 +185,7 @@ pub fn output_within(
 }
 
 /// A system tool by absolute path, never from the PATH an agent's folder
-/// could shadow (review of 7e6f4b7).
+/// could shadow.
 pub fn system_tool(name: &str) -> PathBuf {
     find_system_tool(name).unwrap_or_else(|| PathBuf::from("/bin").join(name))
 }

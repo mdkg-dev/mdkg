@@ -7,7 +7,7 @@ use super::rounds::{
     rounds_now, walks_to, walks_within,
 };
 use super::rows::{load, load_all};
-use super::{Entry, EntryError, Env, Kind, Verdict, close, landing};
+use super::{Entry, EntryError, Env, Kind, RequirementKey, Verdict, close, landing};
 use crate::ledger::{NodeLink, message_seq};
 use crate::wave_receipt::Receipt;
 use rusqlite::Connection;
@@ -352,6 +352,9 @@ pub(super) struct Containment<'a> {
     at: &'a str,
     env: &'a dyn Env,
     entries: &'a [Entry],
+    /// A gate judges the caller's pinned body. A standalone landing
+    /// check gets the current terms from the graph through the env.
+    requirements: Option<&'a [RequirementKey]>,
     /// The node's closed rounds as stored ([`rounds_in`], [`present_rounds`]): the landing
     /// judge's bound as it was before gate-time starts reads them.
     stored: Vec<Round>,
@@ -453,6 +456,7 @@ impl<'a> Containment<'a> {
             at,
             env,
             entries,
+            requirements: None,
             stored,
             starts,
             rounds,
@@ -624,6 +628,19 @@ impl<'a> Containment<'a> {
         let Some(attested) = e.data.get("attested") else {
             return Ok(None);
         };
+        if e.kind == Kind::Req {
+            let current = match self.requirements {
+                Some(reqs) => reqs.iter().any(|r| r.matches(e)),
+                None => self
+                    .env
+                    .requirement_digest(&e.node, &e.id)?
+                    .filter(|d| !d.is_empty())
+                    .is_some_and(|d| e.requirement_digest() == Some(d.as_str())),
+            };
+            if !current {
+                return Ok(None);
+            }
+        }
         let Some(head) = attested.get("sha").and_then(Value::as_str) else {
             return Ok(None);
         };
@@ -1184,7 +1201,7 @@ fn landing_hint(at: &str, landed: &landing::LandingResidue) -> String {
         .collect();
     let mut needs: Vec<String> = Vec::new();
     for u in &landed.uncovered {
-        // A note says why no paths are named, and what settles that (F6).
+        // A note says why no paths are named, and what settles that.
         if let Some(note) = &u.note {
             let need = format!(
                 "`{}` {}: {}; {}",
@@ -1238,12 +1255,12 @@ fn landing_hint(at: &str, landed: &landing::LandingResidue) -> String {
 }
 
 /// Evaluates the first four settlement conditions over a node's entries.
-/// `requirements` are the `R<n>` ids of the node's `# Requirements`;
+/// `requirements` are the active terms of the node's `# Requirements`;
 /// `at` is a full SHA.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_gate(
     entries: &[Entry],
-    requirements: &[String],
+    requirements: &[RequirementKey],
     at: &str,
     upto: u64,
     env: &dyn Env,
@@ -1279,6 +1296,7 @@ pub fn evaluate_gate(
     // 2. Fixes are verified, at a SHA `at` holds, or, for a fixed one,
     // attested by one who may fix it and landed in a main tip.
     let mut c2 = Containment::new(entries, at, env, ledger, starts)?;
+    c2.requirements = Some(requirements);
     let mut unverified = (Vec::new(), Vec::new());
     let mut uncontained = (Vec::new(), Vec::new());
     let mut verified_in: Vec<&Entry> = Vec::new();
@@ -1455,8 +1473,8 @@ pub fn evaluate_gate(
             }
         }
     }
-    // A residual issue covers what it names: a question by its refs, a
-    // requirement by its `requirement` list.
+    // A residual issue covers a referenced question or the specific
+    // requirements accepted when it became residual.
     let residuals: Vec<&Entry> = entries
         .iter()
         .filter(|e| e.kind == Kind::Issue && e.state == "residual")
@@ -1483,35 +1501,56 @@ pub fn evaluate_gate(
     // It settles only with a walk of closed rounds from an anchored one in
     // `at`'s history, which the content check then reads: an unanchored
     // closed round, or none, leaves it open.
-    let mut unsettled = Vec::new();
+    let (mut unsettled, mut stale) = (Vec::new(), Vec::new());
     for r in requirements {
-        if residuals.iter().any(|i| i.requirement().contains(r)) {
+        if residuals.iter().any(|i| {
+            !r.digest.is_empty()
+                && i.requirement().contains(&r.id)
+                && i.data
+                    .get("requirement_digests")
+                    .and_then(|d| d.get(&r.id))
+                    .and_then(Value::as_str)
+                    == Some(r.digest.as_str())
+        }) {
             continue;
         }
-        let Some(e) = entries.iter().find(|e| e.kind == Kind::Req && &e.id == r) else {
-            unsettled.push(r.clone());
+        let Some(e) = entries.iter().find(|e| r.matches(e)) else {
+            if entries.iter().any(|e| e.kind == Kind::Req && e.id == r.id)
+                || residuals.iter().any(|i| i.requirement().contains(&r.id))
+            {
+                stale.push(r.id.as_str());
+            }
+            unsettled.push(r.id.clone());
             continue;
         };
         match e.state.as_str() {
             "met" | "waived" => {}
             "unmet" if gate.range.is_some() => match c2.attested(e)? {
                 Some(record) => gate.attested.push(record),
-                None => unsettled.push(r.clone()),
+                None => unsettled.push(r.id.clone()),
             },
-            _ => unsettled.push(r.clone()),
+            _ => unsettled.push(r.id.clone()),
         }
     }
     if !unsettled.is_empty() {
+        let guidance = "a reviewer marks each requirement met, a coordinator waives it, or, \
+             for one a review left unmet, a worker attests the fix commits made after that verdict \
+             (`entry attest R<n> --commits <sha>,...`), each lands in a main tip, and a \
+             closed round's walk from an anchored one is in this head's history";
+        let hint = if let Some(hint) = super::reqs::duplicate_hint(requirements) {
+            hint
+        } else if stale.is_empty() {
+            guidance.into()
+        } else {
+            let ids = stale.join(", ");
+            format!("{} ({ids}) {guidance}", super::STALE_REQUIREMENT)
+        };
         gate.failures.push(GateFailure {
             condition: 4,
             reason: "requirements_open",
             items: unsettled,
             residual: true,
-            hint: "a reviewer marks each requirement met, a coordinator waives it, or, for one \
-                   a review left unmet, a worker attests the fix commits made after that verdict \
-                   (`entry attest R<n> --commits <sha>,...`), each lands in a main tip, and a \
-                   closed round's walk from an anchored one is in this head's history"
-                .into(),
+            hint,
             data: Value::Null,
         });
     }

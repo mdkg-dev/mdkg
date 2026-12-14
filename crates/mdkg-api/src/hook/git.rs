@@ -308,7 +308,7 @@ pub fn main_ref_graph(top: &Path) -> Result<Option<Authority>, String> {
     };
     // A ref git says is missing (`show-ref --verify` exits 1) is no main
     // ref; any other failure, or one that doesn't name a readable commit,
-    // can't be read and refuses (review of 6670d321).
+    // can't be read and refuses.
     let mut commit = None;
     for r in &candidates {
         let shown = Command::new("git")
@@ -820,7 +820,7 @@ fn tree_blobs(
     )
 }
 
-/// The reference-transaction guard (`git.graph_ref`, C20): a transaction
+/// The reference-transaction guard (`git.graph_ref`): a transaction
 /// git has `prepared` that updates the graph ref is an agent's direct
 /// update, refused, and a warning for a person. mdkg's own plumbing runs
 /// git with hooks off, so its writes never reach this. `input` is the
@@ -1666,8 +1666,8 @@ pub fn unscanned_line(skipped: &[String]) -> String {
 /// `git.protect` for an agent harness's shell tool (`tool.before`): the
 /// same rule, on the push the command names. Where the command alone
 /// doesn't say which branches it updates, git's config decides; a push
-/// that config makes ambiguous is refused (decided 2026-10-28: fail closed;
-/// GitHub's branch protection stays the backstop).
+/// that config makes ambiguous is refused.
+/// GitHub's branch protection stays the backstop.
 pub fn protect_tool(
     host: &dyn Host,
     rule: &Rule,

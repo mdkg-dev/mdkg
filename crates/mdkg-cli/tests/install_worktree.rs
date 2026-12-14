@@ -655,6 +655,28 @@ fn graph_sync_fast_forwards_only_and_dry_run_does_not_write() {
 }
 
 #[test]
+fn install_reports_an_ahead_graph_branch_without_moving_it() {
+    let r = repo(true);
+    ok(&r.0, &["install"]);
+    let main = git(&r.0, &["rev-parse", "HEAD"]);
+    let graph = r.0.join(".worktrees/graph");
+    fs::write(graph.join(".mdkg/graph-work.md"), "graph work\n").expect("file");
+    git(&graph, &["add", ".mdkg/graph-work.md"]);
+    git(&graph, &["commit", "-qm", "graph work"]);
+    let ahead = git(&graph, &["rev-parse", "HEAD"]);
+
+    for args in [["install", "--dry-run"].as_slice(), &["install"]] {
+        let report = ok(&r.0, args).to_string();
+        assert!(
+            report.contains(&format!("graph not synced: ahead at {ahead}")),
+            "{args:?}: {report}"
+        );
+        assert_eq!(git(&graph, &["rev-parse", "HEAD"]), ahead);
+        assert_eq!(git(&r.0, &["rev-parse", "HEAD"]), main);
+    }
+}
+
+#[test]
 fn dirty_and_diverged_graphs_are_reported_and_preserved() {
     let r = repo(true);
     ok(&r.0, &["install"]);

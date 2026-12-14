@@ -6,6 +6,9 @@ use super::INIT_README;
 /// Ref mode's "Start agents" section, in place of the checkout's.
 const REF_START: &str = include_str!("../init_readme_ref.md");
 
+const CHECKOUT_LOCALIZE: &str = "\n\nTo move shared work to local storage (checkout mode only),\n";
+const REF_LOCALIZE: &str = "\n\nMoving shared work to local storage requires checkout mode.\n";
+
 /// Which setup a recognized stock ref-mode `.mdkg/README.md` describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StockRefGuide {
@@ -49,14 +52,67 @@ pub fn checkout_readme(graph_only: bool) -> String {
     }
 }
 
-/// The 0.7.8 checkout guide (also 0.7.9's before its audit fixes): the
-/// current one without the default-branch step and with the old label
-/// on the all-integrations example.
+/// Restore the shared 0.7.9 wording for exact stock guide comparisons.
+fn v079_guide(mut guide: String, graph_only: bool) -> String {
+    if !graph_only {
+        let start = guide.find("guide, and two canonical").expect("skills");
+        let end = guide.find("add it later with").expect("skill command");
+        guide.replace_range(
+            start..end,
+            "guide, and the canonical `mdkg-workflow` skill in `skills/`. With\n\
+             `--graph-only`, the skill is omitted; ",
+        );
+        guide = replace_once_exact(&guide, "skills add <name>", "skills add mdkg-workflow");
+    }
+    let guide = replace_once_exact(
+        &guide,
+        "The harness can discover both skills when its mirror is",
+        "The seeded skill becomes discoverable by a harness when its mirror is",
+    );
+    let guide = replace_once_exact(
+        &guide,
+        "Git runs mdkg through `core.hooksPath` and keeps the previous hooks. \
+         Pre-commit and pre-push enforce lease and branch rules. Post-commit automatically \
+         releases eligible path leases for committed work with no remaining edits.",
+        "git's own pre-commit and pre-push run mdkg's rules (protected branches, staged files \
+         without a lease), through `core.hooksPath`; the hooks it named before keep running. \
+         It changes every commit in the checkout.",
+    );
+    replace_once_exact(
+        &guide,
+        CHECKOUT_LOCALIZE,
+        " To convert an existing shared graph to local work,\n",
+    )
+}
+
+fn v079_checkout_readme(graph_only: bool) -> String {
+    v079_guide(checkout_readme(graph_only), graph_only)
+}
+
+fn v079_ref_readme(setup: crate::setup::Setup, graph_only: bool) -> String {
+    let mut guide = ref_readme_for_init(Some(setup), graph_only);
+    let start = guide
+        .find("Workers need a first code commit")
+        .expect("base");
+    let end = guide.find("Keep `mdkg`").expect("setup");
+    guide.replace_range(start..end, "");
+    let start = guide.find("if ! git rev-parse").expect("first commit");
+    let end = guide.find("mdkg install\n").expect("install");
+    guide.replace_range(start..end, "");
+    let footer = INIT_README.find(CHECKOUT_LOCALIZE).expect("footer");
+    v079_guide(
+        replace_once_exact(&guide, REF_LOCALIZE, &INIT_README[footer..]),
+        graph_only,
+    )
+}
+
+/// The 0.7.8 checkout guide predates the default-branch step and
+/// the new label on the all-integrations example.
 fn v078_checkout_readme() -> String {
     replace_once_exact(
         &replace_once_exact(
             &replace_once_exact(
-                INIT_README,
+                &v079_checkout_readme(false),
                 "For all harness integrations together (every row above but `hooks:git`):\n",
                 "For all integrations together:\n",
             ),
@@ -82,7 +138,7 @@ pub(crate) fn previous_checkout_readme() -> String {
 fn v078_ref_readme(setup: crate::setup::Setup) -> String {
     replace_once_exact(
         &replace_once_exact(
-            &ref_readme_for(Some(setup)),
+            &v079_ref_readme(setup, false),
             "For all harness integrations together (every row above but `hooks:git`):\n",
             "For all integrations together:\n",
         ),
@@ -181,13 +237,30 @@ pub fn is_stock_checkout_readme(text: &str) -> bool {
     if normalized == INIT_README || normalized == checkout_readme(true) {
         return true;
     }
-    prior_stock_checkout_readmes().contains(&normalized)
+    normalized == v079_checkout_readme(false)
+        || normalized == v079_checkout_readme(true)
+        || prior_stock_checkout_readmes().contains(&normalized)
 }
 
-/// Whether `text` is the current graph-only init's checkout guide (with
-/// CRLF normalized): converting it gives the graph-only ref guide.
+/// Whether `text` is a stock checkout guide specific to graph-only init.
 pub fn is_graph_only_checkout_readme(text: &str) -> bool {
-    text.replace("\r\n", "\n") == checkout_readme(true)
+    let normalized = text.replace("\r\n", "\n");
+    normalized == checkout_readme(true) || normalized == v079_checkout_readme(true)
+}
+
+/// Whether converting the checkout guide `text` gives the graph-only ref
+/// guide: the current graph-only guide does, and so does a stock guide
+/// from before 0.7.9, when full and graph-only init wrote the same one,
+/// in a graph without the workflow skill (`has_workflow_skill` is asked
+/// only then), so the ref guide's first instruction adds the skill
+/// instead of showing a missing one.
+pub(crate) fn converts_to_graph_only_ref_guide(
+    text: &str,
+    has_workflow_skill: impl FnOnce() -> bool,
+) -> bool {
+    is_graph_only_checkout_readme(text)
+        || (prior_stock_checkout_readmes().contains(&text.replace("\r\n", "\n"))
+            && !has_workflow_skill())
 }
 
 /// Which setup's stock ref-mode `.mdkg/README.md` `text` matches (current
@@ -198,12 +271,16 @@ pub fn stock_ref_guide(text: &str) -> Option<StockRefGuide> {
     let normalized = text.replace("\r\n", "\n");
     if normalized == ref_readme_for(Some(Setup::Professional))
         || normalized == ref_readme_for_init(Some(Setup::Professional), true)
+        || normalized == v079_ref_readme(Setup::Professional, false)
+        || normalized == v079_ref_readme(Setup::Professional, true)
         || normalized == v078_ref_readme(Setup::Professional)
     {
         return Some(StockRefGuide::Professional);
     }
     if normalized == ref_readme_for(Some(Setup::Local))
         || normalized == ref_readme_for_init(Some(Setup::Local), true)
+        || normalized == v079_ref_readme(Setup::Local, false)
+        || normalized == v079_ref_readme(Setup::Local, true)
         || prior_stock_local_ref_readmes().contains(&normalized)
     {
         return Some(StockRefGuide::Local);
@@ -213,7 +290,7 @@ pub fn stock_ref_guide(text: &str) -> Option<StockRefGuide> {
 
 /// Whether `text` matches any stock ref-mode `.mdkg/README.md` (current local
 /// or professional guide, either init's, or prior shipped ref guides from
-/// 0.7.6/0.7.7/0.7.8).
+/// 0.7.6 through 0.7.9).
 pub fn is_stock_ref_readme(text: &str) -> bool {
     stock_ref_guide(text).is_some()
 }
@@ -264,15 +341,17 @@ pub fn ref_readme_for_init(setup: Option<crate::setup::Setup>, graph_only: bool)
              sync` refuses\nhere.\n",
         ),
         (
-            "With\n`--graph-only`, the skill is omitted; add it later with\n`mdkg skills add \
-             mdkg-workflow`.\n",
-            "With\n`--graph-only`, the skill is omitted; add it later with\n`mdkg skills add \
-             mdkg-workflow`, which publishes it on the graph ref; once a skill\nmirror is \
+            "add it later with\n`mdkg skills add <name>`.\n",
+            "add it later with\n`mdkg skills add <name>`, which publishes it on the graph ref; \
+             once a skill\nmirror is \
              enabled (`mdkg install --enable skills:.agents/skills`),\n`mdkg install` \
              mirrors it.\n",
         ),
     ];
-    let mut guide = INIT_README.to_owned();
+    let (shared, _) = INIT_README
+        .split_once(CHECKOUT_LOCALIZE)
+        .expect("checkout footer");
+    let mut guide = format!("{shared}{REF_LOCALIZE}");
     for (from, to) in REPLACED {
         assert!(guide.contains(from), "the guide has {from:?}");
         guide = guide.replacen(from, to, 1);
@@ -327,8 +406,31 @@ mod tests {
 
     #[test]
     fn recognizes_current_and_historical_stock_checkout_and_ref_readmes() {
+        use crate::setup::Setup;
+
         assert!(is_stock_checkout_readme(INIT_README));
         assert!(is_stock_checkout_readme(&checkout_readme(true)));
+        // The 0.7.9 graph-only openings are absent from the older guides.
+        let checkout = v079_checkout_readme(true);
+        assert_eq!(checkout.len(), 6579);
+        assert_eq!(fnv1a64(checkout.as_bytes()), 0xe099_0cfa_eaf9_89e4);
+        let local = v079_ref_readme(Setup::Local, true);
+        assert_eq!(local.len(), 7055);
+        assert_eq!(fnv1a64(local.as_bytes()), 0xc9fd_0509_698a_fe87);
+        let professional = v079_ref_readme(Setup::Professional, true);
+        assert_eq!(professional.len(), 6967);
+        assert_eq!(fnv1a64(professional.as_bytes()), 0x62eb_49cd_3cc5_0028);
+        for graph_only in [false, true] {
+            let previous = v079_checkout_readme(graph_only);
+            assert!(is_stock_checkout_readme(&previous));
+            assert_eq!(is_graph_only_checkout_readme(&previous), graph_only);
+            for setup in crate::setup::Setup::ALL {
+                assert_eq!(
+                    stock_ref_guide(&v079_ref_readme(setup, graph_only)),
+                    stock_ref_guide(&ref_readme_for_init(Some(setup), graph_only))
+                );
+            }
+        }
         let [v078_checkout, v077_checkout, v076_checkout] = prior_stock_checkout_readmes();
         // Exact byte length and FNV-1a digest of the 0.7.8 checkout README
         // (45d9e72b6's too, before the 0.7.9 audit fixes).
@@ -402,9 +504,21 @@ mod tests {
         let checkout = checkout_readme(true);
         assert!(checkout.contains(adds), "{checkout}");
         assert!(!checkout.contains("the skill is omitted"));
+        assert!(!checkout.contains("skips both skills"));
         assert!(is_graph_only_checkout_readme(&checkout));
         assert!(!is_graph_only_checkout_readme(INIT_README));
-        assert!(INIT_README.contains("the skill is omitted"));
+        // The current guides say which init wrote them, whatever the graph
+        // holds.
+        for skill in [true, false] {
+            assert!(converts_to_graph_only_ref_guide(&checkout, || skill));
+            assert!(!converts_to_graph_only_ref_guide(INIT_README, || skill));
+        }
+        let (opening, _) = INIT_README.split_once("\n## ").expect("opening");
+        assert!(opening.contains("`--graph-only` skips both skills"));
+        assert!(opening.contains(
+            "- `mdkg-workflow` explains how to claim, coordinate and finish work.\n\
+             - `mdkg-capability-advisor` matches your goal to built-in mdkg commands.\n"
+        ));
         for setup in [None, Some(Setup::Local), Some(Setup::Professional)] {
             let guide = ref_readme_for_init(setup, true);
             assert!(guide.contains(adds), "{guide}");
@@ -419,6 +533,35 @@ mod tests {
             ));
             let tail = |g: &str| g[g.find("## Where things live").expect("section")..].to_owned();
             assert_eq!(tail(&guide), tail(&full));
+        }
+    }
+
+    /// Before 0.7.9 full and graph-only init wrote the same guide, so a
+    /// historical stock guide is a graph-only one exactly when its graph
+    /// has no workflow skill; the current full guide never is (R1, N1).
+    #[test]
+    fn a_historical_guide_is_graph_only_without_the_workflow_skill() {
+        for prior in prior_stock_checkout_readmes() {
+            assert!(converts_to_graph_only_ref_guide(&prior, || false));
+            assert!(converts_to_graph_only_ref_guide(
+                &prior.replace('\n', "\r\n"),
+                || false
+            ));
+            assert!(!converts_to_graph_only_ref_guide(&prior, || true));
+            // The public check still names only the current guide.
+            assert!(!is_graph_only_checkout_readme(&prior));
+        }
+        // A guide that's no historical stock one never asks for the skill.
+        for (text, want) in [
+            (INIT_README.to_owned(), false),
+            (checkout_readme(true), true),
+            ("# Custom\n".to_owned(), false),
+        ] {
+            assert_eq!(
+                converts_to_graph_only_ref_guide(&text, || panic!("asked for {text:?}")),
+                want,
+                "{text:?}"
+            );
         }
     }
 
@@ -439,14 +582,28 @@ mod tests {
             .find(|l| l.starts_with("mdkg install --enable agents-md,"))
             .expect("all-together line");
         assert!(!all.contains("hooks:git"));
-        for setup in [None, Some(crate::setup::Setup::Professional)] {
+        let localize = "checkout mode only),\nreview `mdkg work localize --dry-run`";
+        assert!(INIT_README.contains(localize));
+        for setup in crate::setup::Setup::ALL.map(Some).into_iter().chain([None]) {
             let guide = ref_readme_for(setup);
-            assert!(guide.contains("mdkg msg send --as lead --to worker"));
-            assert!(guide.contains("mdkg agents up worker --once --as launcher"));
-            assert!(
-                !guide.contains("mdkg.mainRef"),
-                "ref mode has no graph checkout"
-            );
+            assert!(!guide.contains("work localize"));
+            assert!(guide.contains("requires checkout mode"));
+            assert!(!guide.contains("git config mdkg.mainRef <branch>"));
+            assert!(!guide.contains(".worktrees/graph"));
+            let mut rest = guide.as_str();
+            for step in [
+                "first code commit",
+                "git config mdkg.mainRef <ref>",
+                "run.no_base",
+                concat!("git ", "commit --allow-empty"),
+                "\nmdkg install\n",
+                "mdkg agents add worker",
+                "mdkg agents up worker\n",
+                "mdkg msg send --as lead --to worker",
+                "mdkg agents up worker --once --as launcher",
+            ] {
+                rest = rest.split_once(step).expect(step).1;
+            }
         }
     }
 }

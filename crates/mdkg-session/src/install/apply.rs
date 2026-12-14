@@ -4,6 +4,7 @@
 //! `install --undo` around them ([`execute`]), under the undo record's
 //! lock ([`lock_undo`]).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,7 @@ use super::{
     same_file, sha256, tree, unmergeable,
 };
 use crate::error::RunError;
+use mdkg_format::diag::Code;
 
 /// Where a planned path really leads, checked before anything is written:
 /// every folder on the way must be a folder in the project (a symlinked
@@ -209,10 +211,10 @@ pub(crate) fn apply_all(root: &Path, plan: &[Planned]) -> Result<(), RunError> {
 ///
 /// Every write, removal and rename goes through folder handles opened from
 /// the root ([`at`]), never by path: a launched agent that swaps a folder
-/// for a link after the checks can't redirect one (audit, 2026-10-22).
+/// for a link after the checks can't redirect one.
 /// Each goes to the landing recorded when the file was planned and read,
 /// by a walk that follows no link, and nothing starts unless every planned
-/// path still leads there (review of d0a0f84).
+/// path still leads there.
 pub(crate) fn apply(
     root: &Path,
     plan: &[Planned],
@@ -570,24 +572,56 @@ pub(crate) fn other_device(staging: &Path, dir: &Path) -> bool {
     }
 }
 
-/// Holds install's undo record for this project, exclusively, until it's
-/// dropped: `install`, `skills sync` and `install --undo` each plan, read
-/// the record, apply and write it under it, dry runs too, so one never
-/// saves a record another changed meanwhile (integration review of
-/// b7c86db, finding 6). The lock is a file beside the record's folder,
-/// which holds only what install planned. One that can't be taken refuses
-/// the command.
-pub fn lock_undo(undo_dir: Option<&Path>) -> Result<Option<fs::File>, RunError> {
-    open_undo_lock(undo_dir).map_err(undo_lock_failed)
+/// Holds the exclusive lock beside the undo record until dropped. Apply
+/// holds it while planning, reading and writing the record, so one apply
+/// never saves a record another changed meanwhile. Previews inspect the
+/// existing record without taking or creating the lock.
+pub fn lock_undo(undo_dir: Option<&Path>, dry_run: bool) -> Result<Option<fs::File>, RunError> {
+    open_undo_lock(undo_dir, dry_run).map_err(undo_lock_failed)
 }
 
 pub(crate) fn undo_lock_failed(e: std::io::Error) -> RunError {
     RunError::io("can't lock install's undo record", e)
 }
 
+/// Checks whether a preview should plan a recorded sync, without creating
+/// or taking the undo lock. A first sync may have to create its parents.
+pub(crate) fn check_undo_lock_writable(dir: &Path) -> std::io::Result<()> {
+    use rustix::fs::{Access, Mode, OFlags, access, open};
+
+    let path = dir.with_extension("lock");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => open(
+            &path,
+            OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(drop)
+        .map_err(Into::into),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            for parent in path.ancestors().skip(1) {
+                let parent = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+                match access(parent, Access::WRITE_OK | Access::EXEC_OK) {
+                    Err(rustix::io::Errno::NOENT) => continue,
+                    result => return result.map_err(Into::into),
+                }
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// [`lock_undo`]'s lock, with the error as the file system gave it.
-pub(crate) fn open_undo_lock(undo_dir: Option<&Path>) -> std::io::Result<Option<fs::File>> {
-    let Some(dir) = undo_dir else {
+pub(crate) fn open_undo_lock(
+    undo_dir: Option<&Path>,
+    dry_run: bool,
+) -> std::io::Result<Option<fs::File>> {
+    let Some(dir) = undo_dir.filter(|_| !dry_run) else {
         return Ok(None);
     };
     let path = dir.with_extension("lock");
@@ -683,18 +717,24 @@ pub(crate) enum Clash {
 }
 
 /// The pairs of `paths` (by index) that can't both be written, where each
-/// really lands (through links). Each landing is made in a scratch folder
-/// in the project, so the disk itself says which names are one; the
-/// folder goes straight after.
+/// really lands (through links). On apply, probe the names in a scratch
+/// folder so the disk itself says which names are one. A preview can verify
+/// distinct ASCII names and refuses names that need a filesystem probe.
 pub(crate) fn clashing_writes(
     root: &Path,
     canon_root: &Path,
     paths: &[&Path],
+    dry_run: bool,
 ) -> Result<Vec<(usize, usize, Clash)>, RunError> {
+    if dry_run {
+        return preview_write_clashes(root, canon_root, paths);
+    }
     let mut pairs = Vec::new();
     if paths.len() < 2 {
         return Ok(pairs);
     }
+    #[cfg(any(test, feature = "__test-points"))]
+    super::test_points::fire("undo-name-probe");
     let name = format!(".mdkg-install-{}", uuid::Uuid::now_v7().simple());
     let scratch = root.join(&name);
     let cant = |e: std::io::Error| file_error(CODE_WRITE, root, root, "check names in", e);
@@ -765,6 +805,48 @@ pub(crate) fn clashing_writes(
     })();
     let _ = tree.remove_tree(Path::new(&name));
     result
+}
+
+fn preview_write_clashes(
+    root: &Path,
+    canon_root: &Path,
+    paths: &[&Path],
+) -> Result<Vec<(usize, usize, Clash)>, RunError> {
+    let display = |p| crate::digest::clean(&rel(root, p));
+    let unverified = |detail| {
+        RunError::usage(
+            Code::InstallUndoNamesUnverified.as_str(),
+            format!("can't check names without a filesystem probe: {detail}"),
+        )
+    };
+    let collision = |a, b| unverified(format!("{} and {} may collide", display(a), display(b)));
+    let mut seen = BTreeMap::new();
+    for (i, &path) in paths.iter().enumerate() {
+        let name = path.strip_prefix(root).unwrap_or(path);
+        let Some(land) = landing(canon_root, path) else {
+            return Err(unverified(format!("can't resolve {}", display(path))));
+        };
+        if !name.as_os_str().is_ascii() || !land.as_os_str().is_ascii() {
+            return Err(unverified(format!(
+                "{} has a non-ASCII restore name",
+                display(path)
+            )));
+        }
+        let folded = PathBuf::from(land.as_os_str().to_ascii_lowercase());
+        if let Some((_, j)) = seen.insert(folded, (land, i)) {
+            return Err(collision(paths[j], path));
+        }
+    }
+    let mut pairs = Vec::new();
+    for (folded, (land, i)) in &seen {
+        for (parent, j) in folded.ancestors().skip(1).filter_map(|p| seen.get(p)) {
+            if !land.starts_with(parent) {
+                return Err(collision(paths[*j], paths[*i]));
+            }
+            pairs.push((*i, *j, Clash::FileAndFolder));
+        }
+    }
+    Ok(pairs)
 }
 
 pub(crate) fn hash_of(op: &Op) -> Option<String> {

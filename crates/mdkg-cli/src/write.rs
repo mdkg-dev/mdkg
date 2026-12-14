@@ -125,7 +125,7 @@ fn print_retype(d: &mdkg_api::record::retype::RetypeData) {
 
 fn print_new(root: &Path, d: &NewData) {
     // The JSON receipt only carries the path. Resolve its storage the same
-    // way as the typed API before escaping it for text output (SEC2).
+    // way as the typed API before escaping it for text output.
     let path = d.node["path"].as_str();
     let local = path.is_some_and(|p| mdkg_api::record::new::is_local_work_path(root, p));
     let label = if local { "local work at " } else { "" };
@@ -140,7 +140,7 @@ fn print_new(root: &Path, d: &NewData) {
 }
 
 fn print_done(d: &DoneData) {
-    // The id is node-derived: escaped like a path (RC1 SEC2).
+    // The id is node-derived: escaped like a path.
     let id = d.node["id"].as_str().unwrap_or("-");
     let line = if d.already_done {
         format!("{id} was already done")
@@ -232,7 +232,7 @@ fn source_text(source: &GoalSource) {
 /// What `goal` prints in text mode, whichever subcommand.
 fn goal_text(goal: Option<&Value>, leases: &[LeaseRecord], node: Option<&Value>) {
     if let Some(g) = goal {
-        // Its title too (RC1 F6), escaped like every node's text (SEC2).
+        // Its title too, escaped like every node's text.
         println!(
             "{}",
             output::shown_path(&format!(
@@ -275,7 +275,7 @@ fn pursued_text(goals: &[PursuedGoal]) {
         } else {
             p.actors.join(", ")
         };
-        // Node text and agent names: escaped like every node's text (SEC2).
+        // Node text and agent names: escaped like every node's text.
         println!(
             "{}",
             output::shown_path(&format!(

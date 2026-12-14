@@ -308,7 +308,7 @@ pub struct Stages {
     /// it is joined on), or is absolute, or is magic (`:/`).
     pub paths: Vec<String>,
     /// The pathspecs a `git add -f` named: ignored files under these are
-    /// staged too, and only under these (review of 161901be).
+    /// staged too, and only under these.
     pub forced: Vec<String>,
 }
 

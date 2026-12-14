@@ -144,6 +144,39 @@ pub struct Db {
     reset: bool,
     /// The file as a read-only open found it ([`Db::open_read_only`]).
     opened: Option<FileId>,
+    /// The graph tip a sync records ([`Db::set_tip`]).
+    tip: Option<String>,
+}
+
+/// The `meta` key holding the graph tip (a commit) the index was last
+/// synced at, by a writer that named one ([`Db::set_tip`]).
+const SYNCED_TIP: &str = "synced_tip";
+/// The `meta` key holding [`rows_digest`] of the rows that sync left, so a
+/// later sync that recorded no tip (another build's, or a writer that
+/// named none) leaves the recorded tip unmatched instead of wrong.
+const SYNCED_ROWS: &str = "synced_rows";
+
+/// A digest of the index's rows, each node's path and row hash in path
+/// order: two indexes with the same digest hold the same rows.
+fn rows_digest(conn: &Connection) -> Result<String, IndexError> {
+    let mut stmt = conn.prepare("SELECT path, row_hash FROM nodes ORDER BY path")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut bytes = Vec::new();
+    for row in rows {
+        let (path, hash) = row?;
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(hash.as_bytes());
+        bytes.push(b'\n');
+    }
+    Ok(Digest::of_bytes(&bytes).to_string())
+}
+
+/// The `meta` value under `key`, when there is one.
+fn meta_value(conn: &Connection, key: &str) -> Result<Option<String>, IndexError> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?)
 }
 
 /// What tells an index file's contents apart without reading them: its
@@ -291,6 +324,7 @@ impl Db {
             path: Some(path.to_path_buf()),
             reset: false,
             opened: None,
+            tip: None,
         };
         db.ensure_schema()?;
         Ok(db)
@@ -329,6 +363,7 @@ impl Db {
             path: Some(path.to_path_buf()),
             reset: false,
             opened: Some(found),
+            tip: None,
         }))
     }
 
@@ -354,6 +389,7 @@ impl Db {
             path: None,
             reset: false,
             opened: None,
+            tip: None,
         };
         db.ensure_schema()?;
         Ok(db)
@@ -405,18 +441,69 @@ impl Db {
         Ok(())
     }
 
+    /// Names `tip`, the graph tip (a commit) the graph a sync reads is at,
+    /// for each later sync or rebuild of this index to record with it
+    /// ([`Db::synced_tip`]); `None` records nothing, leaving what an earlier
+    /// sync recorded to match its rows or not.
+    pub fn set_tip(&mut self, tip: Option<&str>) {
+        self.tip = tip.map(str::to_owned);
+    }
+
+    /// The graph tip the index was last synced at, as that sync recorded
+    /// it ([`Db::set_tip`]): `None` when none was recorded, or when the
+    /// rows have changed since (a sync that named no tip), so the tip
+    /// given always matches the rows the index holds. Reads only, so a
+    /// [`Db::open_read_only`] index can answer it.
+    pub fn synced_tip(&self) -> Result<Option<String>, IndexError> {
+        let (Some(tip), Some(rows)) = (
+            meta_value(&self.conn, SYNCED_TIP)?,
+            meta_value(&self.conn, SYNCED_ROWS)?,
+        ) else {
+            return Ok(None);
+        };
+        Ok((rows_digest(&self.conn)? == rows).then_some(tip))
+    }
+
+    /// Records [`Db::set_tip`]'s tip, if any, with the digest of the rows
+    /// the sync just left, inside its transaction. An index that already
+    /// records this tip for these rows is left alone, so a sync with
+    /// nothing to change writes nothing more; one whose recorded rows no
+    /// longer match (an earlier build or an untipped writer changed them
+    /// at the same tip, or a rebuild emptied it) is recorded again, even
+    /// when this sync changed no row.
+    fn record_tip(&self) -> Result<(), IndexError> {
+        let Some(tip) = &self.tip else {
+            return Ok(());
+        };
+        let rows = rows_digest(&self.conn)?;
+        if meta_value(&self.conn, SYNCED_TIP)?.as_deref() == Some(tip.as_str())
+            && meta_value(&self.conn, SYNCED_ROWS)?.as_deref() == Some(rows.as_str())
+        {
+            return Ok(());
+        }
+        let mut put = self
+            .conn
+            .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)")?;
+        put.execute(params![SYNCED_TIP, tip])?;
+        put.execute(params![SYNCED_ROWS, rows])?;
+        Ok(())
+    }
+
     /// Opens the file at `path`, syncs it with `index` and runs `read` on
-    /// the result, as [`Db::sync_then`] does. A file found damaged on the
-    /// way is removed and built again, once.
+    /// the result, as [`Db::sync_then`] does, recording `tip` with the sync
+    /// ([`Db::set_tip`]). A file found damaged on the way is removed and
+    /// built again, once.
     pub fn open_synced_then<T>(
         path: &Path,
         root: &Path,
         index: &Index,
         sources: &SourceTexts,
+        tip: Option<&str>,
         mut read: impl FnMut(&Db) -> Result<T, IndexError>,
     ) -> Result<(Self, SyncStats, T), IndexError> {
         let mut attempt = || -> Result<(Self, SyncStats, T), IndexError> {
             let mut db = Self::open(path)?;
+            db.set_tip(tip);
             let (stats, value) = db.sync_then(root, index, sources, &mut read)?;
             Ok((db, stats, value))
         };
@@ -438,7 +525,7 @@ impl Db {
         index: &Index,
         sources: &SourceTexts,
     ) -> Result<(Self, SyncStats), IndexError> {
-        Self::open_synced_then(path, root, index, sources, |_| Ok(()))
+        Self::open_synced_then(path, root, index, sources, None, |_| Ok(()))
             .map(|(db, stats, ())| (db, stats))
     }
 
@@ -664,6 +751,7 @@ impl Db {
         }
         stats.nodes =
             tx.query_row("SELECT count(*) FROM nodes", [], |r| r.get::<_, i64>(0))? as usize;
+        self.record_tip()?;
         Ok(stats)
     }
 

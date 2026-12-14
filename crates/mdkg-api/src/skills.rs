@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mdkg_format::program::BIN;
-use mdkg_format::{Code, Diagnostic};
+use mdkg_format::{Code, Diagnostic, Severity};
 use mdkg_graph::{Config, ErrorKind, GraphError, config};
 use mdkg_ops::Report;
 use mdkg_session::install::skill_md;
-use mdkg_session::install::source::SkillsSource;
+use mdkg_session::install::source::{SkillBlob, SkillFiles, SkillsSource};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -137,22 +137,68 @@ pub fn folders(root: &Path) -> Result<Vec<Folder>, GraphError> {
     Ok(found)
 }
 
+/// Skill folders from the selected checkout or the settle commit.
+fn source_folders(source: &SkillsSource) -> Result<Vec<Folder>, GraphError> {
+    let Some(committed) = &source.committed else {
+        return folders(&source.dir);
+    };
+    let base = source.dir.join(SKILLS_DIR);
+    Ok(committed
+        .folders
+        .keys()
+        .map(|slug| Folder {
+            slug: slug.clone(),
+            dir: base.join(slug),
+        })
+        .collect())
+}
+
+fn committed_folder_link(slug: &str, code: Code, severity: Severity) -> Diagnostic {
+    Diagnostic::new(code, severity, "the committed skill folder is a symlink")
+        .at(format!("{SKILLS_DIR}/{slug}"), None)
+}
+
 /// A skill folder's SKILL.md (or the legacy SKILLS.md), with layout
 /// errors and warnings.
-fn skill_file(root: &Path, f: &Folder, diags: &mut Vec<Diagnostic>) -> Option<PathBuf> {
+fn skill_file(
+    root: &Path,
+    f: &Folder,
+    committed: Option<&SkillFiles>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<PathBuf> {
     let canonical = f.dir.join("SKILL.md");
     let legacy = f.dir.join("SKILLS.md");
     let at = rel(root, &f.dir);
-    match (canonical.is_file(), legacy.is_file()) {
-        (true, true) => {
+    let mut present = [false; 2];
+    for (exists, file) in present.iter_mut().zip([&canonical, &legacy]) {
+        *exists = match committed {
+            Some(files) => match files.get(Path::new(file.file_name()?)) {
+                Some(SkillBlob::Symlink) => {
+                    diags.push(
+                        Diagnostic::error(
+                            Code::IoReadFailed,
+                            "the committed skill file is a symlink",
+                        )
+                        .at(rel(root, file), None),
+                    );
+                    return None;
+                }
+                Some(SkillBlob::Regular { .. }) => true,
+                None => false,
+            },
+            None => file.is_file(),
+        };
+    }
+    match present {
+        [true, true] => {
             diags.push(
                 Diagnostic::error(Code::SkillBothFiles, "both SKILL.md and SKILLS.md exist")
                     .at(at, None),
             );
             None
         }
-        (true, false) => Some(canonical),
-        (false, true) => {
+        [true, false] => Some(canonical),
+        [false, true] => {
             diags.push(
                 Diagnostic::warning(
                     Code::SkillLegacyFile,
@@ -163,7 +209,7 @@ fn skill_file(root: &Path, f: &Folder, diags: &mut Vec<Diagnostic>) -> Option<Pa
             );
             Some(legacy)
         }
-        (false, false) => {
+        [false, false] => {
             diags.push(Diagnostic::error(Code::SkillMissingFile, "missing SKILL.md").at(at, None));
             None
         }
@@ -182,6 +228,17 @@ pub fn read_skill(
     lint: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(SkillRecord, String)> {
+    read_skill_from(root, config, f, None, lint, diags)
+}
+
+fn read_skill_from(
+    root: &Path,
+    config: &Config,
+    f: &Folder,
+    committed: Option<&SkillFiles>,
+    lint: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<(SkillRecord, String)> {
     if !is_slug(&f.slug) {
         diags.push(
             Diagnostic::error(
@@ -192,9 +249,16 @@ pub fn read_skill(
         );
         return None;
     }
-    let file = skill_file(root, f, diags)?;
+    let file = skill_file(root, f, committed, diags)?;
     let shown = rel(root, &file);
-    let too_big = std::fs::metadata(&file).is_ok_and(|m| m.len() > config.limits.max_file_bytes);
+    let blob = match committed {
+        Some(files) => Some(files.get(Path::new(file.file_name()?))?.bytes()?),
+        None => None,
+    };
+    let len = blob
+        .map(|bytes| bytes.len() as u64)
+        .or_else(|| std::fs::metadata(&file).ok().map(|m| m.len()));
+    let too_big = len.is_some_and(|len| len > config.limits.max_file_bytes);
     if too_big {
         diags.push(
             Diagnostic::error(
@@ -208,7 +272,13 @@ pub fn read_skill(
         );
         return None;
     }
-    let raw_text = match std::fs::read_to_string(&file) {
+    let raw_text = match blob {
+        Some(bytes) => std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(std::io::Error::other),
+        None => std::fs::read_to_string(&file),
+    };
+    let raw_text = match raw_text {
         Ok(t) => t,
         Err(e) => {
             diags.push(
@@ -365,6 +435,12 @@ pub fn read_skill(
     let (Some(name), Some(description)) = (name, description) else {
         return None;
     };
+    let has_subfolder = |name: &str| match committed {
+        Some(files) => files
+            .keys()
+            .any(|path| path != Path::new(name) && path.starts_with(name)),
+        None => has_dir(&f.dir.join(name)),
+    };
     Some((
         SkillRecord {
             slug: f.slug.clone(),
@@ -375,8 +451,8 @@ pub fn read_skill(
             authors,
             links,
             path: shown,
-            has_scripts: has_dir(&f.dir.join("scripts")),
-            has_references: has_dir(&f.dir.join("references")),
+            has_scripts: has_subfolder("scripts"),
+            has_references: has_subfolder("references"),
         },
         parsed.body,
     ))
@@ -519,11 +595,7 @@ fn run_error(e: mdkg_session::RunError) -> GraphError {
 /// files, so an author's edit is checked before it merges.
 fn source(root: &Path, ref_mode: bool) -> Result<SkillsSource, GraphError> {
     if ref_mode {
-        return Ok(SkillsSource {
-            dir: root.to_path_buf(),
-            graph: skill_md::Graph::at(root),
-            committed: None,
-        });
+        return Ok(SkillsSource::worktree(root));
     }
     mdkg_session::install::source::skills_source(root).map_err(run_error)
 }
@@ -535,7 +607,7 @@ pub(crate) fn list(call: &Call, req: &ListRequest) -> Report<SkillsListData> {
         Ok((root, source(root, ref_mode(call)?.is_some())?))
     })();
     match found {
-        Ok((root, source)) => list_at(root, &source.dir, req),
+        Ok((root, source)) => list_at(root, &source, req),
         Err(e) => failed(e),
     }
 }
@@ -546,15 +618,15 @@ pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<SkillShowData> {
         let root = call.files()?;
         Ok((root, source(root, ref_mode(call)?.is_some())?))
     })();
-    let (root, SkillsSource { dir, committed, .. }) = match found {
+    let (root, source) = match found {
         Ok(found) => found,
         Err(e) => return failed(e),
     };
-    let from = match committed {
+    let from = match &source.committed {
         Some(c) => SkillSource {
             kind: "committed".into(),
-            branch: Some(c.branch),
-            commit: Some(c.commit),
+            branch: Some(c.branch.clone()),
+            commit: Some(c.commit.clone()),
         },
         None => SkillSource {
             kind: "worktree".into(),
@@ -562,15 +634,14 @@ pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<SkillShowData> {
             commit: None,
         },
     };
-    show_at(root, &dir, from, req)
+    show_at(root, &source, from, req)
 }
 
-/// The skills in the folder `dir` (whose `.mdkg/skills/` is read: the
-/// root itself, or the copy of the committed skills its caller chose), on
-/// the graph at `root` (its config), filtered by the request's tags. A
+/// The skills in the selected source, using the graph's config at `root`,
+/// filtered by the request's tags. A
 /// skill that can't be read is skipped, with its problem as a warning: `skills
 /// validate` is where it fails.
-fn list_at(root: &Path, dir: &Path, req: &ListRequest) -> Report<SkillsListData> {
+fn list_at(root: &Path, source: &SkillsSource, req: &ListRequest) -> Report<SkillsListData> {
     let config = match config::load(root) {
         Ok(c) => c,
         Err(e) => return failed(e),
@@ -583,13 +654,22 @@ fn list_at(root: &Path, dir: &Path, req: &ListRequest) -> Report<SkillsListData>
         .collect();
     let all = req.tags_mode == Some(TagsMode::All);
     let mut diags = Vec::new();
+    if let Some(committed) = &source.committed {
+        diags.extend(
+            committed
+                .linked_folders
+                .iter()
+                .map(|slug| committed_folder_link(slug, Code::IoReadFailed, Severity::Warning)),
+        );
+    }
     let mut skills = Vec::new();
-    let found = match folders(dir) {
+    let found = match source_folders(source) {
         Ok(f) => f,
         Err(e) => return failed(e),
     };
     for f in found {
-        if let Some((skill, _)) = read_skill(dir, &config, &f, false, &mut diags) {
+        let committed = source.committed.as_ref().map(|c| &c.folders[&f.slug]);
+        if let Some((skill, _)) = read_skill_from(root, &config, &f, committed, false, &mut diags) {
             let has = |t: &String| skill.tags.contains(t);
             let keep = wanted.is_empty()
                 || if all {
@@ -607,26 +687,35 @@ fn list_at(root: &Path, dir: &Path, req: &ListRequest) -> Report<SkillsListData>
         skills,
     });
     report.diagnostics.extend(diags.into_iter().map(|mut d| {
-        d.severity = mdkg_format::Severity::Warning;
+        d.severity = Severity::Warning;
         d
     }));
     report
 }
 
-/// One skill in the folder `dir`, on the graph at `root` (as
-/// [`list_at`] reads them): its record, its body unless `meta`, and
-/// `source`, where its caller found the folder.
+/// One skill from the selected source: its record, body unless `meta`,
+/// and provenance.
 fn show_at(
     root: &Path,
-    dir: &Path,
-    source: SkillSource,
+    source: &SkillsSource,
+    from: SkillSource,
     req: &ShowRequest,
 ) -> Report<SkillShowData> {
     let config = match config::load(root) {
         Ok(c) => c,
         Err(e) => return failed(e),
     };
-    let found = match folders(dir) {
+    if source
+        .committed
+        .as_ref()
+        .is_some_and(|c| c.linked_folders.contains(&req.slug))
+    {
+        return Report::refused(
+            ErrorKind::Validation,
+            committed_folder_link(&req.slug, Code::IoReadFailed, Severity::Error),
+        );
+    }
+    let found = match source_folders(source) {
         Ok(f) => f.into_iter().find(|f| f.slug == req.slug),
         Err(e) => return failed(e),
     };
@@ -634,12 +723,13 @@ fn show_at(
         return failed(not_found());
     };
     let mut diags = Vec::new();
-    match read_skill(dir, &config, &f, false, &mut diags) {
+    let committed = source.committed.as_ref().map(|c| &c.folders[&f.slug]);
+    match read_skill_from(root, &config, &f, committed, false, &mut diags) {
         Some((skill, body)) => {
             let mut report = Report::ok(SkillShowData {
                 skill,
                 body: (!req.meta).then_some(body),
-                source,
+                source: from,
             });
             report.diagnostics = diags;
             report

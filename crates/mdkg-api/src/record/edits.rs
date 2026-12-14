@@ -8,6 +8,7 @@ use std::path::Path;
 
 use mdkg_coord::{Changes, Command, Outcome, Scope};
 use mdkg_coord_sqlite::{Store, StoreError};
+use mdkg_format::fence::{FenceRecovery, FenceScanner};
 use mdkg_format::frontmatter::{self, Value as FmValue};
 use mdkg_format::program::BIN;
 use mdkg_format::{Code, Diagnostic, Digest};
@@ -57,7 +58,7 @@ pub fn lexical(config: &Config) -> frontmatter::Lexical {
 }
 
 /// Refuses a link, or anything but a folder, on the way to `rel` under
-/// `root` (RC1 audit SEC3): a cloned repository can ship `.mdkg/work` or
+/// `root`: a cloned repository can ship `.mdkg/work` or
 /// `.mdkg/anchors` as a link out of itself, and nothing mdkg writes goes
 /// through one. A folder that isn't there yet is fine: it's made as a real
 /// one. A path outside the root (profile C's store folder, in the git
@@ -202,30 +203,26 @@ fn edited_body(body: &str, change: &Change) -> Result<String, String> {
         Change::Section(heading, text) => {
             // The level-1 headings, by the format's one fenced-code-aware
             // scanner, and where each line starts.
-            let mut line_at = Vec::new();
-            let mut at = 0;
-            for line in body.split_inclusive('\n') {
-                line_at.push(at);
-                at += line.len();
-            }
-            let starts: Vec<(usize, String)> = mdkg_format::source_anchor::atx_headings(body)
+            let starts: Vec<(usize, String)> = mdkg_format::source_anchor::heading_spans(body)
                 .into_iter()
-                .filter(|(_, level, _)| *level == 1)
-                .map(|(line, _, text)| (line_at[line], text))
+                .filter(|h| h.level == 1)
+                .map(|h| (h.span.start, h.text))
                 .collect();
             let Some(i) = starts.iter().position(|(_, h)| h == heading.trim()) else {
                 return Err(format!("the body has no section `# {}`", heading.trim()));
             };
             // New text that leaves a fence open would make the sections
             // after it code.
-            if text
-                .as_deref()
-                .is_some_and(|t| mdkg_format::source_anchor::unclosed_fence(t).is_some())
-            {
-                return Err(format!(
-                    "the new text of `# {}` leaves a fenced code block open",
-                    heading.trim()
-                ));
+            if let Some(replacement) = text {
+                let reason = match FenceScanner::scan(replacement.trim()).recovery() {
+                    FenceRecovery::Closed => None,
+                    FenceRecovery::Unclosed(_) => Some("leaves a fenced code block open"),
+                    FenceRecovery::DepthLimitExceeded => Some("exceeds the nesting limit"),
+                };
+                if let Some(reason) = reason {
+                    let name = heading.trim();
+                    return Err(format!("the new text of `# {name}` {reason}"));
+                }
             }
             let start = starts[i].0;
             let end = starts.get(i + 1).map_or(body.len(), |(s, _)| *s);
@@ -507,7 +504,7 @@ fn record_edits_checked_with(
         }
     };
     // Nothing is leased, written or put back through a linked folder out
-    // of the repository (RC1 audit SEC3); a file created for this edit (a
+    // of the repository; a file created for this edit (a
     // checkpoint) goes too.
     for e in edits {
         if let Err(err) = refuse_linked_folders(&repo.root, &e.node.path) {
@@ -1765,6 +1762,10 @@ mod tests {
         let out =
             applied(&[Change::Section("Notes".into(), Some("End.".into()))]).expect("last section");
         assert!(out.ends_with("# Notes\n\nEnd.\n"), "{out}");
+        let change = Change::Section("Two".into(), Some("New.".into()));
+        let body = "# One\rKeep.\r# Two\rOld.\r# Three\nEnd.\n";
+        let out = edited_body(body, &change).expect("bare CR");
+        assert_eq!(out, "# One\rKeep.\r# Two\n\nNew.\n\n# Three\nEnd.\n");
     }
 
     #[test]
@@ -1796,6 +1797,10 @@ mod tests {
         let err =
             applied(&[Change::Section("Overview".into(), Some("~~~\nopen".into()))]).unwrap_err();
         assert_eq!(err.code(), Code::UsageInvalidArguments);
+        let deep = format!("{}x", "- ".repeat(65));
+        let change = Change::Section("Overview".into(), Some(deep));
+        let err = edited_body(NODE, &change).expect_err("unknown fence state");
+        assert!(err.contains("nesting limit"));
     }
 
     #[test]

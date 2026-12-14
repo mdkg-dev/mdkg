@@ -282,7 +282,7 @@ fn add_in(call: &Call, req: &AddRequest) -> Result<AddData, GraphError> {
 
 /// `source add` of a remote: the URL normalised and the row pinned to
 /// the full commit `--commit` names, with no network. `add` is offline
-/// for every source kind (DECISION of 2026-11-16): `source fetch` checks
+/// for every source kind: `source fetch` checks
 /// the commit when it runs, and fails when the remote lacks it.
 fn add_remote(call: &Call, req: &AddRequest) -> Result<AddData, GraphError> {
     let name = req.name.as_str();

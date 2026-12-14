@@ -582,8 +582,8 @@ pub fn claim_finish(
 /// node or a file when one by that name is here (`lease-plan`), and
 /// otherwise a lease authority's id (whose ids start with `lease-`): name a
 /// file not created yet as `./lease-notes.md`.
-/// A node or path `release` names: by any handle `claim` takes (RC1 audit
-/// U1), except a name shaped like a lease id (`lease-…`, an authority's
+/// A node or path `release` names: by any handle `claim` takes,
+/// except a name shaped like a lease id (`lease-…`, an authority's
 /// too), which only an exact id or path matches, so no title or prefix
 /// stands in for a lease.
 pub fn release_handle(
@@ -647,7 +647,7 @@ pub fn release_pick(
             }
             named
         } else {
-            // A node by any handle claim takes (RC1 audit U1); a path you
+            // A node by any handle claim takes; a path you
             // claimed with `--new` may still not exist, and a top-level one
             // then reads as an unknown node id.
             let scope = match release_handle(repo, target, notices) {
@@ -803,8 +803,7 @@ pub fn release_local(
 }
 
 /// Releases `lease` for its holder, because a lease request found its work
-/// committed and its paths clean (decided 2026-11-13: a request on a
-/// committed, clean lease releases it). It runs inside the request call:
+/// committed and its paths clean. It runs inside the request call:
 /// nothing polls for it. The journal records an ordinary release of the
 /// holder's lease, and its log record names the requester (the process's
 /// actor), so the release on someone else's behalf is on the record.
@@ -895,7 +894,7 @@ pub fn released_on_request_id(parts: &serde_json::Value, lease: &Lease) -> Strin
 }
 
 /// A lease request's release of `lease`, which its holder committed and
-/// left clean, for its holder (decided 2026-11-13), from inside the
+/// left clean, for its holder, from inside the
 /// request call. The holder's one notice goes first, in the request's
 /// conversation `context`, from `requester`; then the release
 /// ([`release_on_request`]). So a notice that can't be sent (a reason too
@@ -1241,8 +1240,7 @@ pub fn renew_local(
             repo.observe(store, now)?;
         }
         let before = store.coordinator().map_err(store_error)?;
-        // A file lease protects uncommitted edits only (decided 2026-10-30;
-        // friction items 70 and 75): renew extends a path lease
+        // A file lease protects uncommitted edits only. Renew extends a path lease
         // while its path has changes in this worktree (or in the one that
         // has the path). A clean one, committed work included, keeps its
         // time and lapses at its deadline; claiming it again keeps it.
@@ -1417,6 +1415,18 @@ pub fn holds_local(
         repo.observe(store, now)?;
     }
     let state = store.coordinator().map_err(store_error)?;
+    Ok(holds_in(repo, state, target, actor, detail, asked, now))
+}
+
+pub(super) fn holds_in(
+    repo: &Repo,
+    state: Coordinator,
+    target: &Target,
+    actor: String,
+    detail: bool,
+    asked: Option<&str>,
+    now: u64,
+) -> Report<HoldsData> {
     let elsewhere = target
         .node_key
         .as_deref()
@@ -1451,10 +1461,10 @@ pub fn holds_local(
         let scope = r.scope.clone();
         name_store_scopes(repo, [(scope.as_str(), &mut r.node)]);
     }
-    Ok(Report::ok(HoldsData {
+    Report::ok(HoldsData {
         holds: record.is_some(),
         lease: record,
-    }))
+    })
 }
 
 #[cfg(test)]

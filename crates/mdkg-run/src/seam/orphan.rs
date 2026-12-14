@@ -1,6 +1,5 @@
 //! Before a turn of an actor starts, its earlier turns that may still run
-//! hold it (part 2 of the idle-cost design, reader 3; DECISIONS D2 (a) and
-//! D3, 2026-11-11). Whatever the claim path, with the run lease taken, the
+//! hold it. Whatever the claim path, with the run lease taken, the
 //! actor's live-turn records are listed and classified
 //! ([`classify::sweep`], which removes the gone ones):
 //!
@@ -20,8 +19,8 @@
 //! mail afresh. A stop request ends the wait with no turn started. Only a
 //! supervisor waits; a one-shot run is refused at once.
 //!
-//! What fails is tried again rather than taken as done (review of
-//! 2935243d): a turns folder or record that can't be read admits no turn
+//! What fails is tried again rather than taken as done: a turns folder
+//! or record that can't be read admits no turn
 //! (the first read refuses it; a later one keeps the turn held), a fault
 //! that wasn't sent is sent again at the next table read, a deadline stop
 //! that couldn't verify the group before KILL is tried again at the next
@@ -321,7 +320,7 @@ pub(crate) fn fault(
 
 /// The refusal of a turn that held turns kept from starting: a one-shot
 /// run's at once, a supervisor's when it was asked to stop. It sends no
-/// fault (DECISION, 2026-11-12): whoever ran the one-shot gets the code
+/// fault: whoever ran the one-shot gets the code
 /// itself, and a supervisor that waits later sends the one fault, under
 /// the held turn's id. It names each held turn's id, state and pid, and
 /// carries each as data in its facts (`turns`), as `agents status --json`

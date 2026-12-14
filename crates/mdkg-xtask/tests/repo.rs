@@ -764,21 +764,138 @@ mod nextest_grace {
 
 #[test]
 fn check_exits_one_when_a_shipped_file_contains_a_home_path() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let top = mdkg_xtask::checkout().expect("find the source checkout");
+    let tmp = scratch("check-export-home-path");
+    let home_path = ["/home", "export-fixture", ""].join("/");
+    let Some(out) = run_export_fixture(
+        &top,
+        &tmp,
+        &format!("{home_path}notes\n"),
+        env!("CARGO_BIN_EXE_mdkg-xtask"),
+        &["check"],
+    ) else {
+        return;
+    };
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains(&format!("README.md:1: {home_path}")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_end().ends_with("failed (exit status: 2)"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("== cargo-deny"), "{stdout}");
+}
 
-    let top = mdkg_xtask::checkout().unwrap();
-    if !top.join(mdkg_xtask::export::POLICY).try_exists().unwrap() {
-        return; // A public source checkout has no private export scanner.
+#[test]
+fn export_exits_zero_without_a_home_path() {
+    let top = mdkg_xtask::checkout().expect("find the source checkout");
+    let tmp = scratch("check-export-clean");
+    assert_clean_export(&top, &tmp);
+}
+
+fn assert_clean_export(top: &Path, tmp: &Scratch) {
+    let readme = "Project notes\n";
+    let Some(out) = run_export_fixture(
+        top,
+        tmp,
+        readme,
+        "/bin/bash",
+        &[
+            "--noprofile",
+            "--norc",
+            "scripts/export-public.sh",
+            "export",
+        ],
+    ) else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("exported 5 files from ")),
+        "missing exporter completion message: {stdout}\n{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.0.join("repo/export/README.md"))
+            .expect("read the exported README"),
+        readme,
+    );
+}
+
+#[test]
+#[should_panic(expected = "working-tree export tools: incomplete public export tools")]
+fn clean_export_fixture_rejects_a_missing_policy() {
+    use std::fs;
+
+    let source = scratch("export-source-missing-policy");
+    fs::create_dir(source.0.join("scripts")).expect("create the source tool directory");
+    for path in mdkg_xtask::leaks::EXPORT_TOOLS {
+        fs::write(source.0.join(path), "").expect("create a source tool placeholder");
     }
-    let tmp = scratch("check-export");
+    fs::remove_file(source.0.join(mdkg_xtask::export::POLICY)).expect("remove the source policy");
+    let tmp = scratch("check-export-missing-policy");
+    assert_clean_export(&source.0, &tmp);
+}
+
+fn run_export_fixture(
+    top: &Path,
+    tmp: &Scratch,
+    readme: &str,
+    program: &str,
+    args: &[&str],
+) -> Option<std::process::Output> {
+    use mdkg_xtask::leaks::{EXPORT_TOOLS, ExportMode, export_mode};
+    use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, process::Command};
+
+    let [exporter, policy, rules] = EXPORT_TOOLS;
+    let has = |path| match fs::symlink_metadata(top.join(path)) {
+        Ok(metadata) => {
+            assert!(
+                metadata.is_file(),
+                "source export tool {path} is not a regular file"
+            );
+            true
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => panic!("inspect source export tool {path}: {error}"),
+    };
+    let mode = export_mode(has(exporter), has(policy), has(rules))
+        .unwrap_or_else(|error| panic!("working-tree export tools: {error}"));
+    if mode == ExportMode::Public {
+        // Public CI runs these tests too. Confirm the tools weren't removed
+        // from a private working tree before skipping the private fixture.
+        let source =
+            mdkg_git::source::SourceRepo::at_checkout_root(top).expect("open the source checkout");
+        let head = source
+            .head_commit()
+            .expect("read the source HEAD")
+            .expect("source HEAD has a commit");
+        let scripts = mdkg_git::history::blobs_under(top, &head, "scripts")
+            .expect("list source scripts at HEAD")
+            .expect("read the source scripts tree");
+        let tracked = |path: &str| scripts.iter().any(|blob| blob.path == path.as_bytes());
+        assert!(
+            !EXPORT_TOOLS.into_iter().any(tracked),
+            "private export tools at HEAD are missing from the working tree"
+        );
+        return None;
+    }
     let repo = tmp.0.join("repo");
     let bin = tmp.0.join("bin");
-    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&repo).expect("create the fixture repository");
+    fs::create_dir(&bin).expect("create the fixture tool directory");
+    let inherited_path = std::env::var_os("PATH").expect("find Git and the exporter tools");
     let path = std::env::join_paths(
-        std::iter::once(bin.clone())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited_path)),
     )
-    .unwrap();
+    .expect("assemble the fixture tool path");
     let command = |program| {
         let mut cmd = Command::new(program);
         cmd.env_clear()
@@ -789,37 +906,75 @@ fn check_exits_one_when_a_shipped_file_contains_a_home_path() {
         cmd
     };
 
-    // Keep the release policy, its allowlisted files and their exact bytes.
-    let clone = command("git")
-        .args(["-c", "init.templateDir="])
-        .args(["clone", "--no-local", "--no-tags", "--depth=1"])
-        .arg(&top)
-        .arg(&repo)
-        .output()
-        .unwrap();
-    assert!(clone.status.success(), "{clone:?}");
-    let home_path = ["/home", "export-fixture", ""].join("/");
-    fs::write(repo.join("README.md"), format!("{home_path}notes\n")).unwrap();
-    let commit = command("git")
-        .current_dir(&repo)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-        ])
-        .args(["commit", "-qm", "Plant a home path", "--", "README.md"])
-        .output()
-        .unwrap();
-    assert!(commit.status.success(), "{commit:?}");
+    // Full exports reject unused name, credential and provenance exceptions.
+    // Keep one source file for each of those exceptions, alongside the README.
+    let shipped = [
+        "LICENSE",
+        "crates/mdkg-api/src/migrate/mint.rs",
+        "crates/mdkg-cli/tests/msg.rs",
+        "schemas/mdkg.show.v1.json",
+    ];
+    for path in shipped.into_iter().chain([
+        exporter,
+        rules,
+        "scripts/leak-scan.py",
+        "guard/credential-allowlist.toml",
+    ]) {
+        let dest = repo.join(path);
+        fs::create_dir_all(dest.parent().expect("fixture file has a parent"))
+            .expect("create a fixture directory");
+        fs::copy(top.join(path), dest)
+            .unwrap_or_else(|error| panic!("copy export fixture file {path}: {error}"));
+    }
+    fs::write(repo.join("README.md"), readme).expect("write the fixture README");
+    fs::write(
+        repo.join(policy),
+        format!(
+            "[keep]\nREADME.md\n{}\n[drop]\n[drop_cases]\n",
+            shipped.join("\n")
+        ),
+    )
+    .expect("write the fixture export policy");
 
-    // Only the working guard uses this short configuration. The exporter
-    // still projects and scans the committed tree.
+    // The working-tree gate needs a workspace marker and a script inventory.
+    fs::create_dir_all(repo.join("crates/mdkg-xtask")).expect("create the fixture crate directory");
+    fs::write(repo.join("crates/mdkg-xtask/Cargo.toml"), "")
+        .expect("write the fixture workspace marker");
     fs::write(
         repo.join("guard.toml"),
         "baselines = \"guard\"\nchecks = [\"script-files\"]\n",
     )
-    .unwrap();
+    .expect("write the fixture guard configuration");
+    fs::write(
+        repo.join("guard/script-files.toml"),
+        r#"[[script]]
+path = "scripts/export-public.sh"
+reason = "Runs the fixture's export"
+
+[[script]]
+path = "scripts/leak-scan.py"
+reason = "Scans the fixture's export"
+"#,
+    )
+    .expect("write the fixture script inventory");
+    let git = |args: &[&str]| {
+        let output = command("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .expect("run Git in the fixture");
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-q", "--template="]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Create the export fixture"]);
+
     // Use the binary under test for the exporter's nested `cargo run` calls.
     // A later Cargo gate exits immediately if check ignores the refusal.
     let cargo = bin.join("cargo");
@@ -833,30 +988,20 @@ case "$1" in
 esac
 "#,
     )
-    .unwrap();
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    .expect("write the fixture Cargo shim");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755))
+        .expect("make the fixture Cargo shim executable");
     for tool in ["cargo-nextest", "cargo-machete", "cargo-deny"] {
-        std::os::unix::fs::symlink("cargo", bin.join(tool)).unwrap();
+        std::os::unix::fs::symlink("cargo", bin.join(tool)).expect("link a fixture Cargo tool");
     }
-    let xtask = env!("CARGO_BIN_EXE_mdkg-xtask");
-    let out = command(xtask)
-        .env("XTASK", xtask)
-        .current_dir(&repo)
-        .arg("check")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
-    assert!(
-        stderr.contains(&format!("README.md:1: {home_path}")),
-        "{stderr}"
-    );
-    assert!(
-        stderr.trim_end().ends_with("failed (exit status: 2)"),
-        "{stderr}"
-    );
-    assert!(!stdout.contains("== cargo-deny"), "{stdout}");
+    Some(
+        command(program)
+            .env("XTASK", env!("CARGO_BIN_EXE_mdkg-xtask"))
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .expect("run the export fixture"),
+    )
 }
 
 #[test]

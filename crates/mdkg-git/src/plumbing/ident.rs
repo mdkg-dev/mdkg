@@ -3,6 +3,7 @@
 //! computed in-process: the seconds since the epoch and this process's
 //! local time zone (`TZ`, as git takes it).
 
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,12 @@ pub struct CommitConfig {
     pub files: Vec<PathBuf>,
     pub home: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
+    /// The caller's `GIT_COMMITTER_NAME`, when set (even empty): the
+    /// committer's name ahead of any configuration, as for git.
+    pub committer_name: Option<OsString>,
+    /// The caller's `GIT_COMMITTER_EMAIL`, when set (even empty): the
+    /// committer's email ahead of any configuration, as for git.
+    pub committer_email: Option<OsString>,
     /// Inline Git configuration can affect branch tracking.
     pub has_inline_config: bool,
 }
@@ -40,9 +47,35 @@ pub fn caller_config_path(cwd: Option<&Path>, path: &Path) -> io::Result<PathBuf
     Ok(root.join(path))
 }
 
-/// Resolve the graph committer from Git configuration without executing Git.
-/// Only config files contribute identity. Inherited identity and inline Git
-/// config overrides do not select the author of a checkpoint.
+/// Characters Git's `crud()` in `ident.c` strips from both ends of an
+/// identity field (and refuses when a field consists solely of them):
+/// ASCII control/space bytes and `, : ; < > " \ '`. Leading and trailing
+/// `.` are not crud in Git and are preserved (e.g. `Pat Example Jr.`).
+pub(super) fn is_crud(c: char) -> bool {
+    c <= ' ' || matches!(c, ',' | ':' | ';' | '<' | '>' | '"' | '\\' | '\'')
+}
+
+/// Normalize an identity field as Git's `strbuf_addstr_without_crud` does:
+/// trim leading and trailing [`is_crud`] characters, then strip any
+/// interior `<`, `>`, or `\n`. Leading and trailing `.` are left intact,
+/// matching Git.
+fn without_crud(raw: &str) -> String {
+    raw.trim_matches(is_crud)
+        .chars()
+        .filter(|&c| !matches!(c, '\n' | '<' | '>'))
+        .collect()
+}
+
+/// Resolve the graph committer as `git -c user.useConfigOnly=true var
+/// GIT_COMMITTER_IDENT` does, without executing Git. Each of the name and
+/// email on its own: the caller's `GIT_COMMITTER_NAME` or
+/// `GIT_COMMITTER_EMAIL` ([`CommitConfig`]), else `committer.*`, else
+/// `user.*`, from the config files (global, as the caller names them) and
+/// then the repository's, the later winning. The one identity authors and
+/// commits a graph commit: `GIT_AUTHOR_*` names git's author, not its
+/// committer, so it selects nothing here, and `EMAIL` is one of git's
+/// guesses, which `useConfigOnly` turns off. Inline Git config overrides
+/// don't select it either.
 pub fn configured(repo: &Path, settings: &CommitConfig) -> io::Result<super::Ident> {
     use gix::config::{
         File, Source,
@@ -94,19 +127,39 @@ pub fn configured(repo: &Path, settings: &CommitConfig) -> io::Result<super::Ide
             .append(worktree)
             .map_err(|_| crate::failure("invalid worktree configuration"))?;
     }
-    let field = |which: &str, fallback: &str| {
-        config
-            .string(which)
-            .or_else(|| config.string(fallback))
-            .and_then(|v| String::from_utf8(v.into()).ok())
-            .filter(|v| !v.trim().is_empty())
-            .ok_or_else(|| crate::failure(format!("missing or invalid Git {fallback}")))
-    };
+    // A set environment variable overrides config even when empty or all
+    // crud: after Git's crud trimming, an empty name or email is refused
+    // below by `stored_as_is` instead of falling back to config.
+    let field =
+        |env: Option<&OsStr>, var: &str, which: &str, fallback: &str| -> io::Result<String> {
+            let raw = match env {
+                Some(value) => value
+                    .to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| crate::failure(format!("invalid {var}")))?,
+                None => config
+                    .string(which)
+                    .or_else(|| config.string(fallback))
+                    .and_then(|v| String::from_utf8(v.into()).ok())
+                    .ok_or_else(|| crate::failure(format!("missing or invalid Git {fallback}")))?,
+            };
+            Ok(without_crud(&raw))
+        };
     let stamp = Stamp::now()
         .ok_or_else(|| crate::failure("cannot resolve the configured time zone in process"))?;
     let ident = super::Ident {
-        name: field("committer.name", "user.name")?,
-        email: field("committer.email", "user.email")?,
+        name: field(
+            settings.committer_name.as_deref(),
+            "GIT_COMMITTER_NAME",
+            "committer.name",
+            "user.name",
+        )?,
+        email: field(
+            settings.committer_email.as_deref(),
+            "GIT_COMMITTER_EMAIL",
+            "committer.email",
+            "user.email",
+        )?,
         offset_minutes: stamp.offset_minutes,
         reflog_seconds: None,
     };

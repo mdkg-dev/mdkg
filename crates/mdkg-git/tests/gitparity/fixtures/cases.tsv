@@ -1967,6 +1967,18 @@ commit_rebuild_dated	plumbing::rebuild_prepared_commit	symlink-ancestor	dated: a
 commit_tree	plumbing::ident::Stamp::now	plain	now, TZ Etc/GMT+7	I	V	-0700 now	.
 commit_tree	plumbing::ident::configured	plain	no configured email	I	R	fatal: no email was given and auto-detection is disabled	.
 commit_tree	plumbing::ident::configured	plain	local user name and global committer email	I	V	Local User <committer@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	environment committer over the configured one	I	V	Env User <env@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	environment committer name and configured email	I	V	Env User <committer@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	environment committer email and configured name	I	V	Local User <env@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	no global file and an environment committer	I	V	Env User <env@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	no global file and no environment committer	I	R	fatal: no email was given and auto-detection is disabled	.
+commit_tree	plumbing::ident::configured	plain	empty environment committer name	I	R	fatal: empty ident name (for <committer@example.invalid>) not allowed	.
+commit_tree	plumbing::ident::configured	plain	whitespace-padded environment committer name	I	V	Pat Example <env@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	padded and punctuated environment committer	I	V	Pat Example <pat@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	environment committer name ending in a period	I	V	Pat Example Jr. <env@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	padded environment committer name ending in a period	I	V	Pat Example Jr. <env@example.invalid> (offset -420 min)	.
+commit_tree	plumbing::ident::configured	plain	crud-only environment committer name	I	R	fatal: name consists only of disallowed characters:  ,:;<>	.
+commit_tree	plumbing::ident::configured	plain	quotes-and-punctuation-only environment committer name	I	R	fatal: name consists only of disallowed characters:  "'\\,:;	.
 commit_tree	plumbing::commit_tree	plain	one parent	I	V	b762cbf1cfb259ce933e8beaa55d55982b077db2	.
 commit_tree	plumbing::commit_tree	plain	no parent, no final newline	I	V	6768084ae91688f6b9a2ab96039735cb55d8d382	.
 commit_tree	plumbing::commit_tree	plain	two parents, west of UTC, not ASCII	I	V	a7feec71d72ee8f82b1ec046c522565bab1752b4	.

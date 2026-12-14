@@ -65,7 +65,7 @@ fn the_rules_file_parses_strictly() {
     };
     let bad = [
         ("", "no [[rule]]"),
-        ("top = 1\n", "unknown key"),
+        ("top = 1\n", "unknown key at line"),
         (&rule("extra = 1\n") as &str, "unknown field"),
         (
             &rule(
@@ -79,7 +79,7 @@ fn the_rules_file_parses_strictly() {
         ),
         (
             "[[rule]]\nid = \"a\"\nkind = \"regex\"\npattern = \"p\"\ncase_insensitive = false\nnormalize_escapes = false\n",
-            "not \"exact\", \"prefix\" or \"substring\"",
+            "kind is not \"exact\", \"prefix\" or \"substring\"",
         ),
         (
             "[[rule]]\nid = \"a\"\nkind = \"exact\"\npattern = \"\"\ncase_insensitive = false\nnormalize_escapes = false\n",
@@ -113,13 +113,282 @@ fn the_rules_file_parses_strictly() {
         ),
         (
             &rule("rule = 3\n").replace("[[rule]]", "[[other]]"),
-            "unknown key",
+            "unknown key at line",
         ),
     ];
     for (text, want) in bad {
         let err = parse(text).expect_err(text);
         assert!(err.contains(want), "{text:?}: {err}");
     }
+}
+
+fn synthetic_rule(id: &str, kind: &str, pattern: &str, folded: bool, escapes: bool) -> String {
+    format!(
+        "[[rule]]\nid = \"{id}\"\nkind = \"{kind}\"\npattern = \"{pattern}\"\n\
+         case_insensitive = {folded}\nnormalize_escapes = {escapes}\n"
+    )
+}
+
+#[test]
+fn rule_errors_name_the_rule_by_index_and_line_alone() {
+    let rule =
+        |id: &str, kind: &str, pattern: &str| synthetic_rule(id, kind, pattern, false, false);
+    let first = rule("plain-one", "exact", "SYNTH99");
+    let cases = [
+        // An id with a capital letter.
+        (
+            [
+                first.clone(),
+                rule("Zorblax-Kestrel", "exact", "kestrelword"),
+            ]
+            .concat(),
+            "[[rule]] #2 (line 7, column 1): id must be lowercase",
+        ),
+        // A duplicate id.
+        (
+            [
+                first.clone(),
+                rule("zorblax-kestrel", "exact", "kestrelword"),
+                rule("zorblax-kestrel", "exact", "otherword"),
+            ]
+            .concat(),
+            "[[rule]] #3 (line 13, column 1): duplicate rule id (the id of [[rule]] #2)",
+        ),
+        // A pattern pasted as the kind.
+        (
+            [
+                first.clone(),
+                rule("zorblax-kestrel", "kestrelword", "kestrelword"),
+            ]
+            .concat(),
+            "[[rule]] #2 (line 7, column 1): kind is not",
+        ),
+        // A pattern of two lines.
+        (
+            [
+                first.clone(),
+                rule("zorblax-kestrel", "exact", "kestrel\\nword"),
+            ]
+            .concat(),
+            "[[rule]] #2 (line 7, column 1): a pattern is one line",
+        ),
+        // Broken TOML on the pattern's line: the parser's own message would
+        // quote the line.
+        (
+            [
+                first.clone(),
+                rule("zorblax-kestrel", "exact", "kestrelword"),
+            ]
+            .concat()
+            .replace("pattern = \"kestrelword\"", "pattern = \"kestrelword"),
+            "not TOML at line 10, column",
+        ),
+        // An empty field.
+        (
+            [first, rule("zorblax-kestrel", "exact", " ")].concat(),
+            "[[rule]] #2 (line 7, column 1): pattern is empty",
+        ),
+    ];
+    for (text, want) in cases {
+        let err = parse(&text).expect_err(&text);
+        assert!(err.contains(want), "{want:?}: {err}");
+        for secret in ["zorblax", "kestrel", "otherword"] {
+            assert!(!err.to_lowercase().contains(secret), "{err}");
+        }
+    }
+}
+
+#[test]
+fn rules_file_errors_quote_no_text_of_the_file() {
+    let plain = synthetic_rule("plain-one", "exact", "SYNTH99", false, false);
+    let with_field = |field: &str| {
+        let mut rule = synthetic_rule("plain-two", "exact", "otherword", false, false);
+        rule.push_str(field);
+        [plain.clone(), rule].concat()
+    };
+    let allow = |path: &str, text: &str| {
+        format!("[[allow]]\npath = \"{path}\"\ntext = \"{text}\"\nreason = \"r\"\nowner = \"o\"\n")
+    };
+    let fixture = |path: &str, sha: &str| {
+        format!("[[binary_fixture]]\npath = \"{path}\"\nsha256 = \"{sha}\"\nreason = \"r\"\n")
+    };
+    let sha = "0".repeat(64);
+    let cases = [
+        // Unknown fields named like private text: quoted, bare, dotted.
+        (
+            with_field("\"Zorblax Kestrel-7\" = 1\n"),
+            "[[rule]] #2 (line 7, column 1): an unknown field (line 13, column 1)",
+        ),
+        (
+            with_field("zorblax_kestrel = \"x\"\n"),
+            "[[rule]] #2 (line 7, column 1): an unknown field (line 13, column 1)",
+        ),
+        (
+            with_field("zorblax.kestrel = true\n"),
+            "[[rule]] #2 (line 7, column 1): an unknown field (line 13, column 1)",
+        ),
+        // Unknown top-level keys and tables.
+        (
+            format!("\"zorblax-kestrel\" = 3\n{plain}"),
+            "unknown key at line 1, column 1 (",
+        ),
+        (
+            format!("{plain}[zorblax]\nkestrel = 1\n"),
+            "unknown key at line 7, column 2 (",
+        ),
+        // Unknown fields in the other tables.
+        (
+            format!("{plain}{}\"zorblax\" = 1\n", allow("x", "t")),
+            "[[allow]] #1 (line 7, column 1): an unknown field (line 12, column 1)",
+        ),
+        (
+            format!("{plain}{}zorblax = 1\n", fixture("x", &sha)),
+            "[[binary_fixture]] #1 (line 7, column 1): an unknown field (line 11, column 1)",
+        ),
+        // Paths that may name private files.
+        (
+            format!("{plain}{}", allow("../zorblax", "t")),
+            "[[allow]] #1 (line 7, column 1): path isn't a plain relative path",
+        ),
+        (
+            format!(
+                "{plain}{}{}",
+                allow("zorblax/kestrel", "otherword"),
+                allow("zorblax/kestrel", "otherword")
+            ),
+            "[[allow]] #2 (line 12, column 1): duplicate allow entry (the path and text of \
+             [[allow]] #1)",
+        ),
+        (
+            format!("{plain}{}", fixture("zorblax.bin", "kestrel")),
+            "[[binary_fixture]] #1 (line 7, column 1): sha256 must be",
+        ),
+        (
+            format!(
+                "{plain}{}{}",
+                fixture("zorblax.bin", &sha),
+                fixture("zorblax.bin", &sha)
+            ),
+            "[[binary_fixture]] #2 (line 11, column 1): duplicate binary fixture (the path of \
+             [[binary_fixture]] #1)",
+        ),
+        // A syntax error inside a quoted key.
+        (
+            with_field("\"zorblax kestrel = 1\n"),
+            "not TOML at line 13, column",
+        ),
+    ];
+    for (text, want) in cases {
+        let err = parse(&text).expect_err(&text);
+        assert!(err.contains(want), "{want:?}: {err}");
+        for secret in ["zorblax", "kestrel", "otherword"] {
+            assert!(!err.to_lowercase().contains(secret), "{err}");
+        }
+    }
+}
+
+#[test]
+fn a_rule_id_containing_a_pattern_is_refused_by_index_alone() {
+    let rule = |id: &str, kind: &str, pattern: &str, folded: bool| {
+        synthetic_rule(id, kind, pattern, folded, false)
+    };
+    let refused = |rules: &[String], want: &str| {
+        let text = rules.concat();
+        let err = parse(&text).expect_err(&text);
+        assert!(err.contains(want), "{want:?}: {err}");
+        for secret in ["zorblax", "kestrel", "qxz", "synth99", "zorb", "6b65"] {
+            assert!(!err.to_lowercase().contains(secret), "{err}");
+        }
+    };
+    // Each synthetic rule takes 6 lines.
+    let want = |n: usize, m: usize| {
+        format!(
+            "[[rule]] #{n} (line {}, column 1): its id contains the pattern of \
+             [[rule]] #{m} (line {}, column 1);",
+            6 * n - 5,
+            6 * m - 5
+        )
+    };
+    let plain = rule("plain-one", "exact", "SYNTH99", false);
+    // Another rule's pattern, the rule's own, and a case-blind prefix.
+    refused(
+        &[
+            rule("plain-one", "exact", "zorblax", false),
+            rule("zorblax-notes", "exact", "SYNTH99", false),
+        ],
+        &want(2, 1),
+    );
+    refused(
+        &[plain.clone(), rule("kestrel", "exact", "kestrel", false)],
+        &want(2, 2),
+    );
+    refused(
+        &[
+            plain.clone(),
+            rule("qxz-seven", "exact", "ZORB", false),
+            rule("other", "prefix", "QXZ-", true),
+        ],
+        &want(2, 3),
+    );
+    // Word edges don't hide a pattern inside an id.
+    refused(
+        &[plain.clone(), rule("zorblaxes", "exact", "zorblax", true)],
+        &want(2, 2),
+    );
+    refused(&[rule("synth990", "exact", "SYNTH99", true)], &want(1, 1));
+    // Nor does an encoding the scanner reads: hex of the pattern.
+    refused(
+        &[
+            plain.clone(),
+            synthetic_rule("note-6b65737472656c", "exact", "kestrel", false, true),
+        ],
+        &want(2, 2),
+    );
+    // Nor does case: a lowercase spelling of a case-sensitive pattern, in
+    // another rule's id or in its own.
+    refused(
+        &[
+            plain.clone(),
+            rule("synth99-notes", "exact", "zorblax", false),
+        ],
+        &want(2, 1),
+    );
+    refused(&[rule("synth99", "exact", "SYNTH99", false)], &want(1, 1));
+    // Nor do separators, in the id or in the pattern, in either case.
+    refused(
+        &[
+            plain.clone(),
+            rule("notes-synth-99", "exact", "zorblax", false),
+        ],
+        &want(2, 1),
+    );
+    refused(
+        &[
+            plain.clone(),
+            rule("notes-s.y_n-th99", "exact", "zorblax", false),
+        ],
+        &want(2, 1),
+    );
+    refused(
+        &[
+            plain.clone(),
+            rule("qxz7-notes", "exact", "zorblax", false),
+            rule("other", "exact", "QX-Z 7", false),
+        ],
+        &want(2, 3),
+    );
+    // Nor does an escape view of a rule that doesn't read escapes itself.
+    refused(
+        &[
+            plain.clone(),
+            synthetic_rule("note-6b65737472656c", "exact", "KESTREL", false, false),
+        ],
+        &want(2, 2),
+    );
+    // Ids that spell no pattern in any case or spacing still parse.
+    let parsed = parse(&[plain, rule("neutral-02", "exact", "zorblax", false)].concat())
+        .expect("ids that spell no pattern");
+    assert_eq!(parsed.rules.len(), 2);
 }
 
 #[test]
@@ -700,11 +969,10 @@ fn binary_scan_catches_embedded_toolchain_and_home_paths() {
     // Absolute-path private rules catch non-toolchain workspace paths too.
     let workspace_home = format!("\0{alice_home}git/project/src/main.rs\0");
     assert_eq!(
-        ids(&binary::scan_bytes(
+        named(
             &r,
-            "mdkg (binary)",
-            workspace_home.as_bytes()
-        )),
+            &binary::scan_bytes(&r, "mdkg (binary)", workspace_home.as_bytes())
+        ),
         ["home-alice"]
     );
 
@@ -817,14 +1085,345 @@ fn binary_scan_catches_embedded_toolchain_and_home_paths() {
         case_insensitive: false,
         normalize_escapes: false,
     });
+    let found = binary::scan_bytes(&r, "mdkg (binary)", b"\x00/opt/acme\x00");
+    assert_eq!(ids(&found), [format!("#{}", r.rules.len())]);
+    assert_eq!(named(&r, &found), ["short-private-root"]);
+}
+
+/// Binary findings' rules, sorted, with each private rule's `#N` read back
+/// as its id.
+fn named<'r>(r: &'r Rules, found: &'r [Finding]) -> Vec<&'r str> {
+    let mut names: Vec<&str> = found
+        .iter()
+        .map(|f| match f.rule.strip_prefix('#') {
+            Some(n) => r.rules[n.parse::<usize>().expect("#N") - 1].id.as_str(),
+            None => f.rule.as_str(),
+        })
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// The synthetic rules plus short ones of each kind and one long one.
+fn short_rules() -> Rules {
+    let mut r = rules();
+    for (id, kind, pattern, case_insensitive) in [
+        ("short-spec", Kind::Exact, "Q7", false),
+        ("unicode-fragment", Kind::Substring, "é§", false),
+        ("folded-start", Kind::Exact, "kb", true),
+        ("short-prefix", Kind::Prefix, "zq", false),
+        ("long-name", Kind::Exact, "fixture-project", true),
+        ("triple-spec", Kind::Exact, "K9Z", false),
+    ] {
+        r.rules.push(Rule {
+            id: id.into(),
+            kind,
+            pattern: pattern.into(),
+            case_insensitive,
+            normalize_escapes: false,
+        });
+    }
+    r
+}
+
+#[test]
+fn binary_findings_name_private_rules_by_index_alone() {
+    let r = short_rules();
+    let found = binary::scan_bytes(&r, "candidate (binary)", b"\0the code is Q7\0");
+    assert_eq!(ids(&found), ["#4"]);
+    assert_eq!(found[0].to_string(), "candidate (binary):1: rule #4");
+}
+
+#[test]
+fn binary_scan_matches_short_and_unicode_rules_at_either_alignment() {
+    let r = short_rules();
+    let hits = |text: &str, offset, encode: fn(u16) -> [u8; 2]| {
+        let mut bytes = vec![0; offset];
+        bytes.extend(text.encode_utf16().flat_map(encode));
+        binary::scan_bytes(&r, "Zorblax/candidate (binary)", &bytes)
+    };
+    for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+        for offset in [0, 1] {
+            let found = hits("run: Q7 ok\0a é§ (fixture)\0see QXZ-7 now", offset, encode);
+            assert_eq!(
+                named(&r, &found),
+                ["short-spec", "synthetic-codeword", "unicode-fragment"]
+            );
+            assert!(
+                found
+                    .iter()
+                    .all(|hit| hit.surface == "[redacted]/candidate (binary)")
+            );
+            assert!(hits("Q70 XQ7 AQXZ-7", offset, encode).is_empty());
+            assert_eq!(
+                named(&r, &hits("size: 4 Kb, ok", offset, encode)),
+                ["folded-start"]
+            );
+            assert_eq!(
+                named(&r, &hits("\0FIXTURE-PROJECT\0", offset, encode)),
+                ["long-name"]
+            );
+            // A whole string, or one starting, holding or ending with it.
+            for text in [
+                "Q7",
+                "Q7 is the code",
+                "the code Q7 is set",
+                "the code is Q7",
+            ] {
+                let found = hits(&format!("\0{text}\0"), offset, encode);
+                assert_eq!(named(&r, &found), ["short-spec"], "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn binary_scan_takes_short_rules_only_in_strings() {
+    let r = short_rules();
+    let scan =
+        |bytes: &[u8]| named(&r, &binary::scan_bytes(&r, "candidate (binary)", bytes)).join(",");
+    // A whole string at the data's edge or beside other strings.
+    for bytes in [
+        &b"\0Q7\0"[..],
+        b"Q7",
+        b"other text\0Q7\0more text\0",
+        b"\0 Q7 \0",
+    ] {
+        assert_eq!(scan(bytes), "short-spec", "{bytes:?}");
+    }
+    assert_eq!(scan(b"\0Kb\0"), "folded-start");
+    assert_eq!(scan(b"\0(\xc3\xa9\xc2\xa7)\0"), "unicode-fragment");
+    // At a string's start or end, or inside it beside a delimiter and text.
+    for bytes in [
+        &b"\0Q7 is the code\0"[..],
+        b"\0the code is Q7\0",
+        b"\0the code:Q7!\0",
+        b"\0the code\tQ7\tok\0",
+        b"\0usage:\nQ7 is the code\n\0",
+        b"\x01\x02some long message about Q7 in the middle of text\x03",
+    ] {
+        assert_eq!(scan(bytes), "short-spec", "{bytes:?}");
+    }
+    assert_eq!(scan(b"\0zq-prefixed text\0"), "short-prefix");
+    assert_eq!(scan(b"\0text /zqx-prefixed\0"), "short-prefix");
+    assert_eq!(scan(b"\0\xc3\xa9\xc2\xa7 then text\0"), "unicode-fragment");
     assert_eq!(
-        ids(&binary::scan_bytes(
-            &r,
-            "mdkg (binary)",
-            b"\x00/opt/acme\x00"
-        )),
-        ["short-private-root"]
+        scan(b"\0text [\xc3\xa9\xc2\xa7] more\0"),
+        "unicode-fragment"
     );
+    // A NUL beside code bytes isn't a string's end, and a run ended by
+    // a code byte or made of code-like characters isn't text. A short run
+    // with full NUL padding on both sides can be a zero-padded integer,
+    // so the scan doesn't treat it as a whole string.
+    for bytes in [
+        &b"\xffQ7\0"[..],
+        b"\0\0\0\0\0\0Q7\0\0\0\0\0\0",
+        b"\xb5\x71\0Q7\0\xb5\xe8\x37",
+        b"\x54\x1f\x05\x00Q7\x00\xb5\xe8\x37\x40",
+        b"\x83Q7 is\x8b",
+        b"\x8bH)D$(Q7;D$0H\x89",
+        b"\x48\xb8ate<all>Q7$\x0f\x84",
+        b"the code\xffQ7 and more\0",
+        b"\x01\x02CODES: Q7 AND MORE\x03",
+    ] {
+        assert_eq!(scan(bytes), "", "{bytes:?}");
+    }
+    // A rule of MIN_STRING_RUN characters or more needs none of this.
+    assert_eq!(scan(b"\x01fixture-project\x02"), "long-name");
+}
+
+fn scan_three_letters(bytes: &[u8]) -> Vec<Finding> {
+    let rule = synthetic_rule("three-letters", "exact", "QZX", false, false);
+    let r = parse(&rule).expect("synthetic rule parses");
+    binary::scan_bytes(&r, "candidate (binary)", bytes)
+}
+
+#[test]
+fn binary_scan_ignores_zero_padded_relocation_addends() {
+    let mut bytes = Vec::new();
+    for offset in [0x1000_u64, 0x1008, 0x1010] {
+        bytes.extend(offset.to_le_bytes());
+        bytes.extend(8_u64.to_le_bytes());
+        bytes.extend_from_slice(b"QZX\0\0\0\0\0");
+    }
+    assert!(scan_three_letters(&bytes).is_empty());
+}
+
+#[test]
+fn binary_scan_finds_short_term_in_string_table() {
+    for bytes in [
+        &b"before\0QZX\0after\0"[..],
+        b"before\0\0\0\0QZX\0\0\0\0\0",
+        b"\0\0\0\0\0QZX\0\0\0\0after\0",
+    ] {
+        assert_eq!(ids(&scan_three_letters(bytes)), ["#1"], "{bytes:?}");
+    }
+}
+
+#[test]
+fn binary_scan_finds_short_term_in_longer_string() {
+    let found = scan_three_letters(b"\0\0\0\0\0A QZX 12\0\0\0\0\0");
+    assert_eq!(ids(&found), ["#1"]);
+}
+
+#[test]
+fn binary_scan_checks_nul_bounded_runs_by_length_and_context() {
+    let r = short_rules();
+    // `left` and `right` hold the units outward from each NUL; each case is
+    // tried as ASCII and as UTF-16 in both orders at both alignments.
+    let scans = |left: &[u16], text: &str, right: &[u16]| {
+        let mut out = Vec::new();
+        let mut ascii: Vec<u8> = left.iter().rev().map(|&u| u as u8).collect();
+        ascii.push(0);
+        ascii.extend_from_slice(text.as_bytes());
+        ascii.push(0);
+        ascii.extend(right.iter().map(|&u| u as u8));
+        out.push(ascii);
+        let units: Vec<u16> = left
+            .iter()
+            .rev()
+            .copied()
+            .chain([0])
+            .chain(text.encode_utf16())
+            .chain([0])
+            .chain(right.iter().copied())
+            .collect();
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            for offset in [0, 1] {
+                let mut bytes = vec![0xb5; offset];
+                bytes.extend(units.iter().flat_map(|&u| encode(u)));
+                out.push(bytes);
+            }
+        }
+        out.into_iter()
+            .map(|bytes| named(&r, &binary::scan_bytes(&r, "candidate (binary)", &bytes)).join(","))
+            .collect::<Vec<_>>()
+    };
+    let code: &[u16] = &[0xb5, 0xe8, 0x37, 0x40];
+    // A record's literal: control or NUL metadata just beyond its NULs,
+    // then machine code.
+    let metas: [&[u16]; 5] = [
+        &[1, 2, 3, 4],
+        &[3, 0, 0, 0],
+        &[0, 0, 0, 5],
+        &[0x1f, 0x10, 0xa0, 0xff],
+        &[0, 1, 0xc3, 0x9f],
+    ];
+    for left in metas {
+        for right in metas {
+            let left: Vec<u16> = [left, code].concat();
+            let right: Vec<u16> = [right, code].concat();
+            for got in scans(&left, "K9Z", &right) {
+                assert_eq!(got, "triple-spec", "{left:?} {right:?}");
+            }
+        }
+    }
+    // With full NUL padding, short runs can be zero-padded integers.
+    // Longer ASCII strings still count even with machine code beyond them.
+    // One extra unit keeps the padding full at either UTF-16 alignment.
+    let padding: &[u16] = &[0; binary::NEIGHBOURHOOD + 1];
+    // One side just below the threshold keeps the short string visible.
+    for got in scans(&[0; binary::NEIGHBOURHOOD - 1], "1 K9Z", padding) {
+        assert_eq!(got, "triple-spec");
+    }
+    for (text, want) in [
+        ("1 K9Z", ""),
+        ("(K9Z)", ""),
+        ("ERR 4: Q7", "short-spec"),
+        ("AAAAAAAAAA K9Z BBBBBBBBBB 0123456789", "triple-spec"),
+    ] {
+        for got in scans(padding, text, padding) {
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+    for (text, want) in [
+        ("FOO K9Z 123", "triple-spec"),
+        ("X1-K9Z-Y2", "triple-spec"),
+        ("ERR 42: Q7", "short-spec"),
+        ("K9Z 2024 RELEASE", "triple-spec"),
+        ("CODES: Q7 AND MORE", "short-spec"),
+    ] {
+        for got in scans(code, text, code) {
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+    // Machine code: a shorter NUL-bounded run, or one with a non-ASCII
+    // character, with code or a single control byte beyond a NUL, isn't a
+    // string.
+    for (left, text, right) in [
+        (code, "K9Z", code),
+        (code, "1 Q7", code),
+        (code, "7hK9Z)", code),
+        (code, "\u{3d7}K9Z\u{3d7}9ab", code),
+        (&[1, 2, 3][..], "K9Z", code),
+        (&[1, 0xb5][..], "K9Z", &[1, 0xb5][..]),
+    ] {
+        for got in scans(left, text, right) {
+            assert_eq!(got, "", "{left:?} {text:?} {right:?}");
+        }
+    }
+}
+
+#[test]
+fn binary_scan_finds_no_short_rules_in_random_bytes() {
+    let r = short_rules();
+    // A fixed xorshift stream: 2 MiB of bytes no compiler wrote as text.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut bytes: Vec<u8> = (0..(2 << 20) / 8)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        })
+        .collect();
+    assert!(binary::scan_bytes(&r, "candidate (binary)", &bytes).is_empty());
+    // The same bytes with one real string planted are caught.
+    let middle = bytes.len() / 2;
+    bytes.splice(middle..middle, b"\0fatal: Q7 failed\0".iter().copied());
+    assert_eq!(
+        named(&r, &binary::scan_bytes(&r, "candidate (binary)", &bytes)),
+        ["short-spec"]
+    );
+}
+
+#[test]
+fn binary_scan_windows_keep_matches_and_word_edges_across_cuts() {
+    let r = short_rules();
+    let (window, overlap) = (binary::WINDOW, binary::OVERLAP);
+    let run = |fill: &str, head: usize, middle: &str| {
+        let mut text = fill.repeat(head);
+        text.push_str(middle);
+        text.push_str(&fill.repeat(window + 100 - text.len()));
+        text
+    };
+    // Joined, so the export's home-folder policy doesn't flag the source.
+    let cargox = ["", "Users", "bob", ".cargox", ""].join("/");
+    let cargo = ["", "Users", "bob", ".cargo", ""].join("/");
+    let cases = [
+        // A match straddling the first window's cut is found.
+        (run(".", window - 7, "fixture-project"), "long-name"),
+        // A word continuing across the cut is no match there.
+        (run(".", window - 15, "fixture-projectx"), ""),
+        // Nor is one continuing into the second window's start.
+        (run(".", window - overlap - 1, "xfixture-project"), ""),
+        // A toolchain path's last directory cut by a window isn't whole.
+        (run(".", window - 17, &cargox), ""),
+        (run(".", window - 9, &cargo), binary::RULE_EMBEDDED_CARGO),
+        // A short rule in text, its context crossing either cut, is found.
+        (run("a", window - 6, " Q7 "), "short-spec"),
+        (run("a", window - overlap + 3, " Q7 "), "short-spec"),
+        // In a run of code-like characters, it isn't.
+        (run("$", window - 6, " Q7 "), ""),
+    ];
+    for (text, want) in cases {
+        let utf8 = text.as_bytes().to_vec();
+        let utf16 = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for bytes in [utf8, utf16] {
+            let found = binary::scan_bytes(&r, "candidate (binary)", &bytes);
+            assert_eq!(named(&r, &found).join(","), want);
+        }
+    }
 }
 
 fn make_tar_header(
@@ -1278,7 +1877,7 @@ normalize_escapes = true
 
     // Wrapped 64-col and 76-col Base64 blocks: leaking fold caught on opening
     // line even without framing; benign word-completing fold passes only inside
-    // explicit PEM or MIME framing (M6).
+    // explicit PEM or MIME framing.
     for width in [64, 76] {
         let lead = "ICAg".repeat((width - 12) / 4);
         let leak_block = format!("{lead}{}", encode_b64(b" zorblax."));
@@ -1304,7 +1903,7 @@ normalize_escapes = true
         );
     }
 
-    // M6: Without explicit PEM or MIME framing, an adjacent line whose decoded
+    // Without explicit PEM or MIME framing, an adjacent line whose decoded
     // prefix would turn row 1's standalone payload into a benign word must NOT
     // suppress row 1's finding.
     let pad_prefix = "ICAg".repeat(13); // 52 b64 chars -> 39 spaces
@@ -1543,5 +2142,54 @@ fn unpinned_nul_files_and_stale_allows_are_refused() {
         let err = scan_folder_strict(&rules, root).expect_err(name);
         assert_eq!(err.code(), "leaks.unpinned_binary", "{name}: {err}");
         fs::remove_file(root.join(name)).expect("rm");
+    }
+}
+
+#[test]
+fn rules_parse_errors_omit_raw_source_lines_and_input_values() {
+    let secret = "SYNTH_SECRET_RULE_LINE_9876";
+    let cases = [
+        (
+            "toml syntax",
+            format!("[[rule]]\npattern = \"{secret}\n"),
+            "not TOML at line",
+        ),
+        ("unknown top key", format!("{secret} = 1\n"), "unknown key"),
+        (
+            "unknown field",
+            format!(
+                "[[rule]]\nid = \"a\"\nkind = \"exact\"\npattern = \"p\"\ncase_insensitive = false\nnormalize_escapes = false\n{secret} = 1\n"
+            ),
+            "unknown field",
+        ),
+        (
+            "bad rule id",
+            format!(
+                "[[rule]]\nid = \"{secret}\"\nkind = \"exact\"\npattern = \"p\"\ncase_insensitive = false\nnormalize_escapes = false\n"
+            ),
+            "lowercase",
+        ),
+        (
+            "bad kind",
+            format!(
+                "[[rule]]\nid = \"a\"\nkind = \"{secret}\"\npattern = \"p\"\ncase_insensitive = false\nnormalize_escapes = false\n"
+            ),
+            "kind is not",
+        ),
+        (
+            "bad allow path",
+            format!(
+                "[[rule]]\nid = \"a\"\nkind = \"exact\"\npattern = \"p\"\ncase_insensitive = false\nnormalize_escapes = false\n[[allow]]\npath = \"../{secret}\"\ntext = \"t\"\nreason = \"r\"\nowner = \"o\"\n"
+            ),
+            "plain relative",
+        ),
+    ];
+    for (name, text, expected) in cases {
+        let err = parse(&text).expect_err(name);
+        assert!(err.contains(expected), "{name}: {err}");
+        assert!(
+            !err.contains(secret),
+            "{name}: rules parse error leaked sensitive text: {err}"
+        );
     }
 }

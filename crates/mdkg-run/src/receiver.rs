@@ -1084,7 +1084,7 @@ mod tests {
         with_mode_inner(mail, (&f.0, &f.dir(), "alice", &f.0), retry, Err, body)
     }
 
-    /// friction 87: under load a start's lease check timed out and the
+    /// Under load a start's lease check timed out and the
     /// supervisor exited. A start tries again, each time on a lease taken
     /// anew, until its allowance is spent; the callback runs once.
     #[test]

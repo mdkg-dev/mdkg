@@ -115,19 +115,19 @@ const BASELINE: &str = "# Keep rows sorted by path.\n# The initial inventory.\n\
 const PROJECTED: &str = "# Keep rows sorted by path.\n# The initial inventory.\n\n[[script]]\npath = \"b/kept.py\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n\n[[script]]\npath = \"d/kept.sh\"\nowner = \"task-0192f3a4-0000-7000-8000-00000000c128\"\nexpires = 2099-02-28\n";
 
 #[test]
-fn the_projection_keeps_only_rows_naming_shipped_paths() {
-    let shipped = set(&["b/kept.py", "d/kept.sh", "e/other.md"]);
+fn row_edits_preserve_formatting_and_refuse_invalid_rows() {
+    let (text, removed) = project_rows(BASELINE, |p| {
+        Ok(matches!(p, "a/private.sh" | "c/private.py"))
+    })
+    .unwrap();
+    assert_eq!(text, PROJECTED);
+    assert_eq!(removed.len(), 2);
     assert_eq!(
-        project_rows(BASELINE, &shipped).unwrap(),
-        (PROJECTED.to_owned(), 2)
+        project_rows(BASELINE, |_| Ok(false)).unwrap(),
+        (BASELINE.to_owned(), BTreeSet::new())
     );
-    let all = set(&["a/private.sh", "b/kept.py", "c/private.py", "d/kept.sh"]);
-    assert_eq!(
-        project_rows(BASELINE, &all).unwrap(),
-        (BASELINE.to_owned(), 0)
-    );
-    assert!(project_rows("[[script]]\nowner = \"x\"\n", &shipped).is_err());
-    assert!(project_rows("[script]\npath = \"x\"\n", &shipped).is_err());
+    assert!(project_rows("[[script]]\nowner = \"x\"\n", |_| Ok(false)).is_err());
+    assert!(project_rows("[script]\npath = \"x\"\n", |_| Ok(false)).is_err());
 }
 
 #[test]
@@ -171,21 +171,76 @@ fn export_folder(name: &str) -> Scratch {
     out
 }
 
-fn rows(shipped: &BTreeSet<Vec<u8>>) -> impl FnOnce(&str) -> EditResult + '_ {
-    |text| project_rows(text, shipped).map(|(text, n)| (n > 0).then_some((text, n)))
+fn unexpected_edit(_: &str) -> Result<Option<(String, usize)>, String> {
+    panic!("a missing or linked file must never be edited")
 }
 
-type EditResult = Result<Option<(String, usize)>, String>;
+fn committed_source(source: &Scratch) -> String {
+    git(&source.0, &["init", "--quiet", "--template="]);
+    git(&source.0, &["add", "."]);
+    git(&source.0, &["commit", "--quiet", "-m", "fixture"]);
+    git(&source.0, &["rev-parse", "HEAD"])
+}
+
+fn project_fixture(name: &str, extra_rows: &str) -> (Scratch, String, Scratch) {
+    let source = export_folder(&format!("{name}-source"));
+    source.write(
+        POLICY,
+        "[keep]\nguard.toml\nguard\na\nb\nc\nd\n[drop]\na/private.sh\nc/private.py\n[drop_cases]\n",
+    );
+    source.write(
+        "guard/script-files.toml",
+        &format!("{BASELINE}{extra_rows}"),
+    );
+    for path in [
+        "a/private.sh",
+        "b/kept.py",
+        "c/private.py",
+        "d/kept.sh",
+        "f/note.txt",
+    ] {
+        source.write(path, "");
+    }
+    let head = committed_source(&source);
+    let out = Scratch::new(name);
+    for path in shipped(&source.0, &head).unwrap().shipped {
+        let rel = std::str::from_utf8(&path).unwrap();
+        out.write(rel, &fs::read_to_string(source.0.join(rel)).unwrap());
+    }
+    git(&out.0, &["init", "--quiet", "--template="]);
+    git(&out.0, &["add", "."]);
+    (source, head, out)
+}
+
+#[test]
+fn project_removes_only_dropped_source_scripts() {
+    let stale = "\n[[script]]\npath = \"e/absent.sh\"\nreason = \"missing\"\n\n[[script]]\npath = \"f/note.txt\"\nreason = \"not a script\"\n";
+    let (source, head, out) = project_fixture("stale-project", stale);
+    project(&source.0, &head, &out.0).unwrap();
+    assert_eq!(
+        fs::read_to_string(out.0.join("guard/script-files.toml")).unwrap(),
+        format!("{PROJECTED}{stale}")
+    );
+    let report = guard::check_repository(&out.0, &guard::GuardRequest::default());
+    assert_eq!(
+        report.data.unwrap().violations,
+        2,
+        "{:?}",
+        report.diagnostics
+    );
+    for path in ["e/absent.sh", "f/note.txt"] {
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains(&format!("stale baseline row: {path} ")))
+        );
+    }
+}
 
 #[test]
 fn an_exported_baseline_is_rewritten_in_place_and_passes_guard() {
-    let out = export_folder("rewrite");
-    out.write("guard/script-files.toml", BASELINE);
-    out.write("b/kept.py", "");
-    out.write("d/kept.sh", "");
-    git(&out.0, &["init", "--quiet", "--template="]);
-    git(&out.0, &["add", "."]);
-
+    let (source, head, out) = project_fixture("rewrite", "");
     let check = || guard::check_repository(&out.0, &guard::GuardRequest::default());
     let before = check();
     assert_eq!(
@@ -196,16 +251,176 @@ fn an_exported_baseline_is_rewritten_in_place_and_passes_guard() {
     );
     let rel = baseline_path(&out.0).unwrap().unwrap();
     assert_eq!(rel, "guard/script-files.toml");
-    let root = open_folder(&out.0).unwrap();
-    let all = set(&["a/private.sh", "b/kept.py", "c/private.py", "d/kept.sh"]);
-    assert_eq!(rewrite(&root, &rel, rows(&all)).unwrap(), 0);
     assert_eq!(fs::read_to_string(out.0.join(&rel)).unwrap(), BASELINE);
-    let shipped = set(&["b/kept.py", "d/kept.sh"]);
-    assert_eq!(rewrite(&root, &rel, rows(&shipped)).unwrap(), 2);
+    project(&source.0, &head, &out.0).unwrap();
+    assert_eq!(fs::read_to_string(out.0.join(&rel)).unwrap(), PROJECTED);
+    project(&source.0, &head, &out.0).unwrap();
     assert_eq!(fs::read_to_string(out.0.join(&rel)).unwrap(), PROJECTED);
     let after = check();
     assert!(after.failure.is_none(), "{:?}", after.diagnostics);
     assert_eq!(after.data.unwrap().violations, 0);
+}
+
+/// Write the policy-selected files verbatim and let --ci-env verify the
+/// receipt and make the actual export commit. Only the final Cargo child
+/// is a stand-in. The tests run the guard themselves on that checkout.
+fn wave_export(name: &str, extra: bool, omit: bool, stale: &str) -> crate::env::LinkedTmp {
+    let source = export_folder(&format!("{name}-source"));
+    source.write(
+        POLICY,
+        "[keep]\nguard.toml\nguard\nscripts\n[drop]\nscripts/local.sh\nscripts/export-public.policy\n[drop_cases]\n",
+    );
+    source.write("scripts/local.sh", "");
+    source.write("scripts/public.sh", "");
+    if extra {
+        source.write("scripts/extra.sh", "");
+    }
+    source.write(
+        "guard/script-files.toml",
+        &format!(
+            "[[script]]\npath = \"scripts/local.sh\"\nreason = \"local\"\n\n\
+         [[script]]\npath = \"scripts/public.sh\"\nreason = \"public\"\n{stale}"
+        ),
+    );
+    let head = committed_source(&source);
+    let tmp = crate::env::LinkedTmp::new().unwrap();
+    let out = tmp.linked.join("out");
+    for path in shipped(&source.0, &head).unwrap().shipped {
+        let rel = std::str::from_utf8(&path).unwrap();
+        if omit && rel == "scripts/public.sh" {
+            continue;
+        }
+        fs::create_dir_all(out.join(rel).parent().unwrap()).unwrap();
+        fs::copy(source.0.join(rel), out.join(rel)).unwrap();
+    }
+    assert!(!out.join("scripts/local.sh").exists());
+    run_ci(&source, &head, &tmp).unwrap();
+    tmp
+}
+
+fn run_ci(
+    source: &Scratch,
+    head: &str,
+    tmp: &crate::env::LinkedTmp,
+) -> Result<(), crate::check::Failure> {
+    use crate::ci_env;
+    use mdkg_api::export_receipt::{Limits, Receipt, digest};
+    let out = tmp.linked.join("out");
+    let receipt = tmp.linked.join("receipt");
+    let tree = digest(&out, &Limits::default()).unwrap();
+    fs::write(&receipt, Receipt::new(head, &tree.hex).unwrap().to_json()).unwrap();
+    let profile = tmp.linked.join("machine.json");
+    let lock = tmp.linked.join("tests.lock");
+    fs::write(&lock, "").unwrap();
+    fs::write(
+        &profile,
+        serde_json::json!({
+            "test_lock":lock,"oracle_node":"/usr/bin/true","oracle_cli":"/usr/bin/true"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", tmp.linked.join("cargo")).unwrap();
+    let args = ci_env::Args {
+        dir: &out,
+        receipt: Some(&receipt),
+        flags: &Default::default(),
+    };
+    ci_env::run(&source.0, &args, &|key| match key {
+        "HOME" | "PATH" => Some(tmp.linked.clone().into_os_string()),
+        "MDKG_MACHINE_PROFILE" => Some(profile.clone().into_os_string()),
+        _ => None,
+    })
+}
+
+#[test]
+fn invalid_exclusion_inputs_refuse_the_tree_before_launch() {
+    let oversized = vec![b' '; MAX_REWRITE as usize + 1];
+    for (name, baseline, expected) in [
+        ("config", &b""[..], "source guard configuration"),
+        ("policy", &b""[..], "no regular export policy"),
+        ("encoding", &b"\xff"[..], "script baseline isn't UTF-8"),
+        ("toml", &b"["[..], "baseline isn't valid TOML"),
+        ("large", oversized.as_slice(), "script baseline exceeds"),
+    ] {
+        let source = export_folder(&format!("invalid-{name}"));
+        if name == "config" {
+            source.write("guard.toml", "[");
+        }
+        if name != "policy" {
+            source.write(POLICY, "[keep]\nguard.toml\nguard\n[drop]\n[drop_cases]\n");
+        }
+        let head = committed_source(&source);
+        let tmp = crate::env::LinkedTmp::new().unwrap();
+        let out = tmp.linked.join("out");
+        fs::create_dir_all(out.join("guard")).unwrap();
+        fs::write(out.join("guard/script-files.toml"), baseline).unwrap();
+        let err = run_ci(&source, &head, &tmp).unwrap_err();
+        assert_eq!(err.code(), crate::ci_env::exit::TREE, "{name}: {err:?}");
+        assert!(err.message().contains(expected), "{name}: {err:?}");
+        assert!(!out.join(".git").exists(), "{name}");
+    }
+}
+
+#[test]
+fn wave_guard_projects_the_dropped_script_without_changing_the_receipted_tree() {
+    let tmp = wave_export("dropped", false, false, "");
+    let out = tmp.linked.join("out").canonicalize().unwrap();
+    let req = guard::GuardRequest::default();
+    let report = check_tree(&out, &req).unwrap();
+    assert!(report.failure.is_none(), "{:?}", report.diagnostics);
+    assert_eq!(report.data.unwrap().violations, 0);
+    mdkg_git::committed::verify(&out, None).unwrap();
+    let strict = guard::check_repository(&out, &req);
+    assert_eq!(strict.data.unwrap().violations, 1);
+    // Exercise guard_report's temporary metadata without a .gitignore
+    // and with an unrelated debugging file in this preserved checkout.
+    fs::write(out.join("scratch.txt"), "").unwrap();
+    let ctx = crate::check::Ctx::for_test_checkout(&out).unwrap();
+    crate::check::guard(
+        &ctx,
+        None,
+        br#"{"version":1,"workspace_root":".","workspace_members":[],"packages":[]}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn wave_guard_still_rejects_a_shipped_script_without_a_row() {
+    let tmp = wave_export("unlisted", true, false, "");
+    let report = check_tree(&tmp.linked.join("out"), &guard::GuardRequest::default()).unwrap();
+    assert!(report.failure.is_some());
+    assert_eq!(report.data.unwrap().violations, 1);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.message
+            .contains("tracked script scripts/extra.sh has no baseline row")
+    }));
+}
+
+#[test]
+fn wave_guard_rejects_omitted_kept_and_nonexistent_scripts() {
+    let tmp = wave_export(
+        "stale",
+        false,
+        true,
+        "\n[[script]]\npath = \"typo.sh\"\nreason = \"absent even from source\"\n",
+    );
+    let report = check_tree(&tmp.linked.join("out"), &guard::GuardRequest::default()).unwrap();
+    assert!(report.failure.is_some());
+    assert_eq!(
+        report.data.unwrap().violations,
+        2,
+        "{:?}",
+        report.diagnostics
+    );
+    for path in ["scripts/public.sh", "typo.sh"] {
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains(&format!("stale baseline row: {path} ")))
+        );
+    }
 }
 
 #[test]
@@ -215,7 +430,7 @@ fn a_missing_guard_config_or_baseline_is_nothing_to_project() {
     let out = export_folder("no-baseline");
     let rel = baseline_path(&out.0).unwrap().unwrap();
     let root = open_folder(&out.0).unwrap();
-    assert_eq!(rewrite(&root, &rel, rows(&BTreeSet::new())).unwrap(), 0);
+    assert_eq!(rewrite(&root, &rel, unexpected_edit).unwrap(), 0);
 }
 
 #[test]
@@ -224,24 +439,23 @@ fn links_in_the_export_are_never_followed() {
     outside.write("script-files.toml", BASELINE);
     let target = outside.0.join("script-files.toml");
     let rel = "guard/script-files.toml";
-    let nothing = BTreeSet::new();
 
     let linked_folder = export_folder("linked-folder");
     std::os::unix::fs::symlink(&outside.0, linked_folder.0.join("guard")).unwrap();
     let root = open_folder(&linked_folder.0).unwrap();
-    assert!(rewrite(&root, rel, rows(&nothing)).is_err());
+    assert!(rewrite(&root, rel, unexpected_edit).is_err());
 
     let linked_file = export_folder("linked-file");
     fs::create_dir(linked_file.0.join("guard")).unwrap();
     std::os::unix::fs::symlink(&target, linked_file.0.join(rel)).unwrap();
     let root = open_folder(&linked_file.0).unwrap();
-    assert!(rewrite(&root, rel, rows(&nothing)).is_err());
+    assert!(rewrite(&root, rel, unexpected_edit).is_err());
 
     let hard_link = export_folder("hard-link");
     fs::create_dir(hard_link.0.join("guard")).unwrap();
     fs::hard_link(&target, hard_link.0.join(rel)).unwrap();
     let root = open_folder(&hard_link.0).unwrap();
-    assert!(rewrite(&root, rel, rows(&nothing)).is_err());
+    assert!(rewrite(&root, rel, unexpected_edit).is_err());
 
     let linked_config = Scratch::new("linked-config");
     std::os::unix::fs::symlink(&target, linked_config.0.join("guard.toml")).unwrap();

@@ -30,7 +30,7 @@
 //! since its copy would still use the original's git folder and store)
 //! into a fresh folder, without its SQLite stores, times the calls there
 //! and removes it after. **A copy measures fresh coordination state, never
-//! the source's populated store** (F6): a store is read only through
+//! the source's populated store**: a store is read only through
 //! mdkg-coord-sqlite's guarded opens, and mdkg-api offers no store-owned
 //! copy to another place (its one snapshot entry point writes beside the
 //! source store, for migrations), so the copy has no store and its calls
@@ -644,9 +644,9 @@ mod tests {
 
     const ECHO: &str = "/bin/echo";
 
-    /// F5: the copy holds no SQLite store or sidecar (a zero-byte store
+    /// The copy holds no SQLite store or sidecar (a zero-byte store
     /// included): stores are read only through mdkg-coord-sqlite's guarded
-    /// opens, never here. F6: it counts what it left out, which the fresh
+    /// opens, never here. It counts what it left out, which the fresh
     /// state notice names.
     #[test]
     fn a_copy_leaves_every_store_out_and_nests_in_no_work_tree() {

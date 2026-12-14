@@ -352,13 +352,31 @@ pub(super) fn ready(
     let dir = mdkg_session::state::run_dir(&repo.top).map_err(run_error)?;
     let common = mdkg_git::common_dir(&repo.top)
         .map_err(|e| run_error(mdkg_session::RunError::io("can't find git common dir", e)))?;
+    // The hosted agents bare `up` leaves out, named again if nothing is
+    // left to run.
+    let mut left_out = Vec::new();
     let mut names = if !a.agents.is_empty() {
         a.agents.clone()
     } else {
-        let mut names = configured(cfg);
+        // An agent whose harness its host launches (agy) isn't this
+        // launcher's to run: named, it's refused (`run.unsupported`);
+        // otherwise it's left out before the saved agents' fallback is
+        // chosen, so it never stops the others or hides them, and each
+        // one left out is noted.
+        let (hosted, mut names): (Vec<String>, Vec<String>) = configured(cfg)
+            .into_iter()
+            .partition(|name| hosted_harness(cfg, name).is_some());
         if names.is_empty() {
             names = known(&dir);
+            names.retain(|name| hosted_harness(cfg, name).is_none());
         }
+        if !hosted.is_empty() {
+            show.err(&format!(
+                "note: left out {}: a hosted harness's agents are started by their host, not by this launcher",
+                terminal_safe(&hosted.join(", "))
+            ));
+        }
+        left_out = hosted;
         for name in receiver::route::actors(&common) {
             if receiver::mode(&repo.root, &dir, &name).map_err(run_error)?
                 == receiver::Mode::Interactive
@@ -377,10 +395,17 @@ pub(super) fn ready(
         names.retain(|n| !stopped.contains(n));
     }
     if names.is_empty() {
-        return Err(bad_agent(
-            "launcher",
-            "no agents to run: no committed definitions or saved agents",
-        ));
+        // Definitions exist when hosted ones were left out: say so,
+        // rather than that there are none.
+        let message = if left_out.is_empty() {
+            "no agents to run: no committed definitions or saved agents".to_string()
+        } else {
+            format!(
+                "no agents to run: the committed definitions left out ({}) name a hosted harness, whose host starts them, and no other definition or saved agent is left to run here",
+                left_out.join(", ")
+            )
+        };
+        return Err(bad_agent("launcher", message));
     }
     // Lock acquisition and fingerprints use a stable order. Duplicate names
     // cannot silently share a budget, mail client, or lock.
@@ -736,4 +761,13 @@ pub(super) fn check_up_arguments(a: &UpRequest) -> Result<(), (GraphError, bool)
     // `ready`'s checks of the arguments alone, before the first pull below
     // can touch the network (DECISION 19 (T1)); it checks them again.
     check_selected(&a.agents).map_err(|e| (e, true))
+}
+
+/// The hosted harness agent `name`'s config entry names, if any.
+fn hosted_harness(cfg: &Value, name: &str) -> Option<mdkg_session::HostedHarness> {
+    let id = cfg.get("agents")?.get(name)?.get("harness")?.as_str()?;
+    match mdkg_session::AgentHarness::parse(id)? {
+        mdkg_session::AgentHarness::Hosted(h) => Some(h),
+        mdkg_session::AgentHarness::Launched(_) => None,
+    }
 }

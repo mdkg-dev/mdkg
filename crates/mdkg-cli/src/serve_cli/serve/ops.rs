@@ -13,18 +13,16 @@
 //!   decision operations), a decision post, a ledger `decide` or
 //!   `residual`, a turn's or a role's lease; and every call once serve's
 //!   program was replaced ([`super::binary::Binary::check`]).
-//! - **A person's ledger writes and mail on loopback** (decision 1 (a),
-//!   part three; DECISION 39, 2026-11-04): the
+//! - **A person's ledger writes and mail on loopback**. The
 //!   kernel refuses a `human:*` actor's ops inside a turn, and loopback
 //!   can't see the caller's process, so serve passes that transport fact
 //!   with the call (`caller_unidentified`) and the kernel refuses a
 //!   person's ledger writes and `msg send` there
 //!   (`mdkg_api::Call::run`). Over the socket the peer check has refused a
 //!   turn's caller.
-//! - **A long poll** (`msg wait`) is a request whose call stops when its
-//!   client goes away, and as soon as the drain starts (after any turn
-//!   grace), answering `api.draining`; any other call runs to its end unless
-//!   the drain's 10 s cut closes its connection.
+//! - **Read calls** receive cancellation when the client goes away or the
+//!   drain starts (after any turn grace). Long polls and `agents status`
+//!   observe that flag and answer `api.draining` when cancelled.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +36,7 @@ use mdkg_wire::codec::Response;
 use serde_json::{Map, Value};
 
 use super::binary::Binary;
-use super::local::{Peer, Request, envelope, refusal};
+use super::local::{Delivered, Peer, Request, envelope, refusal};
 use crate::ops_exec::served::{admit, refused_call};
 
 /// The operations' routes, the graph they're served on, and serve's
@@ -68,6 +66,15 @@ fn unsupported(message: &str) -> Response {
         ErrorKind::Usage,
         Diagnostic::error(Code::ApiUnsupported, message),
     )
+}
+
+/// What a request asks of its call beside its arguments, from its headers.
+#[derive(Debug, Default)]
+struct Asked {
+    /// `Idempotency-Key`.
+    idempotency_key: Option<String>,
+    /// A valid W3C `traceparent`: the call's records carry it.
+    traceparent: Option<String>,
 }
 
 impl Ops {
@@ -135,14 +142,13 @@ impl Ops {
         if op.handler.is_none() {
             return unsupported("this operation has no handler to serve it");
         }
-        // A long poll stops when its client goes or serve stops; any other
-        // call runs to its end.
-        let cancel = op.long_poll().map(|_| {
+        // Only a long poll may discard bytes sent ahead of its answer.
+        if op.long_poll().is_some() {
             req.cancel
                 .long_poll
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            Arc::clone(&req.cancel.poll)
-        });
+        }
+        let cancel = (op.kind == Kind::Read).then(|| Arc::clone(&req.cancel.poll));
         // A raw HTTP client receives the full page only after the socket write.
         // A forwarding client may already own the deferred mark.
         let wait = (op.name == "msg.wait")
@@ -157,6 +163,10 @@ impl Ops {
         if wait.is_some() {
             args["defer_mark"] = Value::Bool(true);
         }
+        // The request's own W3C trace; one that isn't valid names none, as
+        // W3C Trace Context says. Its records carry it, the deferred
+        // `msg.shown` mark of what it delivered included.
+        let traceparent = header("traceparent").filter(|t| mdkg_api::host::valid_traceparent(t));
         let report = {
             let mailbox = (op.name == "msg.ack")
                 .then(|| req.marking.mailbox(&actor, args["mailbox"].as_str()));
@@ -165,7 +175,10 @@ impl Ops {
                 op,
                 &args,
                 actor.clone(),
-                header("idempotency-key"),
+                Asked {
+                    idempotency_key: header("idempotency-key"),
+                    traceparent: traceparent.clone(),
+                },
                 cancel,
                 req.peer,
             )
@@ -192,14 +205,15 @@ impl Ops {
                 None
             };
             if let Some((mailbox, mark_shown)) = mark {
-                *req.cancel.mail.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+                *req.cancel.mail.lock().unwrap_or_else(|e| e.into_inner()) = Some(Delivered {
                     actor,
-                    mdkg_api::mail::reads::InboxRequest {
+                    mark: mdkg_api::mail::reads::InboxRequest {
                         mailbox,
                         mark_shown,
                         ..Default::default()
                     },
-                ));
+                    traceparent,
+                });
             }
         }
         let mut status = mdkg_ops::codes::http_status(Some(op), &report);
@@ -243,15 +257,21 @@ impl Ops {
         }
     }
 
-    pub(super) fn mark_delivered(
-        &self,
-        actor: String,
-        mark: mdkg_api::mail::reads::InboxRequest,
-        peer: Peer,
-    ) {
+    /// Writes a delivered listing's deferred `msg.shown` mark, as its
+    /// actor and with its request's own trace.
+    pub(super) fn mark_delivered(&self, delivered: Delivered, peer: Peer) {
+        let Delivered {
+            actor,
+            mark,
+            traceparent,
+        } = delivered;
         if let Some(op) = mdkg_api::find("msg.inbox") {
             let args = serde_json::json!({"mailbox": mark.mailbox, "mark_shown": mark.mark_shown});
-            self.moved(op, &args, actor, None, None, peer);
+            let asked = Asked {
+                idempotency_key: None,
+                traceparent,
+            };
+            self.moved(op, &args, actor, asked, None, peer);
         }
     }
 
@@ -270,10 +290,14 @@ impl Ops {
         op: &'static OpSpec,
         args: &Value,
         actor: String,
-        idempotency_key: Option<String>,
+        asked: Asked,
         cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
         peer: Peer,
     ) -> mdkg_ops::wire::Report {
+        let Asked {
+            idempotency_key,
+            traceparent,
+        } = asked;
         let given = match admit(op, Some(&self.graph_id), &actor, args) {
             Ok(given) => given,
             Err(refused) => return refused,
@@ -293,14 +317,17 @@ impl Ops {
             options: crate::dispatch::options(mdkg_api::Upgrade::for_this_process(), false),
             transport: mdkg_api::Transport::Http,
             idempotency_key,
-            // Never serve's own trace: no caller's.
-            traceparent: None,
+            // The request's own trace, never serve's: that's no caller's.
+            traceparent,
             leases: mdkg_api::leases::inputs::Admission::paths_and_nodes(),
             cancel,
             now_ms: None,
             caller_unidentified: peer == Peer::Loopback,
         };
-        let answer = crate::dispatch::answer(op, Value::Object(given), on);
+        // Admission required a nonblank Mdkg-Actor. It names the caller
+        // directly, with no CLI override.
+        let answer =
+            crate::dispatch::answer_with_actor(op, Value::Object(given), on, (true, false));
         mdkg_ops::wire::Report {
             data: Some(answer.envelope),
             diagnostics: answer.diagnostics,
@@ -357,6 +384,8 @@ impl Ops {
 
 #[cfg(test)]
 mod tests {
+    mod abandon;
+
     use serde_json::json;
 
     use super::*;
@@ -441,9 +470,9 @@ mod tests {
         let query = "mailbox=reader&after=start&types=mdkg.message.sent&timeout=0";
         assert!(wait(events, &format!("{query}&defer_mark=true")).is_none());
         assert_eq!(ack()["diagnostics"][0]["code"], "msg.not_shown");
-        let (actor, mark) = wait(events, query).unwrap();
+        let delivered = wait(events, query).unwrap();
         assert_eq!(ack()["diagnostics"][0]["code"], "msg.not_shown");
-        ops.mark_delivered(actor, mark, SOCKET);
+        ops.mark_delivered(delivered, SOCKET);
         let acked = ack();
         assert_eq!(acked["data"]["acked"][0]["messageId"], "m1", "{acked}");
         std::fs::remove_dir_all(root).unwrap();
@@ -867,7 +896,10 @@ mod tests {
             inbox,
             &args,
             "alice".into(),
-            Some("k-1".into()),
+            Asked {
+                idempotency_key: Some("k-1".into()),
+                traceparent: None,
+            },
             None,
             SOCKET,
         );
@@ -881,14 +913,28 @@ mod tests {
             json!({"request": args, "actor": "alice", "transport": "http", "key": "k-1"})
         );
         // Serve's admission holds as for a CLI call: an actor, ...
-        let refused = ops.moved(inbox, &args, " ".into(), None, None, SOCKET);
+        let refused = ops.moved(inbox, &args, " ".into(), Asked::default(), None, SOCKET);
         assert_eq!(code(&refused), "usage.invalid_arguments");
         // ... and this server's graph, whose id the request then drops.
         let list = moved("node.list");
         let named = |graph_id: &str| json!({"graph_id": graph_id, "status": "todo"});
-        let refused = ops.moved(list, &named("another"), "alice".into(), None, None, SOCKET);
+        let refused = ops.moved(
+            list,
+            &named("another"),
+            "alice".into(),
+            Asked::default(),
+            None,
+            SOCKET,
+        );
         assert_eq!(code(&refused), "api.graph_unknown");
-        let report = ops.moved(list, &named(GRAPH), "alice".into(), None, None, SOCKET);
+        let report = ops.moved(
+            list,
+            &named(GRAPH),
+            "alice".into(),
+            Asked::default(),
+            None,
+            SOCKET,
+        );
         assert_eq!(
             report.data.expect("envelope")["data"]["request"],
             json!({"status": "todo"})

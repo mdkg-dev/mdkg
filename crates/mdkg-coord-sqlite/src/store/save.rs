@@ -17,7 +17,7 @@ impl Store {
         Self::save_snapshot(tx, seq, coordinator)
     }
 
-    pub(super) fn save_record(
+    pub(crate) fn save_record(
         tx: &Transaction<'_>,
         seq: i64,
         command: &Command,
@@ -70,7 +70,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn save_snapshot(
+    pub(crate) fn save_snapshot(
         tx: &Transaction<'_>,
         seq: i64,
         coordinator: &Coordinator,

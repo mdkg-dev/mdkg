@@ -105,6 +105,107 @@ impl Harness {
     }
 }
 
+/// A harness an agent definition may name that this launcher never runs:
+/// its host launches it (as a host runs `agy` lanes), so it has no adapter and
+/// no place in [`harness_registry`]. Its id is the serde spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HostedHarness {
+    Agy,
+}
+
+impl HostedHarness {
+    /// Every hosted harness.
+    pub const ALL: [Self; 1] = [Self::Agy];
+
+    /// The harness's id.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agy => "agy",
+        }
+    }
+}
+
+/// The harness an agent definition names (`mdkg.agent.v1`'s `harness`),
+/// serialized as its id: one this launcher runs, or a hosted one only its
+/// host launches. Any other id is refused when read, by a deserialize
+/// error naming it, never a panic; that is how a build that predates a
+/// harness refuses a definition naming it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AgentHarness {
+    Launched(Harness),
+    Hosted(HostedHarness),
+}
+
+impl AgentHarness {
+    /// Every harness a definition may name: the launcher's, in the
+    /// registry's order, then the hosted ones.
+    pub fn all() -> impl Iterator<Item = Self> {
+        Harness::ALL
+            .into_iter()
+            .map(Self::Launched)
+            .chain(HostedHarness::ALL.into_iter().map(Self::Hosted))
+    }
+
+    /// The harness with this id.
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::all().find(|h| h.as_str() == id)
+    }
+
+    /// The harness's id.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Launched(h) => h.as_str(),
+            Self::Hosted(h) => h.as_str(),
+        }
+    }
+
+    /// The harness, when this launcher runs it.
+    pub fn launched(self) -> Option<Harness> {
+        match self {
+            Self::Launched(h) => Some(h),
+            Self::Hosted(_) => None,
+        }
+    }
+}
+
+impl From<Harness> for AgentHarness {
+    fn from(h: Harness) -> Self {
+        Self::Launched(h)
+    }
+}
+
+impl serde::Serialize for AgentHarness {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AgentHarness {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let id = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        Self::parse(&id).ok_or_else(|| {
+            let known: Vec<_> = Self::all().map(|h| format!("`{}`", h.as_str())).collect();
+            serde::de::Error::custom(format!(
+                "unknown variant `{id}`, expected one of {}",
+                known.join(", ")
+            ))
+        })
+    }
+}
+
+impl schemars::JsonSchema for AgentHarness {
+    // Published as `Harness`, the name the definition schemas have always
+    // given it, so adding a hosted id only extends the enum.
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Harness".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let ids: Vec<_> = Self::all().map(Self::as_str).collect();
+        schemars::json_schema!({ "type": "string", "enum": ids })
+    }
+}
+
 // What a session may do: a worker writes in its worktree, a reviewer only
 // reads. No doc comment, for the same reason as `Harness`.
 #[derive(
@@ -155,6 +256,43 @@ mod tests {
             );
         }
         assert_eq!(Harness::parse("OpenCode"), None);
+        assert_eq!(Harness::parse("agy"), None);
+    }
+
+    #[test]
+    fn agent_harnesses_add_the_hosted_ids_and_round_trip() {
+        let ids: Vec<_> = AgentHarness::all().map(AgentHarness::as_str).collect();
+        assert_eq!(ids, ["claude", "codex", "opencode", "agy"]);
+        for h in AgentHarness::all() {
+            assert_eq!(AgentHarness::parse(h.as_str()), Some(h));
+            let json = serde_json::to_string(&h).expect("serialize");
+            assert_eq!(json, format!("\"{}\"", h.as_str()));
+            assert_eq!(
+                serde_json::from_str::<AgentHarness>(&json).expect("deserialize"),
+                h
+            );
+        }
+        for h in Harness::ALL {
+            assert_eq!(AgentHarness::from(h).launched(), Some(h));
+        }
+        let agy = AgentHarness::parse("agy").expect("agy");
+        assert_eq!(agy, AgentHarness::Hosted(HostedHarness::Agy));
+        assert_eq!(agy.launched(), None);
+        let schema = serde_json::to_value(schemars::schema_for!(AgentHarness)).expect("schema");
+        assert_eq!(
+            schema["enum"],
+            serde_json::json!(["claude", "codex", "opencode", "agy"])
+        );
+    }
+
+    #[test]
+    fn an_unknown_agent_harness_is_a_deserialize_error_naming_it() {
+        for id in ["neon", "Agy", ""] {
+            let e = serde_json::from_value::<AgentHarness>(serde_json::json!(id))
+                .expect_err("unknown harness");
+            assert!(e.to_string().contains(&format!("`{id}`")), "{e}");
+        }
+        assert!(serde_json::from_value::<AgentHarness>(serde_json::json!(7)).is_err());
     }
 
     #[test]

@@ -254,7 +254,7 @@ fn every_trace_holds_its_reads_and_each_sends_whole_input() {
     }
 }
 
-/// F1's plant: a recorded read whose answer the store doesn't give at that
+/// A recorded read whose answer the store doesn't give at that
 /// point fails the replay, though the final state still matches.
 #[test]
 fn a_read_whose_answer_differs_does_not_replay() {
@@ -286,7 +286,7 @@ fn a_read_whose_answer_differs_does_not_replay() {
     assert!(replays(&answer, "read-cursor").is_err());
 }
 
-/// F1's plant: a send replayed with other sender mailboxes than the kernel
+/// A send replayed with other sender mailboxes than the kernel
 /// was given doesn't reach the recorded state.
 #[test]
 fn a_send_with_other_sender_mailboxes_does_not_replay() {
@@ -312,7 +312,7 @@ fn a_send_with_other_sender_mailboxes_does_not_replay() {
     }
 }
 
-/// F2: the orchestrator was waiting, idle, when the worker's reply reached
+/// The orchestrator was waiting, idle, when the worker's reply reached
 /// it, and that reply woke it: its turn shows it, after the send's record.
 #[test]
 fn the_waiting_orchestrator_wakes_for_the_reply() {
@@ -335,7 +335,7 @@ fn the_waiting_orchestrator_wakes_for_the_reply() {
     );
 }
 
-/// F2's plant: a trace whose orchestrator was started for mail already in
+/// A trace whose orchestrator was started for mail already in
 /// its inbox (a `--once` pass after the fact), or never seen waiting, is
 /// not a wake by mail.
 #[test]

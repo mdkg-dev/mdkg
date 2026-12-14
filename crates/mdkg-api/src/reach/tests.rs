@@ -83,8 +83,10 @@ fn shell(script: &str) -> Route {
 fn as_lane() -> Calling<'static> {
     Calling {
         actor: Some("lane-a"),
+        actor_origin: None,
         read_only: false,
         interface: Interface::Cli,
+        traceparent: None,
     }
 }
 
@@ -133,6 +135,815 @@ fn a_reach_entry_for_the_checkout_s_graph_routes_it_and_nothing_else_does() {
     }
 }
 
+fn no_fault(_: &str) -> Result<(), GraphError> {
+    Ok(())
+}
+
+/// The route the join-write tests write.
+fn joined_route() -> Route {
+    Route {
+        graph_id: GRAPH.into(),
+        machine: Some("standin".into()),
+        reach: Reach {
+            host: "hub".into(),
+            root: "/g".into(),
+            transport: vec!["/bin/mdkg-beta".into()],
+            peer: None,
+            timeout_s: None,
+        },
+    }
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+/// The names in the config's folder.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_normal_join_writes_the_same_json_as_before() {
+    let repo = Repo::new("join-golden");
+    repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+    write_join(&repo.local(), &joined_route(), &no_fault).unwrap();
+    let golden = format!(
+        "{{\n  \"coordination\": {{\n    \"store\": {{\n      \"managed\": true\n    }}\n  }},\n  \
+         \"machine\": {{\n    \"id\": \"standin\"\n  }},\n  \"reach\": {{\n    \"{GRAPH}\": {{\n      \
+         \"host\": \"hub\",\n      \"root\": \"/g\",\n      \"transport\": [\n        \
+         \"/bin/mdkg-beta\"\n      ]\n    }}\n  }}\n}}\n"
+    );
+    assert_eq!(
+        String::from_utf8(std::fs::read(repo.local()).unwrap()).unwrap(),
+        golden
+    );
+    assert_eq!(
+        names(repo.local().parent().unwrap()),
+        ["config.local.json"],
+        "no temporary file or lock is left"
+    );
+}
+
+/// M1a R1: the temporary file is new and random, so a link or a stale file
+/// at the old fixed name (`config.local.json.<pid>.tmp`, which a crashed
+/// join or a reused pid leaves) is never followed, truncated or read.
+#[cfg(unix)]
+#[test]
+fn a_join_never_follows_or_clobbers_a_file_at_the_old_temporary_name() {
+    let repo = Repo::new("join-tmp-link");
+    repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+    let old_tmp = repo
+        .local()
+        .with_extension(format!("json.{}.tmp", std::process::id()));
+    let target = repo.root().join("precious");
+    std::fs::write(&target, "precious bytes").unwrap();
+    std::os::unix::fs::symlink(&target, &old_tmp).unwrap();
+    write_join(&repo.local(), &joined_route(), &no_fault).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"precious bytes");
+    assert!(std::fs::symlink_metadata(&old_tmp).unwrap().is_symlink());
+    let written: Value = serde_json::from_slice(&std::fs::read(repo.local()).unwrap()).unwrap();
+    assert_eq!(written["machine"]["id"], "standin");
+    assert!(std::fs::symlink_metadata(repo.local()).unwrap().is_file());
+
+    // A stale regular file there is left as it is, never read as config.
+    std::fs::remove_file(&old_tmp).unwrap();
+    std::fs::write(&old_tmp, "{\"stale\": true}").unwrap();
+    write_join(&repo.local(), &joined_route(), &no_fault).unwrap();
+    assert_eq!(std::fs::read(&old_tmp).unwrap(), b"{\"stale\": true}");
+    let written: Value = serde_json::from_slice(&std::fs::read(repo.local()).unwrap()).unwrap();
+    assert_eq!(written.get("stale"), None);
+    let mut want = vec![
+        "config.local.json".to_owned(),
+        old_tmp.file_name().unwrap().to_string_lossy().into_owned(),
+    ];
+    want.sort();
+    assert_eq!(names(repo.local().parent().unwrap()), want, "no other file");
+}
+
+/// A link at the lock's name is a held lock: refused, its target untouched.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_lock_name_is_refused() {
+    let repo = Repo::new("join-lock-link");
+    repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+    let before = std::fs::read(repo.local()).unwrap();
+    let target = repo.root().join("precious");
+    std::fs::write(&target, "precious bytes").unwrap();
+    let lock = repo.local().with_extension("json.lock");
+    std::os::unix::fs::symlink(&target, &lock).unwrap();
+    let e = write_join(&repo.local(), &joined_route(), &no_fault).expect_err("refused");
+    assert_eq!(e.diagnostic.code, Code::IoWriteFailed);
+    assert_eq!(std::fs::read(&target).unwrap(), b"precious bytes");
+    assert_eq!(std::fs::read(repo.local()).unwrap(), before);
+}
+
+/// A join keeps only owner read and write bits on replacement and makes a
+/// new config 0600. Run in a child with umask 022 regardless of the runner.
+#[cfg(unix)]
+#[test]
+fn a_join_keeps_config_permissions_private() {
+    const CHILD: &str = "reach::tests::join_mode_under_umask_022_child";
+    let repo = Repo::new("join-mode");
+    let token = mdkg_format::Uuid7::now().to_string();
+    std::fs::write(repo.root().join(".git").join(MODE_MARK.file), &token).unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"umask 022 && exec "$0" "$@""#])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", CHILD, "--ignored", "--test-threads=1"])
+        .arg(format!("{}{token}", MODE_MARK.arg))
+        .arg("--nocapture")
+        .current_dir(repo.root())
+        .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed") && !stdout.contains(MODE_MARK.refused),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(mode_of(&repo.local()), 0o600, "the child's last join");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_join_keeps_config_permissions_private under umask 022"]
+fn join_mode_under_umask_022_child() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Its parent runs it in a fixture it made and marked, as it does the
+    // crash child; run any other way, it writes nothing and passes.
+    let root = match marked_root(&MODE_MARK) {
+        Ok(root) => root,
+        Err(why) => {
+            println!("{}: {why}", MODE_MARK.refused);
+            return;
+        }
+    };
+    let local = root.join(".git/mdkg/config.local.json");
+    // The umask is 022 here: a plain file is made 0644.
+    let probe = root.join("probe");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .unwrap();
+    assert_eq!(mode_of(&probe), 0o644, "this process's umask is 022");
+    write_join(&local, &joined_route(), &no_fault).unwrap();
+    assert_eq!(mode_of(&local), 0o600, "a new config");
+    for mode in [0o600, 0o400, 0o640, 0o644] {
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(mode)).unwrap();
+        write_join(&local, &joined_route(), &no_fault).unwrap();
+        assert_eq!(mode_of(&local), mode & 0o600, "replacing {mode:o}");
+    }
+}
+
+/// F4: the umask child, too, writes only in a fixture its parent marked
+/// for it: not unmarked, not with a token its marker doesn't hold, and not
+/// under the crash child's mark.
+#[cfg(unix)]
+#[test]
+fn the_umask_child_refuses_a_checkout_its_parent_did_not_mark() {
+    const CHILD: &str = "reach::tests::join_mode_under_umask_022_child";
+    let repo = Repo::new("mode-unmarked");
+    let before = names(repo.root());
+    for (case, mark, token, held) in [
+        ("no token, no marker", &MODE_MARK, None, None),
+        ("a token, no marker", &MODE_MARK, Some("t-1"), None),
+        (
+            "a marker holding another token",
+            &MODE_MARK,
+            Some("t-1"),
+            Some("t-2"),
+        ),
+        (
+            "the crash child's mark",
+            &CRASH_MARK,
+            Some("t-1"),
+            Some("t-1"),
+        ),
+    ] {
+        let marker = repo.root().join(".git").join(mark.file);
+        if let Some(held) = held {
+            std::fs::write(&marker, held).unwrap();
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", CHILD, "--ignored", "--test-threads=1"])
+            .arg("--nocapture")
+            .current_dir(repo.root());
+        if let Some(token) = token {
+            child.arg(format!("{}{token}", mark.arg));
+        }
+        let out = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains(MODE_MARK.refused),
+            "{case}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(names(repo.root()), before, "{case}: no probe");
+        assert!(
+            !repo.local().parent().unwrap().exists(),
+            "{case}: no config"
+        );
+        std::fs::remove_file(&marker).ok();
+    }
+}
+
+/// The names of the files a join stages beside the config.
+#[cfg(unix)]
+fn staged_in(folder: &Path) -> Vec<String> {
+    names(folder)
+        .into_iter()
+        .filter(|n| n.starts_with(".config.local.json.tmp-"))
+        .collect()
+}
+
+/// A transport standing in for the hub: it answers the one `status` a
+/// join sends with an ok envelope naming no peer, so the join goes on to
+/// write. The envelope is in `<dir>/status.json`, the script's `$0`,
+/// made new (O_CREAT|O_EXCL|O_NOFOLLOW): anything already at that name,
+/// a link above all, is refused and left as it was.
+#[cfg(all(unix, debug_assertions))]
+fn status_hub(dir: &Path) -> Result<Vec<String>, String> {
+    use rustix::fs::{Mode, OFlags};
+    use std::io::Write as _;
+    let envelope = crate::envelope::answer(op("coordination.status"), Report::ok(json!({})));
+    let file = dir.join("status.json");
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(&file, flags, Mode::from_raw_mode(0o600))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::File::from(fd)
+        .write_all(envelope.to_string().as_bytes())
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let script = format!(
+        r#"IFS= read -r line; id=${{line#*\"id\":\"}}; id=${{id%%\"*}}; printf '{{"v":{PROTOCOL},"id":"%s","exit":0,"envelope":%s}}\n' "$id" "$(cat "$0")""#
+    );
+    Ok(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        script,
+        file.to_str().unwrap().to_owned(),
+    ])
+}
+
+/// `machine.join` for the checkout at `root`, through `hub`, with the
+/// call's fault inputs.
+#[cfg(all(unix, debug_assertions))]
+fn join_through(root: &Path, hub: Vec<String>, inputs: crate::CallInputs) -> Report<JoinData> {
+    let call = crate::Kernel::new(crate::Options::default())
+        .at(root, crate::OpenOptions::default())
+        .unwrap()
+        .call_via_with(
+            crate::Caller::this_process(),
+            Some("peer-host".into()),
+            crate::Transport::Library,
+            None,
+            inputs,
+        )
+        .unwrap();
+    let req = JoinRequest {
+        graph_id: GRAPH.into(),
+        machine: "standin".into(),
+        host: "hub".into(),
+        host_root: "/g".into(),
+        peer: None,
+        transport: hub,
+    };
+    join_op(&call, &req)
+}
+
+/// M1a R4, through `machine.join`'s own fault hook (debug builds only, as
+/// every `CallInputs` fault): a crash at `join_staged` finds the new
+/// config staged whole beside the old one, with its mode, and the old
+/// config untouched; the same fault as an error leaves the old config's
+/// bytes and mode, and removes the staged file and the lock.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn a_fault_at_join_staged_keeps_the_old_config_and_removes_the_temporary_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const CHILD: &str = "reach::tests::join_staged_crash_child";
+    let repo = Repo::new("join-staged");
+    repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+    std::fs::set_permissions(repo.local(), std::fs::Permissions::from_mode(0o400)).unwrap();
+    let before = std::fs::read(repo.local()).unwrap();
+    let folder = repo.local().parent().unwrap().to_path_buf();
+    let lock = repo.local().with_extension("json.lock");
+
+    let token = mdkg_format::Uuid7::now().to_string();
+    std::fs::write(repo.root().join(".git").join(CRASH_MARK.file), &token).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", CHILD, "--ignored", "--test-threads=1"])
+        .arg(format!("{}{token}", CRASH_MARK.arg))
+        .current_dir(repo.root())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(86),
+        "the crash at join_staged: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read(repo.local()).unwrap(), before);
+    assert_eq!(mode_of(&repo.local()), 0o400);
+    let staged = staged_in(&folder);
+    assert_eq!(staged.len(), 1, "one staged file: {:?}", names(&folder));
+    let staged = folder.join(&staged[0]);
+    assert_eq!(mode_of(&staged), 0o400, "the replaced config's mode");
+    let written: Value = serde_json::from_slice(&std::fs::read(&staged).unwrap()).unwrap();
+    assert_eq!(written["coordination"]["store"]["managed"], true);
+    assert_eq!(written["machine"]["id"], "standin");
+    assert_eq!(written["reach"][GRAPH]["host"], "hub");
+    assert!(lock.exists(), "a crash leaves the lock");
+
+    // What the crash left cleared, the same fault as an error.
+    let status = repo.root().join("status.json");
+    std::fs::remove_file(&staged).unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::remove_file(&status).unwrap();
+    let report = join_through(
+        repo.root(),
+        status_hub(repo.root()).unwrap(),
+        crate::CallInputs {
+            fail_after: Some("join_staged".into()),
+            ..Default::default()
+        },
+    );
+    assert!(report.failure.is_some(), "{report:?}");
+    assert_eq!(report.diagnostics[0].code, Code::IoWriteFailed);
+    assert!(
+        report.diagnostics[0].message.contains("join_staged"),
+        "{report:?}"
+    );
+    assert_eq!(std::fs::read(repo.local()).unwrap(), before);
+    assert_eq!(mode_of(&repo.local()), 0o400);
+    assert_eq!(
+        names(&folder),
+        ["config.local.json"],
+        "the staged file and the lock are gone"
+    );
+
+    // With no fault, the same join writes.
+    std::fs::remove_file(&status).unwrap();
+    let report = join_through(
+        repo.root(),
+        status_hub(repo.root()).unwrap(),
+        crate::CallInputs::default(),
+    );
+    assert!(report.failure.is_none(), "{report:?}");
+    assert_eq!(mode_of(&repo.local()), 0o400);
+    let written: Value = serde_json::from_slice(&std::fs::read(repo.local()).unwrap()).unwrap();
+    assert_eq!(written["machine"]["id"], "standin");
+    assert_eq!(names(&folder), ["config.local.json"]);
+}
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+#[ignore = "run by a_fault_at_join_staged_keeps_the_old_config_and_removes_the_temporary_file, and ends its process"]
+fn join_staged_crash_child() {
+    // Its parent runs it in the checkout to join, which the parent made
+    // and marked, and passes the marker's token as an argument. Run any
+    // other way, as in an ignored-test sweep, it writes nothing and
+    // passes; so too if anything is already at the hub's status.json.
+    let (root, hub) = match marked_root(&CRASH_MARK).and_then(|root| {
+        let hub = status_hub(&root)?;
+        Ok((root, hub))
+    }) {
+        Ok(fixture) => fixture,
+        Err(why) => {
+            println!("{}: {why}", CRASH_MARK.refused);
+            return;
+        }
+    };
+    let report = join_through(
+        &root,
+        hub,
+        crate::CallInputs {
+            crash_after: Some("join_staged".into()),
+            ..Default::default()
+        },
+    );
+    panic!("join_staged was never reached: {report:?}");
+}
+
+/// How a parent marks the fixture it runs a writing child in: `file` in
+/// the fixture's `.git` folder holds a token the parent passes the child
+/// as an argument `<arg><token>` (one more test-name filter, which under
+/// `--exact` names no test). A child that finds no such mark prints
+/// `refused` and writes nothing.
+#[cfg(unix)]
+struct Mark {
+    file: &'static str,
+    arg: &'static str,
+    refused: &'static str,
+}
+
+/// The crash child's mark.
+#[cfg(unix)]
+const CRASH_MARK: Mark = Mark {
+    file: "mdkg-join-staged-crash-token",
+    arg: "mdkg-join-staged-crash-token=",
+    refused: "join_staged_crash_child refused",
+};
+
+/// The umask child's mark.
+#[cfg(unix)]
+const MODE_MARK: Mark = Mark {
+    file: "mdkg-join-mode-token",
+    arg: "mdkg-join-mode-token=",
+    refused: "join_mode_under_umask_022_child refused",
+};
+
+/// The fixture a child may write in: its current folder, if that passes
+/// [`marked_fixture`] with the token its arguments carry for `mark`.
+#[cfg(unix)]
+fn marked_root(mark: &Mark) -> Result<PathBuf, String> {
+    // The kernel reads no environment, so neither does this.
+    let token = std::env::args().find_map(|a| a.strip_prefix(mark.arg).map(str::to_owned));
+    let cwd = std::env::current_dir().map_err(|e| format!("the current folder: {e}"))?;
+    let root = marked_fixture(&cwd, &std::env::temp_dir(), mark, token.as_deref())?;
+    confined(&root)?;
+    Ok(root)
+}
+
+/// F4: what Git discovery finds from the fixture `root` stays inside it.
+/// A `.git` with incomplete metadata is walked past, so discovery can find
+/// a checkout enclosing the fixture; the git dir, common dir and work tree
+/// it resolves, and the common dir a join writes under, must all be, once
+/// canonical, `root` or inside it.
+#[cfg(unix)]
+fn confined(root: &Path) -> Result<(), String> {
+    let checkout = mdkg_git::check_worktree(root)
+        .map_err(|e| format!("no checkout of its own at {}: {e}", root.display()))?;
+    let written = crate::serve::common_dir(root)
+        .map_err(|e| format!("no common dir at {}: {e}", root.display()))?;
+    for (what, path) in [
+        ("git dir", &checkout.git_dir),
+        ("common dir", &checkout.common),
+        ("work tree", &checkout.top),
+        ("join's common dir", &written),
+    ] {
+        let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !real.starts_with(root) {
+            return Err(format!(
+                "its {what} {} is outside the fixture {}",
+                real.display(),
+                root.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The checkout a child may write in from `cwd`: only a fixture
+/// `Repo::new` made, a folder `mdkg-reach-*` right inside the temp folder
+/// (both canonical), with a `.git` folder of its own, whose
+/// `.git/<mark.file>` is a regular file holding exactly the token its
+/// parent passed. A `.git` folder alone doesn't stop Git finding a
+/// checkout above it: [`confined`] checks that too.
+#[cfg(unix)]
+fn marked_fixture(
+    cwd: &Path,
+    temp: &Path,
+    mark: &Mark,
+    token: Option<&str>,
+) -> Result<PathBuf, String> {
+    let token = token
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| format!("no {}<token> argument", mark.arg))?;
+    let root = std::fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    let temp = std::fs::canonicalize(temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+    let fixture = root.parent() == Some(temp.as_path())
+        && root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("mdkg-reach-"));
+    if !fixture {
+        return Err(format!(
+            "{} is no fixture inside {}",
+            root.display(),
+            temp.display()
+        ));
+    }
+    let git = root.join(".git");
+    if !std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{} is no folder", git.display()));
+    }
+    let marker = git.join(mark.file);
+    match std::fs::symlink_metadata(&marker) {
+        Ok(m) if m.is_file() => {}
+        _ => return Err(format!("{} is no file", marker.display())),
+    }
+    let held = std::fs::read(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+    if held != token.as_bytes() {
+        return Err(format!("{} holds another token", marker.display()));
+    }
+    Ok(root)
+}
+
+/// F4: the crash child joins only in a fixture its parent marked. In an
+/// unmarked checkout, with or without a token, or with a marker holding
+/// another token, it writes nothing; and no folder but a fixture right
+/// inside the temp folder passes, such as this crate's own checkout.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn the_crash_child_refuses_a_checkout_its_parent_did_not_mark() {
+    const CHILD: &str = "reach::tests::join_staged_crash_child";
+    let repo = Repo::new("crash-unmarked");
+    repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+    let before = std::fs::read(repo.local()).unwrap();
+    let folder = repo.local().parent().unwrap().to_path_buf();
+    let marker = repo.root().join(".git").join(CRASH_MARK.file);
+    for (case, token, held) in [
+        ("no token, no marker", None, None),
+        ("a token, no marker", Some("t-1"), None),
+        ("a marker holding another token", Some("t-1"), Some("t-2")),
+    ] {
+        if let Some(held) = held {
+            std::fs::write(&marker, held).unwrap();
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", CHILD, "--ignored", "--test-threads=1"])
+            .arg("--nocapture")
+            .current_dir(repo.root());
+        if let Some(token) = token {
+            child.arg(format!("{}{token}", CRASH_MARK.arg));
+        }
+        let out = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains(CRASH_MARK.refused),
+            "{case}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(repo.local()).unwrap(), before, "{case}");
+        assert_eq!(names(&folder), ["config.local.json"], "{case}");
+        assert!(!repo.root().join("status.json").exists(), "{case}");
+    }
+
+    let temp = std::env::temp_dir();
+    let token = Some("t-1");
+    std::fs::write(&marker, "t-1").unwrap();
+    assert_eq!(
+        marked_fixture(repo.root(), &temp, &CRASH_MARK, token).unwrap(),
+        repo.root()
+    );
+    let inner = repo.root().join(".mdkg");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for cwd in [temp.as_path(), inner.as_path(), real] {
+        let e = marked_fixture(cwd, &temp, &CRASH_MARK, token).expect_err("no fixture");
+        assert!(e.contains("is no fixture inside"), "{}: {e}", cwd.display());
+    }
+    // A marker reached through a link is no marker.
+    std::fs::remove_file(&marker).unwrap();
+    let elsewhere = repo.root().join("token");
+    std::fs::write(&elsewhere, "t-1").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &marker).unwrap();
+    let e = marked_fixture(repo.root(), &temp, &CRASH_MARK, token).expect_err("a linked marker");
+    assert!(e.contains("is no file"), "{e}");
+}
+
+/// F4: a marked fixture whose `.git` is a bare folder (no `HEAD`, no
+/// `objects`), right inside the temp folder the child sees, which is a
+/// writable scratch checkout: Git walks past the fixture's `.git` to the
+/// scratch checkout, so both children refuse, and the scratch checkout
+/// gets no join lock and no staged or written config.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn the_children_refuse_a_fixture_whose_git_discovery_leaves_it() {
+    let scratch = Repo::new("scratch");
+    let scratch_before = names(scratch.root());
+    let scratch_git = names(&scratch.root().join(".git"));
+    for (child, mark) in [
+        ("reach::tests::join_staged_crash_child", &CRASH_MARK),
+        ("reach::tests::join_mode_under_umask_022_child", &MODE_MARK),
+    ] {
+        let fixture = scratch
+            .root()
+            .join(format!("mdkg-reach-bare-git-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(fixture.join(".git")).unwrap();
+        let token = mdkg_format::Uuid7::now().to_string();
+        std::fs::write(fixture.join(".git").join(mark.file), &token).unwrap();
+        // The fixture passes the mark's checks with the scratch checkout
+        // as the temp folder.
+        assert_eq!(
+            marked_fixture(&fixture, scratch.root(), mark, Some(&token)).unwrap(),
+            fixture
+        );
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child, "--ignored", "--test-threads=1"])
+            .arg(format!("{}{token}", mark.arg))
+            .arg("--nocapture")
+            .current_dir(&fixture)
+            .env("TMPDIR", scratch.root())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success()
+                && stdout.contains(mark.refused)
+                && stdout.contains("outside the fixture"),
+            "{child}: {:?}: {stdout}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            names(&fixture),
+            [".git"],
+            "{child}: no status.json, no probe"
+        );
+        assert_eq!(names(&fixture.join(".git")), [mark.file], "{child}");
+        assert!(
+            !scratch.root().join(".git/mdkg").exists(),
+            "{child}: no lock or config in the scratch checkout"
+        );
+        assert_eq!(names(&scratch.root().join(".git")), scratch_git, "{child}");
+        std::fs::remove_dir_all(&fixture).unwrap();
+        assert_eq!(names(scratch.root()), scratch_before, "{child}");
+    }
+}
+
+/// F4: in a fixture its parent marked, the crash child still writes
+/// nothing through a link at the hub's `status.json`: whether the link's
+/// target outside the fixture exists or not, the child refuses, the
+/// target keeps its bytes (or stays missing), and the config is as it was.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn the_crash_child_refuses_a_link_at_status_json() {
+    const CHILD: &str = "reach::tests::join_staged_crash_child";
+    let outside = Repo::new("crash-outside");
+    let present = outside.root().join("precious");
+    std::fs::write(&present, "precious bytes").unwrap();
+    let missing = outside.root().join("missing");
+    for (case, target) in [
+        ("a present target", &present),
+        ("a missing target", &missing),
+    ] {
+        let repo = Repo::new("crash-status-link");
+        repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+        let before = std::fs::read(repo.local()).unwrap();
+        let folder = repo.local().parent().unwrap().to_path_buf();
+        let status = repo.root().join("status.json");
+        std::os::unix::fs::symlink(target, &status).unwrap();
+        let token = mdkg_format::Uuid7::now().to_string();
+        std::fs::write(repo.root().join(".git").join(CRASH_MARK.file), &token).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CHILD, "--ignored", "--test-threads=1"])
+            .arg(format!("{}{token}", CRASH_MARK.arg))
+            .arg("--nocapture")
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success()
+                && stdout.contains(CRASH_MARK.refused)
+                && stdout.contains("status.json"),
+            "{case}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read(&present).unwrap(),
+            b"precious bytes",
+            "{case}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&missing).is_err(),
+            "{case}: nothing made"
+        );
+        assert!(
+            std::fs::symlink_metadata(&status).unwrap().is_symlink(),
+            "{case}"
+        );
+        assert_eq!(std::fs::read(repo.local()).unwrap(), before, "{case}");
+        assert_eq!(names(&folder), ["config.local.json"], "{case}");
+    }
+    assert_eq!(names(outside.root()), [".git", ".mdkg", "precious"]);
+}
+
+/// M1a R4 in every build: an error at `join_staged` comes after the new
+/// config is staged whole, and removes it.
+#[cfg(unix)]
+#[test]
+fn an_error_at_join_staged_removes_the_file_it_staged() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = Repo::new("join-staged-error");
+    repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
+    std::fs::set_permissions(repo.local(), std::fs::Permissions::from_mode(0o400)).unwrap();
+    let before = std::fs::read(repo.local()).unwrap();
+    let folder = repo.local().parent().unwrap().to_path_buf();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let e = write_join(&repo.local(), &joined_route(), &|step| {
+        for name in staged_in(&folder) {
+            let staged = folder.join(name);
+            seen.borrow_mut().push((
+                step.to_owned(),
+                mode_of(&staged),
+                std::fs::read(&staged).unwrap(),
+            ));
+        }
+        Err(GraphError::failure(
+            Code::IoWriteFailed,
+            format!("`{step}` (injected)"),
+        ))
+    })
+    .expect_err("faulted");
+    assert_eq!(e.diagnostic.code, Code::IoWriteFailed);
+    assert!(e.diagnostic.message.contains("join_staged"), "{e:?}");
+    let seen = seen.into_inner();
+    assert_eq!(seen.len(), 1, "one staged file at the fault");
+    let (step, mode, bytes) = &seen[0];
+    assert_eq!((step.as_str(), *mode), ("join_staged", 0o400));
+    let staged: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(staged["machine"]["id"], "standin");
+    assert_eq!(staged["coordination"]["store"]["managed"], true);
+    assert_eq!(std::fs::read(repo.local()).unwrap(), before);
+    assert_eq!(mode_of(&repo.local()), 0o400);
+    assert_eq!(
+        names(&folder),
+        ["config.local.json"],
+        "the staged file and the lock are gone"
+    );
+}
+
+/// A FIFO or a folder at the config's path is refused at once as
+/// unreadable config (never opened in a way that waits for a writer), and
+/// stays as it was, with no lock left.
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_a_folder_at_the_config_s_path_is_refused_at_once_and_kept() {
+    use std::os::unix::fs::FileTypeExt as _;
+    for kind in ["fifo", "folder"] {
+        let repo = Repo::new(&format!("join-{kind}"));
+        let path = repo.local();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if kind == "fifo" {
+            let made = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        } else {
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("inside"), "kept").unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let joining = path.clone();
+        std::thread::spawn(move || {
+            tx.send(write_join(&joining, &joined_route(), &no_fault))
+                .ok();
+        });
+        let e = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("a join at a {kind} waited"))
+            .expect_err(kind);
+        assert_eq!(e.diagnostic.code, Code::ConfigUnreadable, "{kind}: {e:?}");
+        let kept = std::fs::symlink_metadata(&path).unwrap().file_type();
+        if kind == "fifo" {
+            assert!(kept.is_fifo(), "the FIFO is kept");
+        } else {
+            assert!(kept.is_dir(), "the folder is kept");
+            assert_eq!(std::fs::read(path.join("inside")).unwrap(), b"kept");
+        }
+        assert_eq!(
+            names(path.parent().unwrap()),
+            ["config.local.json"],
+            "{kind}: no lock or staged file is left"
+        );
+    }
+}
+
+/// A link at `<common>/mdkg` is refused before anything is made, so
+/// nothing is written where it points.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_config_s_folder_is_refused_with_nothing_written() {
+    let repo = Repo::new("join-folder-link");
+    let elsewhere = repo.root().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let folder = repo.local().parent().unwrap().to_path_buf();
+    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+    let e = write_join(&repo.local(), &joined_route(), &no_fault).expect_err("a link");
+    assert_eq!(e.diagnostic.code, Code::IoWriteFailed);
+    assert!(names(&elsewhere).is_empty(), "nothing written through it");
+    assert!(std::fs::symlink_metadata(&folder).unwrap().is_symlink());
+}
+
 #[test]
 fn a_join_s_write_keeps_the_config_s_other_keys_and_refuses_a_held_lock() {
     let repo = Repo::new("join");
@@ -148,7 +959,7 @@ fn a_join_s_write_keeps_the_config_s_other_keys_and_refuses_a_held_lock() {
         },
     };
     repo.write_local(&json!({"coordination": {"store": {"managed": true}}}));
-    write_join(&repo.local(), &route).unwrap();
+    write_join(&repo.local(), &route, &no_fault).unwrap();
     let written: Value = serde_json::from_slice(&std::fs::read(repo.local()).unwrap()).unwrap();
     assert_eq!(written["coordination"]["store"]["managed"], true);
     assert_eq!(written["machine"]["id"], "standin");
@@ -171,7 +982,7 @@ fn a_join_s_write_keeps_the_config_s_other_keys_and_refuses_a_held_lock() {
         graph_id: "0192f3a0-0000-7000-8000-00000000ffff".into(),
         ..route.clone()
     };
-    let e = write_join(&repo.local(), &other).expect_err("held");
+    let e = write_join(&repo.local(), &other, &no_fault).expect_err("held");
     assert_eq!(e.kind, ErrorKind::Conflict);
     assert_eq!(std::fs::read(repo.local()).unwrap(), before);
 }
@@ -205,6 +1016,7 @@ fn the_far_side_answers_each_line_with_its_id_and_version_and_runs_only_what_it_
     let line = |v: u32, graph: &str, op: &str, actor: &str| {
         serde_json::to_vec(&Line {
             watch_owner: None,
+            actor_origin: None,
             v,
             id: "r-1".into(),
             graph: graph.into(),
@@ -214,6 +1026,7 @@ fn the_far_side_answers_each_line_with_its_id_and_version_and_runs_only_what_it_
             machine: Some("standin".into()),
             read_only: true,
             interface: Interface::Mcp,
+            traceparent: None,
         })
         .unwrap()
     };
@@ -403,7 +1216,7 @@ fn a_far_side_that_never_reads_is_cut_off_at_the_deadline_with_its_group() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Review 2 F1: a machine-local config that's there but can't be read as
+/// A machine-local config that's there but can't be read as
 /// config may name a reach: the route refuses, and the checkout counts as
 /// routed, never as one that runs on its own store.
 #[test]
@@ -427,7 +1240,7 @@ fn an_unreadable_local_config_refuses_rather_than_running_here() {
     assert!(route(repo.root()).is_err(), "a link");
 }
 
-/// Review 2 F2: a far side that took a write's request whole and exited
+/// A far side that took a write's request whole and exited
 /// without an answer always leaves `outcome: unknown`, however the
 /// writer's note and the far side's exit race: many calls at once, each on
 /// its own link.
@@ -521,6 +1334,7 @@ fn a_stopped_link_queues_no_write_to_the_transport() {
             watch_owner: None,
             stderr_open: true,
             stderr: Default::default(),
+            max_line: MAX_LINE,
         };
         link.events_tx
             .send(Event::Written("prior request".into(), true))
@@ -1104,4 +1918,130 @@ fn unknown_transport_with_non_plain_root_and_tilde_ssh_root_fail_closed() {
             err.diagnostic.message
         );
     }
+}
+
+/// One frame rule both ways: at most `max` bytes, then a `\n` that isn't
+/// counted. A request just over it is refused and the next read intact; a
+/// last request with no `\n` is still a line.
+#[test]
+fn a_request_line_is_at_most_max_bytes_before_its_newline() {
+    use std::io::Cursor;
+    let read = |input: &mut Cursor<Vec<u8>>| {
+        let mut line = Vec::new();
+        let frame = read_line(input, &mut line, 64).unwrap();
+        (frame, line)
+    };
+    for (len, want) in [(63, Frame::Line), (64, Frame::Line), (65, Frame::TooLong)] {
+        let mut bytes = vec![b'a'; len];
+        bytes.extend_from_slice(b"\nnext\n");
+        let mut input = Cursor::new(bytes);
+        let (frame, line) = read(&mut input);
+        assert_eq!(frame, want, "{len}");
+        if want == Frame::Line {
+            assert_eq!(line.len(), len + 1, "{len}: the line and its newline");
+        } else {
+            assert!(line.is_empty(), "{len}: nothing of it is kept");
+        }
+        assert_eq!(read(&mut input), (Frame::Line, b"next\n".to_vec()), "{len}");
+        assert_eq!(read(&mut input).0, Frame::End, "{len}");
+    }
+    let mut input = Cursor::new(vec![b'a'; 64]);
+    assert_eq!(read(&mut input), (Frame::Line, vec![b'a'; 64]));
+    let mut input = Cursor::new(vec![b'a'; 65]);
+    assert_eq!(read(&mut input).0, Frame::TooLong);
+    assert_eq!(read(&mut input).0, Frame::End);
+}
+
+/// A line with no newline is read to its end, all of it, and none of it
+/// is kept: the skip reads through the reader's own buffer.
+#[test]
+fn an_unterminated_flood_is_skipped_without_being_held() {
+    struct Counted(
+        std::io::Cursor<Vec<u8>>,
+        std::rc::Rc<std::cell::Cell<usize>>,
+    );
+    impl std::io::Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.set(self.1.get() + n);
+            Ok(n)
+        }
+    }
+    let consumed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let flood = 1 << 20;
+    let mut input = std::io::BufReader::new(Counted(
+        std::io::Cursor::new(vec![b'a'; flood]),
+        consumed.clone(),
+    ));
+    let mut line = Vec::new();
+    assert_eq!(
+        read_line(&mut input, &mut line, 64).unwrap(),
+        Frame::TooLong
+    );
+    assert_eq!(line.capacity(), 0, "the line's bytes are let go");
+    assert_eq!(consumed.get(), flood, "the whole flood is consumed");
+    assert_eq!(read_line(&mut input, &mut line, 64).unwrap(), Frame::End);
+}
+
+/// A reply of up to `max` bytes and its newline is an answer; one longer,
+/// or cut off by the end, ends the link.
+#[test]
+fn a_reply_of_exactly_max_bytes_is_answered_and_one_more_is_cut_off() {
+    for (bytes, answered) in [
+        ([vec![b'a'; 63], b"\n".to_vec()].concat(), true),
+        ([vec![b'a'; 64], b"\n".to_vec()].concat(), true),
+        ([vec![b'a'; 65], b"\n".to_vec()].concat(), false),
+        (vec![b'a'; 64], false),
+    ] {
+        let len = bytes.len();
+        let mut reader = std::io::Cursor::new(bytes.clone());
+        match reply_event(&mut reader, 64) {
+            Event::Answer(line) => {
+                assert!(answered, "{len}");
+                assert_eq!(line, bytes);
+            }
+            Event::Ended(why) => {
+                assert!(!answered, "{len}: {why}");
+                assert!(why.contains("cut off"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A request over the frame limit is never sent: the call is a usage
+/// refusal with a definite outcome, and the link stays up.
+#[test]
+fn a_request_over_the_line_limit_is_refused_unsent() {
+    let dir = std::env::temp_dir().join(format!("mdkg-reach-large-{}", mdkg_format::Uuid7::now()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (seen, done) = (dir.join("seen"), dir.join("done"));
+    let mut link = Link::open(&shell(&format!(
+        "cat > '{}'; touch '{}'",
+        seen.display(),
+        done.display()
+    )))
+    .unwrap();
+    link.max_line = 64;
+    let report = link.call(
+        op("msg.send"),
+        json!({"to": "hub-root", "kind": "note", "text": "x".repeat(64)}),
+        &as_lane(),
+    );
+    assert_eq!(report.failure, Some(ErrorKind::Usage), "{report:?}");
+    assert_eq!(code(&report), Code::ApiTooLarge);
+    assert_eq!(ErrorKind::Usage.exit_code(), 1);
+    assert!(report.data.is_none(), "no outcome: nothing was sent");
+    assert!(link.alive(), "the link is still up");
+    drop(link);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !done.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the transport never ended"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read(&seen).unwrap(), b"", "no byte was sent");
+    std::fs::remove_dir_all(&dir).ok();
 }

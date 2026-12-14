@@ -129,15 +129,16 @@ supervisors to load the new binary.
 
 ## Skills
 
-`mdkg init` seeds one skill, `mdkg-workflow`, and enabling the
-`agents-md` projection adds a block to AGENTS.md. Together they hold the
-steps every agent follows, whatever its harness. mdkg is the system of
+`mdkg init` seeds two skills unless you pass `--graph-only`.
+`mdkg-capability-advisor` matches your goal to built-in mdkg commands.
+`mdkg-workflow` and the block that the `agents-md` projection adds to
+AGENTS.md describe the steps every agent follows. mdkg is the system of
 record, so each turn starts with `mdkg msg inbox` and `mdkg status`, every
 edit is claimed first, questions and handoffs go through mdkg mail, and
 work closes with `mdkg done`, not a harness's own task list or messaging.
-A project's rules add to these steps. `mdkg skills add mdkg-workflow`
-adds the skill to a graph that lacks it, and `mdkg doctor` says when the
-skill or the block is older than the build.
+A project's rules add to these steps. Use `mdkg skills add mdkg-workflow`
+or `mdkg skills add mdkg-capability-advisor` to add a missing skill.
+`mdkg doctor` says when the workflow skill or the block is out of date.
 
 A skill is a folder in `.mdkg/skills/` holding a `SKILL.md`. Its
 frontmatter needs a `name` and a `description`. mdkg also reads the
@@ -160,11 +161,20 @@ without that warning.
 
 `mdkg skills validate` checks every skill and checks that the enabled
 mirrors (`skills:.agents/skills` and `skills:.claude/skills`) match.
-`mdkg skills sync` copies them across.
-Edit the `.mdkg` copy; the mirrors are overwritten. In a worktree that
-isn't on the branch work settles on (`mdkg.mainRef`, or `main`),
-`skills sync`, `skills list` and `skills show` read that branch's committed
-skills, so a task branch's older or edited copy never reaches the
-mirrors; `skills validate` still checks the worktree's own files. The
-[format](format-0.7.md#2-the-graph-and-its-config) says how a mirror is
-generated from its skill.
+Edit the source in the graph's `.mdkg/skills/` folder. Refreshing
+overwrites the mirrors.
+
+- In **ref mode**, run `mdkg install` in each checkout to refresh its
+  enabled mirrors from the graph ref. `mdkg skills sync` exits with
+  `skill.ref_mode`.
+- In **checkout mode**, run `mdkg skills sync` to refresh the mirrors.
+  The primary checkout uses its own files on any branch, including
+  uncommitted edits. In a linked worktree with the graph at its root,
+  `skills sync`, `skills list` and `skills show` read the committed skills
+  from the settlement branch (`mdkg.mainRef`, or `main`) only when the
+  worktree has a commit, is off that branch and the branch contains
+  `.mdkg/skills/`. Otherwise they use the worktree's own files.
+  `skills validate` still checks the worktree's own files.
+
+The [format](format-0.7.md#2-the-graph-and-its-config) describes how
+mdkg generates a mirror from a skill.

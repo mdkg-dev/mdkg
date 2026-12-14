@@ -99,11 +99,48 @@ pub fn child_path(root: &Path) -> OsString {
     crate::env::trusted_path(root, &crate::check::var_os("PATH").unwrap_or_default())
 }
 
-/// Reads and parses the rules file, and hashes its bytes.
+/// The largest rules file the check reads (1 MiB).
+pub const MAX_RULES_BYTES: usize = 1 << 20;
+
+/// Reads and parses the rules file, and hashes its bytes. Refuses symbolic
+/// links, non-regular files (such as FIFOs or folders), and files over
+/// [`MAX_RULES_BYTES`] without blocking.
 pub fn load(file: &Path) -> Result<(Rules, String), LeakError> {
-    let bytes =
-        std::fs::read(file).map_err(|e| LeakError::Rules(format!("{}: {e}", file.display())))?;
+    let bytes = read_rules_file(file, MAX_RULES_BYTES)?;
     parse_bytes(&file.display().to_string(), &bytes)
+}
+
+fn read_rules_file(file: &Path, cap: usize) -> Result<Vec<u8>, LeakError> {
+    use rustix::fs::{CWD, FileType, Mode, OFlags};
+    use std::io::Read as _;
+
+    let shown = file.display();
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let fd = match rustix::fs::openat(CWD, file, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP) => {
+            return Err(LeakError::Rules(format!("{shown}: is a symbolic link")));
+        }
+        Err(e) => return Err(LeakError::Rules(format!("{shown}: {e}"))),
+    };
+    let stat = rustix::fs::fstat(&fd).map_err(|e| LeakError::Rules(format!("{shown}: {e}")))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(LeakError::Rules(format!("{shown}: not a regular file")));
+    }
+    let cap_u64 = cap as u64;
+    if u64::try_from(stat.st_size).unwrap_or(u64::MAX) > cap_u64 {
+        return Err(LeakError::Rules(format!("{shown}: over {cap} bytes")));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::from(fd)
+        .take(cap_u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| LeakError::Rules(format!("{shown}: {e}")))?;
+    if bytes.len() > cap {
+        return Err(LeakError::Rules(format!("{shown}: over {cap} bytes")));
+    }
+    Ok(bytes)
 }
 
 /// Parses the rules file's bytes (`name` says where they came from), and
@@ -218,17 +255,33 @@ pub fn scan_mcp(
     ))
 }
 
-/// The binary's MCP corpus and its executable bytes (for embedded host /
-/// toolchain paths), scanned.
-pub fn scan_bin(
+/// `release-gate check`'s binary scans, failing on any finding: the MCP
+/// answers of the binary whose role is `mcp_role`, and every binary's
+/// bytes. Each surface names the binary's `--bin` role as `<role>=<path>`.
+pub fn scan_gate_bins(
     rules: &Rules,
-    bin: &Path,
+    bins: &[(&str, &Path)],
+    mcp_role: &str,
     path: &OsStr,
     timeout: Duration,
 ) -> Result<(), LeakError> {
-    let corpus = mcp::from_bin(bin, path, timeout)?;
-    let mut findings = corpus_findings(rules, &format!("{} {MCP_SURFACE}", bin.display()), &corpus);
-    findings.extend(binary::scan_file(rules, bin)?);
+    let mut findings = Vec::new();
+    for &(role, bin) in bins {
+        let named = format!("{role}={}", bin.display());
+        if role == mcp_role {
+            let corpus = mcp::from_bin(bin, path, timeout)?;
+            findings.extend(corpus_findings(
+                rules,
+                &format!("{named} {MCP_SURFACE}"),
+                &corpus,
+            ));
+        }
+        findings.extend(binary::scan_file_as(
+            rules,
+            bin,
+            format!("{named} (binary)"),
+        )?);
+    }
     found(findings)
 }
 

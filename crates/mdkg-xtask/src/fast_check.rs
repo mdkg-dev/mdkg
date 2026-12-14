@@ -155,6 +155,33 @@ fn is_lib(kind: &str) -> bool {
     kind.ends_with("lib") || kind == "proc-macro"
 }
 
+fn test_data(pkg: &Package, dir: &Path, path: &Path) -> bool {
+    if path.starts_with(dir.join("tests")) {
+        return true;
+    }
+    if !path.ends_with("Cargo.toml") {
+        return false;
+    }
+    path.starts_with(dir.join("fixtures"))
+        || pkg.targets.iter().any(|t| {
+            t.kind.iter().any(|k| k == "test")
+                && t.src_path
+                    .parent()
+                    .is_some_and(|parent| parent != dir && path.starts_with(parent))
+        })
+}
+
+fn library_input(pkg: &Package, dir: &Path, path: &Path) -> bool {
+    let standard = path.starts_with(dir.join("src")) || path == dir.join("build.rs");
+    pkg.targets.iter().any(|t| {
+        t.kind.iter().any(|k| is_lib(k))
+            && (standard
+                || t.src_path
+                    .parent()
+                    .is_some_and(|parent| path.starts_with(parent)))
+    })
+}
+
 fn select(root: &Path, paths: &BTreeSet<PathBuf>, workspace: &Workspace) -> Result<Selection> {
     let mut selected = Selection::default();
     let mut propagate = Vec::new();
@@ -179,25 +206,31 @@ fn select(root: &Path, paths: &BTreeSet<PathBuf>, workspace: &Workspace) -> Resu
             outside.push(path.as_path());
             continue;
         };
-        selected.touched.insert(pkg.name.clone());
-        if absolute.starts_with(dir.join("src"))
-            && pkg.targets.iter().any(|t| t.kind.iter().any(|k| is_lib(k)))
-        {
-            propagate.push(&pkg.name);
+        let manifest = absolute == pkg.manifest_path;
+        let fixture = test_data(pkg, dir, &absolute);
+        if path.ends_with("Cargo.toml") && !manifest && !fixture {
+            outside.push(path.as_path());
+            continue;
         }
+        selected.touched.insert(pkg.name.clone());
         let target = pkg.targets.iter().find(|t| {
             t.kind.iter().any(|k| k == "test")
                 && (absolute == t.src_path
                     || (t.src_path.ends_with("main.rs")
                         && t.src_path
                             .parent()
-                            .is_some_and(|dir| absolute.starts_with(dir))))
+                            .is_some_and(|parent| parent != dir && absolute.starts_with(parent))))
         });
         if let Some(t) = target {
             selected
                 .tests
                 .insert((pkg.name.clone(), "test".into(), t.name.clone()));
         } else {
+            // A manifest can remove the library, leaving only its consumers as evidence.
+            // Fast-check leaves feature unification across unrelated packages to full CI.
+            if manifest || (!fixture && library_input(pkg, dir, &absolute)) {
+                propagate.push(&pkg.name);
+            }
             if absolute
                 .strip_prefix(dir.join("src"))
                 .is_ok_and(|src| pure_source(&pkg.name, src))
@@ -467,7 +500,15 @@ fn verify_with_ctx(
     if selection.tests.is_empty() {
         return Ok(());
     }
-    let mut args = named_args("-p", &selection.test_packages());
+    let packages = selection.test_packages();
+    let consumers = &packages - &selection.touched;
+    if !consumers.is_empty() {
+        println!(
+            "fast-check tests  touched={:?} additional_local_consumers={consumers:?}",
+            selection.touched
+        );
+    }
+    let mut args = named_args("-p", &packages);
     args.extend(selection.target_flags());
     if let Some(filter) = selection.test_filter() {
         args.extend(["-E".into(), filter]);
@@ -796,26 +837,31 @@ mod tests {
     const FAIL: &str = "    Summary [   0.123s] 1/2 tests run: 0 passed, 1 failed, 1 skipped";
     const EMPTY: &str = "    Summary [   0.001s] 0 tests run: 0 passed, 0 skipped";
 
+    fn package_with_targets(root: &Path, name: &str, targets: &[(&str, &str)]) -> Package {
+        let mut package = fixture_package(root, name, &[]);
+        package.targets = targets
+            .iter()
+            .map(|&(kind, source)| Target {
+                name: name.into(),
+                kind: vec![kind.into()],
+                src_path: root.join("crates").join(name).join(source),
+            })
+            .collect();
+        package
+    }
+
     #[test]
     fn product_clippy_targets_follow_touched_packages() {
         let root = Path::new("/repo");
-        let package = |name: &str, targets: &[(&str, &str)]| {
-            let mut package = fixture_package(root, name, &[]);
-            package.targets = targets
-                .iter()
-                .map(|&(kind, source)| Target {
-                    name: name.into(),
-                    kind: vec![kind.into()],
-                    src_path: root.join("crates").join(name).join(source),
-                })
-                .collect();
-            package
-        };
         let workspace = Workspace {
             packages: vec![
-                package("lib-only", &[("lib", "src/lib.rs")]),
-                package("bin-only", &[("bin", "src/main.rs")]),
-                package("both", &[("lib", "src/lib.rs"), ("bin", "src/main.rs")]),
+                package_with_targets(root, "lib-only", &[("lib", "src/lib.rs")]),
+                package_with_targets(root, "bin-only", &[("bin", "src/main.rs")]),
+                package_with_targets(
+                    root,
+                    "both",
+                    &[("lib", "src/lib.rs"), ("bin", "src/main.rs")],
+                ),
                 fixture_package(root, "test-only", &["test"]),
             ],
         };
@@ -1078,6 +1124,25 @@ fn smoke() {
         }
     }
 
+    fn check_manifest(
+        root: &Path,
+        workspace: &Workspace,
+        path: &str,
+        name: &str,
+        expected_targets: &[&str],
+    ) -> Selection {
+        let paths = [PathBuf::from(path)].into();
+        let selected = select(root, &paths, workspace).unwrap();
+        assert_eq!(selected.touched, [name.to_owned()].into());
+        assert!(selected.pure_sources.is_empty() && selected.pure_packages.is_empty());
+        let plan = clippy_plan(&paths, workspace, &selected).unwrap();
+        let (packages, targets, scope) = plan.args();
+        assert_eq!(packages, ["-p", name]);
+        assert_eq!(targets, expected_targets);
+        assert!(matches!(scope, ClippyScope::Packages(names) if names == [name]));
+        selected
+    }
+
     #[test]
     fn library_edits_reach_transitive_dependents_and_test_edits_stay_local() {
         let root = Path::new("/repo");
@@ -1129,6 +1194,17 @@ fn smoke() {
         );
         assert_eq!(api.touched, ["mdkg-format".to_owned()].into());
         assert_eq!(api.pure_packages, api.touched);
+
+        let manifest = check_manifest(
+            root,
+            &workspace,
+            "mdkg-format/Cargo.toml",
+            "mdkg-format",
+            &["--lib"],
+        );
+        assert_eq!(manifest.test_packages(), api.test_packages());
+        assert!(manifest.test_filter().is_none());
+
         for path in [
             "mdkg-format/tests/cases/main.rs",
             "mdkg-format/src/qa/helper.rs",
@@ -1138,7 +1214,6 @@ fn smoke() {
             "mdkg-format/src/data.json",
             "mdkg-format/build.rs",
             "mdkg-format/examples/demo.rs",
-            "mdkg-format/Cargo.toml",
             "reader/src/lib.rs",
         ] {
             let selected = selection(path);
@@ -1159,7 +1234,142 @@ fn smoke() {
         let test = selection("reader/tests/cases/nested.rs");
         assert_eq!(test.test_packages(), ["reader".to_owned()].into());
         assert_eq!(test.target_flags(), ["--test=cases".to_owned()].into());
-        assert!(test.pure_packages.is_empty());
+        assert!(test.pure_packages.is_empty() && test.pure_sources.is_empty());
+    }
+
+    fn consumer_workspace(root: &Path, targets: &[(&str, &str)]) -> Workspace {
+        let package = package_with_targets(root, "mdkg-format", targets);
+        let mut consumer = package_with_targets(root, "consumer", &[("lib", "src/lib.rs")]);
+        consumer.dependencies.push(Dependency {
+            name: package.name.clone(),
+            path: Some(root.join("crates/mdkg-format")),
+        });
+        Workspace {
+            packages: vec![package, consumer, fixture_package(root, "other", &[])],
+        }
+    }
+
+    #[test]
+    fn binary_only_manifest_keeps_tests_local() {
+        let root = Path::new("/repo");
+        for name in ["tool", "mdkg-format"] {
+            let bin = package_with_targets(root, name, &[("bin", "src/main.rs")]);
+            let mut other = fixture_package(root, "other", &["smoke"]);
+            other.dependencies.push(Dependency {
+                name: name.into(),
+                path: None,
+            });
+            let workspace = Workspace {
+                packages: vec![bin, other],
+            };
+            let selected = check_manifest(
+                root,
+                &workspace,
+                &format!("crates/{name}/Cargo.toml"),
+                name,
+                &["--bins"],
+            );
+            assert_eq!(selected.test_packages(), [name.to_owned()].into());
+
+            let source = PathBuf::from(format!("crates/{name}/src/main.rs"));
+            let code = select(root, &[source.clone()].into(), &workspace).unwrap();
+            if name == "mdkg-format" {
+                assert_eq!(code.pure_packages, selected.touched);
+                assert_eq!(code.pure_sources, [source]);
+            } else {
+                assert!(code.pure_packages.is_empty() && code.pure_sources.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn removed_library_manifest_still_reaches_consumers() {
+        let root = Path::new("/repo");
+        let mut workspace = consumer_workspace(root, &[("bin", "src/main.rs")]);
+        let mut client = fixture_package(root, "client", &["smoke"]);
+        client.dependencies.push(Dependency {
+            name: "consumer".into(),
+            path: Some(root.join("crates/consumer")),
+        });
+        workspace.packages.push(client);
+        let selected = check_manifest(
+            root,
+            &workspace,
+            "crates/mdkg-format/Cargo.toml",
+            "mdkg-format",
+            &["--bins"],
+        );
+        assert_eq!(
+            selected.test_packages(),
+            ["client", "consumer", "mdkg-format"]
+                .map(String::from)
+                .into()
+        );
+        assert!(selected.test_filter().is_none());
+    }
+
+    #[test]
+    fn mixed_and_proc_macro_manifests_expand_only_tests() {
+        let root = Path::new("/repo");
+        let mixed = consumer_workspace(root, &[("bin", "src/main.rs"), ("lib", "src/lib.rs")]);
+        let macros = consumer_workspace(root, &[("proc-macro", "macros.rs")]);
+        for (workspace, targets) in [(&mixed, &["--lib", "--bins"][..]), (&macros, &["--lib"])] {
+            let selected = check_manifest(
+                root,
+                workspace,
+                "crates/mdkg-format/Cargo.toml",
+                "mdkg-format",
+                targets,
+            );
+            assert_eq!(
+                selected.test_packages(),
+                ["consumer", "mdkg-format"].map(String::from).into()
+            );
+        }
+    }
+
+    #[test]
+    fn library_inputs_outside_src_reach_consumers() {
+        let root = Path::new("/repo");
+        for (kind, source, input) in [
+            ("lib", "src/lib.rs", "build.rs"),
+            ("proc-macro", "macros.rs", "macros.rs"),
+            ("proc-macro", "macros.rs", "fixtures/tokens.txt"),
+            ("lib", "custom/lib.rs", "custom/data/schema.json"),
+        ] {
+            let workspace = consumer_workspace(root, &[(kind, source)]);
+            let paths = [PathBuf::from("crates/mdkg-format").join(input)].into();
+            let selected = select(root, &paths, &workspace).unwrap();
+            assert_eq!(
+                selected.test_packages(),
+                ["consumer", "mdkg-format"].map(String::from).into(),
+                "{input}"
+            );
+            assert_eq!(selected.touched, ["mdkg-format".to_owned()].into());
+            assert!(selected.pure_packages.is_empty() && selected.pure_sources.is_empty());
+        }
+    }
+
+    #[test]
+    fn fixture_manifests_stay_with_the_owner() {
+        let root = Path::new("/repo");
+        let workspace =
+            consumer_workspace(root, &[("proc-macro", "macros.rs"), ("test", "qa/main.rs")]);
+        for path in [
+            "crates/mdkg-format/tests/fixtures/ws/Cargo.toml",
+            "crates/mdkg-format/fixtures/project/Cargo.toml",
+            "crates/mdkg-format/qa/project/Cargo.toml",
+        ] {
+            let selected = check_manifest(root, &workspace, path, "mdkg-format", &["--lib"]);
+            assert_eq!(selected.test_packages(), selected.touched, "{path}");
+        }
+        let paths = ["crates/mdkg-format/qa/main.rs".into()].into();
+        let test = select(root, &paths, &workspace).unwrap();
+        assert_eq!(test.test_packages(), ["mdkg-format".to_owned()].into());
+        assert_eq!(
+            test.target_flags(),
+            ["--test=mdkg-format".to_owned()].into()
+        );
     }
 
     fn fixture_package(root: &Path, package: &str, tests: &[&str]) -> Package {
@@ -1274,7 +1484,13 @@ fn smoke() {
 
         let skipped = plan(&[none]);
         assert!(skipped.tests.is_empty() && skipped.touched.is_empty());
-        for path in ["unmapped.txt", "tools/local", "full", "Cargo.toml"] {
+        for path in [
+            "unmapped.txt",
+            "tools/local",
+            "full",
+            "Cargo.toml",
+            "crates/removed/Cargo.toml",
+        ] {
             let full = plan(&[template, none, path, "crates/mdkg/tests/repo.rs"]);
             assert_eq!(
                 full.test_packages(),
@@ -1286,6 +1502,37 @@ fn smoke() {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn unmatched_manifests_bypass_enclosing_packages() {
+        let tmp = PrivateTmp::in_temp_dir().unwrap();
+        let root = &tmp.path;
+        fs::create_dir(root.join(".mdkg")).unwrap();
+        fs::write(root.join(".mdkg/config.json"), "{}").unwrap();
+        let mut top = fixture_package(root, "top", &[]);
+        top.manifest_path = root.join("Cargo.toml");
+        let workspace = Workspace {
+            packages: vec![top, fixture_package(root, "member", &["smoke"])],
+        };
+        let plan = |path: &str| select(root, &[PathBuf::from(path)].into(), &workspace).unwrap();
+        for path in [
+            "Cargo.toml",
+            "crates/removed/Cargo.toml",
+            "crates/member/nested/Cargo.toml",
+        ] {
+            let full = plan(path);
+            assert_eq!(
+                full.test_packages(),
+                ["member", "top"].map(String::from).into(),
+                "{path}"
+            );
+            assert!(full.test_filter().is_none(), "{path}");
+        }
+        assert_eq!(
+            plan("crates/member/Cargo.toml").test_packages(),
+            ["member".to_owned()].into()
+        );
     }
 
     #[test]

@@ -160,8 +160,10 @@ const COMMANDS: &[&str] = &[
     "entry.list",
     "entry.show",
     "entry.gate",
+    "entry.gate-many",
     "entry.standing",
     "entry.landing",
+    "entry.landing-order",
     "review.rounds",
     "entry.update",
     "entry.add",
@@ -399,6 +401,32 @@ fn a_faults_data_part_conforms_to_its_schema() {
         broken[key] = value;
         assert!(!check(&broken).is_empty(), "{key} conformed");
     }
+}
+
+#[test]
+fn an_earlier_v1_session_list_still_conforms_and_counts() {
+    use serde_json::json;
+
+    let row = |id: u64, state: &str| {
+        json!({
+            "session": format!("01920000-0000-7000-8000-{id:012}"),
+            "type": "worker", "owner": "external", "state": state,
+            "turn": 1, "open_key": state, "created_ms": 1, "updated_ms": 2
+        })
+    };
+    let earlier = json!({"sessions": [
+        row(1, "starting"), row(2, "running"), row(3, "interrupted"),
+        row(4, "held"), row(5, "done")
+    ]});
+    common::conforms(
+        "session.list",
+        &json!({"schema": "mdkg.session.list.v1", "ok": true, "data": earlier, "diagnostics": []}),
+    );
+    let data: mdkg_api::session::ListData =
+        serde_json::from_value(earlier.clone()).expect("earlier v1 list");
+    assert_eq!((data.running, data.unresolved), (None, None));
+    assert_eq!(data.counts(), (2, 2));
+    assert_eq!(serde_json::to_value(data).expect("encode"), earlier);
 }
 
 /// A pack from an earlier v1 producer, whose source

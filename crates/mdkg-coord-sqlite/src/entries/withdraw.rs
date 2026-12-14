@@ -21,9 +21,8 @@ pub struct RoundOpened {
     pub fixed: Vec<Changed>,
 }
 
-/// The source round of a withdraw-and-replace (`review.withdraw`,
-/// REVIEWWITHDRAW), as its successor's request names it: the round's id on
-/// the node and the request that opened it.
+/// The round that `review.withdraw` replaces. The successor's request
+/// identifies it by its round id on the node and the request that opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WithdrawRound<'a> {
     /// `V<n>`, on the successor's node.
@@ -53,7 +52,7 @@ pub struct RoundReplaced {
 
 /// The importer's check of a round's disposition, inside its write
 /// transaction and before it stores any provenance for a reply: a late
-/// reply to a withdrawn round imports nothing (REVIEWWITHDRAW R5). The
+/// reply to a withdrawn round imports nothing. The
 /// one guard every import step on a round goes through, a completion from
 /// an imported reply's verdict or its findings included.
 pub(super) fn importable(round: &Entry) -> Result<(), EntryError> {
@@ -202,7 +201,7 @@ fn named_successor(
     Ok(())
 }
 
-/// Who may withdraw a routing request's round (REVIEWWITHDRAW R2): its
+/// Who may withdraw a routing request's round: its
 /// sole recipient, the routing mailbox itself, outside any turn and never
 /// on work it holds; or the node's recognized coordinator, judged as
 /// [`class_of`] judges one (its reports, the node's leases, its turn). A
@@ -292,11 +291,10 @@ fn withdraw_in(
 }
 
 /// Withdraws a routing request's untaken round and opens its named
-/// reviewer's round in its place, inside the caller's transaction (the
-/// successor's send, so the two and the message commit together or not at
-/// all; REVIEWWITHDRAW). The source and successor are on `node` over the
-/// same resolved range; the successor's request is `message_id`, fresh,
-/// from `sender` (the withdrawing actor) to `reviewers`. The source is
+/// reviewer's round in its place. The caller's transaction commits both
+/// changes together with the successor's message. Both rounds cover the
+/// same resolved range on `node`. The successor's request is a fresh
+/// `message_id` from `sender` (the withdrawing actor) to `reviewers`. The source is
 /// withdrawn before the round cap checks the successor, so a node holding
 /// a real review and a placeholder can take the replacement.
 ///
@@ -315,7 +313,7 @@ pub fn replace_round_in(
     sender: &str,
     message_id: &str,
     now_ms: u64,
-    kind: RoundKind,
+    kind: RoundKind<'_>,
     withdraw: &WithdrawRound<'_>,
     env: &dyn Env,
     classes: &dyn Env,

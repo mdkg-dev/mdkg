@@ -15,6 +15,7 @@
 //! Over serve, an `Idempotency-Key` is the message's id.
 
 use mdkg_coord_sqlite::Store;
+use mdkg_coord_sqlite::entries::EntryRef;
 use mdkg_coord_sqlite::mail::{self, To};
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::GraphError;
@@ -340,6 +341,13 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
         // context is not the approval, which lives only in store provenance.
         parts = json!([{"kind": "text", "text": "Delegated decision; see coordinator provenance for the approved action and node version."}]);
     }
+    // A review's pack and the terms recorded with its round share the
+    // graph lock through the send, including a withdrawal's class check.
+    let open_store = || write_store(call, &repo);
+    let inputs = crate::entries::ops::inputs(call, &open_store);
+    let classes = (req.kind == "review_request" && req.range.is_some())
+        .then(|| crate::entries::env::RepoEnv::new(&repo, &inputs))
+        .transpose()?;
     let pack_budget = match req.pack_budget {
         Some(budget) => {
             let budget = usize::try_from(budget).unwrap_or(usize::MAX);
@@ -413,7 +421,26 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
         .with_routing(super::routing_mailboxes(&committed)?)
         .with_round_cap(super::round_cap(&committed)?);
         if req.verify {
-            opened = opened.verifying()?;
+            let mut findings = Vec::new();
+            let bad_scope = || {
+                usage(
+                    Code::UsageInvalidArguments,
+                    "verify request data.findings must be an array of local finding IDs (F1, F2, ...)",
+                )
+            };
+            for value in mdkg_coord_sqlite::entries::rounds::finding_scopes(&parts) {
+                for item in value.as_array().ok_or_else(bad_scope)? {
+                    let id = item.as_str().ok_or_else(bad_scope)?;
+                    let entry = EntryRef::parse(id).map_err(|_| bad_scope())?;
+                    if entry.node.is_some() || !entry.id.starts_with('F') {
+                        return Err(bad_scope());
+                    }
+                    findings.push(entry.id);
+                }
+            }
+            findings.sort_unstable();
+            findings.dedup();
+            opened = opened.verifying()?.with_findings(findings);
         }
         if let Some((round, source, reason)) = withdraw.clone() {
             if !matches!(to, To::Mailboxes(_)) {
@@ -433,14 +460,11 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
         .with_hint("send the replacement as --kind review_request --node <id> --range <base>..<sha> --to <reviewer> --id <id>"));
     }
     let config = repo.committed_config()?;
-    // Who may withdraw is judged from the graph's classes, read under the
-    // graph lock taken before the send's transaction.
-    let open_store = || write_store(call, &repo);
-    let inputs = crate::entries::ops::inputs(call, &open_store);
-    let classes = match withdraw {
-        Some(_) => Some(crate::entries::env::RepoEnv::new(&repo, &inputs)?),
-        None => None,
-    };
+    if let (Some(opened), Some(env)) = (&mut round, &classes) {
+        let (node, notes) = env.resolve_graph_first(&nodes[0].id)?;
+        diagnostics.extend(notes);
+        opened.pin_requirements(crate::entries::gate::requirement_keys(&node.body));
+    }
     let mut store = match store {
         Some(store) => store,
         None => write_store(call, &repo)?,

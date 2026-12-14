@@ -31,6 +31,8 @@ pub enum EntryCommand {
     Show(ShowArgs),
     /// Check the node's gate: what `done` would refuse for.
     Gate(GateArgs),
+    /// Check multiple nodes' gates in one read-only snapshot, with watermark.
+    GateMany(GateManyArgs),
     /// Read an actor's roles and write classes from the committed graph.
     Standing {
         #[arg(value_name = "ACTOR")]
@@ -42,6 +44,8 @@ pub enum EntryCommand {
     /// reviewed heads in and what no cover holds (condition 2's landing
     /// check), writing nothing.
     Landing(GateArgs),
+    /// Check multiple nodes' landings in one read-only snapshot, with watermark.
+    LandingOrder(GateManyArgs),
     /// Apply op objects, one JSON object per line, from a file or `-`.
     Update(UpdateArgs),
     /// Open a finding, an issue, a question or a decision.
@@ -162,6 +166,18 @@ pub struct ShowArgs {
 #[derive(Debug, Args)]
 pub struct GateArgs {
     pub node: String,
+    /// The head to check at (default: this checkout's HEAD).
+    #[arg(long)]
+    pub at: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct GateManyArgs {
+    /// The nodes: ids, qids or unique prefixes.
+    #[arg(value_name = "NODE")]
+    pub nodes: Vec<String>,
     /// The head to check at (default: this checkout's HEAD).
     #[arg(long)]
     pub at: Option<String>,
@@ -306,6 +322,7 @@ impl EntryCommand {
             Self::List(a) => a.json,
             Self::Show(a) => a.json,
             Self::Gate(a) | Self::Landing(a) => a.json,
+            Self::GateMany(a) | Self::LandingOrder(a) => a.json,
             Self::Standing { json, .. } => *json,
             Self::Update(a) => a.json,
             Self::Add(a)
@@ -339,8 +356,10 @@ impl EntryCommand {
             Self::List(_) => "entry.list",
             Self::Show(_) => "entry.show",
             Self::Gate(_) => "entry.gate",
+            Self::GateMany(_) => "entry.gate-many",
             Self::Standing { .. } => "entry.standing",
             Self::Landing(_) => "entry.landing",
+            Self::LandingOrder(_) => "entry.landing-order",
             Self::Update(_) => "entry.update",
             Self::Add(_) => "entry.add",
             Self::Ask(_) => "entry.ask",
@@ -373,8 +392,10 @@ impl EntryCommand {
             Self::List(_)
             | Self::Show(_)
             | Self::Gate(_)
+            | Self::GateMany(_)
             | Self::Standing { .. }
             | Self::Landing(_)
+            | Self::LandingOrder(_)
             | Self::Update(_) => None,
             Self::Add(a)
             | Self::Ask(a)
@@ -475,7 +496,15 @@ fn op_of_subcommand(name: &str) -> Option<&'static str> {
 /// so a new op can't skip the walk by missing from the map.
 pub(crate) fn listed_but_refused(entry: &clap::Command) -> Vec<String> {
     const NO_OP_OBJECT: &[&str] = &[
-        "list", "show", "gate", "standing", "landing", "update", "help",
+        "list",
+        "show",
+        "gate",
+        "gate-many",
+        "standing",
+        "landing",
+        "landing-order",
+        "update",
+        "help",
     ];
     let mut out = Vec::new();
     for sub in entry.get_subcommands() {
@@ -594,8 +623,7 @@ pub(crate) fn run_moved(
                 );
             }
             print_fields("", &serde_json::to_value(&d.entry).unwrap_or_default());
-            // A transition's note carries a residual's reason (review of
-            // 662cc79c).
+            // A transition's note carries a residual's reason.
             for e in &d.history {
                 let note = e.note.as_deref().map_or_else(String::new, |n| {
                     format!(": {}", crate::output::shown_path(n))
@@ -695,6 +723,22 @@ pub(crate) fn run_moved(
                 }
             }
         }),
+        EntryCommand::GateMany(_) => run_as::<
+            mdkg_api::entries::batch::GateManyRequest,
+            mdkg_api::entries::records::GateManyData,
+        >(op, matches, global, |d| {
+            println!("gates at {} (upto {})", d.at, d.upto);
+            for g in &d.gates {
+                println!(
+                    "  {} {} at {} (upto {}, {} failures)",
+                    g.node,
+                    if g.ok { "ok" } else { "fails" },
+                    g.at,
+                    g.upto,
+                    g.failures.len()
+                );
+            }
+        }),
         EntryCommand::Landing(_) => run_as::<
             mdkg_api::entries::ops::LandingRequest,
             mdkg_api::entries::records::LandingData,
@@ -719,6 +763,22 @@ pub(crate) fn run_moved(
                     u.commit,
                     u.why,
                     u.paths.join(", ")
+                );
+            }
+        }),
+        EntryCommand::LandingOrder(_) => run_as::<
+            mdkg_api::entries::batch::LandingOrderRequest,
+            mdkg_api::entries::records::LandingOrderData,
+        >(op, matches, global, |d| {
+            println!("landings at {} (upto {})", d.at, d.upto);
+            for l in &d.landings {
+                println!(
+                    "  {} {} (reviewed={}, landings={}, uncovered={})",
+                    l.node,
+                    if l.ok { "ok" } else { "fails" },
+                    l.reviewed,
+                    l.landings.len(),
+                    l.uncovered.len()
                 );
             }
         }),

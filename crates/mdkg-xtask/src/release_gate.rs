@@ -12,7 +12,8 @@
 //!    the tree's `crates/mdkg-cli/Cargo.toml` gives ([`identity`]);
 //! 4. `leaks.tree`: the leak scan of `E`'s committed tree; `leaks.mcp`:
 //!    of the candidate's MCP `initialize` and `tools/list` answers (never
-//!    `--tree-only`);
+//!    `--tree-only`) and of every `--bin` binary's bytes, each finding
+//!    naming its binary as `<role>=<path>`;
 //! 5. `pin.identity`: the candidate's checkout-mode `context pin` probe
 //!    ([`pin`]);
 //! 6. the tree and binaries are checked unchanged, and the receipt is
@@ -422,9 +423,17 @@ pub fn check(args: &CheckArgs, path: &OsStr) -> Result<Receipt, GateError> {
         case: CASE_TREE,
         error,
     })?;
-    leaks::scan_bin(&rules, &candidate, path, timeout).map_err(|error| GateError::Leaks {
-        case: CASE_MCP,
-        error,
+    // Every recorded binary ships, so each one's bytes are scanned; only
+    // the candidate's MCP answers are probed.
+    let scanned: Vec<(&str, &Path)> = binaries
+        .iter()
+        .map(|b| (b.role.as_str(), Path::new(&b.path)))
+        .collect();
+    leaks::scan_gate_bins(&rules, &scanned, CANDIDATE, path, timeout).map_err(|error| {
+        GateError::Leaks {
+            case: CASE_MCP,
+            error,
+        }
     })?;
     pin::probe(&candidate, path, timeout).map_err(GateError::Pin)?;
     mdkg_git::committed::verify(args.tree, Some(&head)).map_err(unclean)?;

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::entries::entry_failure;
 use crate::entries::env::{Inputs, RepoEnv};
-use crate::entries::gate::{gate_failed, requirement_ids};
+use crate::entries::gate::{gate_failed, requirement_keys};
 use crate::git_env::git_error;
 use crate::leases::repo::Repo;
 
@@ -45,7 +45,7 @@ pub struct Settling<'a> {
     /// 0.6 graph's), which has no ledger and settles as in 0.7.0.
     ledger: Option<(RepoEnv<'a>, NodeLink)>,
     repo: &'a Repo,
-    requirements: Vec<String>,
+    requirements: Vec<entries::RequirementKey>,
     /// The node file's path from the repository's top; none for a local
     /// node, whose file is in no tree.
     node_path: Option<String>,
@@ -96,7 +96,7 @@ impl<'a> Settling<'a> {
         Ok(Self {
             ledger,
             repo,
-            requirements: requirement_ids(&node.body),
+            requirements: requirement_keys(&node.body),
             node_path,
             actor: actor.to_string(),
             reason: None,
@@ -275,14 +275,14 @@ impl<'a> Settling<'a> {
             return Ok(true);
         }
         self.committed = Some(at.to_string());
-        let revision = match self.revision_at(at) {
+        let bytes = match self.bytes_at(at) {
             Ok(r) => r,
             Err(e) => {
                 self.refused = Some(entries::settle::SettleError::Entry(e));
                 return Ok(false);
             }
         };
-        self.settle(tx, at, &revision, changeset)
+        self.settle(tx, at, &bytes, changeset)
     }
 
     /// The same in local work, `complete_local`'s transaction: the node
@@ -296,25 +296,21 @@ impl<'a> Settling<'a> {
             return Ok(true);
         }
         let at = mdkg_git::commit_of(&self.repo.top, "HEAD").unwrap_or_default();
-        let revision =
-            mdkg_format::Digest::of_bytes(&entries::section::node_revision_text(bytes)).to_string();
-        self.settle(tx, &at, &revision, None)
+        self.settle(tx, &at, bytes, None)
     }
 
     fn settle(
         &mut self,
         tx: &rusqlite::Connection,
         at: &str,
-        revision: &str,
+        bytes: &[u8],
         changeset: Option<&str>,
     ) -> Result<bool, mdkg_coord_sqlite::StoreError> {
         let Some((env, link)) = &self.ledger else {
             return Ok(true);
         };
-        // A settle refused once its node is written, for the recovery tests
-        // of a local node, whose gate ignores its file so no real failure can
-        // be arranged: debug builds only, as `write::fault` injects a failed
-        // write.
+        // Recovery tests can inject a refusal after the node is written
+        // without changing its requirements. Only debug builds allow this.
         if cfg!(debug_assertions) && self.fail_after.as_deref() == Some("settle") {
             self.refused = Some(entries::settle::SettleError::Entry(EntryError::Git(
                 "the settle was refused (injected)".into(),
@@ -327,11 +323,20 @@ impl<'a> Settling<'a> {
         // record is rolled back, so the injection never passes a done whose
         // gate fails.
         let unsettled = cfg!(debug_assertions) && self.fail_after.as_deref() == Some("unsettled");
+        // Judge the same bytes the receipt identifies, including local
+        // work and recovery where the precheck may have read another copy.
+        let body = match requirement_body(bytes, &link.id) {
+            Ok(body) => body,
+            Err(e) => {
+                self.refused = Some(entries::settle::SettleError::Entry(e));
+                return Ok(false);
+            }
+        };
         let settle = entries::settle::Settle {
             node: link,
-            requirements: &self.requirements,
+            requirements: &requirement_keys(body),
             at: self.gate_at(at),
-            revision,
+            revision: &revision(bytes),
             changeset,
             reason: self.reason,
         };
@@ -358,15 +363,15 @@ impl<'a> Settling<'a> {
         let Some((_, link)) = &self.ledger else {
             return Ok(false);
         };
-        let revision = self.revision_at(at).map_err(entry_failure)?;
+        let revision = revision(&self.bytes_at(at).map_err(entry_failure)?);
         let settles = store.ledger_settles(link).map_err(entry_failure)?;
         Ok(!settles
             .iter()
             .any(|r| r.get("revision").and_then(Value::as_str) == Some(revision.as_str())))
     }
 
-    /// The node file's revision digest at `at`.
-    fn revision_at(&self, at: &str) -> Result<String, EntryError> {
+    /// The node file's bytes at `at`.
+    fn bytes_at(&self, at: &str) -> Result<Vec<u8>, EntryError> {
         let path = self
             .node_path
             .as_deref()
@@ -382,11 +387,7 @@ impl<'a> Settling<'a> {
             .next()
             .and_then(|head| head.split(' ').nth(2))
             .ok_or_else(|| git_error("can't read the node file's tree entry"))?;
-        let bytes = env.blob(oid)?;
-        Ok(
-            mdkg_format::Digest::of_bytes(&entries::section::node_revision_text(&bytes))
-                .to_string(),
-        )
+        env.blob(oid)
     }
 
     /// Fills the env's git answers for a settle at `at` before its
@@ -396,7 +397,7 @@ impl<'a> Settling<'a> {
             return;
         };
         if self.node_path.is_some() {
-            let _ = self.revision_at(at);
+            let _ = self.bytes_at(at);
         }
         let _ = store.entry_gate(&link.uuid, &self.requirements, self.gate_at(at), env);
     }
@@ -412,6 +413,16 @@ impl<'a> Settling<'a> {
             entries::settle::SettleError::Entry(e) => entry_failure(e),
         })
     }
+}
+
+fn requirement_body<'a>(bytes: &'a [u8], id: &str) -> Result<&'a str, EntryError> {
+    let text = std::str::from_utf8(bytes).map_err(git_error)?;
+    let bounds = mdkg_format::frontmatter::source_bounds(text, id).map_err(git_error)?;
+    Ok(&text[bounds.body_start..])
+}
+
+pub(super) fn revision(bytes: &[u8]) -> String {
+    mdkg_format::Digest::of_bytes(&entries::section::node_revision_text(bytes)).to_string()
 }
 
 impl SettleCheck for Settling<'_> {

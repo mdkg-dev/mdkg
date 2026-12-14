@@ -943,7 +943,7 @@ expires = 2027-02-28
 file = "crates/mdkg-api/src/migration_fs.rs"
 sites = [
     "std::fs::read_dir|26|let mut entries: Vec<_> = fs::read_dir(src)?.collect::<Result<_, _>>()?;",
-    "std::fs::read_dir|26|let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;",
+    "std::fs::read_dir|26|let mut entries: Vec<_> = fs::read_dir(dir)",
 ]
 owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28
@@ -1390,15 +1390,6 @@ expires = 2027-02-28
 file = "crates/mdkg-session/src/install/record.rs"
 sites = [
     "std::fs::read_dir|4|&& !fs::read_dir(pa).is_ok_and(|entries| {",
-]
-owner = "task-0192f3a4-0000-7000-8000-00000000a010"
-expires = 2027-02-28
-
-[[call]]
-file = "crates/mdkg-session/src/install/source.rs"
-sites = [
-    "std::fs::read_dir|13|for entry in fs::read_dir(copies).into_iter().flatten().flatten() {",
-    "std::fs::read_dir|18|let Ok(entries) = fs::read_dir(dir) else {",
 ]
 owner = "task-0192f3a4-0000-7000-8000-00000000a010"
 expires = 2027-02-28

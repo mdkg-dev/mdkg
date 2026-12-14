@@ -48,6 +48,13 @@ pattern = "SYNTH99"
 case_insensitive = false
 normalize_escapes = false
 
+[[rule]]
+id = "synthetic-project"
+kind = "exact"
+pattern = "fixture-project"
+case_insensitive = true
+normalize_escapes = false
+
 [[allow]]
 path = "NOTICE"
 text = "Copyright (c) 2026 Zorblax"
@@ -125,6 +132,18 @@ const CASES: &[(&str, Case)] = &[
     (
         "a_binary_with_embedded_toolchain_paths_is_rejected",
         a_binary_with_embedded_toolchain_paths_is_rejected,
+    ),
+    (
+        "a_binary_with_a_sandboxed_cargo_home_is_rejected",
+        a_binary_with_a_sandboxed_cargo_home_is_rejected,
+    ),
+    (
+        "every_bin_role_is_scanned_not_just_the_candidate",
+        every_bin_role_is_scanned_not_just_the_candidate,
+    ),
+    (
+        "local_build_recipe_remaps_the_effective_cargo_home",
+        local_build_recipe_remaps_the_effective_cargo_home,
     ),
     (
         "leaks_takes_exactly_one_corpus_source",

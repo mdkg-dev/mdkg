@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 
 use mdkg_coord_sqlite::git;
 use mdkg_format::program::BIN;
-use mdkg_format::{Code, Diagnostic};
+use mdkg_format::{Code, Diagnostic, Severity};
 use mdkg_graph::{Config, GraphError};
 use mdkg_session::install::skill_md;
-use mdkg_session::install::source::SkillsSource;
 
-use super::{Folder, SKILLS_DIR, folders, has_dir, is_slug, rel};
+use super::{Folder, SKILLS_DIR, committed_folder_link, has_dir, is_slug, rel, source_folders};
 use crate::leases::graph::{RefMode, graph_error};
 
 /// Each mirror's list of the skills mdkg put there (0.6.0's format).
@@ -54,39 +53,16 @@ fn files_under(dir: &Path) -> Option<BTreeSet<PathBuf>> {
     Some(out)
 }
 
-/// Whether two files have the same bytes; a link compares as different
-/// from anything, since the installer never writes one.
-fn same_bytes(a: &Path, b: &Path) -> bool {
-    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    if !plain(a) || !plain(b) {
-        return false;
-    }
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) if x.len() != y.len() => return false,
-        (Ok(_), Ok(_)) => {}
-        _ => return false,
-    }
-    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+/// A regular file's size for drift comparison. Sync never writes symlinks.
+fn regular_len(path: &Path) -> Option<u64> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    meta.is_file().then_some(meta.len())
 }
 
-/// Whether a mirror's SKILL.md is its source, includes filled from
-/// `graph`, projected for the mirror's harnesses; a link compares as
-/// different, as in [`same_bytes`]. A mirror whose included text the node
-/// has since changed differs.
-fn same_projection(
-    source: &Path,
-    mirror: &Path,
-    harnesses: &[mdkg_session::Harness],
-    graph: &mut skill_md::Graph,
-) -> bool {
-    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    if !plain(source) || !plain(mirror) {
-        return false;
-    }
-    matches!(
-        (std::fs::read(source), std::fs::read(mirror)),
-        (Ok(src), Ok(have)) if skill_md::project(&skill_md::fill(&src, graph).0, harnesses) == have
-    )
+/// A regular file's bytes for drift comparison.
+fn regular_bytes(path: &Path) -> Option<Vec<u8>> {
+    regular_len(path)?;
+    std::fs::read(path).ok()
 }
 
 /// The most read when inspecting a skill mirror's `.mdkg-managed.json`.
@@ -176,21 +152,41 @@ fn mirror_check_with(
     let mut diags = Vec::new();
     // The mirrors are compared with what sync projects them from, their
     // includes filled from the same graph.
-    let SkillsSource {
-        dir: source,
-        mut graph,
-        ..
-    } = match super::source(root, ref_mode) {
+    let mut source = match super::source(root, ref_mode) {
         Ok(s) => s,
         Err(e) => return vec![*e.diagnostic],
     };
-    let sources: Vec<Folder> = match folders(&source) {
+    let sources: Vec<Folder> = match source_folders(&source) {
         Ok(f) => f
             .into_iter()
             .filter(|f| is_slug(&f.slug) && only.is_none_or(|o| o == f.slug))
             .collect(),
         Err(_) => return diags,
     };
+    if let Some(committed) = &source.committed {
+        use mdkg_session::install::source::SkillBlob;
+
+        diags.extend(
+            committed
+                .linked_folders
+                .iter()
+                .filter(|slug| only.is_none_or(|o| o == slug.as_str()))
+                .map(|slug| committed_folder_link(slug, Code::SkillMirrorDrift, Severity::Warning)),
+        );
+        for folder in &sources {
+            for (path, blob) in &committed.folders[&folder.slug] {
+                if matches!(blob, SkillBlob::Symlink) {
+                    diags.push(
+                        Diagnostic::warning(
+                            Code::SkillMirrorDrift,
+                            "the committed file is a symlink and isn't mirrored",
+                        )
+                        .at(rel(root, &folder.dir.join(path)), None),
+                    );
+                }
+            }
+        }
+    }
     let planned_under = |prefix: &str| matches!(&plan, Some(Ok(p)) if p.changes.iter().any(|c| c.path.starts_with(prefix)));
     // What install does with a mirror depends on the setup: personal and
     // local overwrite it, professional leaves tracked and linked mirrors
@@ -260,10 +256,15 @@ fn mirror_check_with(
         for s in sources.iter().filter(|_| !ref_mode) {
             let mirror = dir.join(&s.slug);
             let shown = rel(base, &mirror);
-            let (Some(want), have) = (files_under(&s.dir), files_under(&mirror)) else {
+            let committed = source.committed.as_ref().map(|c| &c.folders[&s.slug]);
+            let want = match committed {
+                Some(files) => Some(files.keys().cloned().collect()),
+                None => files_under(&s.dir),
+            };
+            let Some(want) = want else {
                 continue;
             };
-            let Some(have) = have else {
+            let Some(have) = files_under(&mirror) else {
                 diags.push(
                     Diagnostic::warning(Code::SkillMirrorDrift, "the mirror lacks this skill")
                         .at(shown, None)
@@ -271,15 +272,64 @@ fn mirror_check_with(
                 );
                 continue;
             };
+            let limit = config.limits.max_file_bytes;
+            let mut oversized = None;
             let differs = want != have
                 || want.iter().any(|f| {
-                    if f == Path::new("SKILL.md") {
-                        !same_projection(&s.dir.join(f), &mirror.join(f), &harnesses, &mut graph)
+                    let source_file = s.dir.join(f);
+                    let mirror_file = mirror.join(f);
+                    let skill_md = f == Path::new("SKILL.md");
+                    if !skill_md {
+                        let expected_len = match committed {
+                            Some(files) => files[f].bytes().map(|bytes| bytes.len() as u64),
+                            None => regular_len(&source_file),
+                        };
+                        let actual_len = regular_len(&mirror_file);
+                        if expected_len.is_some_and(|len| len > limit) {
+                            oversized = Some(rel(root, &source_file));
+                            return true;
+                        }
+                        if actual_len.is_some_and(|len| len > limit) {
+                            oversized = Some(rel(base, &mirror_file));
+                            return true;
+                        }
+                        if expected_len.is_none() || expected_len != actual_len {
+                            return true;
+                        }
+                    }
+                    let worktree_bytes;
+                    let expected = match committed {
+                        Some(files) => files[f].bytes(),
+                        None => {
+                            worktree_bytes = regular_bytes(&source_file);
+                            worktree_bytes.as_deref()
+                        }
+                    };
+                    let Some(expected) = expected else {
+                        return true;
+                    };
+                    let Some(actual) = regular_bytes(&mirror_file) else {
+                        return true;
+                    };
+                    if skill_md {
+                        skill_md::project(
+                            &skill_md::fill(expected, &mut source.graph).0,
+                            &harnesses,
+                        ) != actual
                     } else {
-                        !same_bytes(&s.dir.join(f), &mirror.join(f))
+                        expected != actual
                     }
                 });
-            if differs {
+            if let Some(path) = oversized {
+                diags.push(
+                    Diagnostic::warning(
+                        Code::SkillMirrorDrift,
+                        format!("the skill asset is over index.limits.max_file_bytes ({limit})"),
+                    )
+                    .at(path, None)
+                    .with_hint(drift_fix.clone()),
+                );
+            } else if differs {
                 diags.push(
                     Diagnostic::warning(
                         Code::SkillMirrorDrift,
@@ -310,6 +360,10 @@ fn mirror_check_with(
                         // still is, here.
                         if is_slug(&slug)
                             && !sources.iter().any(|s| s.slug == slug)
+                            && !source
+                                .committed
+                                .as_ref()
+                                .is_some_and(|c| c.linked_folders.contains(&slug))
                             && has_dir(&dir.join(&slug))
                             && !planned_under(&format!("{shown}/"))
                         {

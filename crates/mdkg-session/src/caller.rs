@@ -253,8 +253,8 @@ fn vouch_parent(pid: u32, trusted: &Trusted, what: &str) -> Result<(), RunError>
 
 /// Checks that a program linking the kernel's library may have a call
 /// judge the process `pid` instead of itself. `trusted` must trust either
-/// `host`, the real path of the host's own executable (DECISION 3,
-/// 2026-11-12), or the program that ran this process, read from the OS
+/// `host`, the real path of the host's own executable, or the program that
+/// ran this process, read from the OS
 /// as [`vouch`] reads it (the `--as-caller-pid` rule). `pid` must be a
 /// live process of this user's other than the host (and, by the second
 /// rule, other than its parent).

@@ -604,7 +604,7 @@ pub fn many(
     let cap = committed_lease_policy(&plans[0].repo)?.max_per_actor;
     // Every command is built and admitted from the state it's written on,
     // inside the transaction: the first from the locked state, each later
-    // one from the state the ones before it left (ROLECLAIM review 1 F1).
+    // one from the state the ones before it left.
     let build = |c: &Coordinator, plan: &Plan| -> Result<Command, GraphError> {
         let command = claim_command(c, plan, now);
         let own = |c: &Coordinator| claim_checks(c, plan);
@@ -1018,7 +1018,7 @@ pub(super) mod tests {
             .count()
     }
 
-    /// ROLECLAIM review 1 F1: a batch is admitted on the state it writes.
+    /// A batch is admitted on the state it writes.
     /// With a cap of 2, an actor holding `role:reviewer` claims a fresh
     /// `role:writer` and renews the reviewer in one batch; another command
     /// of the actor's takes an unrelated lease after the batch read the

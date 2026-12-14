@@ -235,7 +235,7 @@ fn holds(call: &Call, notices: &mut Vec<Diagnostic>) -> Result<(Holds, String), 
         return Ok((Holds::absent(), actor));
     };
     let actor = repo.actor(lease.actor.clone());
-    let holds = Holds::read(&repo, || crate::goals::holds_store(call, notices));
+    let holds = crate::goals::read_holds(call, &repo, &mut None);
     notices.extend(holds.unverified(Purpose::Display));
     Ok((holds, actor))
 }

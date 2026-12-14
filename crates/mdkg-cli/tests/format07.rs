@@ -684,8 +684,7 @@ fn retype_refuses_what_it_cant_do() {
     assert_eq!(codes(&out), ["usage.bad_value"]);
 }
 
-// Review of 9ce31f5.
-
+// Task B references task A so the fixture covers cross-file retype updates.
 fn two_tasks() -> (Scratch, &'static str, &'static str) {
     let task = "task-0192f3a4-0000-7000-8000-000000000002";
     let other = "task-0192f3a4-0000-7000-8000-000000000003";
@@ -1093,7 +1092,7 @@ fn a_stray_cr_never_reaches_format() {
 
 #[test]
 fn a_node_new_writes_never_lacks_a_recommended_heading() {
-    // A 0.7 type recommends its template's headings (RC1 F5), so every
+    // A 0.7 type recommends its template's headings, so every
     // node `new` makes, of every type it makes, validates without
     // node.heading_missing.
     let r = repo(false, &[]);
@@ -1581,7 +1580,7 @@ fn keys_and_body(root: &Path, envelope: &Value) -> (Vec<String>, String) {
     (keys, body.to_owned())
 }
 
-/// NEWBODY R1: `new --body-file` puts the file's text, or stdin's for
+/// `new --body-file` puts the file's text, or stdin's for
 /// `-`, in place of the template's body, under the front matter `new`
 /// writes without it, in a format 0.7 graph and a 0.6.0 one. Its CRLF line
 /// ends become LF and blank lines at its ends go; every other byte stays.
@@ -1623,9 +1622,9 @@ fn new_takes_its_body_from_a_file_or_stdin_under_the_template_s_front_matter() {
         let (keys, body) = keys_and_body(&r.0, &from_stdin);
         assert_eq!(keys, plain_keys, "legacy={legacy}");
         assert_eq!(body, "# Overview\n\nFrom stdin.\n", "legacy={legacy}");
-        // Byte for byte apart from blank lines at the ends (review 1's
-        // F2): an indented first line and trailing spaces stay, and a
-        // leading thematic break that isn't front matter is body (F4).
+        // Byte for byte apart from blank lines at the ends: an indented
+        // first line and trailing spaces stay, and a leading thematic
+        // break that isn't front matter is body.
         for exact in [
             "    let x = 1;  \n\nIndented code first.\n",
             "---\n\nAfter a rule.\n",
@@ -1649,9 +1648,9 @@ fn alias(envelope: &Value) -> u64 {
         .unwrap_or_else(|| panic!("no alias number: {id}"))
 }
 
-/// NEWBODY R1's refusals, each with its own code, before any side effect,
-/// in a format 0.7 graph and a 0.6.0 one (review 1's F1 and F3): a body
-/// file that can't be read (`io.read_failed`), a body over
+/// Both format 0.7 and 0.6.0 graphs refuse each invalid body before any
+/// side effect. Each refusal has its own code: an unreadable body file
+/// (`io.read_failed`), a body over
 /// `index.limits.max_file_bytes` (`index.limit_exceeded`), one with no
 /// text (`node.body_empty`), and a whole node file given as a body
 /// (`node.body_invalid`). `.mdkg/` is unchanged, no coordinator store

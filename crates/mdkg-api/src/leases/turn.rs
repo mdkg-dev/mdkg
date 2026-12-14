@@ -1,5 +1,5 @@
-//! A task claimed inside a turn waits for the next turn (decided
-//! 2026-11-14): the turn that claims a task can't work on it, and the
+//! A task claimed inside a turn waits for the next turn: the turn that claims
+//! a task can't work on it, and the
 //! supervisor starts the agent's next turn fresh on the claim. One check,
 //! for every write that works on a node: `update`, `done`, and the
 //! harness hooks' edit and commit guard.

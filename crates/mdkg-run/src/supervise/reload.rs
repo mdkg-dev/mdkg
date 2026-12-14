@@ -419,7 +419,7 @@ const REF_FILE_CAP: u64 = 4096;
 /// The most bytes a `packed-refs` file may hold for a pointer to read it.
 const PACKED_REFS_CAP: u64 = 64 << 20;
 
-/// What a full authority read is gated on (the eventasync review's F3):
+/// What a full authority read is gated on:
 /// reading the repository again only when one of these changed means
 /// another lane's commit on its own branch starts no git at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -861,8 +861,8 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         // A synthetic environment only: the child, and the script it
-        // re-execs into, print nothing this test's own process inherited
-        // (review 1 F1). `KEPT` stands for any variable the host set.
+        // re-execs into, print nothing this test's own process inherited.
+        // `KEPT` stands for any variable the host set.
         const KEPT: &str = "MDKG_TEST_REEXEC_KEPT";
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -1052,7 +1052,7 @@ mod tests {
             Some(".mdkg/agents/alice.json")
         );
         // Found stays found for every later read, spaced or not, though
-        // the inputs it cached are now current (review F1).
+        // the inputs it cached are now current.
         for _ in 0..3 {
             assert_eq!(
                 definitions.changed_now().unwrap().as_deref(),
@@ -1066,7 +1066,7 @@ mod tests {
     }
 
     /// A committed edit the check can't read isn't "unchanged": the turn
-    /// waits (review F2).
+    /// waits.
     #[test]
     fn the_check_before_a_turn_reports_an_unreadable_authority() {
         let repo = Repo::new();
@@ -1087,7 +1087,7 @@ mod tests {
     /// Another lane's commit on its own branch, and a `pack-refs` that
     /// moves the authority's branch into `packed-refs`, start no git in a
     /// poll or a check before a turn: only a commit the authority follows
-    /// reads (the eventasync review's F3).
+    /// reads.
     #[test]
     fn a_commit_on_another_branch_starts_no_git() {
         let repo = Repo::new();
@@ -1637,7 +1637,7 @@ mod tests {
             );
             // Other branches can change at every supervisor poll. The
             // authority follows none of them, so no poll reads, inside the
-            // full-read interval or after it (the eventasync review's F3).
+            // full-read interval or after it.
             let authority = repo.authority();
             let oid = authority.commit.clone();
             let definitions = repo.definitions(&["alice"], &authority);

@@ -676,7 +676,7 @@ pub fn install_changing_from(
             format!("{both} is both enabled and disabled"),
         ));
     }
-    let _held = lock_undo(undo_dir)?;
+    let _held = lock_undo(undo_dir, dry_run)?;
     if enable.is_empty() && disable.is_empty() {
         let (projections, skipped) = gate(Projections::read(source)?);
         return noted(
@@ -714,8 +714,10 @@ pub fn install_changing_from(
     let next = Projections::from_config(&parsed)?.with(enable, disable);
     let new = projection::set_in_config(&text, &next.names()).ok_or_else(not_object)?;
     let config = plan_text(path, at, Some(&text), new);
-    let (next, skipped) = gate(next);
-    noted(
+    let (mut next, skipped) = gate(next);
+    let deferred =
+        hook_files::defer_git_repair(root, &mut next, hooks == Some(true), enable, disable);
+    let mut report = noted(
         sync(
             source,
             root,
@@ -727,7 +729,9 @@ pub fn install_changing_from(
             undo_dir,
         ),
         skipped,
-    )
+    )?;
+    report.notes.extend(deferred);
+    Ok(report)
 }
 
 /// What install says about hook projections it skipped.
@@ -759,8 +763,7 @@ pub fn opted_in(
     let off = undo_dir.map(hooks_off).unwrap_or_default();
     let here = |name: &str| {
         if name == projection::GIT_HOOKS {
-            // Disabled here since, it's off.
-            return !off.iter().any(|o| o == name) && hook_files::git_installed_here(root);
+            return hook_files::git_opted_in(root, &off);
         }
         Harness::ALL
             .into_iter()
@@ -912,7 +915,7 @@ pub fn install_listed(
     dry_run: bool,
     undo_dir: Option<&Path>,
 ) -> Result<InstallReport, RunError> {
-    let _held = lock_undo(undo_dir)?;
+    let _held = lock_undo(undo_dir, dry_run)?;
     sync_kept(
         source,
         root,
@@ -970,7 +973,7 @@ fn install_with(
     dry_run: bool,
     undo_dir: Option<&Path>,
 ) -> Result<InstallReport, RunError> {
-    let _held = lock_undo(undo_dir)?;
+    let _held = lock_undo(undo_dir, dry_run)?;
     sync(
         root,
         root,
@@ -985,7 +988,7 @@ fn install_with(
 
 /// Writes exactly the projections enabled, after `config` (the config's
 /// new list, if it changes) and the removal of mdkg's part of each one in
-/// `disabled`. The caller holds the undo lock. The graph's side is read
+/// `disabled`. The caller holds the undo lock during apply. The graph's side is read
 /// from `source` (see [`install_changing_from`]).
 #[allow(clippy::too_many_arguments)]
 fn sync(
@@ -1112,6 +1115,8 @@ fn sync_kept(
             }
         }
         hook_files::git_projection_preflight(root, &destinations)?;
+    } else if disabled.contains(&projection::GIT_HOOKS) {
+        hook_files::git_removal(root, true)?;
     }
     if !dry_run && let Some(dir) = undo_dir {
         record_hooks_off(root, dir, projections, disabled, false, false)?;
@@ -1278,11 +1283,10 @@ fn git_hooks(
 /// nothing changed) where a file was edited since install last wrote it.
 /// It can be run again after a crash, of install or of undo: a file already
 /// as it was before is left alone. With `dry_run`, reports what would
-/// change and changes nothing (a scratch folder it checks names in comes
-/// and goes).
+/// change without writing files.
 /// The files are [`undo_files`]'s; `hooks:git` is this one's.
 pub fn undo(root: &Path, dir: &Path, dry_run: bool) -> Result<InstallReport, RunError> {
-    let _held = lock_undo(Some(dir))?;
+    let _held = lock_undo(Some(dir), dry_run)?;
     undo_all(root, dir, dry_run).map_err(|mut e| {
         if let Some(m) = e.message.strip_suffix("so nothing was installed") {
             e.message = format!("{m}so nothing was undone");
@@ -1299,6 +1303,9 @@ pub fn undo(root: &Path, dir: &Path, dry_run: bool) -> Result<InstallReport, Run
 }
 
 fn undo_all(root: &Path, dir: &Path, dry_run: bool) -> Result<InstallReport, RunError> {
+    if hook_files::git_installed_here(root) {
+        hook_files::git_removal(root, true)?;
+    }
     let Some(report) = undo_files(root, dir, dry_run)? else {
         // `hooks:git` changes git config, not a file, so an install that
         // only enabled it (a projection already configured) records none;
@@ -3499,7 +3506,7 @@ mod tests {
         let _ = fs::remove_dir_all(r);
     }
 
-    /// Round 6: a skill mirrored while its source was plain, then moved into
+    /// A skill mirrored while its source was plain, then moved into
     /// `.env/`: the skipped skill's earlier copies of its now-secret files
     /// are removed, not kept under names that don't mark them.
     #[cfg(unix)]
@@ -3625,7 +3632,7 @@ mod tests {
 
     #[test]
     fn a_secret_skill_file_is_skipped_with_a_note_and_the_rest_installs() {
-        // Round 4 of the review: skipped, not refused.
+        // Skipped, not refused.
         let r = root("r4secret");
         skill(&r, &[("a.md", "a"), (".env", "API_KEY=sk-test-r4\n")]);
         let report = install(&r, &DEFAULT_SERVER, false, None).expect("install");
@@ -5261,7 +5268,7 @@ mod tests {
                 let after = snapshot(&r);
                 for dry in [true, false] {
                     let e = undo(&r, &dir, dry).expect_err("one file");
-                    assert!(e.message.contains("are one file"), "{}", e.message);
+                    assert_undo_clash(&e, dry, "are one file");
                 }
                 assert_eq!(snapshot(&r), after);
             } else {
@@ -5424,8 +5431,10 @@ mod tests {
                 let after = snapshot(&r);
                 for dry in [true, false] {
                     let e = undo(&r, &dir, dry).expect_err("one file");
-                    assert!(e.message.contains("are one file"), "{}", e.message);
-                    assert!(e.hint.as_deref().is_some_and(|h| h.contains("objects")));
+                    assert_undo_clash(&e, dry, "are one file");
+                    if !dry {
+                        assert!(e.hint.as_deref().is_some_and(|h| h.contains("objects")));
+                    }
                 }
                 assert_eq!(snapshot(&r), after);
                 assert!(!r.join(".mdkg-install").exists());
@@ -5559,7 +5568,7 @@ mod tests {
                 let after = snapshot(&r);
                 for dry in [true, false] {
                     let e = undo(&r, &dir, dry).expect_err("file and folder");
-                    assert!(e.message.contains("needs a folder"), "{}", e.message);
+                    assert_undo_clash(&e, dry && file != folder, "needs a folder");
                 }
                 assert_eq!(snapshot(&r), after);
             } else {
@@ -5643,8 +5652,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_that_cant_check_names_says_so() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_dry_run_with_unverified_name_aliases_says_so() {
         let (a, b) = ("\u{c4}.md", "\u{e4}.md");
         let r = root("undoreadonly");
         skill(&r, &[("x.md", "x")]);
@@ -5655,12 +5663,22 @@ mod tests {
         install(&r, &DEFAULT_SERVER, false, Some(&dir)).expect("1");
         fs::write(mirror.join(b), "V").expect("w");
         install(&r, &DEFAULT_SERVER, false, Some(&dir)).expect("2");
-        fs::set_permissions(&r, fs::Permissions::from_mode(0o555)).expect("chmod");
-        let res = undo(&r, &dir, true);
-        fs::set_permissions(&r, fs::Permissions::from_mode(0o755)).expect("chmod");
-        let e = res.expect_err("read-only");
+        let after = snapshot(&r);
+        let e = undo(&r, &dir, true).expect_err("unverified aliases");
+        assert_eq!(e.code, "install.undo_names_unverified");
         assert!(e.message.contains("check names"), "{}", e.message);
+        assert_eq!(snapshot(&r), after);
         let _ = fs::remove_dir_all(r);
+    }
+
+    fn assert_undo_clash(e: &RunError, names_unverified: bool, reason: &str) {
+        if names_unverified {
+            assert_eq!(e.code, "install.undo_names_unverified", "{e:?}");
+            assert!(e.message.contains("check names"), "{}", e.message);
+        } else {
+            assert_eq!(e.code, CODE_UNDO_CHANGED, "{e:?}");
+            assert!(e.message.contains(reason), "{}", e.message);
+        }
     }
 
     #[test]

@@ -318,7 +318,7 @@ fn an_ignored_folder_around_the_scope_is_entered_along_it() {
     ));
 }
 
-/// R8 (Fable's prediction): 20,000 files in an ignored `target/` audit clean
+/// An ignored `target/` with 20,000 files audits clean
 /// within budget, and nothing inside `target/` is read: the entry budget
 /// that passes is the top's own entries and `src`'s.
 #[test]
@@ -387,10 +387,10 @@ fn each_walk_limit_refuses_one_past_it() {
     // The two untracked files.
     assert_eq!(limit(Budget { names: 2, ..base }), None);
     assert_eq!(limit(Budget { names: 1, ..base }), Some(Limit::Names));
-    // A blank CRLF line holds no pattern (review V2 F20).
+    // A blank CRLF line holds no pattern.
     let crlf = Repo::new("budget-crlf");
     // A byte-order mark before a comment, and a line of only a tab, hold
-    // none either (review V3 F24).
+    // none either.
     crlf.write(".gitignore", "\u{feff}# notes\r\n*.log\r\n\r\n \r\n\t\r\n");
     crlf.commit();
     crlf.write("x.log", "x\n");
@@ -530,8 +530,8 @@ fn the_whole_tree_mode_lists_every_file_and_refuses_a_special_one() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// The whole-tree top is opened as the export digest opens its root
-/// (review 1 F1): a link named with a trailing slash, which `O_NOFOLLOW`
+/// The whole-tree top is opened as the export digest opens its root:
+/// a link named with a trailing slash, which `O_NOFOLLOW`
 /// follows on Darwin, refuses; a final `.` or `..` refuses; a folder named
 /// with trailing slashes is the folder.
 #[test]
@@ -791,9 +791,9 @@ fn an_excludes_file_refuses_unless_the_caller_reads_it() {
     )
     .unwrap();
     assert_eq!(out, [("secret.env".to_owned(), Class::Ignored)]);
-    // An include isn't followed by the isolated read, and could set one
-    // (review 1 F5), also when it is added after a first read on this
-    // thread (review V2 F5): the read cache isn't cleared here.
+    // An include isn't followed by the isolated read, and could set one,
+    // also when it is added after a first read on this
+    // thread: the read cache isn't cleared here.
     let repo = Repo::new("excludes-included");
     repo.write("a", "a\n");
     repo.commit();
@@ -862,7 +862,7 @@ fn nested_repositories_are_told_as_git_tells_them() {
 }
 
 /// A nested repository's marker that git would follow a link to is never
-/// followed (review 1 F7): a `.git` link, `objects/` or `refs/` as a link,
+/// followed: a `.git` link, `objects/` or `refs/` as a link,
 /// a `commondir` link, and a `.git` file naming a link each refuse as
 /// [`Layout::NestedLink`]. A `.git` file without git's exact `gitdir: `
 /// leaves its folder an ordinary one, as git's `read_gitfile_gently` reads
@@ -912,7 +912,7 @@ fn nested_markers_git_would_follow_are_refused() {
     });
     assert_eq!(made, nested_link);
     // A trailing slash, which makes `O_NOFOLLOW` follow a final link on
-    // Darwin, and a final `.` (review V2 F7).
+    // Darwin, and a final `.`.
     for target in ["alias", "alias/", "alias//", "alias/."] {
         let made = refused("gitdir-link", &|sub| {
             link(&real_git, &sub.join("alias"));
@@ -938,9 +938,9 @@ fn nested_markers_git_would_follow_are_refused() {
 }
 
 /// In an ignored folder entered along the scope, a nested repository under
-/// the scope stays ignored, one entry (review 1 F13); one above the scope
+/// the scope stays ignored, one entry; one above the scope
 /// is the nested repository the scope is in. [`super::Entry::holds`]
-/// keeps to the depth budget (review 1 F8).
+/// keeps to the depth budget.
 #[test]
 fn a_nested_repository_in_an_ignored_folder_stays_ignored() {
     let repo = classes_fixture();
@@ -1007,7 +1007,7 @@ fn names_are_precomposed_and_folded_as_the_config_asks() {
     repo.write("cafe\u{301}.md", "d\n");
     let walked = repo.entries(&everywhere, &Budget::DEFAULT).unwrap();
     // Git's own answer on each platform: it precomposes only on macOS, the
-    // one platform it builds that for, and folds case everywhere (V7 F27).
+    // one platform it builds that for, and folds case everywhere.
     assert_eq!(walked, git_lists(&repo.0));
     let name = if cfg!(target_os = "macos") {
         "caf\u{e9}.md"
@@ -1033,7 +1033,7 @@ fn a_skip_worktree_gitignore_is_read_from_the_index() {
     assert_eq!(names(&found.untracked), ["sub/y"]);
     assert_eq!(names(&found.ignored), ["sub/x.tmp"]);
     // Under core.ignoreCase, a folder spelled in another case still finds
-    // its indexed rules (review 1 F14).
+    // its indexed rules.
     repo.git(&["config", "core.ignoreCase", "true"]);
     std::fs::rename(repo.0.join("sub"), repo.0.join("tmp-name")).unwrap();
     std::fs::rename(repo.0.join("tmp-name"), repo.0.join("SUB")).unwrap();
@@ -1045,7 +1045,7 @@ fn a_skip_worktree_gitignore_is_read_from_the_index() {
 /// Generated trees (a fixed-seed generator: folders, files, links in and
 /// out, ignore patterns with negation, an ignored folder, nested
 /// repositories, depth), with git as the oracle: every path and its class
-/// is what `git status --ignored=matching` lists (review 1 F16). And their
+/// is what `git status --ignored=matching` lists. And their
 /// structure: two walks are equal, the streamed entries are the collected
 /// ones, and the entry budget that passes at L refuses at L - 1.
 #[test]
@@ -1202,7 +1202,7 @@ fn leaves_read_bounded_and_checked_and_a_held_top_walks() {
     assert!(fifo.unwrap_err().to_string().contains("it was replaced"));
     std::fs::remove_file(base.join("f")).unwrap();
 
-    // F2: only one plain name, so no folder (nor a link to one outside)
+    // Only one plain name, so no folder (nor a link to one outside)
     // is resolved on the way.
     let outside = base.with_extension("outside");
     std::fs::create_dir_all(&outside).unwrap();

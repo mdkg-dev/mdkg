@@ -524,7 +524,6 @@ fn a_quiescent_store_reports_idle_and_nothing_is_created() {
         &["--read-only", "msg", "inbox"],
         &["--read-only", "msg", "thread", "old"],
         &["--read-only", "msg", "wait", "--timeout", "0"],
-        &["--read-only", "holds", "--actor", "a", "run:turn-1"],
     ] {
         let (code, out) = run(&wb, "b", DAY + 1, args);
         assert_eq!(
@@ -535,6 +534,8 @@ fn a_quiescent_store_reports_idle_and_nothing_is_created() {
         assert_eq!(codes(&out), vec!["store.read_idle_wal"], "{args:?}: {out}");
         let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
         assert!(hint.contains("without --read-only"), "{args:?}: {out}");
+        assert!(hint.contains("holds the store open"), "{args:?}: {out}");
+        assert!(!hint.contains("local disk"), "{args:?}: {out}");
         assert_eq!(
             side_files(&repo),
             (false, false),
@@ -1125,6 +1126,29 @@ fn deferred_wait_and_thread_reads_purge_but_mark_nothing() {
     assert_eq!(untouched(&repo).bodies, 1, "inbox_wait purged the due body");
 }
 
+#[test]
+fn store_read_reports_recover_hot_journals_only_when_writable() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    let path = store(&repo);
+    for args in [&["status"][..], &["msg", "pending"]] {
+        let (journal, database, rollback) = common::crash_store(&path);
+        let mut strict = vec!["--read-only"];
+        strict.extend_from_slice(args);
+        let (code, out) = run(&wb, "worker", DAY + 1, &strict);
+        assert_eq!(code, 1, "{out}");
+        assert!(codes(&out).iter().any(|c| c == "store.read_only"), "{out}");
+        if args == ["status"] {
+            let (code, out) = run(&wb, "worker", DAY + 1, &["status", "--no-observe"]);
+            assert_ne!(code, 0, "{out}");
+        }
+        assert!(fs::read(&path).expect("database") == database);
+        assert!(fs::read(&journal).expect("journal") == rollback);
+        ok(&wb, "worker", DAY + 1, args);
+        assert!(!journal.exists(), "{args:?}");
+    }
+}
+
 /// A store left with a hot rollback journal by a crash needs recovery,
 /// which is a write: `--read-only` refuses with `store.read_only`, says to
 /// run without it, and leaves the database and journal bytes alone.
@@ -1472,7 +1496,7 @@ fn plain_reads_leave_a_storeless_repository_without_a_store() {
 }
 
 /// Plain read commands against a 0.7.6 schema-8 coordinator store never
-/// silently upgrade it to schema 9: each refuses via the non-upgrading read
+/// silently upgrade it to schema 10: each refuses via the non-upgrading read
 /// path (`ReadUpgradeRequired` -> `coord.store_failed`, exit 4), leaves
 /// `coord.sqlite` byte-identical, and creates zero `pre-*` backup copies.
 #[test]
@@ -1587,12 +1611,12 @@ fn plain_reads_refuse_schema_8_store_without_upgrading() {
             d["code"] == "coord.store_upgraded"
                 && d["message"]
                     .as_str()
-                    .is_some_and(|m| m.contains("pre-8+msg5-to-9+msg5.sqlite"))
+                    .is_some_and(|m| m.contains("pre-8+msg5-to-10+msg5.sqlite"))
         }),
         "missing upgrade notice on unheld marking msg inbox: {upgraded}"
     );
     assert!(
-        db.with_file_name("coord.sqlite.pre-8+msg5-to-9+msg5.sqlite")
+        db.with_file_name("coord.sqlite.pre-8+msg5-to-10+msg5.sqlite")
             .exists(),
         "expected pre-upgrade backup copy"
     );
@@ -1623,7 +1647,7 @@ fn plain_reads_refuse_schema_8_store_without_upgrading() {
             d["code"] == "coord.store_upgraded"
                 && d["message"]
                     .as_str()
-                    .is_some_and(|m| m.contains("pre-8+msg5-to-9+msg5.sqlite"))
+                    .is_some_and(|m| m.contains("pre-8+msg5-to-10+msg5.sqlite"))
         }),
         "missing upgrade notice when a later check failed: {failed}"
     );
@@ -2075,7 +2099,7 @@ impl Drop for IdleWatch {
     }
 }
 
-/// R1 and R4 through the binary: on a store no process holds, the watch
+/// On a store no process holds, the watch
 /// starts (its head frame says it's ready) without making a side file,
 /// gives none of the mail sent before it started, and gives the message a
 /// writer sends after, once. The store is left as idle as it found it.
@@ -2124,10 +2148,9 @@ fn k8_read_only_watch_waits_on_an_idle_wal_and_creates_nothing() {
     drop(watch);
 }
 
-/// R6 and the default, per interface the CLI has: without the mode,
-/// `msg watch` doesn't run under --read-only; with it, a named watch is
-/// refused before arming (it needs a strict read to arm), and nothing is
-/// created either way.
+/// Under `--read-only`, `msg watch` requires `--idle-wal wait`. A named
+/// watch still needs a strict read before arming and is refused. Neither
+/// refusal creates files.
 #[test]
 fn k8_read_only_watch_refusals_create_nothing() {
     let (_dir, repo, wa, wb) = repo_07();
@@ -2207,11 +2230,11 @@ fn k8_held_writer_wal_append() {
         ],
     );
     // The writer's own close may overlap a look too, so the store's state
-    // after it isn't asserted: the watch makes no file (the other K8 tests).
+    // after it isn't asserted. The idle-WAL unit tests verify the watch creates nothing.
     watch.until_message("mdkg.message.sent", "idle");
 }
 
-/// K8 N4 / F5: interrupting a CLI `--read-only msg watch --idle-wal wait`
+/// Interrupting a CLI `--read-only msg watch --idle-wal wait`
 /// while it is blocked waiting to open (here on a half-pair store with `-wal`
 /// only) handles SIGINT cleanly and emits an `api.draining` JSON refusal
 /// envelope instead of terminating via the OS default signal action, creating
@@ -2222,7 +2245,7 @@ fn k8_cli_signal_during_busy_open_returns_draining() {
     let (_dir, repo, wa, wb) = repo_07();
     two_messages(&wa, &wb);
     assert_eq!(side_files(&repo), (false, false));
-    // Half pair (`-wal` only): K8 open loop waits until a writer resolves it.
+    // With only `-wal` present, the open loop waits until a writer resolves it.
     let wal = store(&repo).with_file_name("coord.sqlite-wal");
     fs::write(&wal, b"").expect("create half-pair -wal");
     assert_eq!(side_files(&repo), (true, false));
@@ -2303,5 +2326,209 @@ fn k8_cli_signal_during_busy_open_returns_draining() {
         side_files(&repo),
         (true, false),
         "interrupted open must create no -shm"
+    );
+}
+
+/// The commit `HEAD` names in `worktree`.
+fn head(worktree: &Path) -> String {
+    let out = isolated(
+        Command::new("git")
+            .arg("-C")
+            .arg(worktree)
+            .args(["rev-parse", "HEAD"]),
+    )
+    .output()
+    .expect("git runs");
+    assert!(out.status.success(), "rev-parse");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A read-only search's `data.index` says which derived index it read: one
+/// built in memory, or the saved one as it stands, `stale` when it's
+/// behind the graph, with the graph tip it was last synced at (the warning
+/// names it too). A writable search syncs the saved index and its data
+/// stays as before, with no `index`.
+#[test]
+fn a_read_only_search_says_which_index_it_read() {
+    let (_dir, repo, wa, wb) = repo();
+    // A store, held live, so read-only reads read it.
+    ok(&wa, "a", 0, &["claim", "task-2"]);
+    let _live = live(&repo);
+    let synced_at = head(&wb);
+    // A writable search: today's data, no `index`.
+    let found = ok(&wb, "b", 0, &["search", "basic"]);
+    let mut keys: Vec<&String> = found["data"].as_object().expect("data").keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["count", "limit", "nodes", "truncated"], "{found}");
+    assert!(codes(&found).is_empty(), "{found}");
+    // wa keeps no index: built in memory, and it says so.
+    let memory = ok(&wa, "a", 1, &["--read-only", "search", "basic"]);
+    assert_eq!(memory["data"]["count"], 1, "{memory}");
+    assert_eq!(
+        memory["data"]["index"],
+        serde_json::json!({"read": "memory", "stale": false}),
+        "{memory}"
+    );
+    // wb's saved index, current: the tip it was synced at.
+    let current = ok(&wb, "b", 1, &["--read-only", "search", "basic"]);
+    assert_eq!(
+        current["data"]["index"],
+        serde_json::json!({"read": "saved", "stale": false, "built_at": synced_at}),
+        "{current}"
+    );
+    // A node changes in a new commit: the saved index is behind the graph,
+    // and still names the tip it was built at, not the new one.
+    let node = wb.join(".mdkg/work/task-1-basic.md");
+    let mut text = fs::read_to_string(&node).expect("node");
+    text.push_str("\nZebra crossing.\n");
+    fs::write(&node, text).expect("node");
+    sh(&wb, &["commit", "-q", "-am", "zebra"]);
+    let moved = head(&wb);
+    assert_ne!(moved, synced_at);
+    let stale = ok(&wb, "b", 2, &["--read-only", "search", "basic"]);
+    assert_eq!(
+        stale["data"]["index"],
+        serde_json::json!({"read": "saved", "stale": true, "built_at": synced_at}),
+        "{stale}"
+    );
+    assert_eq!(codes(&stale), vec!["store.read_only"], "{stale}");
+    let message = stale["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains(&format!("since its last sync at {synced_at})")),
+        "{stale}"
+    );
+    // A writable search syncs it at the new tip, still with no `index`.
+    let synced = ok(&wb, "b", 3, &["search", "basic"]);
+    assert!(synced["data"].get("index").is_none(), "{synced}");
+    let current = ok(&wb, "b", 4, &["--read-only", "search", "zebra"]);
+    assert_eq!(current["data"]["count"], 1, "{current}");
+    assert_eq!(
+        current["data"]["index"],
+        serde_json::json!({"read": "saved", "stale": false, "built_at": moved}),
+        "{current}"
+    );
+}
+
+/// A saved index last synced by an earlier build (no recorded tip, as one
+/// from before tips were recorded) reads as it stands while it's current,
+/// with no `built_at`; once it's behind the graph a read-only search can't
+/// say which tip its answer is of, so it builds a current index in memory
+/// instead, with no `store.read_only` warning. The next writable search
+/// upgrades it: it records its tip, and a stale read names it again.
+#[test]
+fn a_read_only_search_of_a_stale_index_with_no_tip_reads_memory() {
+    let (_dir, repo, wa, wb) = repo();
+    ok(&wa, "a", 0, &["claim", "task-2"]);
+    let _live = live(&repo);
+    ok(&wb, "b", 0, &["search", "basic"]);
+    // The index as an earlier build left it: the same schema, no tip.
+    let index = mdkg_api::derived::index_path(&wb).expect("an index path");
+    {
+        let conn = rusqlite::Connection::open(&index).expect("open the index");
+        let gone = conn
+            .execute(
+                "DELETE FROM meta WHERE key IN ('synced_tip', 'synced_rows')",
+                [],
+            )
+            .expect("strip the tip");
+        assert_eq!(gone, 2, "a tipped sync recorded both keys");
+    }
+    let current = ok(&wb, "b", 1, &["--read-only", "search", "basic"]);
+    assert_eq!(
+        current["data"]["index"],
+        serde_json::json!({"read": "saved", "stale": false}),
+        "{current}"
+    );
+    // The graph moves on: a stale index with no tip isn't read.
+    let node = wb.join(".mdkg/work/task-1-basic.md");
+    let mut text = fs::read_to_string(&node).expect("node");
+    text.push_str("\nZebra crossing.\n");
+    fs::write(&node, text).expect("node");
+    sh(&wb, &["commit", "-q", "-am", "zebra"]);
+    let moved = head(&wb);
+    let memory = ok(&wb, "b", 2, &["--read-only", "search", "zebra"]);
+    assert_eq!(
+        memory["data"]["index"],
+        serde_json::json!({"read": "memory", "stale": false}),
+        "{memory}"
+    );
+    assert_eq!(memory["data"]["count"], 1, "current: {memory}");
+    assert!(codes(&memory).is_empty(), "{memory}");
+    // A writable search upgrades the saved index: its tip is recorded.
+    ok(&wb, "b", 3, &["search", "basic"]);
+    let upgraded = ok(&wb, "b", 4, &["--read-only", "search", "zebra"]);
+    assert_eq!(
+        upgraded["data"]["index"],
+        serde_json::json!({"read": "saved", "stale": false, "built_at": moved}),
+        "{upgraded}"
+    );
+}
+
+/// F1: CLI `--read-only entry gate-many` and `--read-only entry landing-order`
+/// succeed on a closed/cold WAL store (both `-wal` and `-shm` absent) via the
+/// sidecar-free snapshot path, leaving the store byte-identical and creating
+/// zero `-wal`/`-shm` sidecars.
+#[test]
+fn read_only_entry_batch_commands_succeed_on_cold_wal_store_without_sidecars() {
+    let (_dir, repo, wa, wb) = repo_in("", true);
+    // Create a format-0.7 task with UUID so ledger gate/landing checks apply.
+    let task_id = "task-0192f3a4-0000-7000-8000-000000000701";
+    fs::create_dir_all(wa.join(".mdkg/work")).expect("mkdir work");
+    fs::write(
+        wa.join(".mdkg/work/task-batch.md"),
+        format!(
+            "---\nid: {task_id}\ntype: task\ntitle: Batch task\nstatus: todo\n\
+             created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n"
+        ),
+    )
+    .expect("write task");
+    sh(&wa, &["add", ".mdkg/work/task-batch.md"]);
+    sh(&wa, &["commit", "-q", "-m", "add uuid task"]);
+    let wa_head = head(&wa);
+    sh(&wb, &["checkout", "-q", "-B", "b", &wa_head]);
+
+    // Seed the coordinator store and close it so it is a cold WAL store.
+    two_messages(&wa, &wb);
+    assert_eq!(side_files(&repo), (false, false), "cold WAL store");
+    let before_bytes = fs::read(store(&repo)).expect("cold store bytes");
+
+    let gate_many = ok(&wb, "b", 2, &["--read-only", "entry", "gate-many", task_id]);
+    assert_eq!(gate_many["data"]["gates"].as_array().unwrap().len(), 1);
+    assert_eq!(gate_many["data"]["gates"][0]["node"], task_id);
+    assert_eq!(gate_many["data"]["gates"][0]["ok"], true);
+    assert_eq!(
+        side_files(&repo),
+        (false, false),
+        "entry gate-many must not create -wal/-shm"
+    );
+    assert_eq!(
+        fs::read(store(&repo)).expect("bytes"),
+        before_bytes,
+        "entry gate-many must not mutate store"
+    );
+
+    let landing_order = ok(
+        &wb,
+        "b",
+        3,
+        &["--read-only", "entry", "landing-order", task_id],
+    );
+    assert_eq!(
+        landing_order["data"]["landings"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(landing_order["data"]["landings"][0]["node"], task_id);
+    assert_eq!(landing_order["data"]["landings"][0]["ok"], true);
+    assert_eq!(
+        side_files(&repo),
+        (false, false),
+        "entry landing-order must not create -wal/-shm"
+    );
+    assert_eq!(
+        fs::read(store(&repo)).expect("bytes"),
+        before_bytes,
+        "entry landing-order must not mutate store"
     );
 }

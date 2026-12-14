@@ -182,6 +182,12 @@ fn task_body_errors(
     {
         return Vec::new();
     }
+    task_body_checks(body, content, path)
+}
+
+/// The authoring checks on a task body whatever its status: template
+/// placeholder lines, EARS requirements, Out of scope and Done when.
+fn task_body_checks(body: &str, content: &str, path: &str) -> Vec<Diagnostic> {
     static PLACEHOLDERS: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
         let (_, body) = include_str!("../bundled/default/task.md")
             .split_once("\n---\n")
@@ -262,6 +268,62 @@ fn task_body_errors(
             )),
             requirements::TaskSection::Filled => {}
         }
+    }
+    errors
+}
+
+/// Whether a task's file is ready to pull, whatever its status: every
+/// authoring check `graph.validate` runs on an active task, and a filled
+/// Limits section. Each problem is an error at the file's line.
+pub fn task_ready_diagnostics(content: &str, path: &str) -> Vec<Diagnostic> {
+    let parsed = match mdkg_format::frontmatter::parse_with(
+        content,
+        path,
+        mdkg_format::frontmatter::Lexical::Ascii,
+    ) {
+        Ok(parsed) => parsed,
+        Err(e) => return vec![*GraphError::from_format(&e, Path::new("")).diagnostic],
+    };
+    let body = &parsed.body;
+    let mut errors = task_body_checks(body, content, path);
+    let offset = content.lines().count().saturating_sub(body.lines().count());
+    // EARS by the project's classifier, not just the word `shall` that
+    // the authoring check asks for (reported there once already).
+    for r in requirements::parse_task(body).requirements {
+        if r.retired
+            || r.ears.is_some()
+            || !requirements::visible_text(&r.statement).any(|text| contains_word(text, "shall"))
+        {
+            continue;
+        }
+        errors.push(
+            Diagnostic::error(
+                Code::ReqNotEars,
+                format!(
+                    "{}: the requirement isn't in an EARS form \
+                     (`[When/While/Where/If ..., ]the <system> shall <response>`)",
+                    r.id
+                ),
+            )
+            .at(path, Some(r.line + offset)),
+        );
+    }
+    match requirements::task_limits(body) {
+        requirements::TaskSection::Missing => errors.push(
+            Diagnostic::error(
+                Code::NodeHeadingMissing,
+                "missing required task section: Limits",
+            )
+            .at(path, None),
+        ),
+        requirements::TaskSection::Empty(line) => errors.push(
+            Diagnostic::error(
+                Code::NodeHeadingMissing,
+                "empty required task section: Limits",
+            )
+            .at(path, Some(line + offset)),
+        ),
+        requirements::TaskSection::Filled => {}
     }
     errors
 }

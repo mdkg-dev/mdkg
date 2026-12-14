@@ -234,7 +234,7 @@ fn layouts() -> Vec<(&'static str, Option<Vec<u8>>)> {
         ("other subsection case", "[mdkg \"graph.0192F3A4-0000-7000-8000-000000000c06\"]\n\troot = sub\n".into()),
         ("plain mdkg", "[mdkg]\n\tmainRef = main\n[core]\n\tbare = false\n".into()),
         // A dotted section name with a quoted subsection names the same
-        // section (review 1 F1).
+        // section.
         ("dotted section", format!("[core]\n\tbare = false\n{dotted}\n\troot = sub\n[x]\n")),
         ("dotted, upper case", format!("[MDKG.Graph \"{GID}\"]\n\troot = sub\n")),
         ("dotted, other subsection case", "[mdkg.graph \"0192F3A4-0000-7000-8000-000000000c06\"]\n\troot = sub\n".into()),
@@ -243,7 +243,7 @@ fn layouts() -> Vec<(&'static str, Option<Vec<u8>>)> {
         ("both spellings, reversed", format!("{sub}\n\troot = a\n{dotted}\n\tdir = d\n[x]\n")),
         ("legacy, lower case", format!("[core]\n[mdkg.graph.{GID}]\n\troot = sub\n")),
         ("escaped subsection", format!("[mdkg \"graph\\.{GID}\"]\n\troot = sub\n")),
-        // What git refuses (review 1 F2): a name followed by anything but
+        // What git refuses: a name followed by anything but
         // `=` or the line's end, a bad name, an unknown escape, an open
         // quote, a malformed header.
         ("comment after a bare name", "[core]\n\tbare # keep\n".into()),
@@ -542,7 +542,7 @@ fn a_dead_writers_lock_is_refused() {
 }
 
 /// A bare file name is a file in the current folder, whose entries are
-/// flushed: the call succeeds, as git's does (review 1 F3).
+/// flushed: the call succeeds, as git's does.
 #[test]
 fn a_bare_file_name_is_written_in_the_current_folder() {
     const CHILD_DIR: &str = "MDKG_TEST_BARE_CONFIG_DIR";

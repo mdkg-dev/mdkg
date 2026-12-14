@@ -1402,7 +1402,7 @@ fn doctor_flags_invalid_ack_grace() {
 /// A registered root folder ref mode doesn't read is refused over MCP when
 /// the graph cache is already at the graph ref's tip too: the cached fast
 /// path refuses it as the full binding does, never serving the cached
-/// graph (review of the moved reads, F1).
+/// graph.
 #[test]
 fn a_current_cache_doesnt_serve_a_registered_root_folder() {
     let f = Fixture::new();

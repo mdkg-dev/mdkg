@@ -168,8 +168,8 @@ pub(super) type Started = (
 /// its record ([`RoomLease::record`]). A supervisor that can't register
 /// doesn't start: no later start could prove its lease gone. A stop
 /// request an agent's earlier supervisor left behind, having died before
-/// it drained the agent, is honoured (A18; the stop ring's DECISION 1,
-/// 2026-11-13): addressed to this supervisor, whose worker drains the
+/// it drained the agent, is honoured: addressed to this supervisor, whose
+/// worker drains the
 /// agent at once, and said on stderr with who asked and when. The next
 /// `agents up` runs it. It holds every agent's progress lock by now, so no
 /// other supervisor runs them. Returns the agents whose stop it honoured

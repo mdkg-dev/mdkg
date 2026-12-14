@@ -311,45 +311,52 @@ pub(crate) fn verify_op(call: &crate::Call, req: &VerifyRequest) -> crate::Repor
         if let Some(bundle) = &req.bundle {
             return verify_bundle(&call.caller_path(bundle)?, anchor.as_deref());
         }
-        let store = call.open_folder_store()?.ok_or_else(|| {
-            GraphError::not_found(
+        let path = call.folder_store_path()?;
+        crate::store::unreachable_store(&path)?;
+        let Some(chain) = Store::with_read_only_snapshot(&path, |store| Ok(verified_chain(store)))
+            .map_err(|e| crate::kernel::store_error(e, call.folder()))?
+            .transpose()?
+        else {
+            if path
+                .try_exists()
+                .map_err(|e| crate::store::store_error(e.into()))?
+            {
+                return Err(crate::store::uninitialized_error(&path));
+            }
+            return Err(GraphError::not_found(
                 Code::CoordStoreFailed,
-                "this repository has no coordinator store yet: there's no record chain to \
-                 verify",
-            )
-        })?;
-        let mut notes = crate::store::upgrade_notices(&store);
-        // An anchor given is checked as it is: only the graph's own needs
-        // the graph's anchors, and so (in ref mode) a current graph cache.
-        let (data, diagnostics) = match anchor {
-            Some(anchor) => verify_store(&store, Anchors::File(&anchor))?,
+                "this repository has no coordinator store yet: there's no record chain to verify",
+            ));
+        };
+        // Only the graph's own anchors need the committed graph files.
+        match anchor {
+            Some(anchor) => verify_store(chain, Anchors::File(&anchor)),
             None => {
                 let (root, _lock) = anchors_root(call.folder())?;
-                verify_store(&store, Anchors::Graph(&root))?
+                verify_store(chain, Anchors::Graph(&root))
             }
-        };
-        notes.extend(diagnostics);
-        Ok((data, notes))
+        }
     })();
     crate::op::done(ran)
 }
 
-/// The graph root whose anchors `verify` reads for `folder`, and the
-/// shared graph lock they're read under: `folder` itself for a checkout's
-/// graph, and for a graph-ref clone's the graph cache, where `anchor`
-/// publishes them, when it's at the graph ref's tip (the CLI's binding
-/// brings it there before it dispatches). Both are found with no git
-/// process.
+/// The CLI holds the cache lock or a private copy of the committed tip
+/// for the whole report. An unbound caller needs its own read lock.
 fn anchors_root(
     folder: &Path,
 ) -> Result<(PathBuf, Option<mdkg_graph::refwrite::GraphLock>), GraphError> {
     let Some(top) = crate::config::ref_mode_root(folder)? else {
         return Ok((folder.to_path_buf(), None));
     };
+    if let Some(mode) = crate::leases::graph::bound()
+        && mode.checkout == top
+    {
+        return Ok((mode.root().to_path_buf(), None));
+    }
     let common = mdkg_format::settings::git::discover(&top)
         .map_err(|e| GraphError::failure(Code::IoGitFailed, e))?
         .map(|repo| repo.common);
-    match common.and_then(|c| mdkg_graph::cache::Cache::current(&c)) {
+    match common.and_then(|c| mdkg_graph::cache::Cache::current_read_only(&c)) {
         Some(current) => Ok((current.cache.root().to_path_buf(), Some(current.lock))),
         None => Err(GraphError::usage(
             Code::ConfigMissing,
@@ -413,10 +420,9 @@ enum Anchors<'a> {
     Graph(&'a Path),
 }
 
-/// `verify`: `store`'s chain and journal, against the anchor `anchors`
-/// names: a file's, or the one the graph keeps for the store, if any.
-fn verify_store(store: &Store, anchors: Anchors<'_>) -> Done<VerifyData> {
-    let (id, chain, _) = verified_chain(store)?;
+/// Check the verified chain against the requested anchor or the one
+/// the graph keeps for the store, if any.
+fn verify_store((id, chain, _): Chain, anchors: Anchors<'_>) -> Done<VerifyData> {
     let anchor = match anchors {
         Anchors::File(p) => Some(anchor_from(p)?),
         Anchors::Graph(root) => read_anchor(&anchor_path(root, &id))?,

@@ -4,8 +4,8 @@ use std::{fs::File, path::Path};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    Ms, READ_IDLE_WAL, READ_WOULD_CREATE, StoreError, current_ttl, durable_settings,
-    read_only_error, side_path, upgrade_of,
+    Ms, READ_IDLE_WAL, READ_WOULD_CREATE, STRAY_WAL_SIDE, StoreError, Upgrade, current_ttl,
+    durable_settings, read_only_error, side_path, upgrade_of,
 };
 use crate::sqlite_header::HeaderConnection;
 
@@ -120,7 +120,7 @@ pub fn take_side_files_created() -> Vec<SideFileCreated> {
 
 /// Validates an open read-only coordinator connection (non-empty schema, no
 /// pending upgrade, current mail schema, and valid ttl). Shared by
-/// [`super::Store::open_read_only`] and K8's immutable idle branch (K8 F3).
+/// [`super::Store::open_read_only`] and the immutable idle read path.
 pub(crate) fn validate_read_only_connection(conn: &Connection) -> Result<Option<Ms>, StoreError> {
     let read = || -> Result<Option<Ms>, StoreError> {
         let tx = conn.unchecked_transaction()?;
@@ -182,15 +182,49 @@ pub(super) fn side_identity(side: &Path) -> std::io::Result<SideIdentity> {
 /// identities when both exist, `None` in rollback mode, or a typed
 /// failure distinguishing an idle WAL from a single missing side file.
 /// Reads the main file's format bytes through SQLite's own descriptor.
-pub(super) fn strict_read_sides(
+///
+/// A rollback-mode store with a `-wal` or `-shm` beside it is refused
+/// ([`StoreError::StrayWalPair`]) before anything opens it, on every
+/// filesystem: SQLite would read a `-wal`'s old frames over the store, and
+/// make a `-shm` for it. This read holds no SQLite lock, so
+/// the format is read again after the side files are looked at: a writer
+/// switching the store to WAL writes the header before it makes either
+/// side file, so a header still in rollback mode then means the file was
+/// beside a rollback-mode store, and one now in WAL mode is read as WAL.
+fn strict_read_sides_on(
     path: &Path,
+    probe: &HeaderConnection,
 ) -> rusqlite::Result<Option<[(&'static str, SideIdentity); 2]>> {
-    crate::snapshot::with_source_gate(path, || {
-        let probe = crate::sqlite_header::HeaderConnection::open_read_only(path)?;
-        if !probe.read_format_versions()?.contains(&2) {
+    if !probe.read_format_versions()?.contains(&2) {
+        let side = super::wal_side_present(path).map_err(|e| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(e.to_string()),
+            )
+        })?;
+        if !side {
             return Ok(None);
         }
-        wal_sides(path).map(Some)
+        if !probe.read_format_versions()?.contains(&2) {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                Some(STRAY_WAL_SIDE.to_owned()),
+            ));
+        }
+    }
+    wal_sides(path).map(Some)
+}
+
+pub(super) fn strict_read_sides(
+    path: &Path,
+    lock: Option<&HeaderConnection>,
+) -> rusqlite::Result<Option<[(&'static str, SideIdentity); 2]>> {
+    if let Some(lock) = lock {
+        return strict_read_sides_on(path, lock);
+    }
+    crate::snapshot::with_source_gate(path, || {
+        let probe = crate::sqlite_header::HeaderConnection::open_read_only(path)?;
+        strict_read_sides_on(path, &probe)
     })
     .map_err(|error| {
         let code = if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -239,13 +273,28 @@ pub(super) fn wal_sides(path: &Path) -> rusqlite::Result<[(&'static str, SideIde
 }
 
 impl super::Store {
+    /// Check the writer's upgrade policy before preparing other files.
+    /// The actual open still checks again under the write lock.
+    pub fn preflight_upgrade(path: &Path) -> Result<(), StoreError> {
+        let upgrade = Upgrade::in_force();
+        crate::managed::fence(path)?;
+        let managed = upgrade == Upgrade::Standalone && crate::managed::store_managed(path)?;
+        // Even an allowed upgrade cannot open a newer schema.
+        if let Some((from, to)) = probe_upgrade(path)?
+            && let Some(error) = upgrade.refusal(managed, from, to)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Runs `read` on a validated read-only [`Store`](super::Store) without
     /// creating, upgrading, or adding WAL/SHM side files to a cold idle WAL
     /// store.
     ///
-    /// On a cold idle WAL store, `read` executes on the locked immutable
-    /// connection directly (so even a current-schema store stays completely
-    /// sidecar-free). On an active live WAL store, `read` runs under the held
+    /// On a cold idle WAL store, `read` executes on an immutable connection
+    /// opened under the probe's lock (so even a current-schema store stays
+    /// completely sidecar-free). On an active live WAL store, `read` runs under the held
     /// SHARED lock. `read` may run more than once on contention (for example
     /// when a writer wakes a cold WAL store mid-read), so callers must reset
     /// any captured per-attempt state at the start of `read`. Returns
@@ -254,8 +303,29 @@ impl super::Store {
         path: &Path,
         read: impl FnMut(&mut Self) -> Result<T, StoreError>,
     ) -> Result<Option<T>, StoreError> {
+        Self::with_read_only_inner(path, false, read)
+    }
+
+    /// Like [`Self::with_read_only`], but also uses the locked immutable
+    /// snapshot probe when store writes are forbidden (`--read-only` /
+    /// `OpenOptions::read_only`), so explicit read-only snapshot reads on a
+    /// cold WAL store succeed with zero `-wal`/`-shm` sidecars created instead
+    /// of returning [`StoreError::ReadIdleWal`].
+    pub fn with_read_only_snapshot<T>(
+        path: &Path,
+        read: impl FnMut(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        Self::with_read_only_inner(path, true, read)
+    }
+
+    fn with_read_only_inner<T>(
+        path: &Path,
+        allow_idle_when_forbidden: bool,
+        read: impl FnMut(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        super::count_read_only_open();
         let read = std::cell::RefCell::new(read);
-        if !super::store_writes_forbidden() {
+        if allow_idle_when_forbidden || !super::store_writes_forbidden() {
             let mut read_immutable =
                 |conn: rusqlite::Connection,
                  gated: (u64, u64)|
@@ -319,7 +389,8 @@ impl super::Store {
                 crate::idle_look::ProbeOutcome::NormalOpen => {}
             }
         }
-        let Some(mut store) = Self::open_read_only(path)? else {
+        let super::ReadOnlyOpen::Open(mut store) = Self::read_only_uncounted(path, None, false)?
+        else {
             return Ok(None);
         };
         (read.borrow_mut())(&mut store).map(Some)
@@ -414,6 +485,11 @@ pub(super) fn probe_upgrade(path: &Path) -> Result<Option<(String, String)>, Sto
             Err(StoreError::ReadRecoveryRequired(_) | StoreError::ReadWouldCreate(_)) => {
                 return super::probe_recovered_copy(path);
             }
+            // Every other refusal stands, before the writer opens anything:
+            // among them a stray pair beside a rollback-mode store
+            // ([`StoreError::StrayWalPair`]), which isn't crash recovery. A
+            // recovery copy would copy its suspect `-wal` and open it over
+            // the copied store.
             Err(e) => return Err(e),
         }
     }

@@ -123,7 +123,9 @@ fn no_system_config() -> bool {
 /// (an empty `XDG_CONFIG_HOME` is unset, to git) and `~/.gitconfig`. A
 /// `GIT_CONFIG_GLOBAL` set empty or to `/dev/null` names no global file,
 /// as for `git`: nothing falls back to `$HOME`'s, so a caller that hid its
-/// global config commits only with an identity configured elsewhere.
+/// global config commits only with an identity configured elsewhere, or
+/// given in its environment: `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`
+/// each come ahead of every file, as for `git`.
 pub(crate) fn commit_config(
     env: &mdkg_api::config::CallerEnv,
 ) -> mdkg_git::plumbing::ident::CommitConfig {
@@ -156,6 +158,8 @@ pub(crate) fn commit_config(
         files,
         home: env.home.clone(),
         cwd: env.cwd.clone(),
+        committer_name: std::env::var_os("GIT_COMMITTER_NAME"),
+        committer_email: std::env::var_os("GIT_COMMITTER_EMAIL"),
         has_inline_config: std::env::var_os("GIT_CONFIG_PARAMETERS").is_some_and(|v| !v.is_empty())
             || std::env::var_os("GIT_CONFIG_COUNT").is_some_and(|v| !v.is_empty() && v != "0"),
     }
@@ -1086,7 +1090,7 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    /// Tier 1 review of 186dee7: a worktree replaced at the same path by
+    /// A worktree replaced at the same path by
     /// another repository's is checked afresh, so its commands reach the
     /// new repository's store, not the old one's.
     #[test]
@@ -1125,7 +1129,7 @@ mod tests {
         }
     }
 
-    /// Tier 1 round 2 of f42ce03: a `.git` appearing between the root and
+    /// A `.git` appearing between the root and
     /// the top it was found under is seen, valid or not.
     #[test]
     #[cfg(unix)]
@@ -1184,7 +1188,7 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
     }
 
-    /// Review of d4444ef5, minor 3: every store a command opens keeps an
+    /// Every store a command opens keeps an
     /// acked body for the committed `coordination.messages.ack_grace_days`,
     /// not only the mail commands'; an invalid value falls back to the
     /// default here (the mail commands that ack or send refuse it).
@@ -1365,7 +1369,7 @@ mod tests {
         }
     }
 
-    /// Review round 2 of 1932559: an actor holding overlapping shared
+    /// An actor holding overlapping shared
     /// leases of its own (possible in a store 1932559 wrote) never lists
     /// itself as a co-holder.
     #[test]

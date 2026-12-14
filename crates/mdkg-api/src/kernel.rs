@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use mdkg_coord_sqlite::{CheckedStore, SideFileCreated, Store, StoreError, Upgrade};
+use mdkg_coord_sqlite::{CheckedStore, ReadOnlyOpen, SideFileCreated, Store, StoreError, Upgrade};
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::{ErrorKind, GraphError};
 use mdkg_ops::registry::StoreOpening;
@@ -102,7 +102,7 @@ pub struct Kernel {
 }
 
 /// What the kernel reads once about the program that links it, for the
-/// trusted-callers rule (DECISION 3, 2026-11-12): never from the host's
+/// trusted-callers rule: never from the host's
 /// options.
 #[derive(Debug, Clone)]
 pub(crate) struct Host {
@@ -182,8 +182,8 @@ impl Kernel {
     ///
     /// A graph folder that no git repository holds at all opens as a graph
     /// with no store, as `init` makes one there: its reads work, and
-    /// anything that needs the coordinator store is `io.git_failed`
-    /// (DECISION 2, 2026-11-13). A graph in a folder inside a checkout
+    /// anything that needs the coordinator store is `io.git_failed`. A graph
+    /// in a folder inside a checkout
     /// (`repo/sub/.mdkg`) opens with that folder as its root, reading its
     /// own config and agents, and with the checkout's store and top
     /// ([`Graph::top`]) for the turn checks. A folder inside a checkout
@@ -206,6 +206,7 @@ impl Kernel {
     /// Open for an operation's declared store preflight. Snapshot opening
     /// leaves the call's real write switch intact, so a read can still try
     /// its existing zero-wait observation unless the caller forbids writes.
+    /// A report never upgrades its store ([`OpenOptions::for_op`]).
     pub fn open_for(
         &self,
         root: &Path,
@@ -218,7 +219,19 @@ impl Kernel {
         // can't read without writing, instead of refusing it
         // ([`GraphState::check_store`]).
         let skips = options.read_only && op.authority_leg && op.kind == mdkg_ops::Kind::Read;
+        let options = options.for_op(op);
         inputs.scope(|| self.open_scoped(root, options, op.store_opening, skips))
+    }
+
+    /// [`Kernel::at`] for `op`, a folder operation: a report never upgrades
+    /// a store there either ([`OpenOptions::for_op`]).
+    pub fn at_for(
+        &self,
+        folder: &Path,
+        options: OpenOptions,
+        op: &mdkg_ops::OpSpec,
+    ) -> Result<Folder, GraphError> {
+        self.at(folder, options.for_op(op))
     }
 
     fn open_scoped(
@@ -487,9 +500,42 @@ impl Switch {
 pub struct OpenOptions {
     upgrade: Upgrade,
     pub(crate) read_only: bool,
+    /// Opened for a report ([`OpenOptions::for_op`]).
+    report: Option<&'static str>,
 }
 
 impl OpenOptions {
+    /// A report ([`reports`]) never upgrades a store, whatever the host allows.
+    /// Every store open its call makes refuses an upgrade (the host's
+    /// switch keeping its cause), and an older store is refused unchanged
+    /// as a read refuses it, naming a writing command
+    /// ([`StoreError::ReadUpgradeRequired`]), before any of the call's own
+    /// checks run. A writer keeps the host's policy.
+    pub(crate) fn for_op(mut self, op: &mdkg_ops::OpSpec) -> Self {
+        if reports(op) {
+            self.report = Some(op.name);
+            if self.upgrade != Upgrade::Held {
+                self.upgrade = Upgrade::Refuse;
+            }
+        }
+        self
+    }
+
+    /// A report's refusal of an upgrade ([`OpenOptions::for_op`]): the
+    /// read's own, whatever its policy's cause; any other error as it is.
+    fn refusal(self, e: StoreError) -> StoreError {
+        match e {
+            StoreError::UpgradeRefused { from, to }
+            | StoreError::UpgradeHeld { from, to }
+            | StoreError::UpgradeManaged { from, to }
+                if self.report.is_some() =>
+            {
+                StoreError::ReadUpgradeRequired { from, to }
+            }
+            e => e,
+        }
+    }
+
     /// Whether a graph opened with these options is read-only.
     pub fn is_read_only(&self) -> bool {
         self.read_only
@@ -498,8 +544,8 @@ impl OpenOptions {
     /// Upgrade an older coordinator store (copying it first) instead of
     /// refusing it with `coord.store_upgrade_needed`: a host's own choice,
     /// [`OpenOptions::upgrade`] with [`Upgrade::Allow`] or
-    /// [`Upgrade::Refuse`]. A linked host never upgrades one by default
-    /// (DECISION 6, 2026-11-12); a host passing `true` itself (its own
+    /// [`Upgrade::Refuse`]. A linked host never upgrades one by default; a
+    /// host passing `true` itself (its own
     /// activation) upgrades whatever `MDKG_REFUSE_STORE_UPGRADE` says.
     pub fn allow_store_upgrade(self, allow: bool) -> Self {
         self.upgrade(if allow {
@@ -669,8 +715,8 @@ impl Graph {
     /// long-lived server's steady state. The shared graph lock is held
     /// until the returned [`FilesLock`] drops, so the files can't change
     /// under the call that reads them. `None`, with nothing bound, on a
-    /// checkout's graph, and whenever the cache needs the full binding
-    /// instead, which reads with git and catches the cache up.
+    /// checkout's graph or when the cache is stale. For a report,
+    /// [`Graph::bind_call_files`] can read a private copy in that case.
     pub fn bind_current_files(&self) -> Result<Option<FilesLock>, GraphError> {
         self.bind_current_files_with(&crate::CallInputs::default())
     }
@@ -683,10 +729,9 @@ impl Graph {
         inputs.scope(|| self.state.bind_current_files())
     }
 
-    /// Binds graph files for an interface's call, catching an absent or
-    /// stale cache up when the graph permits writes. Keep the returned
-    /// guard until the call finishes reading its files. Checkout graphs
-    /// and read-only graphs without a current cache return no guard.
+    /// Bind graph files for a call. Reports read the committed tip through
+    /// a current cache or a private copy. Writers can refresh the cache.
+    /// Keep the returned guard until the call finishes reading its files.
     pub fn bind_call_files(
         &self,
         inputs: &crate::CallInputs,
@@ -802,10 +847,24 @@ pub fn request_is_non_writing(op: &str, body: &serde_json::Value) -> bool {
         watch: Option<String>,
     }
     match op {
-        "graph.validate" | "graph.conflicts" | "skills.list" | "skills.show"
-        | "skills.validate" | "config.show" | "config.metadata" | "context.show"
-        | "msg.pending" | "msg.answered" | "msg.digest" | "msg.decisions" | "msg.health"
-        | "msg.stats" | "msg.list" => true,
+        "graph.validate"
+        | "graph.conflicts"
+        | "skills.list"
+        | "skills.show"
+        | "skills.validate"
+        | "config.show"
+        | "config.metadata"
+        | "context.show"
+        | "msg.pending"
+        | "msg.answered"
+        | "msg.digest"
+        | "msg.decisions"
+        | "msg.health"
+        | "msg.stats"
+        | "msg.list"
+        | "lease.stats"
+        | "entry.gate_many"
+        | "entry.landing_order" => true,
         // If a conditional flag fails to decode (for example `dry: "TRUE"`),
         // the handler will reject the request with UsageInvalidArguments before
         // writing; treat it as non-writing here so binding never replays pending
@@ -825,6 +884,8 @@ pub fn request_is_non_writing(op: &str, body: &serde_json::Value) -> bool {
         "graph.remote_approve" | "config.set" | "config.unset" | "graph.migrate_ref" => {
             serde_json::from_value::<OpDryRun>(body.clone()).map_or(true, |r| r.dry_run)
         }
+        // WaveRequest uses switch (trimmed text), with a missing flag defaulting to false.
+        "main.wave" => crate::op::switch(&body["dry_run"]).unwrap_or(true),
         "skills.sync" => {
             serde_json::from_value::<BoolDryRun>(body.clone()).map_or(true, |r| r.dry_run)
         }
@@ -843,6 +904,14 @@ pub fn request_is_non_writing(op: &str, body: &serde_json::Value) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether `op` is a report. [`OpenOptions::for_op`] prevents reports from
+/// upgrading a store. Reads and streams count as reports except `msg.wait`.
+/// Its named watch, `done` and marking waits write under the host's policy.
+/// Its only non-writing mode opens the store query-only in its handler.
+pub fn reports(op: &mdkg_ops::OpSpec) -> bool {
+    matches!(op.kind, mdkg_ops::Kind::Read | mdkg_ops::Kind::Stream) && op.name != "msg.wait"
 }
 
 /// Whether `op` reads a graph-ref graph's files at the graph ref's tip
@@ -954,7 +1023,7 @@ impl GraphState {
         let Some(common) = self.common.as_deref() else {
             return Ok(None);
         };
-        let current = if self.options.read_only {
+        let current = if self.options.read_only || self.options.report.is_some() {
             mdkg_graph::cache::Cache::current_read_only(common)
         } else {
             mdkg_graph::cache::Cache::current(common)
@@ -979,6 +1048,14 @@ impl GraphState {
 
         if self.mode != Mode::Ref {
             return Ok(None);
+        }
+        if self.options.report.is_some() {
+            return self.call_files_non_writing(transport, notices);
+        }
+        // A writer that opens its store in the handler skipped the check
+        // at graph open. Binding can create files before that handler runs.
+        if !self.options.read_only && self.store_opening == StoreOpening::Handler {
+            crate::store::preflight_upgrade_at(self.store()?, &self.root)?;
         }
         if let Some(binding) = self.current_cache()? {
             return Ok(Some(binding));
@@ -1057,7 +1134,7 @@ impl GraphState {
         use crate::leases::graph::{RefMode, from_write};
         use crate::record::publish::{self, ReadOnlyFiles};
         use mdkg_format::program::BIN;
-        use mdkg_graph::cache::{self, Cache};
+        use mdkg_graph::cache::Cache;
 
         if self.mode != Mode::Ref {
             return Ok(None);
@@ -1113,8 +1190,8 @@ impl GraphState {
                     Diagnostic::warning(
                         Code::GraphIntents,
                         format!(
-                            "{pending} graph write intent(s) await replay; this preview left them \
-                             pending, so the graph ref may not hold the latest write yet"
+                            "{pending} graph write intent(s) await replay. The graph ref may not \
+                             hold the latest write yet"
                         ),
                     )
                     .with_hint(format!(
@@ -1132,13 +1209,7 @@ impl GraphState {
             graph_id,
             ..
         } = *resolved;
-        let base = std::env::temp_dir();
-        let temp = std::fs::canonicalize(&base).unwrap_or(base);
-        let folder = temp.join(format!(
-            "{}{}",
-            cache::MATERIALIZED_PREFIX,
-            mdkg_format::Uuid7::now()
-        ));
+        let folder = crate::leases::bind::materialized_folder(&std::env::temp_dir());
         // `Cache::materialize` owns cleanup if it created `folder` and failed
         // while populating blobs; an exclusive-create collision returns Err
         // without touching any pre-existing entry.
@@ -1395,16 +1466,17 @@ impl GraphState {
         })
     }
 
-    /// The version checks of opening the graph (DECISION 6): a newer store
+    /// The version checks of opening the graph: a newer store
     /// is refused untouched; an older one is refused unless the options
     /// allow the upgrade, which then runs now, through the store's own
     /// copy-first upgrade. A current store is opened once, read-only, for
-    /// all of them, the mail tables' version included. A store that needs
-    /// SQLite's crash recovery (a crashed writer's hot journal) is
-    /// recovered by a writable graph through the store's own open, which
-    /// reads the versions from a recovered copy first, so a newer or older
-    /// store is still refused untouched; a read-only graph refuses it
-    /// (`store.read_only`, with the recovery hint).
+    /// all of them, the mail tables' version included. A writable checked
+    /// open can recover a hot rollback journal, including for observing
+    /// `status`. It checks versions on a recovered copy first. A read-only
+    /// graph refuses that recovery with `store.read_only`. Reports including
+    /// plain `status` leave WAL recovery and missing side files to a writer.
+    /// When the probe can't confirm local locking it refuses a WAL snapshot
+    /// even if both side files exist.
     ///
     /// A read-only graph opened for a report ([`Kernel::open_for`] of a
     /// read with an authority leg: `show`, `list`, `search`, `goal
@@ -1423,9 +1495,44 @@ impl GraphState {
             return Ok(None);
         }
         let store = self.store()?;
+        // These handlers read through scoped snapshots. Validate the store
+        // the same way under a strict switch, even when its WAL is idle.
+        if (self.options.read_only || mdkg_coord_sqlite::store_writes_forbidden())
+            && matches!(
+                self.options.report,
+                Some(
+                    "main.contains"
+                        | "main.receipt"
+                        | "queue.due"
+                        | "msg.pending"
+                        | "msg.digest"
+                        | "msg.answered"
+                        | "channel.list"
+                        | "agents.events"
+                        | "agents.events_follow"
+                )
+            )
+        {
+            return self.guarded(|| {
+                Store::with_read_only_snapshot(store, |_| Ok(()))
+                    .map(|_| None)
+                    .map_err(|e| snapshot_error(e, &self.root))
+            });
+        }
         if self.store_opening == StoreOpening::Snapshot {
-            return self.guarded(|| match Store::open_read_only(store) {
-                Ok(opened) => {
+            // An idle WAL store, or a rollback-mode one, is checked without
+            // a handle, since a handle on it would create its `-wal` and
+            // `-shm`, at once or after a writer switched it to WAL.
+            // No snapshot is kept, and a handler that reads
+            // through `Store::with_read_only` (`Call::read_store_at`,
+            // `Call::with_read_only_store`) creates neither.
+            return self.guarded(|| match Store::open_read_only_unless_idle(store) {
+                Ok(found) => {
+                    let opened = match found {
+                        ReadOnlyOpen::Open(store) => Some(*store),
+                        ReadOnlyOpen::Absent => None,
+                        ReadOnlyOpen::Idle => return Ok(None),
+                    };
                     *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some((opened, std::time::Instant::now()));
                     Ok(None)
@@ -1457,6 +1564,20 @@ impl GraphState {
                 }
                 Ok(None)
             }
+            // A report never upgrades ([`OpenOptions::for_op`]): an older
+            // store is refused unchanged, as a snapshot read refuses it,
+            // before any check its call makes, an authorization among them.
+            Ok(found) if self.options.report.is_some() && !self.options.read_only => {
+                let (from, to) = found.upgrade.unwrap_or_default();
+                let error = StoreError::ReadUpgradeRequired { from, to };
+                // Observing status can recover a hot journal but still
+                // reports an older schema as a snapshot refusal.
+                if self.options.report == Some("coordination.status") {
+                    Err(snapshot_error(error, &self.root))
+                } else {
+                    Err(store_error(error, &self.root))
+                }
+            }
             // A report on a read-only graph can't upgrade: the read-only
             // open's refusal is its calls' local failure.
             Ok(_) if self.skips_unreadable => match self.open_store_keeping_notices() {
@@ -1464,13 +1585,28 @@ impl GraphState {
                 done => done,
             },
             Ok(_) => self.open_store_keeping_notices(),
+            // Preserve hot rollback-journal recovery on a writable graph.
+            // Reports must never open a writer to recover WAL or supply a
+            // missing side file, even when the host permits upgrades.
+            Err(StoreError::ReadRecoveryRequired(rusqlite::Error::SqliteFailure(code, _)))
+                if !self.options.read_only
+                    && code.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+            {
+                self.open_store_keeping_notices()
+            }
             Err(
                 StoreError::ReadRecoveryRequired(_)
                 | StoreError::ReadWouldCreate(_)
+                | StoreError::ReadLockUnconfirmed
                 | StoreError::ReadIdleWal,
-            ) if !self.options.read_only && !self.skips_unreadable => {
+            ) if !self.options.read_only && self.options.report.is_none() => {
                 self.open_store_keeping_notices()
             }
+            // A `-wal` or `-shm` beside a rollback-mode store refuses the
+            // open, as the snapshot open above does: it isn't a damaged
+            // store each operation meets, and no writer clears it, only
+            // moving the side files aside.
+            Err(e @ StoreError::StrayWalPair) => Err(self.guarded(|| store_error(e, &self.root))),
             // Refused untouched, with the hint that says how to recover it
             // (a writing command, without --read-only, at this root): the
             // hint reads the read-only switch, which holds inside `guarded`.
@@ -1487,7 +1623,7 @@ impl GraphState {
                 Ok(Some(self.guarded(|| store_error(e, &self.root))))
             }
             // Mapped under the switch too: a read-only graph refuses a store
-            // it can't use as the read's own (DECISION 3, 2026-11-14).
+            // it can't use as the read's own.
             Err(e) => match crate::store::OpenFailure::mapped(e, |e| {
                 self.guarded(|| store_error(e, &self.root))
             }) {
@@ -1595,7 +1731,7 @@ impl GraphState {
                 read.map(|opened| (Some(opened), false))
                     .ok_or_else(|| store_error(e, &self.root))
             }
-            Err(e) => Err(store_error(e, &self.root)),
+            Err(e) => Err(store_error(self.options.refusal(e), &self.root)),
         }
     }
 
@@ -1671,7 +1807,7 @@ pub(crate) fn open_store(
     }
     Store::open_checked(store, lease_ttl_ms, options.upgrade, checked)
         .map(Some)
-        .map_err(|e| store_error(e, root))
+        .map_err(|e| store_error(options.refusal(e), root))
 }
 
 fn store_present(path: &Path) -> Result<bool, GraphError> {
@@ -1712,7 +1848,7 @@ impl GraphState {
         if opened.is_none() && store_present(path)? {
             // A store file with no schema (0-byte or 0-table, even with a
             // nonempty WAL) is never treated as absent or made again by a read:
-            // its records may be lost (READYHOLD F2).
+            // its records may be lost.
             return Err(crate::store::uninitialized_error(path));
         }
         Ok(opened)
@@ -1720,6 +1856,12 @@ impl GraphState {
 
     /// Runs `read` on a read-only store without creating, upgrading, or adding
     /// WAL/SHM side files to a cold current-schema store (`Ok(None)` when absent).
+    ///
+    /// Under explicit read-only policy (`self.options.read_only`) when not
+    /// skipping unreadable stores for a report (`self.skips_unreadable`), uses
+    /// [`Store::with_read_only_snapshot`] so cold WAL stores are read through
+    /// the sidecar-free locked immutable snapshot path instead of failing with
+    /// `store.read_idle_wal`.
     pub(crate) fn with_store_for_read<T>(
         &self,
         snapshot: Option<Option<Store>>,
@@ -1729,32 +1871,20 @@ impl GraphState {
         if !store_present(path)? {
             return Ok(None);
         }
-        if self.options.read_only || snapshot.is_some() {
+        if snapshot.is_some() || self.skips_unreadable {
             let Some(mut store) = self.open_store_for_read(snapshot)? else {
                 return Ok(None);
             };
             return read(&mut store).map(Some);
         }
-        let mut inner_err: Option<GraphError> = None;
+        // The read's own outcome is the probe's value, so a retry drops a
+        // discarded attempt's error with the attempt.
         let out = self.guarded(|| {
-            Store::with_read_only(path, |store| {
-                inner_err = None;
-                match read(store) {
-                    Ok(v) => Ok(Some(v)),
-                    Err(e) => {
-                        inner_err = Some(e);
-                        Ok(None)
-                    }
-                }
-            })
-            .map_err(|e| snapshot_error(e, &self.root))
+            Store::with_read_only_snapshot(path, |store| Ok(read(store)))
+                .map_err(|e| snapshot_error(e, &self.root))
         })?;
-        if let Some(err) = inner_err {
-            return Err(err);
-        }
-        match out {
-            Some(Some(value)) => Ok(Some(value)),
-            Some(None) => Ok(None),
+        match out.transpose()? {
+            Some(value) => Ok(Some(value)),
             None => {
                 if store_present(path)? {
                     return Err(crate::store::uninitialized_error(path));
@@ -1781,7 +1911,7 @@ impl GraphState {
             return Ok(None);
         }
         let opened = Store::open_fix_preflight(path, self.lease_ttl_ms, self.options.upgrade)
-            .map_err(|e| store_error(e, &self.root))?;
+            .map_err(|e| store_error(self.options.refusal(e), &self.root))?;
         if opened.is_none() && store_present(path)? {
             return Err(crate::store::uninitialized_error(path));
         }
@@ -1803,9 +1933,9 @@ pub(crate) fn snapshot_error(e: StoreError, root: &Path) -> GraphError {
 /// The graph error for a store that can't be opened, by the one mapping
 /// every interface reports ([`crate::store::store_error_in`], its hints
 /// naming the graph `root`), except that a writable open names a newer
-/// store and one that needs an upgrade by their own codes (DECISION 6,
-/// 2026-11-12). A read-only open uses the read's own diagnostic, including
-/// for a newer store (DECISION 3, 2026-11-14).
+/// store and one that needs an upgrade by their own codes. A read-only open
+/// uses the read's own diagnostic, including
+/// for a newer store.
 pub(crate) fn store_error(e: StoreError, root: &Path) -> GraphError {
     let read_only = mdkg_coord_sqlite::store_writes_forbidden();
     if read_only && matches!(e, StoreError::Schema(_)) {
@@ -1968,6 +2098,19 @@ mod tests {
             "graph.migrate_ref",
             &json!({"dry_run": "1"})
         ));
+        for flag in [json!(true), json!(" true "), json!("invalid")] {
+            assert!(request_is_non_writing(
+                "main.wave",
+                &json!({"dry_run": flag})
+            ));
+        }
+        for flag in [json!(false), json!(" false "), json!(null)] {
+            assert!(!request_is_non_writing(
+                "main.wave",
+                &json!({"dry_run": flag})
+            ));
+        }
+        assert!(!request_is_non_writing("main.wave", &json!({})));
 
         assert!(request_is_non_writing("config.show", &json!({})));
         assert!(request_is_non_writing("config.metadata", &json!({})));
@@ -1992,6 +2135,9 @@ mod tests {
             "msg.health",
             "msg.stats",
             "msg.list",
+            "lease.stats",
+            "entry.gate_many",
+            "entry.landing_order",
             "node.batch",
             "node.format",
             "work.localize",
@@ -1999,6 +2145,7 @@ mod tests {
             "config.set",
             "config.unset",
             "graph.migrate_ref",
+            "main.wave",
             "skills.sync",
             "context.render",
             "msg.inbox",

@@ -52,7 +52,7 @@ pub struct AgentState {
     pub worked: Option<crate::turn::session::Worked>,
 }
 
-/// An install under way in a worktree (review of c99eb3b): written before
+/// An install under way in a worktree: written before
 /// install looks for the agents working there, so an agent it couldn't
 /// know of (one made, or moved there, meanwhile) still doesn't start a
 /// turn in it.
@@ -656,7 +656,7 @@ pub fn resolve(
 pub(crate) fn check_execution(spec: &AgentSpec) -> Result<(), RunError> {
     check_effort(spec.harness, spec.effort.as_deref())?;
     check_native(
-        spec.harness,
+        Some(spec.harness),
         spec.role,
         &spec.mode,
         spec.sandbox.as_deref(),
@@ -666,8 +666,11 @@ pub(crate) fn check_execution(spec: &AgentSpec) -> Result<(), RunError> {
     Ok(())
 }
 
+/// The preset and native overrides an agent takes. `harness` is `None`
+/// for a hosted one (mdkg_session::HostedHarness): its host checks its
+/// native values, so only the rules every harness shares apply.
 pub(crate) fn check_native(
-    harness: Harness,
+    harness: Option<Harness>,
     role: Role,
     mode: &str,
     sandbox: Option<&str>,
@@ -685,7 +688,9 @@ pub(crate) fn check_native(
             "reviewers are read-only; sandbox and approvals overrides are not allowed",
         ));
     }
-    harness.adapter().validate_overrides(sandbox, approvals)
+    harness.map_or(Ok(()), |h| {
+        h.adapter().validate_overrides(sandbox, approvals)
+    })
 }
 
 /// Apply a complete committed definition to the latest machine-local state.
@@ -1095,7 +1100,10 @@ mod tests {
     fn unsupported_native_settings_are_refused_in_saved_state_and_definitions() {
         for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
             for (sandbox, approvals) in [(Some("read-only"), None), (None, Some("never"))] {
-                assert!(check_native(harness, Role::Reviewer, "auto", sandbox, approvals).is_err());
+                assert!(
+                    check_native(Some(harness), Role::Reviewer, "auto", sandbox, approvals)
+                        .is_err()
+                );
                 let mut saved = resolve(
                     "reader",
                     None,
@@ -1125,7 +1133,7 @@ mod tests {
         }
         assert!(
             check_native(
-                Harness::Claude,
+                Some(Harness::Claude),
                 Role::Worker,
                 "auto",
                 Some("read-only"),
@@ -1134,9 +1142,22 @@ mod tests {
             .is_err()
         );
         assert!(
-            check_native(Harness::OpenCode, Role::Worker, "auto", None, Some("allow")).is_err()
+            check_native(
+                Some(Harness::OpenCode),
+                Role::Worker,
+                "auto",
+                None,
+                Some("allow")
+            )
+            .is_err()
         );
-        assert!(check_native(Harness::Codex, Role::Worker, "other", None, None).is_err());
+        assert!(check_native(Some(Harness::Codex), Role::Worker, "other", None, None).is_err());
+        // A hosted harness: the shared rules only, never an adapter's.
+        for (sandbox, approvals) in [(Some("read-only"), None), (None, Some("never"))] {
+            assert!(check_native(None, Role::Reviewer, "auto", sandbox, approvals).is_err());
+            assert!(check_native(None, Role::Worker, "auto", sandbox, approvals).is_ok());
+        }
+        assert!(check_native(None, Role::Worker, "other", None, None).is_err());
     }
 
     #[test]

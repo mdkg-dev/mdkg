@@ -51,6 +51,15 @@ pub(crate) fn bind_status(checkout: &Path) -> Result<Option<PathBuf>, GraphError
     bind_with(checkout, true)
 }
 
+/// Reports bind the committed tip without replaying writes or refreshing
+/// the cache ([`mdkg_api::leases::bind::bind_report`]).
+pub(crate) fn bind_report(checkout: &Path) -> Result<Option<PathBuf>, GraphError> {
+    let files = crate::coord::git_config_files();
+    let temp = std::env::temp_dir();
+    let host = host(files.as_deref(), &temp);
+    with_effects(|fx| mdkg_api::leases::bind::bind_report(checkout, &host, fx))
+}
+
 fn bind_with(checkout: &Path, status: bool) -> Result<Option<PathBuf>, GraphError> {
     let files = crate::coord::git_config_files();
     let temp = std::env::temp_dir();

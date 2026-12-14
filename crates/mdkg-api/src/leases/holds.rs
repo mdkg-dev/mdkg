@@ -163,8 +163,7 @@ thread_local! {
 /// half; docs/design/checkout-changes.md §1). `now` is read once.
 ///
 /// A folder lease's folder is read in process once under `budget`; one it
-/// can't read there is the refusal, never a git listing (1a04 review V3
-/// F18).
+/// can't read there is the refusal, never a git listing.
 pub(crate) fn unheld(
     repo: &Repo,
     inputs: &super::inputs::Inputs,
@@ -292,46 +291,83 @@ fn report_with(
         }
         return Ok(report);
     }
+    // The public lease check always reads a snapshot. Internal edit and
+    // audit checks can still reuse an observing store when writes are allowed.
+    if call.is_some() || mdkg_coord_sqlite::store_writes_forbidden() {
+        let snapshot = match call {
+            Some(call) => {
+                call.with_read_only_store(|store| lease_snapshot(store).map_err(store_error))?
+            }
+            None => {
+                let path = git::store_path(&repo.top).map_err(git_error)?;
+                Store::with_read_only_snapshot(&path, lease_snapshot)
+                    .map_err(|e| store_error_in(e, Some(repo.command_root())))?
+            }
+        };
+        let Some((state, warnings)) = snapshot else {
+            return Ok(Report::ok(HoldsData {
+                holds: false,
+                lease: None,
+            }));
+        };
+        notices.extend(warnings);
+        return Ok(super::engine::holds_in(
+            repo,
+            state,
+            &target,
+            actor.to_string(),
+            detail,
+            asked,
+            clock.now_ms,
+        ));
+    }
     let store = match store {
         Some(store) => store,
-        // A read with store writes forbidden (a reach hook's, REACHHOOKS
-        // review 1 F2) reads the store as it is: none yet holds nothing,
-        // and it's never created, upgraded or observed here.
-        None if mdkg_coord_sqlite::store_writes_forbidden() => {
-            let path = git::store_path(&repo.top).map_err(git_error)?;
-            match Store::open_read_only(&path)
-                .map_err(|e| store_error_in(e, Some(repo.command_root())))?
-            {
-                Some(opened) => store.insert(opened),
-                None => {
-                    return Ok(Report::ok(HoldsData {
-                        holds: false,
-                        lease: None,
-                    }));
-                }
-            }
-        }
         None => {
             #[cfg(test)]
             STORE_OPENS.with(|n| n.set(n.get() + 1));
-            let opened = match call {
-                Some(call) => {
-                    let opened = call.graph()?.open_store()?.ok_or_else(|| {
-                        crate::kernel::store_error(
-                            mdkg_coord_sqlite::StoreError::WritesForbidden,
-                            call.root(),
-                        )
-                    })?;
-                    repo.configure_store(opened)
-                }
-                None => repo.store_with_ttl(clock.lease_ttl_ms)?,
-            };
+            let opened = repo.store_with_ttl(clock.lease_ttl_ms)?;
             notices.extend(crate::store::upgrade_notices(&opened));
             store.insert(opened)
         }
     };
     let now = clock.now_ms;
     super::engine::holds_local(repo, store, &target, actor.to_string(), detail, asked, now)
+}
+
+// A snapshot can retry. Keep only the notices from the accepted read.
+fn lease_snapshot(
+    store: &mut Store,
+) -> Result<(mdkg_coord::Coordinator, Vec<crate::Diagnostic>), mdkg_coord_sqlite::StoreError> {
+    Ok((store.coordinator()?, crate::store::upgrade_notices(store)))
+}
+
+#[cfg(unix)]
+#[test]
+fn lease_snapshot_keeps_the_lock_warning_when_the_filesystem_cannot_be_checked() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("holds-{}", mdkg_format::Uuid7::now()));
+    let dir = root.join("store");
+    let moved = root.join("moved");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("coord.sqlite");
+    drop(Store::open(&path, 1_000).unwrap());
+    let (_, warnings) = Store::with_read_only_snapshot(&path, |store| {
+        assert!(lease_snapshot(store)?.1.is_empty());
+        // Keep the snapshot open but make statfs on its path fail with ENOTDIR.
+        fs::rename(&dir, &moved).unwrap();
+        fs::write(&dir, "").unwrap();
+        let read = lease_snapshot(store);
+        fs::remove_file(&dir).unwrap();
+        fs::rename(&moved, &dir).unwrap();
+        read
+    })
+    .unwrap()
+    .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, Code::CoordStoreNotLocal);
 }
 
 /// A named-scope check reads the existing store without observation or expiry.
@@ -366,12 +402,11 @@ pub fn pure(
         })
     };
     // No store yet: nobody holds anything.
-    let Some(store) =
-        Store::open_read_only(&path).map_err(|e| store_error_in(e, Some(repo.command_root())))?
+    let Some(state) = Store::with_read_only_snapshot(&path, |store| store.coordinator())
+        .map_err(|e| store_error_in(e, Some(repo.command_root())))?
     else {
         return Ok(none());
     };
-    let state = store.coordinator().map_err(store_error)?;
     let now = clock.now_ms;
     let Some(lease) = covering_lease_where(&state, actor, &asked, |l| {
         l.status == Status::Active && l.confirmed

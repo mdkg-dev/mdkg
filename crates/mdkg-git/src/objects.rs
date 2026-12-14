@@ -1,8 +1,6 @@
 //! Object reads in-process, through gix: no `git` child process.
 //!
-//! A read path starts no process (the architecture boundary rule, DECISION
-//! of 2026-11-12: "mdkg reads git in-process, never by running `git`"). The
-//! repository is opened from the folders a worktree check already trusted
+//! The repository is opened from the folders a worktree check already trusted
 //! ([`crate::Checkout`]), never discovered again, with the environment and
 //! the user's and system's config ignored, and replacement objects off, as
 //! the hardened `git` runs with `--no-replace-objects`.
@@ -271,7 +269,7 @@ pub(crate) fn kept(git_dir: &Path) -> io::Result<gix::Repository> {
             .map(|(_, repo, packed, config)| (repo.clone(), *packed, config.clone()))
     });
     // A repository whose config files changed since it was opened is opened
-    // again: its config is read once, at the open (1a04 review V2 F5).
+    // again: its config is read once, at the open.
     let kept = kept.filter(|(_, _, config)| {
         config
             .as_ref()
@@ -334,7 +332,7 @@ type Opened = (
 /// repository is opened again each time.
 fn config_stamp(git_dir: &Path) -> Option<(Vec<std::path::PathBuf>, Vec<crate::FileStamp>)> {
     // Read as the other administrative files are: never through a link,
-    // never waiting on a FIFO, and no more than a marker's worth (V3 F22).
+    // never waiting on a FIFO, and no more than a marker's worth.
     let common = match crate::status::admin_file(&git_dir.join("commondir")) {
         Ok(Some(fd)) => {
             let mut text = Vec::new();

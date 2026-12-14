@@ -332,7 +332,7 @@ fn lint_names(doc: &DocumentMut) -> Result<Vec<String>, String> {
 /// A list row's lifetime, the rest of its line after the entry: an inline
 /// TOML table of `owner` and `expires`, or of `permanent`, and nothing
 /// else. An empty rest is an empty table, which [`Ownership::check`]
-/// refuses (outside history from before G0B).
+/// refuses except in historical baselines that allowed undated rows.
 fn list_lifetime(entry: &str, rest: &str, counted: bool) -> Result<InlineTable, String> {
     let wrong = || {
         format!(
@@ -375,9 +375,9 @@ fn rows_but_path(doc: &DocumentMut, table: &str, key: &str) -> BTreeMap<String, 
         .collect()
 }
 
-/// Whether `--base` has ratcheted `check` since G0B: every check but those
-/// added after it.
-fn ratcheted_from_g0b(check: Check) -> bool {
+/// Whether `--base` tracked `check` from the start, before later checks
+/// gained their own baseline files.
+fn original_base_check(check: Check) -> bool {
     !matches!(
         check,
         Check::FileSize
@@ -648,7 +648,7 @@ impl Ownership<'_> {
             self.lifetimes.insert(entry, Lifetime::Permanent);
             return Ok(());
         }
-        // Before G0B, a row could carry a descriptive owner without a deadline.
+        // Legacy rows could carry a descriptive owner without a deadline.
         // Dated rows already present in those same revisions still constrain HEAD.
         if self.historical() && expires.is_none() {
             return Ok(());
@@ -913,9 +913,8 @@ impl Base {
     /// check the side knows but doesn't enable compares against an empty
     /// baseline, so re-enabling it grows by every entry, except
     /// `not-moved` at a base from before T2 ([`Self::pre_t2_not_moved`]),
-    /// which compares against its list. Only a check new to the side
-    /// starts free, its first baseline its starting state: one added after
-    /// G0B whose baseline file the side doesn't have.
+    /// which compares against its list. A later check starts with no
+    /// growth only if the side has no baseline file for it.
     fn growth_at(
         &self,
         side: usize,
@@ -928,7 +927,7 @@ impl Base {
             self.baseline_at(side, check, &rel)?.0
         } else if let Some(listed) = self.pre_t2_not_moved(side, check, &rel)? {
             listed
-        } else if ratcheted_from_g0b(check) || self.blob(side, &rel)?.is_some() {
+        } else if original_base_check(check) || self.blob(side, &rel)?.is_some() {
             Baseline::new(Rules::empty(check))
         } else {
             return Ok(Vec::new());

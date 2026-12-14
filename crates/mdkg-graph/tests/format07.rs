@@ -977,6 +977,76 @@ fn ears_rejects_empty_completion_sections() {
     }
 }
 
+/// The readiness check reports a task that
+/// still holds template text or lacks EARS requirements, Out of scope,
+/// Limits or Done when, or whose requirement the EARS classifier rejects
+/// (`R1: shall.`), whatever its status, while `graph.validate`'s own
+/// check keeps its rules: Limits isn't required there, and a Limits
+/// heading nested in Out of scope still fills Out of scope.
+#[test]
+fn readiness_reports_template_text_and_each_missing_section() {
+    let file = ".mdkg/work/task-a.md";
+    let ready = "# Requirements\n- R1: The service shall retry.\n# Out of scope\n- Expired requests.\n# Limits\n- No push.\n# Done when\nThe retry is logged.\n";
+    let backlog =
+        |body: &str| node(TASK, "task", "", body).replace("status: todo", "status: backlog");
+    assert!(validate::task_ready_diagnostics(&node(TASK, "task", "", ready), file).is_empty());
+    assert!(validate::task_ready_diagnostics(&backlog(ready), file).is_empty());
+    let codes = |text: &str| -> Vec<(Code, String)> {
+        validate::task_ready_diagnostics(text, file)
+            .into_iter()
+            .map(|d| (d.code, d.message))
+            .collect()
+    };
+    // Limits: missing, then empty at its heading's line.
+    let no_limits = ready.replace("# Limits\n- No push.\n", "");
+    validate::check_task_write(&node(TASK, "task", "", &no_limits), file).unwrap();
+    assert_eq!(
+        codes(&backlog(&no_limits)),
+        [(
+            Code::NodeHeadingMissing,
+            "missing required task section: Limits".into()
+        )]
+    );
+    let empty = ready.replace("- No push.\n", "");
+    let text = backlog(&empty);
+    let found = validate::task_ready_diagnostics(&text, file);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].message, "empty required task section: Limits");
+    let offset = text.lines().count() - empty.lines().count();
+    assert_eq!(found[0].line, Some(offset + 5));
+    // The other sections, each reported on a backlog task too.
+    for (bad, code) in [
+        (ready.replace("# Requirements\n- R1: The service shall retry.\n", ""), Code::ReqMissing),
+        (ready.replace("shall retry", "retries"), Code::ReqNotEars),
+        // The word alone isn't EARS: the project's classifier decides.
+        (ready.replace("The service shall retry.", "shall."), Code::ReqNotEars),
+        (
+            ready.replace("The service shall retry.", "When it fails the service shall."),
+            Code::ReqNotEars,
+        ),
+        (ready.replace("# Out of scope\n- Expired requests.\n", ""), Code::NodeHeadingMissing),
+        (ready.replace("# Done when\nThe retry is logged.\n", ""), Code::NodeHeadingMissing),
+        (
+            ready.replace(
+                "- R1: The service shall retry.",
+                "- R1: The component shall perform the specified behavior. (verify: name the check)",
+            ),
+            Code::ReqBadLine,
+        ),
+        (
+            format!("# Overview\n\nDescribe what this task is and why it matters.\n\n{ready}"),
+            Code::ReqBadLine,
+        ),
+    ] {
+        let found = codes(&backlog(&bad));
+        assert_eq!(found.iter().map(|(c, _)| *c).collect::<Vec<_>>(), [code], "{bad}: {found:?}");
+    }
+    // A Limits heading inside Out of scope fills both, as before.
+    let nested = ready.replace("# Limits\n", "## Limits\n");
+    validate::check_task_write(&node(TASK, "task", "", &nested), file).unwrap();
+    assert!(codes(&node(TASK, "task", "", &nested)).is_empty());
+}
+
 #[test]
 fn ears_legacy_exact_bytes() {
     let path = ".mdkg/work/task-a.md";

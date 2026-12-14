@@ -14,7 +14,10 @@ use super::{LocalizeData, data};
 use crate::leases::holds::require_authority_hold;
 use crate::leases::model::{missing_versions, refusal};
 use crate::leases::repo::{Repo, check_scope_text};
-use crate::migration_fs::{copy_tree, exchange, inventory, write_atomic};
+use crate::migration_fs::{
+    caller_can_write, copy_tree, exchange, inventory, publish_copy_with_modes_of,
+    remove_owned_tree, write_atomic,
+};
 use crate::store::{git_error, store_error};
 use crate::{Call, Diagnostic};
 
@@ -177,10 +180,13 @@ enum Step {
     Swapped,
 }
 
-/// Filesystem stages are independently repeatable. `after` is a private
-/// test seam for interruptions; production always supplies a no-op.
+/// Filesystem stages are independently repeatable. `folder` lies under
+/// `common`, git's common folder, through which leftovers are removed (no
+/// link below it is followed). `after` is a private test seam for
+/// interruptions; production always supplies a no-op.
 fn materialize(
     p: &Plan,
+    common: &Path,
     folder: &Path,
     after: &mut dyn FnMut(Step) -> Result<(), GraphError>,
 ) -> Result<(), GraphError> {
@@ -189,24 +195,30 @@ fn materialize(
     let stage = folder.join("staging.mdkg");
     if !backup.exists() {
         inventory_is(&graph, &p.inventory)?;
-        copy_tree(&graph, &backup).map_err(write_error)?;
+        copy_tree(&graph, common, &backup).map_err(write_error)?;
     }
     inventory_is(&backup, &p.inventory)?;
     if !swapped(p) {
         inventory_is(&graph, &p.inventory)?;
         if fs::symlink_metadata(&stage).is_ok() {
             plan::plain_tree(&stage)?;
-            fs::remove_dir_all(&stage).map_err(write_error)?;
+            remove_owned_tree(common, &stage).map_err(write_error)?;
         }
-        copy_tree(&backup, &stage).map_err(write_error)?;
-        for n in &p.nodes {
-            let rel = Path::new(&n.path)
-                .strip_prefix(".mdkg")
-                .map_err(write_error)?;
-            fs::remove_file(stage.join(rel)).map_err(write_error)?;
-        }
-        write_atomic(&stage.join("config.json"), p.config_after.as_bytes()).map_err(write_error)?;
-        write_atomic(&stage.join(marker(p)), p.hash().as_bytes()).map_err(write_error)?;
+        // Edited while every folder is 0700, then each gets the live
+        // graph's mode (checked to have the plan's inventory just above):
+        // a read-only folder still loses its node, and a folder its owner
+        // tightened since the backup was made (a retry) stays as tight.
+        publish_copy_with_modes_of(&backup, &graph, common, &stage, |staged| {
+            for n in &p.nodes {
+                let rel = Path::new(&n.path)
+                    .strip_prefix(".mdkg")
+                    .map_err(std::io::Error::other)?;
+                fs::remove_file(staged.join(rel))?;
+            }
+            write_atomic(&staged.join("config.json"), p.config_after.as_bytes())?;
+            write_atomic(&staged.join(marker(p)), p.hash().as_bytes())
+        })
+        .map_err(write_error)?;
         after(Step::Prepared)?;
         for n in &p.nodes {
             publish(
@@ -562,6 +574,32 @@ fn record_existing(
     Ok(())
 }
 
+/// Check both the root we will rename and the store we will write before
+/// taking any checkout or localization lock or creating the journal.
+pub(super) fn preflight(repo: &Repo) -> Result<(), GraphError> {
+    graph_root_writable(&fs::canonicalize(&repo.root).map_err(git_error)?)?;
+    crate::store::preflight_upgrade(&repo.top)
+}
+
+/// Check the canonical checkout `root` again under the localization lock.
+fn graph_root_writable(root: &Path) -> Result<(), GraphError> {
+    let graph = root.join(".mdkg");
+    let writable = match caller_can_write(&graph) {
+        // No graph: the plan says so.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        other => other.map_err(write_error)?,
+    };
+    if !writable {
+        return Err(write_error(format!(
+            "{} isn't writable by this user, who needs write permission on the folder to move \
+             it",
+            graph.display()
+        ))
+        .with_hint("give this user write permission (chmod), then run it again"));
+    }
+    Ok(())
+}
+
 pub(super) fn apply(
     call: &Call,
     repo: &Repo,
@@ -583,10 +621,13 @@ fn apply_after_commit(
     let hex = hash_key(hash)?;
     let common = git::common_dir(&repo.top).map_err(git_error)?;
     let root = fs::canonicalize(&repo.root).map_err(git_error)?;
+    graph_root_writable(&root)?;
     let root_key = Digest::of_bytes(root.as_os_str().as_encoded_bytes()).to_string();
     let relative = PathBuf::from("mdkg/localize").join(root_key.trim_start_matches("sha256:"));
     let base = directories(&common, &relative)?;
     let _guard = lock(&base.join("lock"))?;
+    // Again under the lock: the owner may have changed it meanwhile.
+    graph_root_writable(&root)?;
     let folder = directories(&base, Path::new(hex))?;
     let journal_path = folder.join("journal.json");
     let mut journal = if journal_path.try_exists().map_err(git_error)? {
@@ -689,7 +730,7 @@ fn apply_after_commit(
             save(&folder, &journal)?;
         }
         if journal.commit.is_none() || swapped(&p) {
-            materialize(&p, &folder, &mut |_| Ok(()))?;
+            materialize(&p, &common, &folder, &mut |_| Ok(()))?;
         } else {
             if read(&root.join(config::CONFIG_PATH), 4 << 20)? != p.config_after.as_bytes()
                 || p.nodes.iter().any(|n| root.join(&n.path).exists())
@@ -793,6 +834,11 @@ mod tests {
         }
     }
     impl Fixture {
+        /// The fixture's git common folder.
+        fn common(&self) -> PathBuf {
+            self.root.join(".git")
+        }
+
         fn new() -> Self {
             let root =
                 std::env::temp_dir().join(format!("mdkg-localize-unit-{}", uuid::Uuid::now_v7()));
@@ -869,7 +915,7 @@ mod tests {
     fn localize_filesystem_stages_resume_without_changing_ids_or_bytes() {
         for stop in [Step::Prepared, Step::Copied, Step::Swapped] {
             let f = Fixture::new();
-            let error = materialize(&f.p, &f.folder, &mut |at| {
+            let error = materialize(&f.p, &f.common(), &f.folder, &mut |at| {
                 if at == stop {
                     Err(bad("simulated interruption"))
                 } else {
@@ -878,7 +924,7 @@ mod tests {
             })
             .expect_err("interrupt");
             assert!(error.diagnostic.message.contains("simulated"));
-            materialize(&f.p, &f.folder, &mut |_| Ok(())).expect("resume");
+            materialize(&f.p, &f.common(), &f.folder, &mut |_| Ok(())).expect("resume");
             assert!(!f.root.join(&f.p.nodes[0].path).exists());
             assert_eq!(
                 fs::read(f.p.local_work.join(format!("{TASK}.md")))
@@ -896,18 +942,102 @@ mod tests {
     }
 
     #[test]
+    fn localize_keeps_folder_modes_and_removes_a_node_from_a_read_only_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| fs::symlink_metadata(p).expect("mode").permissions().mode() & 0o777;
+        let chmod = |p: &Path, m: u32| {
+            fs::set_permissions(p, fs::Permissions::from_mode(m)).expect("chmod");
+        };
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+        // Interrupted once the stage is built (it keeps the read-only
+        // folder's mode), then resumed: the stale stage is removed and
+        // rebuilt.
+        let f = Fixture::new();
+        let graph = f.root.join(".mdkg");
+        fs::create_dir(graph.join("team")).expect("team");
+        chmod(&graph.join("team"), 0o750);
+        chmod(&graph.join("work"), 0o500);
+        chmod(&graph, 0o700);
+        let mut p = f.p.clone();
+        p.inventory = inventory(&graph).expect("inventory");
+        let error = materialize(&p, &f.common(), &f.folder, &mut |at| {
+            if at == Step::Prepared {
+                Err(bad("simulated interruption"))
+            } else {
+                Ok(())
+            }
+        })
+        .expect_err("interrupt");
+        assert!(error.diagnostic.message.contains("simulated"));
+        let stage = f.folder.join("staging.mdkg");
+        assert_eq!(mode(&stage.join("work")), 0o500, "the stage kept the mode");
+        materialize(&p, &f.common(), &f.folder, &mut |_| Ok(())).expect("resume");
+        assert!(!f.root.join(&p.nodes[0].path).exists(), "the node left");
+        for (folder, want) in [(&graph, 0o700), (&graph.join("work"), 0o500)] {
+            assert_eq!(mode(folder), want, "{}", folder.display());
+        }
+        assert_eq!(mode(&graph.join("team")), 0o750);
+        let backup = f.folder.join("backup.mdkg");
+        assert_eq!(mode(&backup.join("work")), 0o500, "the backup kept it too");
+        assert!(swapped(&p));
+        let parent = f.root.parent().expect("parent");
+        crate::migration_fs::remove_owned_tree(parent, &f.root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_retry_keeps_a_graph_root_its_owner_tightened_after_the_backup() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| fs::symlink_metadata(p).expect("mode").permissions().mode() & 0o777;
+        let chmod = |p: &Path, m: u32| {
+            fs::set_permissions(p, fs::Permissions::from_mode(m)).expect("chmod");
+        };
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+        let f = Fixture::new();
+        let graph = f.root.join(".mdkg");
+        chmod(&graph, 0o755);
+        let hash = f.p.hash();
+        // Stopped once the stage is prepared: the backup and the stage
+        // both have the 0755 root.
+        let error = materialize(&f.p, &f.common(), &f.folder, &mut |at| {
+            if at == Step::Prepared {
+                Err(bad("simulated interruption"))
+            } else {
+                Ok(())
+            }
+        })
+        .expect_err("interrupt");
+        assert!(error.diagnostic.message.contains("simulated"));
+        let (backup, stage) = (f.folder.join("backup.mdkg"), f.folder.join("staging.mdkg"));
+        assert_eq!(mode(&stage), 0o755);
+        // The owner makes the live graph private; the plan still matches.
+        chmod(&graph, 0o700);
+        inventory_is(&graph, &f.p.inventory).expect("the plan's inventory");
+        materialize(&f.p, &f.common(), &f.folder, &mut |_| Ok(())).expect("retry");
+        assert!(swapped(&f.p));
+        assert_eq!(mode(&graph), 0o700, "never widened back to 0755");
+        assert_eq!(mode(&graph.join("work")), 0o755);
+        assert_eq!(mode(&backup), 0o755, "the backup is kept as it was made");
+        inventory_is(&backup, &f.p.inventory).expect("backup unchanged");
+        assert_eq!(f.p.hash(), hash);
+        assert_eq!(
+            fs::read_to_string(graph.join(marker(&f.p))).expect("marker"),
+            hash
+        );
+    }
+
+    #[test]
     fn localize_never_overwrites_existing_or_changed_work() {
         let f = Fixture::new();
         let target = f.p.local_work.join(format!("{TASK}.md"));
         fs::write(&target, "someone else's local work").expect("valid localize fixture");
-        assert!(materialize(&f.p, &f.folder, &mut |_| Ok(())).is_err());
+        assert!(materialize(&f.p, &f.common(), &f.folder, &mut |_| Ok(())).is_err());
         assert_eq!(
             fs::read_to_string(&target).expect("valid localize fixture"),
             "someone else's local work"
         );
         assert!(f.root.join(&f.p.nodes[0].path).is_file());
         fs::remove_file(&target).expect("valid localize fixture");
-        materialize(&f.p, &f.folder, &mut |at| {
+        materialize(&f.p, &f.common(), &f.folder, &mut |at| {
             if at == Step::Swapped {
                 Err(bad("stop"))
             } else {
@@ -917,7 +1047,7 @@ mod tests {
         .expect_err("interrupted localize");
         let revised = f.p.nodes[0].content.clone() + "\nNew work after the swap.\n";
         fs::write(&target, &revised).expect("valid localize fixture");
-        materialize(&f.p, &f.folder, &mut |_| Ok(())).expect("already swapped");
+        materialize(&f.p, &f.common(), &f.folder, &mut |_| Ok(())).expect("already swapped");
         assert_eq!(
             fs::read_to_string(&target).expect("valid localize fixture"),
             revised
@@ -929,7 +1059,7 @@ mod tests {
         let f = Fixture::new();
         let source = f.root.join(&f.p.nodes[0].path);
         let revised = f.p.nodes[0].content.clone() + "\nA concurrent source edit.\n";
-        let error = materialize(&f.p, &f.folder, &mut |at| {
+        let error = materialize(&f.p, &f.common(), &f.folder, &mut |at| {
             if at == Step::Copied {
                 fs::write(&source, &revised).expect("valid localize fixture");
             }

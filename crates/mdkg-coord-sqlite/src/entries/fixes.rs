@@ -357,7 +357,7 @@ pub(super) fn stale_reopen_fix(
 
 /// Records finding `e` (open or reopened) fixed at `sha`, declaring
 /// `named` (`sha` first) beside every fix commit it declared before
-/// (decided 2026-10-29: every one counts, across reopens), with `c.actor`
+/// (every one counts, across reopens), with `c.actor`
 /// among its fixers, which never verify. A commit
 /// declared again is no longer superseded. `trailer` marks a fix read
 /// from a commit's `Fixes:` line ([`record_trailer_fixes`]).

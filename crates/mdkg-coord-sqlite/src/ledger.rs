@@ -1,7 +1,7 @@
 //! Tables for message-to-node links, superseded messages, expiration,
 //! and ledger entries.
 //!
-//! - They arrive with store schema 4 (decided 2026-10-29): one bump for all
+//! - They arrive with store schema 4: one bump for all
 //!   of the flow work, so a build that predates it refuses the store
 //!   instead of writing mail or finishing work around the flow rules.
 //!   Opening a schema 3 store upgrades it, copying it first.

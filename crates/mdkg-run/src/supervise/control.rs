@@ -737,8 +737,7 @@ pub(crate) fn bounded_test(name: &str, test: impl FnOnce()) {
 #[cfg(test)]
 mod tests {
     /// A set external flag (a SIGTERM handler's) stops the control at once,
-    /// with no copy step, for `stopped()` and a worker's `stop_requested()`
-    /// (review of 5d8b5299).
+    /// with no copy step, for `stopped()` and a worker's `stop_requested()`.
     #[test]
     fn an_external_flag_stops_at_once() {
         let control = Control::default();

@@ -58,7 +58,6 @@ pub use watching::{
     DEFAULT_PARK_AFTER_FAILURES, Watch, check_signal_name, check_watch_name, park_after_failures,
     release_session_watches, watch_after, watch_selection,
 };
-use watching::{Lease, run_wait};
 
 /// Bodies over this many bytes (as stored) are refused.
 pub const MAX_BODY: u64 = 64 * 1024;
@@ -109,8 +108,8 @@ pub fn send_direct(
     not_an_import(context)?;
     check_body(&parts)?;
     let now = clock.now_ms;
-    // The validated grace: a committed value mail refuses refuses this
-    // send too (review of 9b00cc5d).
+    // The validated grace: if the committed value refuses mail, this send
+    // is refused too.
     let mut store = repo.store_with_ttl(clock.lease_ttl_ms)?;
     notices.extend(crate::store::upgrade_notices(&store));
     let config = repo.committed_config()?;
@@ -2199,11 +2198,37 @@ pub fn decisions(
     Ok(DecisionsData { decisions })
 }
 
+impl Watch<'_> {
+    fn wait<'a>(
+        self,
+        path: &'a std::path::Path,
+        mailbox: &'a str,
+        existing_wake_only: bool,
+        timeout: u64,
+        safety_poll: Option<std::time::Duration>,
+        cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    ) -> watching::MailWait<'a> {
+        let timeout = arm_duration(self.name, timeout);
+        watching::MailWait {
+            path,
+            mailbox,
+            existing_wake_only,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(timeout),
+            timeout,
+            safety_poll,
+            cancel,
+        }
+    }
+}
+
 /// Waits for mail `actor` reads (`msg wait`), in `mailbox` or all it
 /// reads, from `senders` when any are named, as `query` selects, until
 /// `timeout` seconds pass: on the store's doorbell, one pure look per
 /// wake, reading through `store` only when the look found mail. Pass
 /// `None` for a read-only WAL store that was idle at open.
+/// A no-mark wait reuses a doorbell folder if one is available and reports
+/// `msg.wake_polling` when it falls back to polling without creating one.
+/// This also applies to named watches that keep a lease and position.
 ///
 /// With `watch`, a named watch ([`watch_after`]) of one mailbox,
 /// `mailbox` or else the actor's own (never the roles it holds; a role
@@ -2259,53 +2284,30 @@ pub fn wait<'a>(
     notes: &mut Vec<Diagnostic>,
     clock: &dyn Fn() -> u64,
 ) -> Result<(InboxData, Store), GraphError> {
-    let Watch {
-        name: watch,
-        owner: watch_owner,
-    } = watch.into();
+    let watch = watch.into();
+    let key = mailbox.unwrap_or(actor);
     // A named watch reads one mailbox, so its key always selects the same
     // mail.
-    let mailbox = match watch {
-        Some(_) => Some(mailbox.unwrap_or(actor)),
-        None => mailbox,
-    };
+    let mailbox = watch.name.map(|_| key).or(mailbox);
     // A named watch holds its lease, which `--read-only` can't write: it
     // would deliver beside the lease's holder, unfenced.
-    if watch.is_some() && mdkg_coord_sqlite::store_writes_forbidden() {
+    if watch.name.is_some() && mdkg_coord_sqlite::store_writes_forbidden() {
         return Err(usage(
             Code::StoreReadOnly,
             "a named watch holds the watch's lease, and --read-only writes nothing",
         )
         .with_hint("wait without --watch to read under --read-only"));
     }
-    // One arm of a named watch waits at most WATCH_ARM_MAX_SECS.
-    let timeout = arm_duration(watch, timeout);
-    let wait = watching::MailWait {
-        path,
-        mailbox: mailbox.unwrap_or(actor),
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(timeout),
-        timeout,
-        safety_poll,
-        cancel,
-    };
+    let wait = watch.wait(path, key, pure, timeout, safety_poll, cancel);
     let notes = std::cell::RefCell::new(notes);
     let mut final_drain_used = false;
     let mut store = match store.into() {
         Some(store) => store,
         None => wait.readable(&notes, &mut final_drain_used, query.after.is_some())?,
     };
-    let mut lease = match (watch, mailbox) {
-        (Some(name), Some(watched)) => Some(Lease {
-            name,
-            mailbox: watched,
-            path,
-            owner: watch_owner,
-            arm: None,
-        }),
-        _ => None,
-    };
+    let mut lease = wait.lease(watch);
     // The arm, strict-read seed, look and reopen loop, on `store`.
-    let waited = run_wait(
+    let waited = watching::run_wait(
         &mut store,
         &mut lease,
         &wait,
@@ -2317,12 +2319,12 @@ pub fn wait<'a>(
         mailbox,
         senders,
         query,
-        watch,
+        watch.name,
         &notes,
         &mut final_drain_used,
         clock,
     );
-    watching::finish(store, lease, waited, timeout, cancel, clock)
+    watching::finish(store, lease, waited, wait.timeout, cancel, clock)
 }
 
 /// A look's error as the store or the mail read reports it.

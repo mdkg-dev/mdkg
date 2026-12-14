@@ -168,7 +168,7 @@ impl CommonConfig {
     }
 
     /// All repository-relative graph folder paths covered by this clone's
-    /// root and registered subgraph records (F8: covers both custom `.dir`
+    /// root and registered subgraph records (covers both custom `.dir`
     /// and registered `.root` subgraphs using default `.mdkg`).
     pub(super) fn graph_scope_paths(&self) -> Vec<String> {
         let mut ids = BTreeSet::new();
@@ -232,7 +232,7 @@ pub(super) fn normalize_config_key(key: &str) -> String {
     )
 }
 
-/// Normalize a configured graph ref the same way `graphref::full_ref` does (F3).
+/// Normalize a configured graph ref the same way `graphref::full_ref` does.
 pub(super) fn normalize_graph_ref(raw: &str, label: &str) -> Result<String, GraphError> {
     let full = if raw.starts_with("refs/") {
         raw.to_owned()
@@ -276,7 +276,7 @@ pub(super) fn normalize_main_ref(top: &Path, raw: &str) -> Result<String, GraphE
 
 /// Validate target ref name policy (must be `refs/heads/*` and never `main`,
 /// `master`, `mdkg.mainRef`, or a protected branch). Used by both fresh
-/// migration and crash replay (F6).
+/// migration and crash replay.
 pub(super) fn validate_target_ref_policy(
     to: &str,
     main_ref: Option<&str>,
@@ -332,7 +332,7 @@ pub(super) fn validate_target_ref_policy(
 }
 
 /// Verify target ref does not already exist (direct or symbolic) and has no
-/// loose, packed, or reftable D/F ancestor/descendant ref conflict (F9).
+/// loose, packed, or reftable D/F ancestor/descendant ref conflict.
 pub(super) fn validate_target_ref_available(
     top: &Path,
     common: &Path,
@@ -362,7 +362,7 @@ pub(super) fn validate_target_ref_available(
             ));
         }
     }
-    // Reject loose, packed, or reftable ancestor/descendant D/F namespace conflicts (F9).
+    // Reject loose, packed, or reftable ancestor/descendant D/F namespace conflicts.
     if mdkg_git::refs::ref_name_conflicts(common, to).map_err(|e| {
         graph_error(
             "graph.git",
@@ -432,7 +432,7 @@ pub(super) fn check_other_worktrees(
     Ok(())
 }
 
-/// Check every pending-state and active-coordination blocker (`R1`, `N3`, `F2`, `F8`, `F13`).
+/// Check every pending-state and active-coordination blocker.
 pub(super) fn check_quiescent(
     common: &Path,
     cfg: &CommonConfig,
@@ -506,10 +506,10 @@ fn check_coordinator_quiescent(
     dry_run: bool,
 ) -> Result<Vec<Diagnostic>, GraphError> {
     let store_path = mdkg_coord_sqlite::git::store_in(common);
-    // In --dry-run, forbid SQLite from creating -wal/-shm side files (F2, N2).
+    // In --dry-run, forbid SQLite from creating -wal/-shm side files.
     // On a normal quiescent clone with an idle WAL store (no -wal/-shm), warn
     // and return the preview plan without creating side files; apply still
-    // re-checks strictly under locks (F13).
+    // re-checks strictly under locks.
     let store = if dry_run {
         let (res, _) =
             mdkg_coord_sqlite::without_store_writes(|| Store::open_read_only(&store_path));

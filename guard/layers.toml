@@ -18,7 +18,7 @@ mdkg-coord-sqlite = 3
 mdkg-index = 3
 # Rank 3 since install::skill_md moved here (its include filling resolves
 # node ids with mdkg_index). A maintainer pre-approved rank 3 as the
-# maximum on 2026-11-20 (layer plan decision Q6).
+# maximum on 2026-11-20.
 mdkg-session = 3
 mdkg-wire = 3
 mdkg-api = 4
@@ -58,7 +58,7 @@ permanent = "Log records use the shared format."
 
 [allow.mdkg-session]
 targets = ["mdkg-format", "mdkg-git", "mdkg-graph", "mdkg-index"]
-permanent = "The launcher error moved here: RunError's facts field is an mdkg_format::Facts, and RunError::into_graph_error builds an mdkg_graph::GraphError from an mdkg_format::Diagnostic. A maintainer approved these edges in the launcher error move. The launcher's folder moved here: state::run_dir calls mdkg_git::common_dir. A maintainer approved that edge in the launcher state move. install::skill_md moved here: a skill's include markers name nodes by id, resolved with mdkg_index::resolve::resolve_id. A maintainer approved rank 3 as the maximum in the layer plan (decision Q6)."
+permanent = "The launcher error moved here: RunError's facts field is an mdkg_format::Facts, and RunError::into_graph_error builds an mdkg_graph::GraphError from an mdkg_format::Diagnostic. A maintainer approved these edges in the launcher error move. The launcher's folder moved here: state::run_dir calls mdkg_git::common_dir. A maintainer approved that edge in the launcher state move. install::skill_md moved here: a skill's include markers name nodes by id, resolved with mdkg_index::resolve::resolve_id. A maintainer approved rank 3 as the maximum in the layer plan."
 
 [allow.mdkg-coord]
 targets = ["mdkg-format", "mdkg-log"]

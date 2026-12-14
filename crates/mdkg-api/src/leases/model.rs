@@ -52,7 +52,7 @@ pub fn refusal(e: &CoordError) -> GraphError {
         | CoordError::AlreadyRegistered(_)
         | CoordError::NotDue => (ErrorKind::Failure, Code::CoordStoreFailed),
     };
-    // What to do next (the audit's E1), naming nothing that was typed. A
+    // What to do next, naming nothing that was typed. A
     // caller with a better hint sets its own.
     let bin = BIN;
     let hint = match e {

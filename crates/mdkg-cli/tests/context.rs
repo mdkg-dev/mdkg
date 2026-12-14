@@ -3026,8 +3026,7 @@ fn checkout_mode_install_agents_md_render_works_from_primary_and_skips_in_graph_
     assert_gwt_agents_unchanged("after corrupt check");
 }
 
-/// Regression test for M3:
-/// When an ancestor of the registered graph checkout is a symlink, BOTH
+/// When an ancestor of the registered graph checkout is a symlink, both
 /// `context render --check` and `context render` from the primary checkout
 /// must fail closed (matching install's worktree identity validator).
 #[cfg(unix)]

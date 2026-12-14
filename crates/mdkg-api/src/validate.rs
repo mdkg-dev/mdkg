@@ -1,7 +1,8 @@
 //! `graph.validate`: the graph's node files checked against its config and
 //! templates, with the committed mail settings, on the call's graph files.
 //! With `changed_only`, warnings only on the graph files changed since the
-//! code base (every error still counts, as in 0.6.0).
+//! code base (every error still counts, as in 0.6.0). With `ready`, a
+//! goal's scope tasks checked for pull-readiness instead ([`ready`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -19,6 +20,9 @@ use crate::kernel::Mode;
 use crate::leases::graph::{git, graph_warning};
 use crate::store::git_error;
 
+mod ready;
+pub use ready::{NotReady, ReadyData};
+
 /// What `validate` reports.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ValidateData {
@@ -35,6 +39,10 @@ pub struct ValidateData {
     /// A deterministic candidate for a graph's initial EARS baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<LegacyBaseline>,
+    /// With `--ready <goal>`: the goal's scope tasks and which aren't
+    /// ready to pull.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<ReadyData>,
 }
 
 /// `validate`'s request: the CLI's arguments, by their long names.
@@ -50,6 +58,11 @@ pub struct ValidateRequest {
     pub legacy: bool,
     /// Preview a shrink-only EARS manifest for this starting commit.
     pub emit_baseline: Option<String>,
+    /// Check only this goal's scope tasks: each open one missing EARS
+    /// requirements, Out of scope, Limits or Done when, holding template
+    /// text, or landed but not closed. Fails when any isn't ready, or the
+    /// scope holds no task.
+    pub ready: Option<String>,
     /// How text output shows warnings (none); the report always carries
     /// every one.
     #[serde(default, deserialize_with = "crate::op::switch")]
@@ -478,6 +491,15 @@ pub(crate) fn validate(call: &Call, req: &ValidateRequest) -> Report<ValidateDat
 }
 
 fn run(call: &Call, req: &ValidateRequest) -> Result<Report<ValidateData>, GraphError> {
+    if let Some(goal) = &req.ready {
+        if req.emit_baseline.is_some() || req.legacy || req.changed_only {
+            return Err(GraphError::usage(
+                Code::UsageInvalidArguments,
+                "--ready cannot be combined with --emit-baseline, --legacy or --changed-only",
+            ));
+        }
+        return ready::run(call, goal);
+    }
     let root = call.files()?;
     let config = config::load(root)?;
     if req.emit_baseline.is_some() && (req.legacy || req.changed_only) {
@@ -503,6 +525,7 @@ fn run(call: &Call, req: &ValidateRequest) -> Result<Report<ValidateData>, Graph
             changed: None,
             legacy_tasks: None,
             baseline: Some(baseline),
+            ready: None,
         }));
     }
     let legacy_tasks = req.legacy.then(|| {
@@ -548,6 +571,7 @@ fn run(call: &Call, req: &ValidateRequest) -> Result<Report<ValidateData>, Graph
         changed,
         legacy_tasks,
         baseline: None,
+        ready: None,
     };
     let failed = !errors.is_empty();
     let mut report = Report::ok(data);

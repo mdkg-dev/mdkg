@@ -4029,7 +4029,7 @@ mod tests {
                 });
                 t.sandbox = (harness == Harness::Codex).then_some("read-only");
                 let checked = crate::state::check_native(
-                    harness,
+                    Some(harness),
                     Role::Worker,
                     "auto",
                     t.sandbox,

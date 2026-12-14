@@ -1,5 +1,5 @@
 //! A source's files at one commit, read in-process through gix: no `git`
-//! child process (the architecture boundary rule, DECISION of 2026-11-12).
+//! child process.
 //!
 //! A source is this repository (read at a checkout's `HEAD`) or a local
 //! repository a `git+file://` URL names (read at its locked commit). A

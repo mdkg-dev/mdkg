@@ -11,7 +11,7 @@ use super::{
 
 /// One long-lived `git cat-file --batch-command` for a worktree's
 /// objects, so a command's object and tree reads share one process
-/// instead of starting one each (decided 2026-10-31). An object can't
+/// instead of starting one each. An object can't
 /// change, so nothing it reads goes stale; its worktree is found through
 /// [`command`], the read cache, so a caller that writes checks again
 /// before writing ([`super::ready_to_write`]).

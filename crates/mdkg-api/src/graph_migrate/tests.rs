@@ -224,7 +224,7 @@ fn ref_mode_dry_run_creates_zero_files_and_mutates_nothing() {
     assert_eq!(data.oid, env.graph_oid);
     assert_eq!(data.config_changes.len(), 2);
 
-    // Strictly zero files/dirs created and zero git/config mutations (N2).
+    // Strictly zero files/dirs created and zero git/config mutations.
     assert_eq!(snapshot_tree(&env.common), before_files);
     assert_eq!(
         fs::read(env.common.join("config")).expect("cfg"),
@@ -397,7 +397,7 @@ fn checkout_mode_crash_injection_and_replay() {
 
 #[test]
 fn replay_fails_closed_on_oid_divergence() {
-    // Case 1: target ref moved to a different commit while both refs coexist (N1).
+    // Case 1: target ref moved to a different commit while both refs coexist.
     let env = setup_ref_mode("diverge-to");
     let main_oid = git(&env.repo, &["rev-parse", "refs/heads/main"]);
     migrate_ref_impl(
@@ -414,7 +414,7 @@ fn replay_fails_closed_on_oid_divergence() {
     let err = migrate_ref_in(&env.repo, &MigrateRefRequest::default(), 2_000)
         .expect_err("must fail closed on target OID divergence");
     assert!(err.diagnostic.message.contains("moved to"));
-    // Zero mutations on failure (N1).
+    // Zero mutations on failure.
     assert_eq!(
         fs::read(env.common.join("config")).expect("cfg"),
         cfg_before
@@ -432,7 +432,7 @@ fn replay_fails_closed_on_oid_divergence() {
         Some(main_oid.as_str())
     );
 
-    // Case 2: source ref moved to a different commit while journal exists (N1).
+    // Case 2: source ref moved to a different commit while journal exists.
     let env2 = setup_ref_mode("diverge-from");
     let main_oid2 = git(&env2.repo, &["rev-parse", "refs/heads/main"]);
     migrate_ref_impl(
@@ -543,6 +543,7 @@ fn preconditions_refuse_before_writing_journal() {
                 owner: Owner::Managed,
                 flow: None,
                 task: None,
+                lane: None,
                 reports_to: None,
                 harness: None,
                 model: None,
@@ -563,22 +564,8 @@ fn preconditions_refuse_before_writing_journal() {
             &TransitionSpec {
                 session_id: opened.session.session_id,
                 to: Some(SessionState::Starting),
-                reason: None,
-                wait_on: None,
                 key: Some("launch-1".into()),
-                turn: None,
-                pid: None,
-                pid_start: None,
-                boot_id: None,
-                exit: None,
-                harness_session: None,
-                harness_session_reason: None,
-                clear_harness_session: false,
-                clear_boot_disposition: false,
-                cwd: None,
-                branch: None,
-                head: None,
-                park: Vec::new(),
+                ..TransitionSpec::default()
             },
             1_001,
         )
@@ -590,7 +577,7 @@ fn preconditions_refuse_before_writing_journal() {
 
 #[test]
 fn remote_configured_auto_pins_remote_ref_without_remote_mutation() {
-    let env = setup_ref_mode("remote-q7a");
+    let env = setup_ref_mode("remote-pin");
     let bare = env.dir.join("remote.git");
     fs::create_dir_all(&bare).expect("mkdir bare");
     git(&bare, &["init", "--bare"]);
@@ -636,7 +623,7 @@ fn remote_configured_auto_pins_remote_ref_without_remote_mutation() {
         .is_none()
     );
 
-    // Actual migration pins mdkg.graph.remoteRef = refs/heads/mdkg-graph and touches ZERO remotes (N4).
+    // Actual migration pins mdkg.graph.remoteRef = refs/heads/mdkg-graph and touches ZERO remotes.
     let applied = migrate_ref_in(&env.repo, &MigrateRefRequest::default(), 2_000).expect("migrate");
     assert!(applied.migrated);
     assert_eq!(applied.pinned_remote_ref.as_deref(), Some(LEGACY_GRAPH));
@@ -689,7 +676,7 @@ fn adoption_succeeds_with_local_sync_and_leftover_remote_legacy_ref() {
 
 #[test]
 fn shorthand_graph_ref_and_identity_records_migrate_and_replay_cleanly() {
-    // F3: shorthand mdkg.graph.ref and mdkg.graph.<id>.ref values.
+    // Shorthand mdkg.graph.ref and mdkg.graph.<id>.ref values.
     let env = setup_ref_mode("shorthand-f3");
     git(
         &env.repo,
@@ -742,7 +729,7 @@ fn shorthand_graph_ref_and_identity_records_migrate_and_replay_cleanly() {
 
 #[test]
 fn overlapping_lock_order_matches_checkout_writers() {
-    // F5: checkout writer takes lock_graph_writer THEN GraphLock::shared;
+    // Checkout writer takes lock_graph_writer THEN GraphLock::shared;
     // migrate_ref takes the same order (lock_graph_writer THEN GraphLock::exclusive)
     // so overlapping execution serializes cleanly without AB-BA deadlock.
     let (env, wt_path, _) = setup_checkout_mode("lock-order-f5", "wt-lock-order");
@@ -776,7 +763,7 @@ fn overlapping_lock_order_matches_checkout_writers() {
 
 #[test]
 fn replay_reapplies_live_preconditions() {
-    // F6: if mdkg.mainRef is repointed at target or another worktree checks out
+    // If mdkg.mainRef is repointed at target or another worktree checks out
     // source after interruption, replay fails closed.
     let env = setup_ref_mode("replay-pre-main");
     migrate_ref_impl(
@@ -819,7 +806,7 @@ fn replay_reapplies_live_preconditions() {
 
 #[test]
 fn quiescence_catches_subgraph_path_lease_and_open_served_turn() {
-    // F8 (a): active path lease under a registered subgraph root blocks migration.
+    // Active path lease under a registered subgraph root blocks migration.
     let env = setup_ref_mode("quiesce-subgraph-f8");
     let sub_id = uuid::Uuid::now_v7().to_string();
     git(
@@ -850,7 +837,7 @@ fn quiescence_catches_subgraph_path_lease_and_open_served_turn() {
     assert_eq!(err.diagnostic.code, mdkg_format::Code::CoordLeaseHeld);
     assert!(!migrate::journal_path(&env.common).exists());
 
-    // F8 (b): open served turn (turns table with end_seq IS NULL) blocks migration.
+    // Open served turn (turns table with end_seq IS NULL) blocks migration.
     let env2 = setup_ref_mode("quiesce-served-turn-f8");
     let store_path2 = mdkg_coord_sqlite::git::store_in(&env2.common);
     let store2 = Store::open(&store_path2, 60_000).expect("open store");
@@ -874,7 +861,7 @@ fn quiescence_catches_subgraph_path_lease_and_open_served_turn() {
 
 #[test]
 fn df_ref_namespace_conflicts_fail_before_journaling() {
-    // F9: packed descendant ref `refs/heads/mdkg-sync/topic` blocks `refs/heads/mdkg-sync`.
+    // Packed descendant ref `refs/heads/mdkg-sync/topic` blocks `refs/heads/mdkg-sync`.
     let env = setup_ref_mode("df-packed-descendant-f9");
     git(
         &env.repo,
@@ -970,7 +957,7 @@ fn remote_steps_order_approve_before_sync_and_validate_target_against_remote_hea
 
 #[test]
 fn reftable_checkout_head_migration_refused_before_journaling() {
-    // F11: reftable marker in worktree admin dir fails closed before writing journal.
+    // Reftable marker in worktree admin dir fails closed before writing journal.
     let (env, _wt_path, admin) = setup_checkout_mode("reftable-f11", "wt-reftable");
     fs::create_dir_all(env.common.join("worktrees").join(&admin).join("reftable"))
         .expect("reftable dir");
@@ -982,7 +969,7 @@ fn reftable_checkout_head_migration_refused_before_journaling() {
 
 #[test]
 fn migrating_ref_diagnostic_uses_registered_code() {
-    // F12: Code::GraphMigratingRef is emitted instead of falling back to io.git_failed / config.unreadable.
+    // Code::GraphMigratingRef is emitted instead of falling back to io.git_failed / config.unreadable.
     let env = setup_ref_mode("code-f12");
     migrate_ref_impl(
         &env.repo,
@@ -1003,7 +990,7 @@ fn migrating_ref_diagnostic_uses_registered_code() {
 
 #[test]
 fn protect_list_github_protected_and_custom_main_ref_refuse_before_journaling() {
-    // F17 (a): agent protect-list branch refused before writing journal.
+    // Agent protect-list branch refused before writing journal.
     let (dir, repo, common, graph_id) = init_base_repo("pre-protect-list");
     git(&repo, &["checkout", "--orphan", "mdkg-graph"]);
     git(&repo, &["rm", "-rf", "--ignore-unmatch", "."]);
@@ -1072,7 +1059,7 @@ fn protect_list_github_protected_and_custom_main_ref_refuse_before_journaling() 
     assert!(!migrate::journal_path(&common).exists());
     assert!(git_try(&repo, &["rev-parse", "--verify", "refs/heads/release-prod"]).is_none());
 
-    // F17 (b): github_protected cached branch refused before writing journal.
+    // Github_protected cached branch refused before writing journal.
     let hooks_dir = mdkg_session::hooks::dir(&common);
     fs::create_dir_all(&hooks_dir).expect("mkdir hooks");
     fs::write(
@@ -1092,7 +1079,7 @@ fn protect_list_github_protected_and_custom_main_ref_refuse_before_journaling() 
     assert_eq!(err_gh.diagnostic.code, mdkg_format::Code::GraphRefInvalid);
     assert!(!migrate::journal_path(&common).exists());
 
-    // F17 (c): non-main/master mdkg.mainRef branch refused before writing journal.
+    // Non-main/master mdkg.mainRef branch refused before writing journal.
     let env2 = setup_ref_mode("pre-custom-mainref");
     git(&env2.repo, &["branch", "develop"]);
     git(
@@ -1114,7 +1101,7 @@ fn protect_list_github_protected_and_custom_main_ref_refuse_before_journaling() 
 
 #[test]
 fn checkout_mode_dry_run_purity_and_idle_wal_store_warns_without_side_files() {
-    // F17 + F13: checkout-mode --dry-run creates zero files/dirs and mutates nothing.
+    // Checkout-mode --dry-run creates zero files/dirs and mutates nothing.
     let (env, wt_path, _) = setup_checkout_mode("checkout-dryrun-f17", "wt-dryrun");
     let before_files = snapshot_tree(&env.common);
     let (data, warnings) = super::migrate_ref_with_warnings(
@@ -1134,8 +1121,8 @@ fn checkout_mode_dry_run_purity_and_idle_wal_store_warns_without_side_files() {
     assert_eq!(snapshot_tree(&env.common), before_files);
     assert_eq!(git(&wt_path, &["symbolic-ref", "HEAD"]), LEGACY_GRAPH);
 
-    // F13 + F17: quiescent idle WAL coordinator store present -> --dry-run succeeds,
-    // emits StoreReadIdleWal warning, shows plan/Q7A pin, and creates zero -wal/-shm files.
+    // Quiescent idle WAL coordinator store present -> --dry-run succeeds,
+    // warns with StoreReadIdleWal, shows the planned remote ref pin and creates no side files.
     let env2 = setup_ref_mode("idle-wal-dryrun-f13");
     let bare = env2.dir.join("remote.git");
     fs::create_dir_all(&bare).expect("bare");
@@ -1175,7 +1162,7 @@ fn checkout_mode_dry_run_purity_and_idle_wal_store_warns_without_side_files() {
 
 #[test]
 fn replay_to_mismatch_and_oid_divergence_recovery_hint() {
-    // F17: replay with mismatched --to refuses cleanly without mutating refs/journal.
+    // Replay with mismatched --to refuses cleanly without mutating refs/journal.
     let env = setup_ref_mode("replay-to-mismatch-f17");
     migrate_ref_impl(
         &env.repo,
@@ -1207,7 +1194,7 @@ fn replay_to_mismatch_and_oid_divergence_recovery_hint() {
         .is_none()
     );
 
-    // F14: OID-divergence error and doctor hint include manual reconciliation steps.
+    // OID-divergence error and doctor hint include manual reconciliation steps.
     let main_oid = git(&env.repo, &["rev-parse", "refs/heads/main"]);
     git(&env.repo, &["update-ref", GRAPH, &main_oid]);
     let div = migrate_ref_in(&env.repo, &MigrateRefRequest::default(), 2_000)
@@ -1234,7 +1221,7 @@ fn replay_to_mismatch_and_oid_divergence_recovery_hint() {
             .is_some_and(|h| h.contains("git rev-parse") && h.contains("migrating-ref.json"))
     );
 
-    // F18: divergence_recovery_hint shell-quotes refs with metacharacters via hint_word.
+    // Divergence_recovery_hint shell-quotes refs with metacharacters via hint_word.
     let quoted_hint = super::replay::divergence_recovery_hint(&migrate::MigrationJournal {
         version: migrate::JOURNAL_VERSION,
         mode: "ref".into(),
@@ -1258,7 +1245,7 @@ fn replay_to_mismatch_and_oid_divergence_recovery_hint() {
 
 #[test]
 fn custom_explicit_remote_ref_emits_no_cutover_or_delete_steps() {
-    // F16: when mdkg.graph.remoteRef is explicitly set to a custom ref != from,
+    // When mdkg.graph.remoteRef is explicitly set to a custom ref != from,
     // leave it intact and emit zero cutover/delete remote_steps.
     let env = setup_ref_mode("custom-remote-ref-f16");
     let bare = env.dir.join("remote.git");

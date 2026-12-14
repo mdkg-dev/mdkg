@@ -3,10 +3,10 @@
 
 use super::EntryError;
 use crate::ledger::NodeLink;
-use crate::store::StoreError;
+use crate::store::{Store, StoreError};
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// A node's review rounds, as `goal next` reads them: whether one is still
 /// open (not `closed`), and the head the latest round reviews.
@@ -83,32 +83,44 @@ impl LedgerReads {
 /// (`entries::env::requirement_reader`), so a nested repository git skipped
 /// never reads the outer store.
 ///
-/// The stated residual: SQLite's read-only WAL reader may create or update
-/// `coord.sqlite-shm` beside the store, which is neither creating nor
-/// upgrading a store; it opens `mode=ro`, never `immutable=1`, which could
-/// read a torn state while writers run. Where that sidecar can't be made (a
-/// folder this user can't write), the open or the read fails as unavailable.
+/// Each query takes a scoped snapshot so a cold store stays free of WAL
+/// side files. Only the resolved path is kept between reads.
 #[derive(Debug)]
 pub struct RequirementStateReader {
-    conn: Connection,
+    path: std::path::PathBuf,
 }
 
-/// Every node's requirement states: by (graph folder, node uuid), then by
-/// requirement id (`R1`, ...) to its state.
-pub type ReqStatesAll =
-    std::collections::HashMap<(String, String), std::collections::HashMap<String, String>>;
+/// A stored disposition. Only the graph reader can match it to the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedRequirement {
+    pub state: String,
+    pub digest: Option<String>,
+}
+
+pub type ReqStates = HashMap<String, RecordedRequirement>;
+/// Each node's dispositions by (graph folder, node uuid).
+pub type ReqStatesAll = HashMap<(String, String), ReqStates>;
+
+fn disposition(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, RecordedRequirement)> {
+    Ok((
+        row.get(0)?,
+        RecordedRequirement {
+            state: row.get(1)?,
+            digest: row.get(2)?,
+        },
+    ))
+}
 
 // P4's interface returns a `Diagnostic` as its error.
 #[allow(clippy::result_large_err)]
 impl RequirementStateReader {
-    /// The store at `path`, read-only: an existing regular file, never
-    /// a link itself (`SQLITE_OPEN_NOFOLLOW` as well as the check before
-    /// it). SQLite's NOFOLLOW refuses a link in *any* part of the path, so
-    /// the folder is resolved first (`/tmp` and `/var` are links on
-    /// macOS, as a projects folder may be) and the store opened by its
-    /// real path; only the file itself must not be a link.
+    /// Read the same settlement evidence as the coordinator's status view.
+    pub fn ledger_reads(&self) -> Result<LedgerReads, mdkg_format::Diagnostic> {
+        self.scoped(Store::read_ledger)
+    }
+
+    /// Resolve the folder first. Only the file itself must not be a link.
     pub fn open_at(path: &std::path::Path) -> Result<Self, mdkg_format::Diagnostic> {
-        use rusqlite::OpenFlags;
         let name = path
             .file_name()
             .ok_or_else(|| unavailable(&"the store path names no file"))?;
@@ -119,26 +131,23 @@ impl RequirementStateReader {
         let path = std::fs::canonicalize(folder)
             .map_err(|e| unavailable(&e))?
             .join(name);
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| unavailable(&e))?;
+        let reader = Self { path };
+        reader.read(|_| Ok(()))?;
+        Ok(reader)
+    }
+
+    fn scoped<T>(
+        &self,
+        mut f: impl FnMut(&Connection) -> Result<T, EntryError>,
+    ) -> Result<T, mdkg_format::Diagnostic> {
+        let meta = std::fs::symlink_metadata(&self.path).map_err(|e| unavailable(&e))?;
         if !meta.is_file() {
             return Err(unavailable(&"the store isn't a regular file"));
         }
-        if !crate::store::store_file_present(&path).map_err(|e| unavailable(&e))? {
-            return Err(unavailable(&"the coordinator store is absent"));
-        }
-        crate::managed::fence(&path).map_err(|e| unavailable(&e))?;
-        let conn = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|e| unavailable(&e))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| unavailable(&e))?;
-        let reader = Self { conn };
-        reader.read(|_| Ok(()))?;
-        Ok(reader)
+        Store::with_raw_read_only(&self.path, |conn| Ok(f(conn)))
+            .map_err(|e| unavailable(&e))?
+            .ok_or_else(|| unavailable(&"the coordinator store is absent"))?
+            .map_err(|e| unavailable(&e))
     }
 
     /// `f` inside one read transaction that first checks the store's
@@ -146,36 +155,38 @@ impl RequirementStateReader {
     /// reported, never read.
     fn read<T>(
         &self,
-        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+        mut f: impl FnMut(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, mdkg_format::Diagnostic> {
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| unavailable(&e))?;
-        crate::store::check_mail_schema(&tx).map_err(|e| unavailable(&e))?;
-        let out = f(&tx).map_err(|e| unavailable(&e))?;
-        tx.finish().map_err(|e| unavailable(&e))?;
-        Ok(out)
+        self.scoped(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            crate::store::check_mail_schema(&tx)?;
+            let out = f(&tx)?;
+            tx.finish()?;
+            Ok(out)
+        })
     }
 
     /// Every node's requirement states in one read, keyed by graph
     /// folder (lowercase, as [`Self::states`] matches it) and node uuid.
     pub fn states_all(&self) -> Result<ReqStatesAll, mdkg_format::Diagnostic> {
-        let rows: Vec<(String, Option<String>, String, String)> = self.read(|tx| {
+        self.read(|tx| {
             let mut stmt = tx.prepare(
-                "SELECT node_uuid, json_extract(data, '$.graph_folder'), entry_id, state
+                "SELECT entry_id, state, json_extract(data, '$.requirement_digest'),
+                        node_uuid, json_extract(data, '$.graph_folder')
                  FROM entries WHERE kind = 'req'",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-            rows.collect()
-        })?;
-        let mut out: std::collections::HashMap<_, std::collections::HashMap<_, _>> =
-            std::collections::HashMap::new();
-        for (uuid, folder, id, state) in rows {
-            let Some(folder) = folder else { continue };
-            out.entry((folder, uuid)).or_default().insert(id, state);
-        }
-        Ok(out)
+            let mut out = ReqStatesAll::new();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(folder) = row.get::<_, Option<String>>(4)? {
+                    let (id, record) = disposition(row)?;
+                    out.entry((folder, row.get(3)?))
+                        .or_default()
+                        .insert(id, record);
+                }
+            }
+            Ok(out)
+        })
     }
 
     /// Each requirement entry's state on the node `node_id` (its canonical
@@ -190,7 +201,7 @@ impl RequirementStateReader {
         &self,
         graph_folder: &str,
         node_id: &str,
-    ) -> Result<std::collections::HashMap<String, String>, mdkg_format::Diagnostic> {
+    ) -> Result<ReqStates, mdkg_format::Diagnostic> {
         let node = NodeLink::of(node_id).map_err(|_| {
             mdkg_format::Diagnostic::error(
                 mdkg_format::Code::NodeBadId,
@@ -200,13 +211,11 @@ impl RequirementStateReader {
         let folder = graph_folder.to_lowercase();
         self.read(|tx| {
             let mut stmt = tx.prepare(
-                "SELECT entry_id, state FROM entries
+                "SELECT entry_id, state, json_extract(data, '$.requirement_digest') FROM entries
                  WHERE node_uuid = ?1 AND kind = 'req'
                    AND json_extract(data, '$.graph_folder') = ?2",
             )?;
-            let rows = stmt.query_map(params![node.uuid, folder], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
+            let rows = stmt.query_map(params![node.uuid, folder], disposition)?;
             rows.collect()
         })
     }

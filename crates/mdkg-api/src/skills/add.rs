@@ -959,7 +959,7 @@ mod tests {
     }
 
     /// The JSON every interface gets from a skills handler decodes as the
-    /// data the CLI's text printer takes (V1 F1: the CLI runs the handler
+    /// data the CLI's text printer takes (the CLI runs the handler
     /// and prints from its JSON).
     #[test]
     fn each_handler_s_json_decodes_for_the_cli_printer() {

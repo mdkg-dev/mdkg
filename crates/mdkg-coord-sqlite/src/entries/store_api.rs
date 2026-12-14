@@ -15,12 +15,12 @@ use super::rounds::{
 };
 use super::rows::{Step, load, load_all, plain, row_of, transition};
 use super::rules::{Who, check_name, class_of, full_commit};
-use super::section::{LedgerBy, render_ledger_section};
+use super::section::{LedgerBy, render_section};
 use super::settle::{import_findings, settle_records, visit_settle_records};
 use super::withdraw::{WITHDRAW_CHAIN, importable};
 use super::{
     Applied, Change, Changed, Class, Entry, EntryError, EntryRef, Env, Event, Kind, New,
-    ReviewImportEvidence, Verdict, landing, ms,
+    RequirementKey, ReviewImportEvidence, Verdict, landing, ms,
 };
 use crate::ledger::NodeLink;
 use crate::store::Store;
@@ -174,8 +174,8 @@ impl Store {
             // round's range, unless the round is closed or the reviewer
             // already completed it (`review.complete` in its turn). A
             // reply answering several requests completes none: its one
-            // verdict line can't say which it covers (decided on review,
-            // 2026-11-14). Nor does one stating no verdict.
+            // verdict line can't say which it covers.
+            // Nor does one stating no verdict.
             if !single || e.is_terminal() || e.completed_by().iter().any(|r| r == proof.reviewer) {
                 continue;
             }
@@ -225,7 +225,7 @@ impl Store {
         sender: &str,
         message_id: &str,
         now_ms: u64,
-        kind: RoundKind,
+        kind: RoundKind<'_>,
         env: &dyn Env,
     ) -> Result<Option<Changed>, EntryError> {
         let (base, head) = (full_commit(env, range.0)?, full_commit(env, range.1)?);
@@ -498,6 +498,27 @@ impl Store {
         nodes: NodeSet<'_>,
         filter: &Filter,
     ) -> Result<Vec<NodeEntries>, EntryError> {
+        self.filtered_lists(nodes, filter, filter.is_empty())
+    }
+
+    /// The body determines a requirement's effective state. Defer that
+    /// filter without turning a state-only query into a done-reason read.
+    pub fn entry_lists_for_projection(
+        &self,
+        nodes: NodeSet<'_>,
+        filter: &Filter,
+    ) -> Result<Vec<NodeEntries>, EntryError> {
+        let mut read = filter.clone();
+        read.state = None;
+        self.filtered_lists(nodes, &read, filter.is_empty())
+    }
+
+    fn filtered_lists(
+        &self,
+        nodes: NodeSet<'_>,
+        filter: &Filter,
+        reasons: bool,
+    ) -> Result<Vec<NodeEntries>, EntryError> {
         let given = match nodes {
             NodeSet::Named(l) | NodeSet::Of(l) => l,
         };
@@ -515,7 +536,7 @@ impl Store {
             by_node.entry(e.node.uuid.clone()).or_default().push(e);
         }
         let mut done_reasons = HashMap::new();
-        if filter.is_empty() && !uuids.is_empty() {
+        if reasons && !uuids.is_empty() {
             let given: HashSet<&str> = uuids.into_iter().collect();
             visit_settle_records(&tx, |record| {
                 let body = &record["body"];
@@ -639,7 +660,7 @@ impl Store {
     pub fn ledger_section(
         &self,
         node: &NodeLink,
-        requirements: &[String],
+        requirements: &[RequirementKey],
     ) -> Result<Option<String>, EntryError> {
         let tx = self.conn.unchecked_transaction()?;
         crate::store::check_mail_schema(&tx)?;
@@ -650,10 +671,11 @@ impl Store {
         let mut by = std::collections::HashMap::new();
         let mut upto = 0;
         {
-            // The last transition into each entry's state: one that
-            // changed it, or opened it.
+            // A fresh verdict can keep the state while changing the terms.
+            // A later attestation still leaves the reviewer as its author.
             let mut stmt = tx.prepare(
-                "SELECT seq, entry_id, actor, note, from_state, to_state FROM entry_events
+                "SELECT seq, entry_id, actor, note, from_state IS NOT to_state
+                        OR op IN ('req', 'review.receipt') FROM entry_events
                  WHERE node_uuid = ?1 ORDER BY seq",
             )?;
             let rows = stmt.query_map(params![node.uuid], |r| {
@@ -662,25 +684,22 @@ impl Store {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, String>(5)?,
+                    r.get::<_, bool>(4)?,
                 ))
             })?;
             for row in rows {
-                let (seq, id, actor, note, from, to) = row?;
+                let (seq, id, actor, note, disposition) = row?;
                 upto = upto.max(ms(seq));
-                if from.as_deref() != Some(to.as_str()) {
+                if disposition {
                     by.insert(id, LedgerBy { by: actor, note });
                 }
             }
         }
-        Ok(Some(render_ledger_section(
-            &node.id,
-            upto,
-            &entries,
-            &by,
-            requirements,
-        )))
+        let ids: Vec<_> = requirements.iter().map(|r| r.id.clone()).collect();
+        let section = render_section(&node.id, upto, &entries, &by, &ids, |e| {
+            e.historical_status(requirements)
+        });
+        Ok(Some(section))
     }
 
     /// A node's open entries, counted.
@@ -880,7 +899,11 @@ impl Store {
     /// index. An older store without the index answers with a full scan;
     /// only a writable open installs the index.
     pub fn ledger_reads(&self) -> Result<LedgerReads, EntryError> {
-        let tx = self.conn.unchecked_transaction()?;
+        Self::read_ledger(&self.conn)
+    }
+
+    pub(super) fn read_ledger(conn: &Connection) -> Result<LedgerReads, EntryError> {
+        let tx = conn.unchecked_transaction()?;
         crate::store::check_mail_schema(&tx)?;
         let mut reads = LedgerReads::default();
         {
@@ -924,7 +947,7 @@ impl Store {
     pub fn entry_gate(
         &self,
         node_uuid: &str,
-        requirements: &[String],
+        requirements: &[RequirementKey],
         at: &str,
         env: &dyn Env,
     ) -> Result<Gate, EntryError> {
@@ -937,7 +960,7 @@ impl Store {
     pub fn entry_gate_from(
         &self,
         node_uuid: &str,
-        requirements: &[String],
+        requirements: &[RequirementKey],
         at: &str,
         env: &dyn Env,
         starts: Starts,

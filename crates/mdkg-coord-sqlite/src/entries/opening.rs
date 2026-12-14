@@ -351,7 +351,7 @@ pub(crate) fn open_review_from_mail_in(
     now_ms: u64,
     anchored: Option<&str>,
     tasks: &BTreeSet<String>,
-    kind: RoundKind,
+    kind: RoundKind<'_>,
     predecessor: Option<&str>,
     env: &dyn Env,
 ) -> Result<Option<Changed>, EntryError> {
@@ -387,7 +387,7 @@ pub(crate) fn open_review_from_mail_in(
             None
         }
         RoundKind::Graph => None,
-        RoundKind::Verify => Some(check_verify(tx, node, range, env)?),
+        RoundKind::Verify | RoundKind::ScopedVerify(_) => Some(check_verify(tx, node, range, env)?),
     };
     let op = Op {
         node: None,
@@ -415,6 +415,13 @@ pub(crate) fn open_review_from_mail_in(
     extra.insert("reviewers".into(), json!(reviewers));
     extra.insert("completed".into(), json!([]));
     extra.insert("request".into(), message_id.into());
+    if let Some(keys) = env.round_requirements() {
+        let terms: Map<_, _> = keys
+            .iter()
+            .map(|k| (k.id.clone(), Value::from(k.digest.clone())))
+            .collect();
+        extra.insert("requirement_digests".into(), terms.into());
+    }
     // The nodes its range's commits name on a `Task:` line, fixed with
     // the range.
     extra.insert("tasks".into(), json!(tasks));
@@ -425,6 +432,9 @@ pub(crate) fn open_review_from_mail_in(
     // as before.
     if let Some(verify) = verify {
         extra.insert("verify".into(), verify);
+    }
+    if let RoundKind::ScopedVerify(findings) = kind {
+        extra.insert("scope".into(), json!(findings));
     }
     // The routing designation, judged now from the graph's committed
     // config and kept with the round: never from the message.

@@ -224,20 +224,214 @@ fn refused_untouched(options: OpenOptions, code: Option<Code>) {
     assert!(!c.pending(), "upgraded outside a call");
 }
 
-/// A host's own operation: `coordination.status`'s row, running [`probe`].
+/// A host's own operations, each running [`probe`]: `coordination.status`'s
+/// row, and a report that opens its store in its handler
+/// (`session.orient`'s row).
 static PROBE_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
     std::sync::LazyLock::new(|| {
-        Box::leak(Box::new([mdkg_api::OpSpec {
-            name: "test.probe",
-            handler: Some(mdkg_api::op!(probe)),
-            ..*mdkg_api::find("coordination.status").expect("status op")
-        }]))
+        Box::leak(Box::new([
+            mdkg_api::OpSpec {
+                name: "test.probe",
+                handler: Some(mdkg_api::op!(probe)),
+                ..*mdkg_api::find("coordination.status").expect("status op")
+            },
+            mdkg_api::OpSpec {
+                name: "test.report_probe",
+                handler: Some(mdkg_api::op!(probe)),
+                ..*mdkg_api::find("session.orient").expect("orient op")
+            },
+        ]))
     });
 
 /// [`probe`]'s row, registered as a host registers its launcher's operations:
 /// `Call::run` runs only a registry row.
 fn probe_op() -> &'static mdkg_api::OpSpec {
     &PROBE_OPS[0]
+}
+
+/// [`probe`]'s report row, whose store opening is its handler's.
+fn report_probe_op() -> &'static mdkg_api::OpSpec {
+    let op = &PROBE_OPS[1];
+    assert_eq!(op.kind, mdkg_ops::Kind::Read, "a report");
+    assert_eq!(
+        op.store_opening,
+        mdkg_ops::registry::StoreOpening::Handler,
+        "its handler opens the store"
+    );
+    op
+}
+
+/// The graph opened for `op` under `upgrade`, or its refusal.
+fn open_for(
+    c: &Checkout,
+    upgrade: Upgrade,
+    op: &mdkg_api::OpSpec,
+) -> Result<mdkg_api::Graph, mdkg_api::GraphError> {
+    kernel().open_for(
+        &c.0,
+        OpenOptions::default().upgrade(upgrade),
+        op,
+        &mdkg_api::CallInputs::default(),
+    )
+}
+
+/// The policies that upgrade an older store for a writer: the CLI's own
+/// (an unmanaged store) and an explicit allow.
+const UPGRADING: [Upgrade; 2] = [Upgrade::Standalone, Upgrade::Allow];
+
+/// A report never upgrades an older store, even when the host explicitly
+/// allows upgrades. The initial check returns `coord.store_upgrade_needed`
+/// and names a writing command. The handler also fails to open the store.
+/// The store and its side files remain byte for byte unchanged.
+#[test]
+fn a_report_refuses_an_older_store_unchanged_whatever_its_policy() {
+    for upgrade in UPGRADING {
+        let c = Checkout::new();
+        c.behind();
+        let before = c.files();
+        let health = mdkg_api::find("msg.health").expect("msg.health");
+        let Err(refused) = open_for(&c, upgrade, health) else {
+            panic!("{upgrade:?}: msg health opened an older store");
+        };
+        assert_eq!(
+            refused.diagnostic.code,
+            Code::CoordStoreUpgradeNeeded,
+            "{upgrade:?}: {refused:?}"
+        );
+        let hint = refused.diagnostic.hint.as_deref().unwrap_or_default();
+        assert!(hint.contains("writing command"), "{upgrade:?}: {hint}");
+        assert_eq!(c.files(), before, "{upgrade:?}: msg health left it");
+        assert!(c.pending(), "{upgrade:?}: still the older store");
+
+        // A report whose handler opens the store: the graph opens (the
+        // handler checks its request first), and its store opens refuse.
+        let graph = open_for(&c, upgrade, report_probe_op()).expect("a handler's opening");
+        let call = graph
+            .call(Caller {
+                actor: Some("tester".into()),
+                ..Caller::this_process()
+            })
+            .expect("call");
+        let opened = call.run_as::<_, Value>(report_probe_op().name, json!({}));
+        assert_eq!(opened.failure, None, "{:?}", opened.diagnostics);
+        let opened = opened.data.expect("data");
+        for opener in ["open_for_repo", "open_for"] {
+            assert_eq!(opened[opener], false, "{upgrade:?}: {opener} upgraded");
+        }
+        assert_eq!(c.files(), before, "{upgrade:?}: the handler left it");
+        assert!(c.pending(), "{upgrade:?}: still the older store");
+    }
+}
+
+/// A failed authorization check leaves the store unchanged. Even with
+/// upgrades allowed, `msg health` refuses an older store before opening
+/// it for writing. On a cold current store, the actor check rejects an
+/// actor nobody reports to without creating side files.
+#[test]
+fn a_refused_reader_leaves_the_store_unchanged() {
+    let health = mdkg_api::find("msg.health").expect("msg.health");
+    let read = |graph: mdkg_api::Graph| {
+        let call = graph
+            .call(Caller {
+                actor: Some("tester".into()),
+                ..Caller::this_process()
+            })
+            .expect("call");
+        run(&call, health.name, json!({}))
+    };
+    let c = Checkout::new();
+    c.behind();
+    let before = c.files();
+    let Err(refused) = open_for(&c, Upgrade::Allow, health) else {
+        panic!("msg health opened an older store");
+    };
+    assert_eq!(refused.diagnostic.code, Code::CoordStoreUpgradeNeeded);
+    assert_eq!(c.files(), before, "the older store, left as it was");
+    assert!(c.pending(), "still the older store");
+
+    let c = Checkout::new();
+    let side = |end: &str| std::path::PathBuf::from(format!("{}{end}", c.store().display()));
+    assert!(
+        !side("-wal").exists() && !side("-shm").exists(),
+        "a cold store"
+    );
+    let before = c.files();
+    let report = read(open_for(&c, Upgrade::Allow, health).expect("a current store"));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Code::ApiActorNotAllowed),
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(c.files(), before, "the current store, left as it was");
+}
+
+/// `msg pending` and `channel list` authorize their actor before opening
+/// the store, since opening it can create it. Refused,
+/// each leaves a missing store missing and a cold current store with no
+/// side file: `msg pending` for a person `$MDKG_ACTOR` doesn't name
+/// (`msg.human_actor`), `channel list` for any person, who isn't an agent.
+#[test]
+fn a_refused_pending_or_channel_list_leaves_the_store_unchanged() {
+    let refused = [
+        ("msg.pending", "human:bob", Code::MsgHumanActor),
+        ("channel.list", "human:bob", Code::MsgHumanActor),
+    ];
+    for (name, actor, code) in refused {
+        let op = mdkg_api::find(name).expect(name);
+        for missing in [false, true] {
+            let c = Checkout::new();
+            if missing {
+                for end in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{}{end}", c.store().display()));
+                }
+            }
+            let side = |end: &str| PathBuf::from(format!("{}{end}", c.store().display()));
+            assert!(!side("-wal").exists() && !side("-shm").exists(), "cold");
+            let before = c.files();
+            let graph = open_for(&c, Upgrade::Allow, op).expect("the graph opens");
+            let call = graph
+                .call_as(
+                    Caller {
+                        actor: Some("alice".into()),
+                        ..Caller::this_process()
+                    },
+                    Some(actor.into()),
+                )
+                .expect("call");
+            let report = run(&call, op.name, json!({}));
+            assert!(report.failure.is_some(), "{name} ran: {report:?}");
+            assert!(
+                report.diagnostics.iter().any(|d| d.code == code),
+                "{name}: {:?}",
+                report.diagnostics
+            );
+            assert_eq!(c.store().exists(), !missing, "{name}, missing {missing}");
+            assert_eq!(
+                c.files(),
+                before,
+                "{name}, missing {missing}: left as it was"
+            );
+        }
+    }
+}
+
+/// A writer upgrades an older store under both the CLI's own policy
+/// and an explicit allow.
+#[test]
+fn a_writer_still_upgrades_an_older_store() {
+    for upgrade in UPGRADING {
+        let c = Checkout::new();
+        c.behind();
+        let claim = mdkg_api::find("lease.claim").expect("lease.claim");
+        assert_eq!(claim.kind, mdkg_ops::Kind::Write);
+        if let Err(e) = open_for(&c, upgrade, claim) {
+            panic!("{upgrade:?}: a writer's open refused: {e:?}");
+        }
+        assert!(!c.pending(), "{upgrade:?}: upgraded");
+    }
 }
 
 /// A kernel that registers [`probe_op`].

@@ -5,7 +5,9 @@
 //! checkout mode and on a graph ref, over the CLI and MCP; `config set`,
 //! and on a graph ref `new` and `done`, likewise. A `/dev/null` global
 //! names no global file, so it's refused even with `$HOME`'s identity
-//! there (`graph.identity_unset`), as is an identity missing a field. On
+//! there (`graph.identity_unset`), as is an identity missing a field.
+//! `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` come ahead of every file,
+//! each on its own; `GIT_AUTHOR_*` selects nothing. On
 //! a graph ref, an upstream for the graph branch set only in the global
 //! file refuses an MCP pin as it does the CLI's, and Git config given in
 //! the environment refuses a pin before it writes.
@@ -238,13 +240,22 @@ impl Repo {
     }
 
     fn assert_authored(&self, commit: &str) {
+        self.assert_authored_as(commit, &format!("{NAME} <{EMAIL}>"));
+    }
+
+    /// `commit` authored and committed by `me` (`Name <email>`).
+    fn assert_authored_as(&self, commit: &str, me: &str) {
         let who = self.git(&["log", "-1", "--format=%an <%ae>|%cn <%ce>", commit]);
-        let me = format!("{NAME} <{EMAIL}>");
         assert_eq!(who, format!("{me}|{me}"), "{:?} {commit}", self.source);
     }
 
     /// Runs `args`, which must commit on the graph's tip as the user.
     fn commits(&self, args: &[&str], vars: &[(&str, &str)]) -> Value {
+        self.commits_as(args, vars, &format!("{NAME} <{EMAIL}>"))
+    }
+
+    /// Runs `args`, which must commit on the graph's tip as `me`.
+    fn commits_as(&self, args: &[&str], vars: &[(&str, &str)], me: &str) -> Value {
         let before = self.tip();
         let out = self.ok(args, vars);
         assert_ne!(
@@ -253,7 +264,7 @@ impl Repo {
             "{:?} {args:?} committed nothing: {out}",
             self.source
         );
-        self.assert_committed_by_user();
+        self.assert_authored_as(&self.tip(), me);
         out
     }
 
@@ -427,6 +438,81 @@ fn a_dev_null_global_is_refused_whatever_home_holds() {
             &strs(&pin(A, None, &["--permanent"])),
             &[("GIT_CONFIG_GLOBAL", "/dev/null")],
             "graph.identity_unset",
+        );
+    }
+}
+
+/// The caller's `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` come ahead
+/// of every config file, each on its own, as for `git`: with a `/dev/null`
+/// global and no other identity they alone commit, and one without the
+/// other is refused. Explicit empty overrides refuse without falling back
+/// to config; `GIT_AUTHOR_*` names git's author, not its committer, and
+/// `EMAIL` is ignored (`useConfigOnly`), so neither selects an identity.
+#[test]
+fn the_environment_committer_comes_ahead_of_the_config() {
+    const ENV_NAME: &str = "Env Committer";
+    const ENV_EMAIL: &str = "env@example.invalid";
+    let author = [
+        ("GIT_AUTHOR_NAME", "Env Author"),
+        ("GIT_AUTHOR_EMAIL", "author@example.invalid"),
+    ];
+    for graph_ref in [false, true] {
+        let r = Repo::new(Source::Global, graph_ref);
+        let hidden = ("GIT_CONFIG_GLOBAL", "/dev/null");
+        for vars in [
+            &[hidden, author[0], author[1]][..],
+            &[hidden, ("GIT_COMMITTER_NAME", ENV_NAME)][..],
+            &[hidden, ("GIT_COMMITTER_EMAIL", ENV_EMAIL)][..],
+            &[
+                hidden,
+                ("GIT_COMMITTER_NAME", ""),
+                ("GIT_COMMITTER_EMAIL", ENV_EMAIL),
+            ][..],
+            &[
+                hidden,
+                ("GIT_COMMITTER_NAME", " ,:;<> "),
+                ("GIT_COMMITTER_EMAIL", ENV_EMAIL),
+            ][..],
+            &[("GIT_COMMITTER_EMAIL", "")][..],
+            &[
+                hidden,
+                ("GIT_COMMITTER_NAME", ENV_NAME),
+                ("EMAIL", ENV_EMAIL),
+            ][..],
+        ] {
+            r.refused(
+                &strs(&pin(A, None, &["--permanent"])),
+                vars,
+                "graph.identity_unset",
+            );
+        }
+        r.commits_as(
+            &strs(&pin(A, None, &["--permanent"])),
+            &[
+                hidden,
+                ("GIT_COMMITTER_NAME", ENV_NAME),
+                ("GIT_COMMITTER_EMAIL", ENV_EMAIL),
+            ],
+            &format!("{ENV_NAME} <{ENV_EMAIL}>"),
+        );
+        r.commits_as(
+            &strs(&pin(A, Some("tag:jr"), &["--permanent"])),
+            &[
+                hidden,
+                ("GIT_COMMITTER_NAME", "Pat Example Jr."),
+                ("GIT_COMMITTER_EMAIL", ENV_EMAIL),
+            ],
+            &format!("Pat Example Jr. <{ENV_EMAIL}>"),
+        );
+        r.commits_as(
+            &strs(&pin(B, None, &["--permanent"])),
+            &[("GIT_COMMITTER_NAME", ENV_NAME), author[0], author[1]],
+            &format!("{ENV_NAME} <{EMAIL}>"),
+        );
+        r.commits_as(
+            &strs(&pin(C, None, &["--permanent"])),
+            &[("GIT_COMMITTER_EMAIL", ENV_EMAIL)],
+            &format!("{NAME} <{ENV_EMAIL}>"),
         );
     }
 }

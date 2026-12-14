@@ -99,7 +99,7 @@ pub(super) struct RetakeLock {
 
 /// Proof that every lock the ref transaction held is held now: the
 /// transaction itself before it commits, or each of its locks taken again
-/// after a failed commit. The one rule (KCOMMITGAPS F1, F2): after the
+/// after a failed commit. The one rule: after the
 /// appends, nothing changes a reflog or a reflog folder (a line taken back,
 /// a created log removed, a replaced folder put back or its saved copy
 /// deleted) except under it; without it every log is only disarmed, left

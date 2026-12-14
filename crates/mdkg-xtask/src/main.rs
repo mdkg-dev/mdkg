@@ -107,9 +107,9 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
     },
-    /// Rewrite, in the export of COMMIT that OUT holds, the files whose
-    /// content the export changes: the script-files baseline's rows for
-    /// paths not shipped, and conformance/passing.txt's dropped cases.
+    /// Remove script-files rows from OUT only for regular files classified
+    /// as scripts at COMMIT and excluded by its policy. Keep missing paths
+    /// and non-scripts. Remove dropped cases from conformance/passing.txt.
     ExportProject {
         /// The exported commit, a full id.
         #[arg(long, value_name = "COMMIT")]
@@ -129,6 +129,11 @@ enum Command {
         /// Optional private rules file (e.g. scripts/export-private-rules.toml).
         #[arg(long, value_name = "FILE")]
         rules: Option<PathBuf>,
+        /// A wave's receipt for OUT: this checkout must be exactly the
+        /// receipt's head and OUT the tree it hashed, before the scan and
+        /// after (refusals exit 10-18 as `check --ci-env`'s).
+        #[arg(long, value_name = "FILE")]
+        receipt: Option<PathBuf>,
         /// The written export folder to check.
         #[arg(value_name = "OUT")]
         out: PathBuf,
@@ -283,15 +288,51 @@ fn probe_timeout_is_validated_at_every_cli_entry_point() {
 }
 
 fn export_check_command(
+    root: &std::path::Path,
     rules: Option<&std::path::Path>,
+    receipt: Option<&std::path::Path>,
     out: &std::path::Path,
-) -> Result<(), String> {
-    let loaded = match rules {
-        Some(path) => Some(leaks::load(path).map_err(|e| e.to_string())?.0),
-        None => None,
-    };
-    mdkg_xtask::export::scan::check_with_rules(out, loaded.as_ref())?;
-    println!("export-check: passed ({})", out.display());
+) -> Result<(), Failure> {
+    match receipt {
+        Some(receipt) => {
+            let args = ci_env::receipted::Args { dir: out, receipt };
+            let checked = ci_env::receipted::run_with_head(
+                root,
+                &args,
+                &|name| std::env::var_os(name),
+                |head, verified_dir| {
+                    let loaded = match rules {
+                        Some(path) => Some(
+                            ci_env::receipted::load_rules(root, head, path)
+                                .map_err(|e| e.to_string())?,
+                        ),
+                        None => None,
+                    };
+                    mdkg_xtask::export::scan::check_with_rules(verified_dir, loaded.as_ref())
+                },
+            )?;
+            println!(
+                "export-check: passed ({} at {}, {} files, digest {})",
+                out.display(),
+                checked.head,
+                checked.digested.files,
+                checked.digested.hex
+            );
+        }
+        None => {
+            let loaded = match rules {
+                Some(path) => Some(
+                    leaks::load(path)
+                        .map_err(|e| Failure::Gate(e.to_string()))?
+                        .0,
+                ),
+                None => None,
+            };
+            mdkg_xtask::export::scan::check_with_rules(out, loaded.as_ref())
+                .map_err(Failure::Gate)?;
+            println!("export-check: passed ({})", out.display());
+        }
+    }
     Ok(())
 }
 
@@ -435,9 +476,11 @@ fn main() -> ExitCode {
                 &rev,
                 &out,
             )),
-            Command::ExportCheck { rules, out } => {
-                gate(export_check_command(rules.as_deref(), &out))
-            }
+            Command::ExportCheck {
+                rules,
+                receipt,
+                out,
+            } => export_check_command(&root, rules.as_deref(), receipt.as_deref(), &out),
             Command::Leaks(args) => leaks_command(&root, args),
             Command::ReleaseGate { command } => gate_command(&root, command),
         });

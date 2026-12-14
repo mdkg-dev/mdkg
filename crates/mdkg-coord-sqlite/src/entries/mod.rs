@@ -36,6 +36,7 @@ use rounds::{VERIFY_BASE, VERIFY_GRAPH, VERIFY_HEAD, VERIFY_NO_CLOSED, VERIFY_OP
 use rows::lease_on;
 
 mod apply;
+pub mod batch;
 pub mod close;
 mod fixes;
 pub mod gate;
@@ -51,6 +52,7 @@ mod rules;
 pub mod section;
 pub mod settle;
 mod store_api;
+pub use batch::{GateBatch, GateQuery, LandingBatch, LandingQuery};
 pub use store_api::FixPreflight;
 #[cfg(test)]
 mod tests;
@@ -262,11 +264,19 @@ pub enum EntryError {
     NoNode,
     /// A node handle that doesn't resolve.
     NodeNotFound(String),
+    /// Resolving the graph failed before a requirement could be judged.
+    Graph(mdkg_format::Code, String),
     /// The entry's state doesn't allow this op.
     BadTransition {
         entry: String,
         state: String,
         op: String,
+    },
+    /// The op cites evidence for an earlier or unbound requirement.
+    StaleRequirement {
+        entry: String,
+        state: String,
+        op: &'static str,
     },
     /// The actor's class may not make this op.
     NotAllowed {
@@ -369,6 +379,10 @@ pub enum EntryError {
         node: String,
         why: &'static str,
     },
+    ReopenOutOfScope {
+        entry: String,
+        round: String,
+    },
     /// A review round that can't be withdrawn (`review.withdraw`): not a
     /// routing request's round, no longer untaken, or a successor that
     /// doesn't match it; `why` says which, in fixed words.
@@ -433,7 +447,9 @@ impl EntryError {
             Self::NotFound(_) => "entry.not_found",
             Self::NoNode => "entry.no_node",
             Self::NodeNotFound(_) => "node.not_found",
+            Self::Graph(code, _) => code.as_str(),
             Self::BadTransition { .. }
+            | Self::StaleRequirement { .. }
             | Self::FixBeforeVerdict { .. }
             | Self::FixBeforeReview { .. }
             | Self::RepointRefused(_) => "entry.bad_transition",
@@ -451,6 +467,7 @@ impl EntryError {
             Self::Git(_) => "entry.git",
             Self::RoundCap { .. } => "entry.round_cap",
             Self::VerifyRefused { .. } => "entry.verify_refused",
+            Self::ReopenOutOfScope { .. } => "entry.reopen_out_of_scope",
             Self::NotWithdrawable { .. } => "entry.not_withdrawable",
             Self::RoundWithdrawn { .. } => "entry.round_withdrawn",
         })
@@ -467,6 +484,9 @@ impl EntryError {
             | Self::VerdictUnbacked { entry } => json!({"entry": entry}),
             Self::NodeNotFound(node) => json!({"node": node}),
             Self::BadTransition { entry, state, op } => {
+                json!({"entry": entry, "state": state, "op": op})
+            }
+            Self::StaleRequirement { entry, state, op } => {
                 json!({"entry": entry, "state": state, "op": op})
             }
             Self::NotAllowed { class, op } => json!({"class": class.as_str(), "op": op}),
@@ -510,6 +530,7 @@ impl EntryError {
                 "allowed": cap + overrides,
             }),
             Self::VerifyRefused { node, why } => json!({"node": node, "why": why}),
+            Self::ReopenOutOfScope { entry, round } => json!({"entry": entry, "round": round}),
             Self::NotWithdrawable { entry, why } => json!({"entry": entry, "why": why}),
             Self::RoundWithdrawn { entry, successor } => {
                 json!({"entry": entry, "successor_request": successor})
@@ -526,6 +547,7 @@ impl EntryError {
                 "to_tree": r.trees.as_ref().map(|t| &t.1),
             }),
             Self::Store(_)
+            | Self::Graph(..)
             | Self::NoNode
             | Self::Git(_)
             | Self::Unclassed(_)
@@ -589,8 +611,23 @@ impl std::fmt::Display for EntryError {
             Self::NotFound(entry) => write!(f, "no entry {entry}"),
             Self::NoNode => f.write_str("the entry names no node, and none is implied"),
             Self::NodeNotFound(node) => write!(f, "no node {node}"),
+            Self::Graph(_, why) => f.write_str(why),
             Self::BadTransition { entry, state, op } => {
                 write!(f, "{entry} is {state}; `{op}` doesn't apply to it")
+            }
+            Self::StaleRequirement { entry, state, op } => {
+                if state == "duplicate" {
+                    return write!(f, "cannot apply {op} to duplicate requirement {entry}");
+                }
+                write!(f, "cannot apply {op} to {entry}. {STALE_REQUIREMENT}")?;
+                f.write_str(match *op {
+                    "review.receipt" => " Request a new review and send a new receipt.",
+                    "review.verdict" => {
+                        " Request review of the new terms and update the verdict text."
+                    }
+                    "req" => " Review the terms and update the disposition text.",
+                    _ => "",
+                })
             }
             Self::NotAllowed { class, op } | Self::NotAllowedOnNode { class, op, .. } => {
                 write!(f, "a {class} may not `{op}`")
@@ -685,14 +722,19 @@ impl std::fmt::Display for EntryError {
                 "{node}'s review request is marked verify, but {}",
                 match *why {
                     VERIFY_NO_CLOSED => "the node has no closed code round to verify after",
-                    VERIFY_OPEN =>
-                        "its latest round isn't closed: a verify round follows a closed final round",
+                    VERIFY_OPEN => {
+                        "its latest round isn't closed, or an earlier one of any kind isn't: \
+                         a verify round follows once every round on the node is closed"
+                    }
                     VERIFY_BASE => "its range doesn't start at a closed round's base",
                     VERIFY_HEAD => "its head doesn't descend from the newest closed round's head",
                     VERIFY_GRAPH => "its range is a graph (design) range, which no cap counts",
                     other => other,
                 }
             ),
+            Self::ReopenOutOfScope { entry, round } => {
+                write!(f, "{entry} is outside verify round {round}'s finding scope")
+            }
             Self::NotWithdrawable { entry, why } => {
                 write!(f, "{entry} can't be withdrawn: {why}")
             }
@@ -801,8 +843,22 @@ pub type RangeCommits = Vec<(String, Vec<String>)>;
 pub type ReflogMoves = Vec<(Option<String>, String)>;
 
 pub trait Env {
+    /// Active terms pinned by a review request before the send transaction.
+    fn round_requirements(&self) -> Option<&[RequirementKey]> {
+        None
+    }
+
     /// The node a handle (an id, a qid or a unique prefix) names.
     fn node(&self, handle: &str) -> Result<NodeLink, EntryError>;
+    /// Active terms on the op's graph. An empty digest marks a duplicate
+    /// active id. A missing requirement has no digest.
+    fn requirement_digest(
+        &self,
+        _node: &NodeLink,
+        _req: &str,
+    ) -> Result<Option<String>, EntryError> {
+        Ok(None)
+    }
     /// The full SHA a full or uniquely abbreviated one names;
     /// [`EntryError::UnknownCommit`] when there's none.
     fn commit(&self, sha: &str) -> Result<String, EntryError>;
@@ -1092,6 +1148,23 @@ impl Anchor {
     }
 }
 
+pub const STALE_REQUIREMENT: &str = "The recorded disposition is unbound or covers different \
+                                     requirement terms. Record a fresh disposition.";
+
+/// An active body requirement. Empty digests mark duplicate ids and never match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequirementKey {
+    pub id: String,
+    pub digest: String,
+}
+
+impl RequirementKey {
+    pub fn matches(&self, e: &Entry) -> bool {
+        let same_id = e.kind == Kind::Req && e.id == self.id;
+        same_id && !self.digest.is_empty() && e.requirement_digest() == Some(self.digest.as_str())
+    }
+}
+
 /// A requirement's state, as a `req` op sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReqState {
@@ -1358,7 +1431,39 @@ impl Entry {
         if let Some(declared) = self.data.get("fix_declared_paths") {
             snapshot["fix_declared_paths"] = declared.clone();
         }
+        for key in ["requirement_digest", "requirement_digests"] {
+            if let Some(digest) = self.data.get(key) {
+                snapshot[key] = digest.clone();
+            }
+        }
         snapshot
+    }
+
+    /// The terms this requirement entry records, absent on legacy rows.
+    pub fn requirement_digest(&self) -> Option<&str> {
+        self.get_str("requirement_digest")
+    }
+
+    /// Historical rows are retained in the audit but never settle active terms.
+    pub(super) fn historical_status(&self, keys: &[RequirementKey]) -> Option<&'static str> {
+        if self.kind != Kind::Req {
+            return None;
+        }
+        match keys.iter().find(|key| key.id == self.id) {
+            None => Some("retired"),
+            Some(key) if !key.matches(self) => Some("stale"),
+            Some(_) => None,
+        }
+    }
+
+    /// Graph bindings are internal to the ledger and its audit log.
+    pub fn public_data(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.data.iter().filter(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "node" | "requirement_digest" | "requirement_digests"
+            )
+        })
     }
 
     /// The whole entry for a read: identity, classification, content,
@@ -1374,10 +1479,8 @@ impl Entry {
         out.insert("blocking".into(), self.blocking.into());
         out.insert("title".into(), self.title.clone().into());
         out.insert("text".into(), self.text.clone().into());
-        for (k, v) in &self.data {
-            if k != "node" {
-                out.insert(k.clone(), v.clone());
-            }
+        for (k, v) in self.public_data() {
+            out.insert(k.clone(), v.clone());
         }
         out.insert("opened_ms".into(), self.opened_ms.into());
         out.insert("updated_ms".into(), self.updated_ms.into());

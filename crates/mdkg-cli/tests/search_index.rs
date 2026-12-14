@@ -455,6 +455,57 @@ fn packs_fit_the_budget() {
 }
 
 #[test]
+fn turn_pack_keeps_each_contract_section_within_two_kib() {
+    let r = repo("turn-pack");
+    let body = format!(
+        "# Summary\n\nShip the parser.\n\n## Requirements\n\n- R1: The parser shall read {}.\n\n\
+         ## Out of scope\n\n- Editing.\n\n## Done when\n\n- Tests pass.\n\n## Limits\n\n- Offline.\n\n\
+         ## Friction\n\nSee issue I1.\n\n## Background\n\nLeave this out.\n",
+        "字\u{202e}".repeat(900),
+    );
+    write(
+        &r.0,
+        "task-4.md",
+        &node("task-4", "task", "Parser", &[], &body),
+    );
+    let args = ["pack", "task-4", "--profile", "turn"];
+    let data = &ok(&r.0, &args)["data"];
+    assert_eq!(data["profile"], "turn");
+    assert_eq!(data["nodes"][0]["cut"], true);
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(&r.0)
+        .args(args)
+        .output()
+        .expect("pack");
+    assert!(out.status.success(), "{out:?}");
+    let markdown = String::from_utf8(out.stdout).expect("markdown");
+    assert_eq!(data["markdown"], markdown);
+    assert!(markdown.len() <= 2048);
+    for text in [
+        "Ship the parser.",
+        "R1: The parser shall",
+        "Editing.",
+        "Tests pass.",
+        "Offline.",
+        "See issue I1.",
+    ] {
+        assert!(markdown.contains(text), "missing {text}");
+    }
+    assert!(!markdown.contains("Leave this out."));
+    let short = body.replace(&"字\u{202e}".repeat(900), "JSON");
+    write(
+        &r.0,
+        "task-4.md",
+        &node("task-4", "task", "Parser", &[], &short),
+    );
+    let short = ok(&r.0, &args);
+    let markdown = short["data"]["markdown"].as_str().expect("markdown");
+    assert_eq!(markdown.matches("R1:").count(), 1);
+    assert!(!markdown.contains("Leave this out."));
+}
+
+#[test]
 fn a_common_word_still_scores_above_zero() {
     // BM25 gives a word in most nodes an idf of 1e-6, which three
     // decimals showed as 0.0 for every hit. Six significant digits keep

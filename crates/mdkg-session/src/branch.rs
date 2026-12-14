@@ -271,7 +271,7 @@ pub fn refuse_protected(rule: &BranchRule, branch: &str, full: &str) -> Result<(
 /// [`check_branch`] for a planned worktree, which has no checkout yet: the
 /// branch it will be made on (the pattern's) must be ASCII, unprotected,
 /// in a repository that stores refs as files, and checked out in no other
-/// worktree, where `git worktree add` would refuse it (review of b9bc3d0).
+/// worktree, where `git worktree add` would refuse it.
 pub fn check_planned_branch(rule: &BranchRule) -> Result<String, RunError> {
     let refuse = |why: String| RunError::usage(CODE_BRANCH, why);
     let branch = rule.own.clone();

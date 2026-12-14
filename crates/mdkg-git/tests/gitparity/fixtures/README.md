@@ -90,8 +90,8 @@ returned by Git so history can replay both ref and object lookups.
 Copy the resulting `batch.tsv` into this directory and rerun the suite
 with an empty `PATH`.
 
-The `status::walk::walk` rows were recorded as `status::unlisted`, the loop
-the walker replaced (task 1a04), which asked git the same question. The
+The `status::walk::walk` rows were recorded under `status::unlisted`,
+the previous loop that asked Git for untracked and ignored paths. The
 unborn repository's rows were recorded on
 2026-11-25 with Git 2.50.1 (Apple Git-155), once `tracked` answered an
 unborn HEAD in process. Set `MDKG_GITPARITY_RECORD` to a fresh

@@ -423,7 +423,7 @@ fn claims_release_and_renew_go_through_the_authority() {
 
 #[test]
 fn an_authority_lease_id_is_never_read_as_a_title() {
-    // Codex, 4925bd9: `release` takes node handles (RC1 audit U1), but a
+    // `release` takes node handles, but a
     // name shaped like a lease id goes to the authority as that id, even
     // when a node's title contains it.
     let s = Setup::new();
@@ -878,7 +878,7 @@ fn local_notes_ride_along() {
     );
 }
 
-/// Round 2 of 1af426f: nothing the authority leaves behind keeps running,
+/// Nothing the authority leaves behind keeps running,
 /// and a program inside the repository is refused however it's reached.
 #[test]
 fn the_authority_leaves_nothing_behind_and_lives_outside() {
@@ -1489,7 +1489,7 @@ fn format_writes_only_what_the_authority_says_you_hold() {
     assert_eq!(fs::read_to_string(&file).expect("read"), text, "{out}");
 }
 
-/// Review round 1 of audit-core: through a host, an edit asks `holds` with
+/// Through a host, an edit asks `holds` with
 /// the node, so a lease taken on the new name before the move (or a
 /// folder) doesn't cover a node another actor holds; the host's refusal
 /// names its holder as data; and no id is squatted on a path that isn't
@@ -1583,7 +1583,7 @@ fn a_host_guards_edits_of_a_renamed_node() {
     );
 }
 
-/// Review round 1 of audit-core: a second graph in the repository leases
+/// A second graph in the repository leases
 /// its nodes through the same host, keyed in its own graph.
 #[test]
 fn a_subfolder_graph_claims_through_the_host() {
@@ -1638,7 +1638,7 @@ fn a_subfolder_graph_claims_through_the_host() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// Review round 3 of audit-core: through a host, a workspace that's also a
+/// Through a host, a workspace that's also a
 /// graph of its own leases its nodes by their workspace id, and a second
 /// actor is held off.
 #[test]
@@ -1685,7 +1685,7 @@ fn a_workspace_that_is_a_graph_claims_through_the_host() {
     assert_eq!(code, 5, "{out}");
 }
 
-/// Review round 4 of audit-core: through a host, a new node whose id
+/// Through a host, a new node whose id
 /// repeats in another workspace is another node, so it's granted; a node
 /// moved within its own node folder is still refused.
 #[test]

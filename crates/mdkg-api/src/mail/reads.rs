@@ -240,6 +240,21 @@ fn reading_store(call: &Call, no_mark: bool) -> Result<(Store, Option<Diagnostic
     }
 }
 
+/// Reports need no writer, even for initialization. Keep the explicit
+/// read-only policy's diagnostic when the store is missing.
+fn report_store<T>(
+    call: &Call,
+    mut read: impl FnMut(&mut Store) -> Result<T, GraphError>,
+) -> Result<Option<T>, GraphError> {
+    match call.with_read_only_store(&mut read)? {
+        None if mdkg_coord_sqlite::store_writes_forbidden() => {
+            let (mut store, _) = pure_store(call)?;
+            read(&mut store).map(Some)
+        }
+        data => Ok(data),
+    }
+}
+
 /// The committed `.mdkg/config.json` the mail settings come from: the
 /// authority `config show` reports, never a working-tree file; `null`,
 /// keeping every default, while the checkout commits no graph yet.
@@ -631,21 +646,22 @@ pub(crate) fn pending(call: &Call, req: &PendingRequest) -> Report<PendingData> 
         if !(1..=1000).contains(&limit) {
             return Err(usage(Code::UsageInvalidArguments, "`limit` is 1 to 1000"));
         }
-        let (mut store, warning) = pure_store(call)?;
         let mailbox = actor::mcp_mailbox(call);
         let actor = actor::reader(call, mailbox)?;
+        let after = req.after.unwrap_or(0);
+        let limit = usize::try_from(limit).unwrap_or(1000);
         let clock = || call.now_ms();
-        pending_in(
-            &mut store,
-            &actor,
-            mailbox,
-            req.after.unwrap_or(0),
-            usize::try_from(limit).unwrap_or(1000),
-            &clock,
-        )
-        .map(|data| (data, warning))
+        let data = report_store(call, |store| {
+            pending_in(store, &actor, mailbox, after, limit, &clock)
+        })?;
+        Ok(data.unwrap_or_else(|| PendingData {
+            mailboxes: vec![actor],
+            messages: Vec::new(),
+            cursor: after,
+            more: false,
+        }))
     };
-    warned(read())
+    report(read())
 }
 
 /// The unanswered mail `actor` reads (`msg pending`): up to `limit`
@@ -713,15 +729,30 @@ pub(crate) fn digest(call: &Call, req: &DigestRequest) -> Report<DigestData> {
             return Err(usage(Code::UsageInvalidArguments, "`budget` is 1 or more"));
         }
         let mailbox = actor::selected_mailbox(call, req.mailbox.as_deref())?;
-        let (mut store, warning) = pure_store(call)?;
         let agent = actor::reader(call, mailbox)?;
         if let Some(mailbox) = mailbox {
             check_read_mailbox(mailbox)?;
         }
         let clock = || call.now_ms();
-        super::digest(&mut store, agent, mailbox, budget, &clock).map(|data| (data, warning))
+        if let Some(data) = report_store(call, |store| {
+            super::digest(store, agent.clone(), mailbox, budget, &clock)
+        })? {
+            return Ok(data);
+        }
+        mail_list::select_read_mailboxes(vec![agent.clone()], &agent, mailbox)
+            .map_err(mail_error)?;
+        let size = usize::try_from(budget).unwrap_or(usize::MAX);
+        let view = mdkg_session::digest_view::compute(&[], size, usize::MAX)
+            .map_err(|e| usage(Code::UsageInvalidArguments, e))?;
+        Ok(DigestData {
+            mailbox: mailbox.map(str::to_owned),
+            agent,
+            budget,
+            event_cursor: None,
+            view,
+        })
     };
-    warned(read())
+    report(read())
 }
 
 // ------------------------------------------------------------ msg thread
@@ -1190,12 +1221,14 @@ fn health_read(
     }
     let path = call.graph()?.store()?;
     crate::store::unreachable_store(path)?;
-    // Read-only: never created, upgraded or recovered. No store yet means
-    // no leases and no mail.
-    let store = Store::open_read_only(path)
-        .map_err(|e| crate::store::store_error_in(e, Some(call.root())))?;
-    let (reader, access) = health_access(call, store.as_ref())?;
-    drop(store);
+    // Read-only: never created, upgraded or recovered, and a cold store
+    // gets no side files, so a refused reader leaves it as it was. No store
+    // yet means no leases and no mail.
+    let (reader, access) =
+        match call.with_read_only_store(|store| health_access(call, Some(store)))? {
+            Some(found) => found,
+            None => health_access(call, None)?,
+        };
     let agents = super::health::committed_agents(call.root())?;
     let clock = || call.now_ms();
     super::health::read(path, reader, access, agents, &req.agent, unanswered, &clock)
@@ -1309,10 +1342,15 @@ pub struct ChannelListRequest {
 /// unacked counts.
 pub(crate) fn channel_list(call: &Call, req: &ChannelListRequest) -> Report<ChannelListData> {
     let read = || {
-        let mut store = store(call)?;
         let actor = actor::agent(call)?;
         let clock = || call.now_ms();
-        super::channel_list(&mut store, &actor, req.mine, &clock).map(super::channel_list_data)
+        let data = report_store(call, |store| {
+            super::channel_list(store, &actor, req.mine, &clock).map(super::channel_list_data)
+        })?;
+        Ok(data.unwrap_or_else(|| ChannelListData {
+            channels: Vec::new(),
+            event_cursor: None,
+        }))
     };
     report(read())
 }

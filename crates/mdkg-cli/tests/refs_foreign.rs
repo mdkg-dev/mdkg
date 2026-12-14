@@ -608,3 +608,278 @@ fn a_bad_map_is_a_usage_error() {
     assert_eq!(code, 1, "{out}");
     assert_eq!(codes(&out), ["usage.bad_map"], "{out}");
 }
+
+#[test]
+fn dangling_scope_ref_isolated_in_foreign_list_but_strict_in_validate() {
+    let s = Scratch::new();
+    let dangling_local = "task-0192f3a4-0000-7000-8000-0000000000ee";
+    let dangling_other = "task-0192f3a4-0000-7000-8000-0000000000ef";
+    let home = s.repo(
+        "home",
+        Some(HOME_GRAPH),
+        &[
+            (
+                ".mdkg/work/goal.md",
+                node(
+                    GOAL,
+                    &format!(
+                        "scope_refs: [{TASK}, {dangling_local}, {}, {}]\n",
+                        there(THERE),
+                        there(GONE)
+                    ),
+                    "",
+                ),
+            ),
+            (".mdkg/work/task.md", node(TASK, "", "")),
+        ],
+    );
+    // The mapped foreign repo also has its own dangling local scope_ref: it
+    // must still read cleanly as `ok` (never `map_mismatch`).
+    let other_repo = s.repo(
+        "other",
+        Some(OTHER_GRAPH),
+        &[
+            (
+                ".mdkg/work/goal-other.md",
+                node(
+                    "goal-0192f3a4-0000-7000-8000-0000000000b0",
+                    &format!("scope_refs: [{THERE}, {dangling_other}]\n"),
+                    "",
+                ),
+            ),
+            (".mdkg/work/there.md", node(THERE, "", "")),
+        ],
+    );
+
+    // Unmapped foreign list succeeds, preserves graph_id and foreign refs,
+    // and isolates the dangling local scope_ref as a warning diagnostic.
+    let (code, unmapped) = s.mdkg(&home, &["refs", "--foreign"]);
+    assert_eq!(code, 0, "{unmapped}");
+    assert_eq!(unmapped["data"]["graph_id"], HOME_GRAPH, "{unmapped}");
+    assert_eq!(
+        unmapped["data"]["refs"].as_array().expect("refs").len(),
+        2,
+        "{unmapped}"
+    );
+    let diags = unmapped["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diags.len(), 1, "{unmapped}");
+    assert_eq!(diags[0]["code"], "goal.scope_ref_missing", "{unmapped}");
+    assert_eq!(diags[0]["severity"], "warning", "{unmapped}");
+    assert!(
+        diags[0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(dangling_local) && m.contains("missing")),
+        "{unmapped}"
+    );
+
+    // Mapped foreign list preserves graph_id, reads the mapped repo as `ok`,
+    // resolves valid ref `THERE` as `ok`, isolates missing foreign ref `GONE`
+    // as `missing`, and keeps the dangling local scope_ref warning.
+    let map = s.map(&json!({ OTHER_GRAPH: other_repo }));
+    for mode in ["checkout", "ref"] {
+        if mode == "ref" {
+            s.to_ref_mode(&home);
+            s.git(
+                &home,
+                &["config", &format!("mdkg.graph.{HOME_GRAPH}.ref"), GRAPH_REF],
+            );
+            s.to_ref_mode(&other_repo);
+        }
+        let (code, mapped) = s.mdkg(&home, &["refs", "--foreign", "--map", &map]);
+        assert_eq!(code, 2, "{mode}: {mapped}");
+        assert_eq!(mapped["data"]["graph_id"], HOME_GRAPH, "{mode}: {mapped}");
+        assert_eq!(
+            mapped["data"]["graphs"][0]["status"], "ok",
+            "{mode}: {mapped}"
+        );
+        assert_eq!(
+            mapped["data"]["graphs"][0]["read"], mode,
+            "{mode}: {mapped}"
+        );
+        assert_eq!(mapped["data"]["counts"]["ok"], 1, "{mode}: {mapped}");
+        assert_eq!(mapped["data"]["counts"]["missing"], 1, "{mode}: {mapped}");
+        let all_codes = codes(&mapped);
+        assert!(
+            all_codes.contains(&"goal.scope_ref_missing".to_string()),
+            "{mode}: {mapped}"
+        );
+        assert!(
+            all_codes.contains(&"refs.foreign_missing".to_string()),
+            "{mode}: {mapped}"
+        );
+    }
+
+    // Explicit `mdkg validate` on a repo with a dangling scope_ref remains
+    // strict and exits with a validation error for `goal.scope_ref_missing`.
+    let strict_repo = s.repo(
+        "strict",
+        Some(HOME_GRAPH),
+        &[
+            (
+                ".mdkg/work/goal.md",
+                node(
+                    GOAL,
+                    &format!("scope_refs: [{TASK}, {dangling_local}, {}]\n", there(THERE)),
+                    "",
+                ),
+            ),
+            (".mdkg/work/task.md", node(TASK, "", "")),
+        ],
+    );
+    // Clean foreign refs + dangling local scope_ref -> `refs --foreign --map`
+    // succeeds with exit 0 and keeps graph_id + warning.
+    let (code, ok_foreign) = s.mdkg(&strict_repo, &["refs", "--foreign", "--map", &map]);
+    assert_eq!(code, 0, "{ok_foreign}");
+    assert_eq!(ok_foreign["data"]["graph_id"], HOME_GRAPH, "{ok_foreign}");
+    assert_eq!(ok_foreign["data"]["counts"]["ok"], 1, "{ok_foreign}");
+    assert_eq!(
+        codes(&ok_foreign),
+        ["goal.scope_ref_missing"],
+        "{ok_foreign}"
+    );
+
+    // Explicit `mdkg validate` still flags `goal.scope_ref_missing` as error.
+    let validate_out = s
+        .isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&strict_repo)
+        .args(["validate", "--json"])
+        .output()
+        .expect("validate runs");
+    assert_eq!(
+        validate_out.status.code(),
+        Some(2),
+        "validate must reject dangling scope_ref: {}",
+        String::from_utf8_lossy(&validate_out.stdout)
+    );
+    let val_json: Value = serde_json::from_slice(&validate_out.stdout).expect("validate json");
+    let has_strict_error = val_json["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .any(|d| d["code"] == "goal.scope_ref_missing" && d["severity"] == "error");
+    assert!(has_strict_error, "{val_json}");
+}
+
+/// F3: A goal whose `scope_refs` includes a removed/dangling epic alongside
+/// another valid ref AND whose `active_node` points to a child of that removed
+/// epic must NOT abort `refs --foreign` with `goal.active_node_outside_scope`;
+/// `foreign::list` succeeds and preserves `graph_id`, while explicit
+/// `mdkg validate` still reports both strict errors.
+#[test]
+fn dangling_epic_with_child_active_node_succeeds_in_foreign_list_and_strict_in_validate() {
+    let s = Scratch::new();
+    let dangling_epic = "epic-0192f3a4-0000-7000-8000-0000000000de";
+    let child_of_removed_epic = "task-0192f3a4-0000-7000-8000-0000000000dc";
+    let other_valid_task = TASK;
+
+    let home = s.repo(
+        "home-f3",
+        Some(HOME_GRAPH),
+        &[
+            (
+                ".mdkg/work/goal.md",
+                node(
+                    GOAL,
+                    &format!(
+                        "scope_refs: [{dangling_epic}, {other_valid_task}, {}]\nactive_node: {child_of_removed_epic}\n",
+                        there(THERE),
+                    ),
+                    "",
+                ),
+            ),
+            (".mdkg/work/task-other.md", node(other_valid_task, "", "")),
+            (
+                ".mdkg/work/task-child.md",
+                node(child_of_removed_epic, "", ""),
+            ),
+        ],
+    );
+    let other_repo = other(&s, "other-f3", OTHER_GRAPH);
+    let map = s.map(&json!({ OTHER_GRAPH: other_repo }));
+
+    // Checkout mode and ref mode: `refs --foreign` and `refs --foreign --map`
+    // both succeed (exit 0), preserve `graph_id`, and emit the dangling scope
+    // ref warning without aborting on `goal.active_node_outside_scope`.
+    for mode in ["checkout", "ref"] {
+        if mode == "ref" {
+            s.to_ref_mode(&home);
+            s.git(
+                &home,
+                &["config", &format!("mdkg.graph.{HOME_GRAPH}.ref"), GRAPH_REF],
+            );
+            s.to_ref_mode(&other_repo);
+        }
+        let (code, unmapped) = s.mdkg(&home, &["refs", "--foreign"]);
+        assert_eq!(code, 0, "{mode}: {unmapped}");
+        assert_eq!(
+            unmapped["data"]["graph_id"], HOME_GRAPH,
+            "{mode}: {unmapped}"
+        );
+        assert_eq!(
+            codes(&unmapped),
+            ["goal.scope_ref_missing"],
+            "{mode}: {unmapped}"
+        );
+
+        let (code, mapped) = s.mdkg(&home, &["refs", "--foreign", "--map", &map]);
+        assert_eq!(code, 0, "{mode}: {mapped}");
+        assert_eq!(mapped["data"]["graph_id"], HOME_GRAPH, "{mode}: {mapped}");
+        assert_eq!(mapped["data"]["counts"]["ok"], 1, "{mode}: {mapped}");
+        assert_eq!(
+            codes(&mapped),
+            ["goal.scope_ref_missing"],
+            "{mode}: {mapped}"
+        );
+    }
+
+    // Explicit `mdkg validate` on the checkout fixture still strictly reports
+    // BOTH `goal.scope_ref_missing` AND `goal.active_node_outside_scope`.
+    let strict_repo = s.repo(
+        "strict-f3",
+        Some(HOME_GRAPH),
+        &[
+            (
+                ".mdkg/work/goal.md",
+                node(
+                    GOAL,
+                    &format!(
+                        "scope_refs: [{dangling_epic}, {other_valid_task}, {}]\nactive_node: {child_of_removed_epic}\n",
+                        there(THERE),
+                    ),
+                    "",
+                ),
+            ),
+            (".mdkg/work/task-other.md", node(other_valid_task, "", "")),
+            (
+                ".mdkg/work/task-child.md",
+                node(child_of_removed_epic, "", ""),
+            ),
+        ],
+    );
+    let validate_out = s
+        .isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&strict_repo)
+        .args(["validate", "--json"])
+        .output()
+        .expect("validate runs");
+    assert_eq!(
+        validate_out.status.code(),
+        Some(2),
+        "validate must reject dangling epic and out-of-scope active_node: {}",
+        String::from_utf8_lossy(&validate_out.stdout)
+    );
+    let val_json: Value = serde_json::from_slice(&validate_out.stdout).expect("validate json");
+    let diags = val_json["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["code"] == "goal.scope_ref_missing" && d["severity"] == "error"),
+        "{val_json}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["code"] == "goal.active_node_outside_scope" && d["severity"] == "error"),
+        "{val_json}"
+    );
+}

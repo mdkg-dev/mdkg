@@ -232,7 +232,7 @@ fn bound_actor(
     if let (Some(session), Some(common)) = (input.session.as_deref(), common_dir(root))
         && let Some(actor) =
             // Its effective folder: the input's, else the graph root the
-            // hook found from where it runs (review of 19335c8).
+            // hook found from where it runs.
             mdkg_run::hooks::bound_actor(
                 &common,
                 h.name(),

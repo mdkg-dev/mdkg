@@ -17,6 +17,7 @@ pub mod graphref;
 pub mod identity_v2;
 pub mod index;
 pub mod intent;
+mod materialized;
 pub mod query;
 pub mod refwrite;
 pub mod requirements;

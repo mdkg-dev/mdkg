@@ -676,7 +676,7 @@ fn the_audit_checks_a_link_by_its_own_path() {
 }
 
 /// The CLI's stop audit takes its checkout budget from the machine profile
-/// (task 1a04, review V2 F11): past it, a typed refusal; a setting it can't
+/// config: past it, a typed refusal; a setting it can't
 /// read, its own.
 #[test]
 fn the_stop_audit_budget_is_the_machine_profiles() {
@@ -2017,7 +2017,7 @@ fn a_graphless_checkout_gets_the_edit_guard_on_each_harness() {
     }
 }
 
-/// G24, R49, C13: git hooks in a checkout-mode repository with no graph
+/// Git hooks in a checkout-mode repository with no graph
 /// (no committed config, or an unborn HEAD) let commits through, people's
 /// and agents' alike, while `secret.scan` still applies; a configured
 /// graph ref that's missing refuses with install guidance.
@@ -2153,7 +2153,7 @@ fn ref_mode(dir: &Path, repo: &Path) {
     git(repo, &["config", "mdkg.mainRef", "main"]);
 }
 
-/// Ref mode's graph files on a code branch (G17, R36, C21): an agent's
+/// Ref mode's graph files on a code branch: an agent's
 /// commit of one is refused and a person's is warned; a design node equal
 /// to the graph tip's passes, as does a merge resolved to main's graph
 /// file; a resolution that writes other content, and an edit copy, are
@@ -2191,7 +2191,7 @@ fn ref_mode_refuses_an_agents_commit_of_graph_files_on_a_code_branch() {
     assert!(err.contains("changes 1 graph file"), "{err}");
     git(&repo, &["reset", "-q", "--hard"]);
     // main and the code branch both change the note; a merge resolved to
-    // main's passes, one written otherwise is refused (C21).
+    // main's passes, one written otherwise is refused.
     git(&repo, &["checkout", "-q", "main"]);
     fs::write(repo.join(node), "main's note\n").expect("main");
     git(&repo, &["add", node]);
@@ -2286,7 +2286,7 @@ fn rev(repo: &Path, name: &str) -> String {
         .to_string()
 }
 
-/// The protected list from config values (R33, C20): in ref mode an
+/// The protected list from config values: in ref mode an
 /// agent's push to the graph ref's branch is refused, and so is one to a
 /// remote-tracking mainRef's branch, whatever `$MDKG_MAIN_REF` says.
 #[test]
@@ -2390,11 +2390,11 @@ fn checkout_mode_protects_the_configured_main_ref() {
     assert_eq!(code, 0, "{err}");
 }
 
-/// The reference-transaction guard (C20): an agent's direct update of the
+/// The reference-transaction guard: an agent's direct update of the
 /// graph ref is refused and a person's warned, while mdkg's own plumbing
 /// (hooks off) and every other ref update pass. pre-merge-commit routes
 /// `git.graph_path`: a clean merge of main that brings its graph files
-/// passes, and one of another branch that does is refused (C21).
+/// passes, and one of another branch that does is refused.
 #[test]
 fn an_agents_direct_update_of_the_graph_ref_is_refused() {
     let (dir, repo) = repo();
@@ -3974,7 +3974,7 @@ fn an_unbound_codex_session_runs_tools_that_write_nothing() {
     assert!(err.contains("binding"), "{err}");
 }
 
-/// R2 of the 0.7.3 lease work: an agent's commit gives back the path
+/// An agent's commit gives back the path
 /// leases it settled (`lease.committed`, git's post-commit), as `release
 /// --committed` would: only in the worktree named after the actor, and
 /// never a lease whose file still has uncommitted work.

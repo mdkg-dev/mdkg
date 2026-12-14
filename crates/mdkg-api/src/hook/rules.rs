@@ -192,8 +192,8 @@ pub fn defaults() -> Vec<Rule> {
                 ..Match::default()
             },
         ),
-        // A task claimed in this turn is worked in the next (decided
-        // 2026-11-14): its node's edits and commits wait.
+        // A task claimed in this turn is worked in the next: its node's edits
+        // and commits wait.
         rule("task.fresh", &[ToolBefore], &agents, Match::default()),
         rule(
             "lease.audit",
@@ -209,8 +209,8 @@ pub fn defaults() -> Vec<Rule> {
             &[Agent, Orchestrator, Human],
             Match::default(),
         ),
-        // A commit gives back the path leases it settled (R2 of the 0.7.3
-        // lease work): `release --committed`, as the worktree's own actor.
+        // A commit gives back the path leases it settled via `release --committed`,
+        // as the worktree's own actor.
         rule(
             "lease.committed",
             &[GitPostCommit],
@@ -223,14 +223,14 @@ pub fn defaults() -> Vec<Rule> {
             &agents,
             git(&[GitVerb::Push]),
         ),
-        // Ref mode's graph files on code branches (G17); people are warned.
+        // Ref mode's graph files on code branches; people are warned.
         rule(
             "git.graph_path",
             &[GitPreCommit, GitPreMergeCommit],
             &[Agent, Orchestrator, Reviewer, Human],
             Match::default(),
         ),
-        // A direct update of the graph ref (C20); people are warned.
+        // A direct update of the graph ref; people are warned.
         rule(
             "git.graph_ref",
             &[GitReferenceTransaction],

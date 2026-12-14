@@ -246,6 +246,25 @@ fn refusal_with(op: &OpSpec, diagnostic: Diagnostic, kind: ErrorKind) -> Report 
     }
 }
 
+/// Who acts comes from the request alone, never the server's own actor:
+/// `Mdkg-Actor` is trusted exactly as `--as`, and a request naming none,
+/// or a blank one, is refused. Every served route checks it: the
+/// operations ([`admit`]) and the events stream.
+pub(crate) fn require_actor(op: &OpSpec, actor: &str) -> Result<(), Report> {
+    if actor.trim().is_empty() {
+        return Err(refusal_with(
+            op,
+            Diagnostic::error(
+                Code::UsageInvalidArguments,
+                "the request names no actor: send the `Mdkg-Actor` header",
+            )
+            .with_hint("`Mdkg-Actor: <actor>` names who acts, as `--as` does for the CLI"),
+            ErrorKind::Usage,
+        ));
+    }
+    Ok(())
+}
+
 /// `op` isn't served over HTTP.
 fn unsupported(op: &OpSpec) -> Report {
     refusal(
@@ -297,19 +316,7 @@ pub(crate) fn admit(
             ));
         }
     }
-    // Who acts comes from the request alone, never the server's own actor:
-    // `Mdkg-Actor` is trusted exactly as `--as`.
-    if actor.trim().is_empty() {
-        return Err(refusal_with(
-            op,
-            Diagnostic::error(
-                Code::UsageInvalidArguments,
-                "the request names no actor: send the `Mdkg-Actor` header",
-            )
-            .with_hint("`Mdkg-Actor: <actor>` names who acts, as `--as` does for the CLI"),
-            ErrorKind::Usage,
-        ));
-    }
+    require_actor(op, actor)?;
     // A read that waits (the registry's `Wait`) outlasts a served call: its
     // route is a plain read until a long poll of its own (a `:wait` route)
     // serves it.
@@ -582,7 +589,7 @@ mod tests {
         }
         let add = json!({"graph_id": GRAPH, "node": "t", "op": {"op": "add"}});
         assert!(admit(op, Some(GRAPH), "alice", &add).is_ok());
-        // Review 2 F6: a ruling's `for` or `ruling` given at the top of
+        // A ruling's `for` or `ruling` given at the top of
         // any served op is refused too, `entry req` among them (served,
         // and taking `--for` like the CLI), so a turn's agent can't send
         // one through serve, which judges its own process's turn.

@@ -169,25 +169,24 @@ impl Input {
     /// None only for an absent file. A bad optional source must be visible.
     #[cfg(feature = "settings-fs")]
     pub fn read(layer: Layer, path: &Path) -> Result<Option<Self>, Error> {
-        use rustix::fs::{Mode, OFlags};
+        use crate::fs::NotRegularFile;
+
         let origin = Origin::file(layer, path);
-        let fd = match rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(fd) => fd,
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
+        let file = match crate::fs::open_regular(path) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(None),
+            Err(e)
+                if e.get_ref()
+                    .is_some_and(|cause| cause.is::<NotRegularFile>()) =>
+            {
+                return Err(Error::invalid(
+                    &origin,
+                    "configuration source must be a regular file",
+                ));
+            }
             Err(e) => return Err(Error::read(&origin, e)),
         };
-        let file = std::fs::File::from(fd);
         let meta = file.metadata().map_err(|e| Error::read(&origin, e))?;
-        if !meta.is_file() {
-            return Err(Error::invalid(
-                &origin,
-                "configuration source must be a regular file",
-            ));
-        }
         if meta.len() > MAX_BYTES {
             return Err(Error::large(&origin));
         }

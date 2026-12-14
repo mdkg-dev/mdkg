@@ -1385,7 +1385,7 @@ fn t() { libc::execv(p, v); }
     );
     for src in [
         "\nuse libc::*;\nfn go() { execvP(p, a); }\n",
-        // Any path to a table name is an exec (F9's probed forms).
+        // Any path to a table name is an exec.
         "\n\nfn go() { crate::sys::execve(p, a, e); }\n",
         "\n\nfn go() { sys::execv(p, a); }\n",
         "\nuse crate::sys::execve;\nfn go() { execve(p, a, e); }\n",
@@ -1851,8 +1851,8 @@ fn list_growth(dir: &Path, base: &str, rows: &str) -> Option<String> {
 /// With `--base`, a list row is growth when it's new, or when its expiry
 /// extends, it changes owner or it becomes permanent; a removed row is
 /// not. A base from before T2, with bare names and no `not-moved` check,
-/// is still compared: the registry's list is read from it (T2 review 1
-/// F1), so a row added against it is growth too.
+/// is still compared. The guard reads the registry's list from the base, so
+/// a row added against that base is growth too.
 #[test]
 fn guard_base_ratchets_list_rows_and_their_lifetimes() {
     let dated = |date: &str| format!("{{ owner = {TEST_OWNER:?}, expires = {date} }}");
@@ -3556,7 +3556,7 @@ fn guard_base_ref_compares_every_list_and_requires_a_decision_since_the_base() {
     ) + "tests = [\"first.rs\", \"second.rs\"]\nspawner = [\"runner.rs\"]\n";
     fs::write(&config, &base_config).expect("enable layers");
     const OLD_LAYERS: &str = "[rank]\nformat = 0\nfront = 1\n[allow]\nfront = [\"format\"]\n";
-    fs::write(&layers, OLD_LAYERS).expect("pre-G0B layer format");
+    fs::write(&layers, OLD_LAYERS).expect("legacy layer format with array targets");
     common::test_git::init(&dir, "baseline");
     baseline_git(&dir, &["add", "."]);
     baseline_git(&dir, &["commit", "-m", "Baseline"]);
@@ -4857,11 +4857,10 @@ fn sized(limit: usize, rows: &str) -> common::temp::Root {
     dir
 }
 
-/// G0C R2, the file-size check through the guard and `mdkg guard`: a new
-/// file over the limit fails, counted in lines of code (comments and test
-/// items don't count); a listed file passes up to its ceiling and fails
-/// past it; an entry for a file back within the limit, or gone, fails; and
-/// an entry needs an owner and an expiry.
+/// Both the guard API and `mdkg guard` reject new files over the limit.
+/// The count excludes comments and test items. A listed file passes up
+/// to its ceiling. Each entry needs an owner and an expiry and must be
+/// removed when the file disappears or falls back within the limit.
 #[test]
 fn a_planted_oversized_file_fails_mdkg_guard() {
     let dir = sized(5, "");
@@ -4943,10 +4942,10 @@ fn a_planted_oversized_file_fails_mdkg_guard() {
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
-/// G0C R2 with `--base`: enabling the check with its starting list grows
-/// nothing; a listed file may not grow against the base, though it stays
-/// under its ceiling, unless HEAD has a DECISION: line; a raised ceiling,
-/// a raised limit and a new entry are growth; a file-only move isn't.
+/// With `--base`, the initial file-size list counts as zero growth.
+/// Growing a listed file requires a `DECISION:` line at HEAD even below
+/// its ceiling. Raising a ceiling or the limit and adding a new entry
+/// also count as growth. Moving a file alone leaves the count unchanged.
 #[test]
 fn guard_base_ref_refuses_growth_of_an_oversized_file() {
     let dir = guarded();
@@ -5069,8 +5068,8 @@ fn clippy_message(lint: &str, file: &str, line: usize) -> String {
     .to_string()
 }
 
-/// G0C R1, the clippy-lints check, report-only: without `--clippy` only
-/// its baseline is read; with it, each listed lint's warnings are counted
+/// The clippy-lints check reads only its baseline unless `--clippy` is set.
+/// With that flag, each listed lint's warnings are counted
 /// once per primary span (a file built for two targets repeats them),
 /// other lints are left out, and the counts are reported in JSON and text
 /// without ever failing. Output from a failed or unfinished build
@@ -5166,8 +5165,8 @@ fn mdkg_guard_reports_clippy_lint_counts_from_supplied_messages() {
 }
 
 /// A check the base knows but doesn't enable compares against an empty
-/// baseline, so re-enabling it with rows needs a DECISION: line; only a check
-/// added after G0B, in a base with no baseline file for it, starts free.
+/// baseline, so re-enabling it with rows needs a `DECISION:` line. Only
+/// checks introduced later can start free when the base lacks their file.
 #[test]
 fn guard_base_ref_ratchets_a_reenabled_check_from_empty() {
     let dir = guarded();

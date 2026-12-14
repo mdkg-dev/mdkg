@@ -36,7 +36,7 @@ pub fn run(root: &Path, args: &RefsArgs) -> u8 {
                 .status
                 .as_deref()
                 .map_or(String::new(), |s| format!(" [{s}]"));
-            // Node text is the repository's own: escaped (SEC2).
+            // Node text is the repository's own: escaped.
             println!(
                 "{}",
                 output::shown_path(&format!("{node} {} -> {}{status}", r.key, r.value))

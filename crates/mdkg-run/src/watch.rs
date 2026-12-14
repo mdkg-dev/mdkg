@@ -16,7 +16,7 @@ use mdkg_format::program::BIN;
 use mdkg_git as git;
 use mdkg_session::install::worktree;
 use mdkg_session::orchestration::Names;
-use mdkg_session::{Harness, Role, RunError};
+use mdkg_session::{AgentHarness, Harness, HostedHarness, Role, RunError};
 use serde_json::Value;
 
 use crate::CliMail;
@@ -148,6 +148,14 @@ pub fn run_args(
             "extends is reserved; remote definitions are not implemented",
         ));
     }
+    // A hosted harness (agy) is its host's to launch, whatever this
+    // launcher has saved for the name: checked before saved state is
+    // reused, so a legacy entry naming it never runs as the saved spec.
+    if let Some(Value::String(h)) = o.get("harness")
+        && let Some(AgentHarness::Hosted(h)) = AgentHarness::parse(h)
+    {
+        return Err(hosted(name, h));
+    }
     // An existing agent runs as it is: its config fields made it.
     if !new && !r.definition {
         return Ok(r);
@@ -175,9 +183,11 @@ pub fn run_args(
     };
     r.harness = match text("harness")?.as_deref() {
         None => None,
-        Some(h) => {
-            Some(Harness::parse(h).ok_or_else(|| bad_agent(name, format!("no harness {h:?}")))?)
-        }
+        Some(h) => match AgentHarness::parse(h) {
+            Some(AgentHarness::Launched(h)) => Some(h),
+            Some(AgentHarness::Hosted(h)) => return Err(hosted(name, h)),
+            None => return Err(bad_agent(name, format!("no harness {h:?}"))),
+        },
     };
     r.role = match text("role")?.as_deref() {
         None => None,
@@ -207,6 +217,23 @@ pub fn run_args(
         return Err(bad_agent(name, "takes cwd or worktree, not both"));
     }
     Ok(r)
+}
+
+/// The refusal to run agent `name`, whose definition names a hosted
+/// harness: its host launches it, never this launcher.
+pub fn hosted(name: &str, harness: HostedHarness) -> GraphError {
+    GraphError::usage(
+        Code::RunUnsupported,
+        format!(
+            "agents.{name}: harness {} is launched by its host, not by this launcher",
+            harness.as_str()
+        ),
+    )
+    .with_hint(format!(
+        "{name} is started by {} itself, outside `{BIN} agents`, which never prepares or \
+         runs it; `{BIN} agents up` without names leaves it out",
+        harness.as_str()
+    ))
 }
 
 fn flags(a: &AgentArgs) -> SpecFlags {
@@ -851,6 +878,38 @@ fn check_cwd(repo: &Repo, agent: &crate::AgentState) -> Result<(), GraphError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hosted_harness_is_refused_as_unsupported_and_others_resolve() {
+        let pass = PassArgs::default();
+        let entry = |harness: &str| serde_json::json!({"schema": "mdkg.agent.v1", "harness": harness, "role": "reviewer"});
+        let refused = run_args("r-neon-1", Some(&entry("agy")), &pass, true).expect_err("agy");
+        assert_eq!(refused.diagnostic.code.as_str(), "run.unsupported");
+        assert!(
+            refused.diagnostic.message.contains("harness agy"),
+            "{}",
+            refused.diagnostic.message
+        );
+        let unknown = run_args("r", Some(&entry("neon-next")), &pass, true).expect_err("unknown");
+        assert_eq!(unknown.diagnostic.code.as_str(), "usage.invalid_arguments");
+        for h in Harness::ALL {
+            let args = run_args("lane", Some(&entry(h.as_str())), &pass, true).expect("launched");
+            assert_eq!(args.harness, Some(h));
+        }
+    }
+
+    /// A legacy inline entry (no schema) for an agent with saved state
+    /// otherwise runs as saved; naming agy, it's refused all the same.
+    #[test]
+    fn a_legacy_hosted_entry_with_saved_state_is_refused_before_the_saved_spec_runs() {
+        let pass = PassArgs::default();
+        let legacy = |harness: &str| serde_json::json!({"harness": harness, "role": "reviewer"});
+        let refused = run_args("lane", Some(&legacy("agy")), &pass, false).expect_err("agy");
+        assert_eq!(refused.diagnostic.code.as_str(), "run.unsupported");
+        // A launched one still runs as saved, its fields unread.
+        let saved = run_args("lane", Some(&legacy("claude")), &pass, false).expect("saved");
+        assert_eq!(saved.harness, None);
+    }
 
     /// Row 15: checkout mode refuses a launcher on main; ref mode, which
     /// writes no checkout, doesn't.

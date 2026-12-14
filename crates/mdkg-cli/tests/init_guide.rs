@@ -346,6 +346,38 @@ fn ref_mode_readme_describes_ref_mode() {
     );
 }
 
+#[test]
+fn ref_mode_readme_launches_once_on_unborn_main() {
+    let (scratch, path) = fixture("ref-guide-unborn");
+    let repo = scratch.0.join("repo");
+    test_git::init(&repo, "main");
+    let init = "set -eu\nmdkg init --setup local --work local\n\
+                if git rev-parse --verify --quiet HEAD; then exit 1; fi\n\
+                git show refs/heads/mdkg-sync:.mdkg/README.md > guide\n";
+    let (ok, output) = sh(&scratch, &path, &repo, init);
+    assert!(ok, "{output}");
+    let guide = fs::read_to_string(repo.join("guide")).expect("guide on the ref");
+    let commands = setup_example(&guide);
+    let setup = commands
+        .strip_suffix("\nmdkg agents up worker")
+        .expect("setup ends with the watcher");
+    let once = guide
+        .split("```sh\n")
+        .find(|block| block.starts_with("mdkg msg send "))
+        .expect("handoff")
+        .split_once("\n```")
+        .expect("end of example")
+        .0;
+    assert!(once.ends_with("mdkg agents up worker --once --as launcher"));
+    let script = format!("set -eu\n{setup}\n{once}\ntest \"$(git rev-list --count main)\" = 1\n");
+    let (ok, output) = sh(&scratch, &path, &repo, &script);
+    assert!(ok, "{output}");
+    assert!(
+        repo.join(".worktrees/worker/claude.args").is_file(),
+        "the worker must reach the fake harness\n{output}"
+    );
+}
+
 /// A clone of a ref-mode repository that fetched the graph ref: commands
 /// that find no config point to adoption, init refuses to start a second
 /// graph (unless asked to), and the named install adopts it.
@@ -451,7 +483,7 @@ fn clone_with_fetched_graph_ref_points_to_adoption() {
         "{output}"
     );
     assert!(!output.contains("git merge"), "{output}");
-    // A personal graph ref that keeps the whole repository (G20): the hint
+    // A personal graph ref that keeps the whole repository: the hint
     // gives both routes, and with no default branch holding the graph it
     // names no branch to merge.
     let (ok, output) = sh(

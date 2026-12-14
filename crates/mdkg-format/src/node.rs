@@ -1250,7 +1250,7 @@ mod tests {
             assert!(v07(&text).unwrap_err().contains("created must be"), "{bad}");
         }
         assert!(is_timestamp("2024-02-29T23:59:59.999Z"));
-        // Multi-byte characters never split a slice (review of d7dacec).
+        // Multi-byte characters never split a slice.
         assert!(!is_timestamp("2026-10-2é00:00:00.000Z"));
         let text = head7("").replacen("2026-10-24T18:03:11.482Z", "2026-10-2é00:00:00.000Z", 1);
         assert!(v07(&text).unwrap_err().contains("created must be"));

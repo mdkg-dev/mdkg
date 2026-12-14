@@ -45,6 +45,26 @@ impl ValueEnum for HarnessArg {
     }
 }
 
+/// Clap's wrapper over the harnesses an agent definition may name (`agents
+/// add` and `edit`): the registry's, then the hosted ones its host launches
+/// (mdkg_session::AgentHarness; no value set of its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentHarnessArg(pub mdkg_session::AgentHarness);
+
+impl ValueEnum for AgentHarnessArg {
+    fn value_variants<'a>() -> &'a [Self] {
+        static ALL: std::sync::LazyLock<Vec<AgentHarnessArg>> = std::sync::LazyLock::new(|| {
+            mdkg_session::AgentHarness::all()
+                .map(AgentHarnessArg)
+                .collect()
+        });
+        &ALL
+    }
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(clap::builder::PossibleValue::new(self.0.as_str()))
+    }
+}
+
 /// Clap's local wrapper over the kernel's setups (no value set of its own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetupArg(pub mdkg_api::setup::Setup);
@@ -104,7 +124,7 @@ pub(crate) const HOST: Host = Host {
 /// launcher sent no final reply (e2e B17). It claims no more: the agent may
 /// have mailed a reply itself (`msg send`, `channel_post`), a receipt may
 /// still go to `reports_to`, and mail in a role lost during the turn stays
-/// unacked (reviews of c7e7d609 and 7697bd1a).
+/// unacked.
 fn no_reply(shown: usize) -> String {
     format!(
         "answered {} to {shown} message(s); the launcher sent no final reply",
@@ -133,7 +153,7 @@ pub(crate) fn print_turn(r: &TurnReport) {
     }
     // Everything here can carry text from mail or an agent (a reply that
     // echoes a body, a dry run's prompt): no escape sequence reaches the
-    // operator's terminal (audit, 2026-10-22).
+    // operator's terminal.
     let safe = mdkg_session::digest::terminal_safe;
     let what = match r.outcome {
         Outcome::Idle => "idle: no unacked mail".to_string(),

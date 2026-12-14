@@ -186,7 +186,7 @@ pub(crate) fn codex(
     let reply = output_file.unwrap_or_default().to_string();
     // Codex's footer, its last two lines: `tokens used`, then the count
     // (`7,382`). The same words earlier in the transcript (an echoed
-    // prompt, a tool's output) aren't usage (review of 06792e4).
+    // prompt, a tool's output) aren't usage.
     let tail: Vec<&str> = stderr
         .lines()
         .map(str::trim)

@@ -356,12 +356,17 @@ fn rules(index: &Index, mut room: usize) -> Section {
     section
 }
 
-fn open_store(call: &Call) -> Result<(&Path, Option<Store>), GraphError> {
+/// Runs `read` on the coordinator, read-only: an idle WAL store is read on
+/// a locked immutable connection and gains no `-wal` or `-shm` (B3).
+/// `Ok(None)` when there's no store. `read` may run more than once on
+/// contention.
+fn read_store<T>(
+    call: &Call,
+    read: impl FnMut(&mut Store) -> Result<T, GraphError>,
+) -> Result<Option<T>, GraphError> {
     let path = call.graph()?.store()?;
     crate::store::unreachable_store(path)?;
-    let store = Store::open_read_only(path)
-        .map_err(|error| crate::store::store_error_in(error, Some(call.folder())))?;
-    Ok((path, store))
+    call.read_store_at(path, Some(call.folder()), read)
 }
 
 fn work_queue(call: &Call) -> Section {
@@ -373,7 +378,7 @@ fn work_queue(call: &Call) -> Section {
             limit: Some(ROW_LIMIT as i64),
             ..ListRequest::default()
         },
-        || open_store(call).map(|(_, store)| store),
+        |list| read_store(call, list),
     );
     let Some(data) = report.data else {
         section.unavailable = report
@@ -435,26 +440,48 @@ fn coordination(call: &Call, now: u64, config: &serde_json::Value) -> [Section; 
     const QUESTIONS: &str = "Unanswered mail";
     const ESCALATIONS: &str = "Open escalations";
     const RECEIPTS: &str = "Newest receipts";
-    let (path, mut store) = match open_store(call) {
-        Ok((_, None)) => {
-            return [HOLDERS, QUESTIONS, ESCALATIONS, RECEIPTS].map(Section::new);
-        }
-        Ok((path, Some(store))) => (path, store),
+    let path = match call.graph().and_then(|graph| graph.store()) {
+        Ok(path) => path,
         Err(error) => {
             return [HOLDERS, QUESTIONS, ESCALATIONS, RECEIPTS]
                 .map(|title| Section::unavailable(title, &error));
         }
     };
-    let state = match store.coordinator().map_err(crate::store::store_error) {
-        Ok(state) => state,
+    let reader = actor::reader(call, None);
+    // The role grant reads no store: it's asked once, and only when needed.
+    let granted = std::cell::OnceCell::new();
+    // The coordinator's state and, for a known reader, its unanswered mail,
+    // in one read of the store.
+    let read = read_store(call, |store| {
+        let state = store.coordinator().map_err(crate::store::store_error)?;
+        let Ok(actor) = &reader else {
+            return Ok((state, None));
+        };
+        let holds_role = live_leases(&state, now)
+            .any(|lease| &lease.owner == actor && lease.scope.as_str() == mail::role::ROLE);
+        let can_read_orchestrator = actor != "orchestrator"
+            && holds_role
+            && *granted.get_or_init(|| {
+                actor::role_grant(call, actor, "reading the orchestrator mailbox by role").is_ok()
+            });
+        store.set_ack_grace_days(
+            mail::ack_grace_days(config).unwrap_or(mail::DEFAULT_ACK_GRACE_DAYS),
+        );
+        let unanswered = questions(QUESTIONS, call, store, actor, can_read_orchestrator);
+        Ok((state, Some((unanswered, can_read_orchestrator))))
+    });
+    let (state, unanswered) = match read {
+        Ok(Some(read)) => read,
+        Ok(None) => {
+            return [HOLDERS, QUESTIONS, ESCALATIONS, RECEIPTS].map(Section::new);
+        }
         Err(error) => {
             return [HOLDERS, QUESTIONS, ESCALATIONS, RECEIPTS]
                 .map(|title| Section::unavailable(title, &error));
         }
     };
     let leases = holders(HOLDERS, &state, now);
-    store.set_ack_grace_days(mail::ack_grace_days(config).unwrap_or(mail::DEFAULT_ACK_GRACE_DAYS));
-    let actor = match actor::reader(call, None) {
+    let actor = match reader {
         Ok(actor) => actor,
         Err(error) => {
             return [
@@ -465,14 +492,14 @@ fn coordination(call: &Call, now: u64, config: &serde_json::Value) -> [Section; 
             ];
         }
     };
+    // A known reader's mail was read with the state.
+    let (unanswered, can_read_orchestrator) =
+        unanswered.unwrap_or_else(|| (Section::new(QUESTIONS), false));
 
     let roles: BTreeSet<_> = live_leases(&state, now)
         .filter(|lease| lease.owner == actor && lease.scope.as_str().starts_with("role:"))
         .map(|lease| lease.scope.as_str())
         .collect();
-    let can_read_orchestrator = actor != "orchestrator"
-        && roles.contains(mail::role::ROLE)
-        && actor::role_grant(call, &actor, "reading the orchestrator mailbox by role").is_ok();
     let mut mailboxes = vec![(actor.as_str(), None)];
     mailboxes.extend(roles.iter().map(|role| (*role, Some(*role))));
     if can_read_orchestrator {
@@ -481,7 +508,7 @@ fn coordination(call: &Call, now: u64, config: &serde_json::Value) -> [Section; 
 
     [
         leases,
-        questions(QUESTIONS, call, &mut store, &actor, can_read_orchestrator),
+        unanswered,
         recent(
             path,
             call,

@@ -1905,7 +1905,7 @@ fn node_edit_makes_a_missing_dir_inside_the_checkout_only() {
     let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
     assert!(hint.contains(&format!("`mkdir -p {dir}`")), "{out}");
     assert!(!outside.exists());
-    // `..` is refused outright (S10 review F5).
+    // `..` is refused outright.
     let (code, out) = s.mdkg(&["node", "edit", &task, "--dir", "../outside", "--json"]);
     assert_eq!(code, 1, "{out}");
     assert!(!outside.exists());
@@ -2532,7 +2532,8 @@ fn hand_edit_reported_by_status() {
     use std::os::unix::fs::PermissionsExt;
     let s = Scratch::new();
     let task = with_task(&s);
-    let (code, out) = s.mdkg(&["show", &task, "--json"]);
+    // Populate the cache to edit. A cold `show` uses a temporary copy.
+    let (code, out) = s.mdkg(&["status", "--json"]);
     assert_eq!(code, 0, "{out}");
     let cache = mdkg_graph::cache::Cache::open(&s.repo()).unwrap();
     let cached = cache.root().join(format!(".mdkg/work/{task}.md"));
@@ -3605,7 +3606,7 @@ fn messages(out: &Value) -> String {
 fn read_only_reads_a_current_graph_cache_and_writes_nothing() {
     let s = Scratch::new();
     let (task, goal) = read_only_clone(&s);
-    assert_eq!(s.mdkg(&["list", "--json"]).0, 0, "brings the cache up");
+    assert_eq!(s.mdkg(&["status", "--json"]).0, 0, "brings the cache up");
     let store = s.repo().join(".git/mdkg/coord.sqlite");
     let _held = store
         .exists()
@@ -3636,6 +3637,27 @@ fn read_only_reads_a_current_graph_cache_and_writes_nothing() {
     );
 }
 
+/// In ref mode the graph's files are the graph cache, inside the git
+/// folder, which keeps no saved index: a writable search's data stays as
+/// before, and a read-only search says it built its index in memory.
+#[test]
+fn a_read_only_search_in_ref_mode_says_it_built_its_index_in_memory() {
+    let s = Scratch::new();
+    let (task, _goal) = read_only_clone(&s);
+    let (code, found) = s.mdkg(&["search", "graph", "task", "--json"]);
+    assert_eq!(code, 0, "{found}");
+    assert!(found["data"].get("index").is_none(), "{found}");
+    let _held = HeldStore::new(&s);
+    let (code, found) = read_only(&s, &["search", "graph", "task"]);
+    assert_eq!(code, 0, "{found}");
+    assert!(found.to_string().contains(&task), "{found}");
+    assert_eq!(
+        found["data"]["index"],
+        serde_json::json!({"read": "memory", "stale": false}),
+        "{found}"
+    );
+}
+
 /// A late task on the graph ref: the graph cache made before it is behind
 /// the tip by one file. Returns the task's id.
 fn put_late_task(s: &Scratch) -> &'static str {
@@ -3658,7 +3680,7 @@ fn put_late_task(s: &Scratch) -> &'static str {
 fn read_only_reads_the_tip_past_a_stale_graph_cache() {
     let s = Scratch::new();
     let (task, goal) = read_only_clone(&s);
-    assert_eq!(s.mdkg(&["list", "--json"]).0, 0, "brings the cache up");
+    assert_eq!(s.mdkg(&["status", "--json"]).0, 0, "brings the cache up");
     let late = put_late_task(&s);
     let tip = s.git(&["rev-parse", GRAPH]);
     let _held = HeldStore::new(&s);
@@ -4476,7 +4498,7 @@ fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
     // With the cache brought to the tip, the binding binds the cache, and
     // a read that needs its folder runs too (the store still held: a
     // read-only open never makes its side files).
-    assert_eq!(s.mdkg(&["list", "--json"]).0, 0, "brings the cache up");
+    assert_eq!(s.mdkg(&["status", "--json"]).0, 0, "brings the cache up");
     let files = graph
         .bind_tip_files()
         .expect("binds")
@@ -4592,9 +4614,13 @@ fn walk_files(dir: &std::path::Path) -> Vec<PathBuf> {
 
 /// Anchoring's view for a round opened in a test: no main ref, so a
 /// node's first round anchors.
-struct NoMain;
+struct NoMain(Vec<mdkg_coord_sqlite::entries::RequirementKey>);
 
 impl mdkg_coord_sqlite::entries::Env for NoMain {
+    fn round_requirements(&self) -> Option<&[mdkg_coord_sqlite::entries::RequirementKey]> {
+        Some(&self.0)
+    }
+
     fn node(
         &self,
         h: &str,
@@ -4633,11 +4659,12 @@ fn a_head_checked_op_takes_only_a_full_id_in_ref_mode() {
     let rev = serde_json::json!({"schema": "mdkg.agent.v1", "harness": "codex",
         "role": "reviewer", "reports_to": "orchestrator", "mode": "auto"});
     put_on_graph(&s, ".mdkg/agents/rev.json", &rev.to_string());
+    let terms = "# Requirements\n\n- R1: Works.\n";
     let task = |id: &str, title: &str| {
         format!(
             "---\nid: {id}\ntype: task\ntitle: {title}\nstatus: todo\n\
              created: 2026-11-24T00:00:00.000Z\nupdated: 2026-11-24T00:00:00.000Z\n---\n\
-             # Requirements\n\n- R1: Works.\n"
+             {terms}"
         )
     };
     put_on_graph(&s, &format!(".mdkg/work/{A}.md"), &task(A, "Renamed task"));
@@ -4660,7 +4687,7 @@ fn a_head_checked_op_takes_only_a_full_id_in_ref_mode() {
                     id,
                     1,
                     mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
-                    &NoMain,
+                    &NoMain(mdkg_api::entries::gate::requirement_keys(terms)),
                 )
                 .expect("round");
         }

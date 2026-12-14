@@ -1896,6 +1896,182 @@ fn default_up_keeps_configured_or_known_selection_and_only_appends_interactive()
     assert_eq!(turns(&events, "retired").len(), 1, "{events:?}");
 }
 
+/// `agents up --once` with `extra`: its exit code, one envelope per
+/// event, and its standard error (notes and warnings).
+fn up_noted(repo: &Path, extra: &[&str]) -> (i32, Vec<Value>, String) {
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(graph(repo))
+        .arg("--root")
+        .arg(graph(repo))
+        .args(["--as", "launcher", "agents", "up", "--once"])
+        .args(extra)
+        .arg("--json")
+        .output()
+        .expect("run mdkg");
+    let events = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("not JSON lines: {out:?}")))
+        .collect();
+    (
+        out.status.code().unwrap_or(-1),
+        events,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Saves a launched Claude reviewer's state for `name`, as an earlier run
+/// of the launcher leaves it.
+fn save_claude_reviewer(repo: &Path, name: &str) {
+    let state = mdkg_run::state::resolve(
+        name,
+        None,
+        mdkg_run::state::SpecFlags {
+            harness: Some(mdkg_session::Harness::Claude),
+            role: Some(mdkg_session::Role::Reviewer),
+            ..Default::default()
+        },
+        &graph(repo),
+    )
+    .expect("resolve the saved spec");
+    mdkg_run::state::save(&repo.join(".git/mdkg/run"), &state).expect("save the spec");
+}
+
+/// A sole agy definition never hides the saved agents bare `up` falls
+/// back to, and the lane it leaves out is noted, not silent.
+#[test]
+fn bare_up_with_only_an_agy_definition_runs_the_saved_agents_and_notes_the_skip() {
+    let (_dir, repo) = make_repo(json!({}));
+    save_claude_reviewer(&repo, "retired");
+    ok(
+        &graph(&repo),
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "r-neon-1",
+            "--harness",
+            "agy",
+            "--role",
+            "reviewer",
+        ],
+    );
+    send(&repo, "retired", "saved work", None);
+    let (code, events, stderr) = up_noted(&repo, &[]);
+    assert_eq!(code, 0, "{events:?} {stderr}");
+    assert_eq!(turns(&events, "retired").len(), 1, "{events:?} {stderr}");
+    assert!(
+        events.iter().all(|e| e["data"]["agent"] != "r-neon-1"),
+        "{events:?}"
+    );
+    assert!(
+        stderr.contains("left out r-neon-1") && stderr.contains("hosted harness"),
+        "{stderr}"
+    );
+    assert!(!repo.join(".git/mdkg/run/r-neon-1.json").exists());
+}
+
+/// In a mixed set, the runnable lanes run and each agy lane left out is
+/// named.
+#[test]
+fn bare_up_in_a_mixed_set_runs_the_launched_lanes_and_notes_each_agy_skip() {
+    let (_dir, repo) = make_repo(json!({"coder": {"harness": "claude", "role": "reviewer"}}));
+    for name in ["r-neon-1", "r-neon-2"] {
+        ok(
+            &graph(&repo),
+            "launcher",
+            &[
+                "agents",
+                "add",
+                name,
+                "--harness",
+                "agy",
+                "--role",
+                "reviewer",
+            ],
+        );
+    }
+    send(&repo, "coder", "configured work", None);
+    let (code, events, stderr) = up_noted(&repo, &[]);
+    assert_eq!(code, 0, "{events:?} {stderr}");
+    assert_eq!(turns(&events, "coder").len(), 1, "{events:?} {stderr}");
+    assert!(
+        stderr.contains("left out r-neon-1, r-neon-2") && stderr.contains("hosted harness"),
+        "{stderr}"
+    );
+    // Nothing is noted when no lane is left out.
+    let (_dir2, repo2) = make_repo(json!({"coder": {"harness": "claude", "role": "reviewer"}}));
+    let (code, events, stderr) = up_noted(&repo2, &[]);
+    assert_eq!(code, 0, "{events:?} {stderr}");
+    assert!(!stderr.contains("left out"), "{stderr}");
+}
+
+/// When every definition names agy and nothing is saved, bare `up` is
+/// refused naming the hosted agents it left out, never claiming there
+/// are no definitions.
+#[test]
+fn bare_up_with_only_agy_definitions_and_nothing_saved_names_them() {
+    let (_dir, repo) = make_repo(json!({}));
+    for name in ["r-neon-1", "r-neon-2"] {
+        ok(
+            &graph(&repo),
+            "launcher",
+            &[
+                "agents",
+                "add",
+                name,
+                "--harness",
+                "agy",
+                "--role",
+                "reviewer",
+            ],
+        );
+    }
+    let (code, events, stderr) = up_noted(&repo, &[]);
+    assert_eq!(code, 1, "{events:?} {stderr}");
+    let message = events[0]["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("no agents to run")
+            && message.contains("left out (r-neon-1, r-neon-2)")
+            && message.contains("hosted harness"),
+        "{events:?}"
+    );
+    assert!(!message.contains("no committed definitions"), "{events:?}");
+    assert!(!repo.join(".git/mdkg/run/r-neon-1.json").exists());
+}
+
+/// `agents up <name>` for a legacy inline entry naming agy is refused
+/// even when the launcher saved a Claude spec for that name: the saved
+/// state never runs in the hosted harness's place.
+#[test]
+fn explicit_up_of_a_legacy_agy_entry_with_saved_claude_state_is_refused() {
+    let (_dir, repo) = make_repo(json!({"lane": {"harness": "agy", "role": "reviewer"}}));
+    save_claude_reviewer(&repo, "lane");
+    send(&repo, "lane", "must not run under the saved spec", None);
+    let (code, events, stderr) = up_noted(&repo, &["lane"]);
+    assert_eq!(code, 1, "{events:?} {stderr}");
+    assert_eq!(
+        events[0]["diagnostics"][0]["code"], "run.unsupported",
+        "{events:?}"
+    );
+    assert!(
+        events[0]["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("harness agy")),
+        "{events:?}"
+    );
+    assert!(turns(&events, "lane").is_empty(), "{events:?}");
+    assert_eq!(
+        mdkg_session::state::load::<mdkg_run::AgentState>(&repo.join(".git/mdkg/run"), "lane")
+            .unwrap()
+            .unwrap()
+            .turns,
+        0
+    );
+}
+
 #[test]
 fn the_loop_guard_pauses_a_thread_and_a_person_lets_it_run_again() {
     let (_dir, repo) = make_repo(json!({
@@ -2158,6 +2334,50 @@ fn state_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<
         }
     }
     files
+}
+
+#[test]
+fn store_read_launch_preview_preserves_missing_and_cold_stores() {
+    let (_dir, repo) = make_repo(json!({
+        "worker": {"harness":"claude", "role":"worker", "reports_to":"coordinator"}
+    }));
+    let dir = repo.join(".git/mdkg");
+    let db = dir.join("coord.sqlite");
+    if db.exists() {
+        fs::remove_file(&db).expect("remove fixture store");
+    }
+    let snapshot = || {
+        let mut files = state_snapshot(&dir);
+        files.retain(|path, _| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("coord.sqlite"))
+        });
+        files
+    };
+    let preview = |seeded: bool| {
+        let before = snapshot();
+        assert_eq!(before.contains_key(&db), seeded);
+        assert_eq!(before.len(), usize::from(seeded));
+        for args in [
+            &["worker", "--dry-run", "--prompt", "Preview"][..],
+            &["--read-only", "worker", "--dry-run", "--prompt", "Preview"],
+        ] {
+            let (code, events) = up(&repo, args);
+            assert_eq!(code, 0, "{events:?}");
+            assert_eq!(events[0]["data"]["turn"]["outcome"], "dry_run");
+            assert!(snapshot() == before, "preview changed coordinator files");
+        }
+    };
+    preview(false);
+    ok(&graph(&repo), "worker", &["msg", "inbox"]);
+    preview(true);
+    // A writer that removes both side files on close still changes this header.
+    rusqlite::Connection::open(&db)
+        .expect("store")
+        .execute_batch("PRAGMA journal_mode=DELETE")
+        .expect("rollback journal");
+    preview(true);
 }
 
 /// [`state_snapshot`] without the coordinator store, whose writes
@@ -4406,7 +4626,7 @@ fn unknown_agent_exits_3() {
         assert!(!message.contains("os error"), "{args:?}: {out}");
         assert!(d["hint"].as_str().is_some(), "{args:?}: {out}");
     }
-    // A valid complete file still made nothing (review of 73189c1d).
+    // A valid complete file still made nothing.
     assert!(!root.join(".mdkg/agents/nobody.json").exists());
     assert!(!repo.join(".mdkg/agents/nobody.json").exists());
     // Saved supervisor progress is something to recover: a pass over
@@ -5437,7 +5657,12 @@ fn agents_logs_follows_an_agents_turns_in_order_from_a_status_position() {
         .iter()
         .find(|e| e["type"] == "status")
         .expect("status");
-    assert_eq!(status["data"]["text"], "a notice");
+    // Its class, never its text (docs/design/stderr-status.md).
+    assert_eq!(
+        status["data"],
+        json!({"text": "harness wrote unrecognized stderr", "source": "stderr",
+            "class": "unrecognized", "bytes": 8, "line": 1})
+    );
     let turn1 = stdout_only;
     assert_eq!(turn1[0]["data"]["number"], 1, "{turn1:?}");
     let id1 = turn1[0]["data"]["turn_id"]
@@ -5633,6 +5858,213 @@ fn agents_logs_normalizes_codex_and_opencode_turns_and_refuses_what_it_cant_show
     assert_eq!(gone[1]["data"]["output_gone"], true, "{gone:?}");
     assert_eq!(gone[1]["data"]["outcome"], "replied", "{gone:?}");
     assert_eq!(follow.stop(), 0);
+}
+
+/// T2: a Claude or OpenCode turn whose stderr carries an opaque marker
+/// (alone, as a warning name, after `Error:` and in a log line) and a
+/// synthetic credential journals one status per line, its class only: the
+/// raw journal, `agents logs --turn --json` and human-mode `agents logs`
+/// show exactly those statuses, in order, and neither the marker nor the
+/// credential anywhere.
+#[test]
+fn agents_logs_never_shows_claude_or_opencode_stderr_text() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    // Random letters (a v7 id's random tail), so no other text can hold
+    // them by chance.
+    let marker: String = uuid::Uuid::now_v7().simple().to_string()[16..]
+        .bytes()
+        .map(|b| {
+            char::from(
+                b'a' + (if b.is_ascii_digit() {
+                    b - b'0'
+                } else {
+                    b - b'a' + 10
+                }),
+            )
+        })
+        .collect();
+    let credential = concat!("Bearer s", "k-stderr-synthetic-credential-31337");
+    let lines = [
+        format!("Zq{marker}Warning: {marker}"),
+        format!("(node:4242) Zq{marker}Warning: {marker} {credential}"),
+        format!("(node:4242) Warning: {marker} {credential}"),
+        format!("Error: {marker} {credential}"),
+        format!("INFO  2026-12-08T10:00:00 +1ms {marker} {credential}"),
+        format!("{marker} {credential}"),
+    ];
+    let unrecognized = ("unrecognized", "harness wrote unrecognized stderr", None);
+    let warning = ("runtime_warning", "harness runtime warning on stderr", None);
+    let listed = (
+        "runtime_warning",
+        "harness runtime warning on stderr",
+        Some(("kind", "Warning")),
+    );
+    let error = ("harness_error", "harness reported an error on stderr", None);
+    let log = (
+        "harness_log",
+        "harness log line on stderr",
+        Some(("level", "INFO")),
+    );
+    for (agent, harness, turn_arg, fake, log_class) in [
+        ("cl", "claude", "-p", "fake-claude.sh", unrecognized),
+        ("oc", "opencode", "run", "fake-opencode.sh", log),
+    ] {
+        ok(
+            &root,
+            "launcher",
+            &[
+                "agents",
+                "add",
+                agent,
+                "--harness",
+                harness,
+                "--role",
+                "reviewer",
+            ],
+        );
+        send(&repo, agent, "a request", None);
+        // The harness writes the lines to stderr, then runs as its fake.
+        let stderr = scratch.0.join(format!("{agent}.stderr-lines"));
+        fs::write(&stderr, lines.join("\n") + "\n").expect("stderr lines");
+        let wrapper = scratch.0.join(format!("{agent}-stderr-wrapper"));
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in {turn_arg}) cat '{lines}' >&2;; esac\nexec '{fake}' \"$@\"\n",
+                lines = stderr.display(),
+                fake = fixture(fake).display()
+            ),
+        )
+        .expect("wrapper");
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("mode");
+        let home = scratch.0.join("home");
+        fs::create_dir_all(home.join(".codex")).expect("home");
+        let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(&root)
+            .arg("--root")
+            .arg(&root)
+            .args([
+                "--as", "launcher", "agents", "up", agent, "--once", "--json",
+            ])
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("MDKG_RUN_CLAUDE", &wrapper)
+            .env("MDKG_RUN_OPENCODE", &wrapper)
+            .output()
+            .expect("agents up");
+        assert!(
+            out.status.success(),
+            "{agent}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let classes = [
+            unrecognized,
+            warning,
+            listed,
+            error,
+            log_class,
+            unrecognized,
+        ];
+        let want: Vec<Value> = lines
+            .iter()
+            .zip(classes)
+            .enumerate()
+            .map(|(i, (line, (class, text, extra)))| {
+                let mut data = json!({"text": text, "source": "stderr", "class": class,
+                    "bytes": line.len(), "line": i + 1});
+                if let Some((key, value)) = extra {
+                    data[key] = value.into();
+                }
+                json!({"type": "status", "data": data})
+            })
+            .collect();
+        let stderr_statuses = |events: &[Value]| -> Vec<Value> {
+            events
+                .iter()
+                .filter(|e| e["data"]["source"] == "stderr")
+                .map(|e| json!({"type": e["type"], "data": e["data"]}))
+                .collect()
+        };
+        let leaks = |text: &str, place: &str| {
+            assert!(!text.contains(&marker), "{agent} {place}: {text}");
+            assert!(!text.contains(credential), "{agent} {place}: {text}");
+        };
+        // The raw journal.
+        let index = index_lines(&repo, agent);
+        let id = index[0]["turn_id"].as_str().expect("turn id").to_string();
+        let raw = fs::read_to_string(
+            repo.join(format!(".git/mdkg/run/{agent}/journals/{id}.events.jsonl")),
+        )
+        .expect("journal");
+        leaks(&raw, "journal");
+        let journal: Vec<Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("journal line"))
+            .collect();
+        assert_eq!(stderr_statuses(&journal), want, "{agent} journal");
+        // agents logs --turn --json.
+        let (code, json_out) =
+            mdkg_out(&root, "launcher", &["agents", "logs", agent, "--turn", &id]);
+        assert_eq!(code, 0, "{json_out}");
+        leaks(&json_out, "agents logs --json");
+        let frames: Vec<Value> = json_out
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("frame"))
+            .collect();
+        for frame in &frames {
+            turn_output_conforms(frame);
+        }
+        assert_eq!(stderr_statuses(&frames), want, "{agent} --json");
+        // Human mode: one line per frame, in the same order; each stderr
+        // status exactly its seq and its class's sentence.
+        let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(&root)
+            .arg("--root")
+            .arg(&root)
+            .args(["--as", "launcher", "agents", "logs", agent, "--turn", &id])
+            .output()
+            .expect("agents logs");
+        assert!(out.status.success(), "{agent}: {out:?}");
+        let human = String::from_utf8_lossy(&out.stdout).into_owned();
+        leaks(&human, "agents logs");
+        leaks(&String::from_utf8_lossy(&out.stderr), "agents logs stderr");
+        let human: Vec<&str> = human.lines().collect();
+        assert_eq!(human.len(), frames.len(), "{agent}: {human:#?}");
+        let mut shown = Vec::new();
+        for (line, frame) in human.iter().zip(&frames) {
+            assert!(
+                line.starts_with(&format!(
+                    "[{}] {}: ",
+                    frame["seq"],
+                    frame["type"].as_str().expect("type")
+                )),
+                "{agent}: {line} for {frame}"
+            );
+            if frame["data"]["source"] == "stderr" {
+                shown.push((*line).to_string());
+            }
+        }
+        let seqs: Vec<&Value> = frames
+            .iter()
+            .filter(|f| f["data"]["source"] == "stderr")
+            .map(|f| &f["seq"])
+            .collect();
+        let expected: Vec<String> = seqs
+            .iter()
+            .zip(&want)
+            .map(|(seq, w)| {
+                format!(
+                    "[{seq}] status: {}",
+                    w["data"]["text"].as_str().expect("text")
+                )
+            })
+            .collect();
+        assert_eq!(shown, expected, "{agent} human");
+    }
 }
 
 /// A turn just starting has an index line and, for a moment, no journal:
@@ -6369,7 +6801,7 @@ fn two_capacity_failures_in_a_row_start_the_next_turn_fresh() {
 /// `agents up` starts a fresh session for a turn on a new task, by
 /// default: mail from the agent's `reports_to` naming a task its session
 /// hasn't worked. The same task resumes, `agents status` names why, and
-/// the `resume` session policy keeps one session (decided 2026-11-13).
+/// the `resume` session policy keeps one session.
 #[test]
 fn agents_up_starts_a_fresh_session_for_a_new_task_by_default() {
     let (_scratch, repo) = make_repo(json!({}));
@@ -6443,8 +6875,8 @@ fn agents_up_starts_a_fresh_session_for_a_new_task_by_default() {
     assert_eq!(turn_on(&a), (fresh, json!("resumed")));
 }
 
-/// A task claimed inside a turn is worked only in the next one (decided
-/// 2026-11-14), in a fresh session. A task note reaches a lane busy in a
+/// A task claimed inside a turn is worked only in the next one, in a fresh
+/// session. A task note reaches a lane busy in a
 /// turn on other work, in its old session, which reads and acks it and
 /// claims the task it names: in that turn `update` is refused with
 /// `coord.claimed_in_turn`, and so is a commit naming the task in a
@@ -6575,8 +7007,8 @@ fn a_task_claimed_in_a_turn_gets_its_first_commit_from_a_fresh_session() {
 
 /// A watched turn that ends holding a task it didn't hold when it began
 /// starts the agent's next turn at once, with no new mail, in a fresh
-/// session, with a prompt naming the task and cause `claimed_task`
-/// (decided 2026-11-14). A mail turn on no task whose session has worked
+/// session, with a prompt naming the task and cause `claimed_task`. A mail
+/// turn on no task whose session has worked
 /// none claims its first task; that queued turn claims a second, which
 /// queues one more turn; that one claims nothing new, so nothing more runs
 /// until mail comes, and mail on the task it holds resumes its session.
@@ -7698,10 +8130,10 @@ fn interleaving_claude(scratch: &Path) -> PathBuf {
         "#!/bin/sh\n[ \"$1\" = auth ] && exec '{fake}' \"$@\"\n",
         fake = fixture("fake-claude.sh").display()
     );
-    for i in 1..=4 {
+    for (i, err) in (1..).zip(["err-1", "err-222", "err-33", "err-4444"]) {
         body.push_str(&format!(
             "echo '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"out-{i}\"}}]}}}}'\n\
-             echo 'err-{i}' >&2\n"
+             echo '{err}' >&2\n"
         ));
     }
     body.push_str(&format!(
@@ -7744,10 +8176,25 @@ fn conformance_15_every_reader_sees_the_same_events_and_seq() {
             .collect()
     };
     assert_eq!(texts("text", "out-"), ["out-1", "out-2", "out-3", "out-4"]);
-    assert_eq!(
-        texts("status", "err-"),
-        ["err-1", "err-2", "err-3", "err-4"]
-    );
+    // The parser numbers stderr lines as it reads them. Distinct byte
+    // counts identify the write order without keeping the lines' text.
+    let stderr: Vec<&Value> = seen_a
+        .iter()
+        .filter(|e| e["type"] == "status" && e["data"]["source"] == "stderr")
+        .collect();
+    let lines: Vec<u64> = stderr
+        .iter()
+        .map(|e| e["data"]["line"].as_u64().expect("line"))
+        .collect();
+    assert_eq!(lines, [1, 2, 3, 4], "{stderr:?}");
+    let bytes: Vec<u64> = stderr
+        .iter()
+        .map(|e| e["data"]["bytes"].as_u64().expect("bytes"))
+        .collect();
+    assert_eq!(bytes, [5, 7, 6, 8], "{stderr:?}");
+    for e in &stderr {
+        assert_eq!(e["data"]["class"], "unrecognized", "{e}");
+    }
     assert_eq!(a.stop(), 0);
     assert_eq!(b.stop(), 0);
     // A reader that reconnects after an event gets the rest, identical.
@@ -10929,8 +11376,7 @@ fn a_wait_answers_when_an_event_lands_and_an_idle_one_at_its_end() {
 }
 
 /// A follower whose reader closes stdout while nothing happens ends at its
-/// next look (here a short safety poll), without writing (review of
-/// bf091593, F1).
+/// next look (here a short safety poll), without writing.
 #[test]
 fn an_idle_follower_ends_when_its_reader_closes_stdout() {
     use std::io::BufRead as _;
@@ -11021,7 +11467,7 @@ fn a_follower_stops_at_once_on_sigterm_or_sigint() {
 
 /// A follower writing to a device (`/dev/null`, which macOS's `poll`
 /// answers with `POLLNVAL`) is no closed reader: it lives past its safety
-/// polls (review 2 of d3245756).
+/// polls.
 #[test]
 fn a_follower_writing_to_dev_null_keeps_following() {
     use std::time::Duration;
@@ -11156,7 +11602,7 @@ fn the_child_count_sees_a_reaped_child_and_a_live_one() {
 }
 
 /// A follower whose doorbell can't arm says so on a page at once, not at
-/// the end of its hour-long slice (review of bf091593, F2).
+/// the end of its hour-long slice.
 #[test]
 fn a_polling_follower_says_so_at_once() {
     let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
@@ -11270,7 +11716,7 @@ fn a_killed_supervisor_reads_as_gone_until_the_next_one_records_it_vanished() {
     assert_eq!(page["open"][0]["live"], true, "{page}");
     // A waiter at the log's end, with a short safety poll: the killed
     // supervisor appends nothing, so nothing rings, and the safety poll
-    // finds it gone. That is no missed ring (review 2 of f3a4edae).
+    // finds it gone. That is no missed ring.
     let cursor = page["cursor"].as_str().expect("cursor").to_string();
     let waiter = EventsReader::spawn_with(
         &root,

@@ -25,6 +25,27 @@ use mdkg_api::mail::leasewait::{self, WaitingLeaseRequest};
 use mdkg_api::redact::{display_text, redact_display};
 use mdkg_api::{Call, Mode, op};
 
+/// The serve tests pause the next status read at its first checkpoint.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod test_points {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CHECKPOINT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub fn before_checkpoint(hook: impl FnOnce() + 'static) {
+        CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn fire() {
+        if let Some(hook) = CHECKPOINT.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+}
+
 /// One agent in `agents status`.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentStatus {
@@ -460,7 +481,7 @@ pub fn status(
     program: &Path,
     child: &mdkg_session::env::Source,
 ) -> Result<(StatusData, Vec<Diagnostic>), GraphError> {
-    status_with(root, top, probe, build, program, child, None)
+    status_with(root, top, probe, build, program, child, None, &|| false)
 }
 
 /// [`status`]; with `config_unread` (why the graph config can't be
@@ -470,6 +491,7 @@ pub fn status(
 /// no durable progress (its graph id is config), and lease requests
 /// judged stale at the default age; `config_unread` in the data lists
 /// those fields ([`UNREAD_FIELDS`]).
+#[allow(clippy::too_many_arguments)]
 pub fn status_with(
     root: &Path,
     top: &Path,
@@ -478,7 +500,13 @@ pub fn status_with(
     program: &Path,
     child: &mdkg_session::env::Source,
     config_unread: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(StatusData, Vec<Diagnostic>), GraphError> {
+    #[cfg(debug_assertions)]
+    test_points::fire();
+    if cancelled() {
+        return Err(GraphError::conflict(Code::ApiDraining, "request cancelled"));
+    }
     // Ref mode: each worker's lag behind mainRef. Settings that
     // can't be read leave it out; status still reports the rest.
     let main_ref = graph_ref(top).ok().flatten().and_then(|g| g.main_ref_base);
@@ -533,6 +561,9 @@ pub fn status_with(
     // limit is shown even before a reading is kept.
     let mut harnesses: Vec<mdkg_session::Harness> = Vec::new();
     for name in names {
+        if cancelled() {
+            return Err(GraphError::conflict(Code::ApiDraining, "request cancelled"));
+        }
         let st = mdkg_session::state::load::<state::AgentState>(&dir, &name)
             .ok()
             .flatten();
@@ -562,7 +593,7 @@ pub fn status_with(
         harnesses.extend(harness);
         // Where its turns will run: as made, else its configured `cwd`
         // (from the launcher's checkout, as `agents up` reads it), else
-        // the launcher's checkout (review of 06792e4).
+        // the launcher's checkout.
         let cwd = st.as_ref().map_or_else(
             || {
                 cfg.get("agents")
@@ -618,8 +649,14 @@ pub fn status_with(
         // to a reader whose `ps` can't see the launcher, and names the
         // harness's pid and group.
         let live = harness_turns.remove(&name).unwrap_or_default();
-        let view =
-            crate::turn::observe::agent_with(&dir, &name, &supervisors, !paused.is_empty(), &live);
+        let view = crate::turn::observe::agent_with(
+            &dir,
+            &name,
+            &supervisors,
+            !paused.is_empty(),
+            &live,
+            cancelled,
+        )?;
         let code_base = main_ref.as_deref().and_then(|main| {
             let st = st
                 .as_ref()
@@ -824,6 +861,7 @@ pub(crate) fn handle(call: &Call, req: &StatusRequest) -> mdkg_ops::Report<Statu
         &crate::program::this_binary(),
         &call.env().child,
         unread.as_deref(),
+        &|| call.cancelled(),
     ));
     if let Some(state) = &repair {
         let mut found = vec![state.warning()];
@@ -1310,6 +1348,61 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "c"]);
         dir
+    }
+
+    #[test]
+    fn agents_status_answers_with_a_writerless_guard_fifo() {
+        use rustix::fs::{Mode, OFlags};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let dir = graph_naming(&["lane"]);
+        let run = mdkg_session::state::run_dir(&dir).unwrap();
+        let path = supervise::guard_path(&run, "lane");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let root = dir.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = status(
+                &root,
+                &root,
+                false,
+                &build(&"a".repeat(40)),
+                Path::new("mdkg"),
+                &mdkg_session::env::Source::Given(Vec::new()),
+            );
+            tx.send(result).unwrap();
+        });
+        let limit = Duration::from_secs(1);
+        let answer = rx.recv_timeout(limit);
+        if matches!(&answer, Err(mpsc::RecvTimeoutError::Timeout)) {
+            // Release a reader stuck in open, with a deadline for the writer too.
+            let deadline = Instant::now() + limit;
+            while matches!(
+                rustix::fs::open(&path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()),
+                Err(rustix::io::Errno::NXIO)
+            ) && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if rx.recv_timeout(limit).is_ok() {
+                worker.join().unwrap();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("agents status did not answer within one second");
+        }
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (data, _) = answer.unwrap().expect("agents status");
+        assert!(data.agents.iter().any(|agent| agent.name == "lane"));
     }
 
     /// `agents status` and doctor's modes load the agent config, and so

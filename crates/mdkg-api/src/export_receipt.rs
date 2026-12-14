@@ -93,9 +93,9 @@ impl fmt::Display for ReceiptError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ReceiptError::Invalid(why) => write!(f, "the receipt is invalid: {why}"),
-            ReceiptError::Unsupported(schema) => write!(
+            ReceiptError::Unsupported(_) => write!(
                 f,
-                "the receipt's schema is {schema:?}; this verifier reads only {SCHEMA}"
+                "the receipt's schema is unsupported; this verifier reads only {SCHEMA}"
             ),
         }
     }
@@ -119,6 +119,16 @@ struct Strict {
     _schema: String,
     head: String,
     tree_digest: String,
+}
+
+fn safe_json_error(e: &serde_json::Error) -> String {
+    let kind = match e.classify() {
+        serde_json::error::Category::Syntax => "JSON syntax error",
+        serde_json::error::Category::Data => "invalid receipt JSON",
+        serde_json::error::Category::Eof => "unexpected end of JSON",
+        serde_json::error::Category::Io => "JSON read error",
+    };
+    format!("{kind} at line {}, column {}", e.line(), e.column())
 }
 
 fn lower_hex(text: &str, lengths: &[usize]) -> bool {
@@ -163,10 +173,10 @@ impl Receipt {
             ));
         }
         // serde skips an ignored string without checking its UTF-8, and a
-        // derived struct also reads a JSON array: check both first (review
-        // 1 F2), so only a well-formed object can name another schema.
+        // derived struct also reads a JSON array. Check both first so only
+        // a well-formed object can name another schema.
         let text = std::str::from_utf8(bytes)
-            .map_err(|e| ReceiptError::Invalid(format!("not UTF-8: {e}")))?;
+            .map_err(|e| ReceiptError::Invalid(format!("not UTF-8 at byte {}", e.valid_up_to())))?;
         if !text
             .trim_start_matches([' ', '\t', '\n', '\r'])
             .starts_with('{')
@@ -174,12 +184,12 @@ impl Receipt {
             return Err(ReceiptError::Invalid("not a JSON object".into()));
         }
         let peek: Peek =
-            serde_json::from_str(text).map_err(|e| ReceiptError::Invalid(e.to_string()))?;
+            serde_json::from_str(text).map_err(|e| ReceiptError::Invalid(safe_json_error(&e)))?;
         if peek.schema != SCHEMA {
             return Err(ReceiptError::Unsupported(peek.schema));
         }
         let strict: Strict =
-            serde_json::from_str(text).map_err(|e| ReceiptError::Invalid(e.to_string()))?;
+            serde_json::from_str(text).map_err(|e| ReceiptError::Invalid(safe_json_error(&e)))?;
         Receipt::new(&strict.head, &strict.tree_digest)
     }
 
@@ -764,6 +774,13 @@ fn during_read(path: &[u8]) {
 fn during_read(_: &[u8]) {}
 
 impl Tree {
+    /// The root folder's identity, from the descriptor this tree holds open.
+    pub fn root_id(&self) -> io::Result<FileId> {
+        rustix::fs::fstat(&self.root)
+            .map(|stat| FileId::of(&stat))
+            .map_err(Into::into)
+    }
+
     /// Every path the pre-pass accepted, with its kind, in digest order.
     pub fn paths(&self) -> impl Iterator<Item = (&[u8], Kind)> {
         self.nodes.iter().map(|n| (n.path.as_slice(), n.kind))

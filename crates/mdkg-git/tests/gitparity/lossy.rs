@@ -1,4 +1,4 @@
-//! No comparison decodes bytes lossily (GITPARITY F12, F16): a lossy
+//! No comparison decodes bytes lossily: a lossy
 //! decoding renders git's `e9` and U+FFFD's `ef bf bd` alike, so a probe
 //! comparing through it passes a primitive that changed the byte. Every
 //! comparison renders bytes through [`super::probe::lossless`]; a lossy

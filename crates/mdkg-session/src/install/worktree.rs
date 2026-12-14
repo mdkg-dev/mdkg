@@ -17,7 +17,7 @@ use std::time::Duration;
 use mdkg_format::program::BIN;
 use mdkg_format::shell::shell_word;
 use mdkg_git as git;
-use mdkg_git::history::{ancestor_args, ancestor_status};
+use mdkg_git::history::ancestor_args;
 use serde::Serialize;
 
 use crate::branch::{BranchRule, check_planned_branch};
@@ -2133,11 +2133,16 @@ pub fn refresh_graph(root: &Path, main_ref: &str, dry_run: bool) -> GraphSync {
     }
 }
 
+const UNSTAGED: &[&str] = &["diff", "--no-renames", "--name-only", "-z", "--"];
+
 fn output(root: &Path, args: &[&str]) -> Result<std::process::Output, RunError> {
-    git::command(root)
-        .args(args)
-        .run(None)
-        .map_err(|e| RunError::io("can't inspect graph", e))
+    let cmd = git::command(root);
+    if args == UNSTAGED {
+        git::DiffIndex::run(root, cmd, args)
+    } else {
+        cmd.args(args).run(None)
+    }
+    .map_err(|e| RunError::io("can't inspect graph", e))
 }
 
 /// Read the caller's own linked-worktree registration without following the
@@ -2753,11 +2758,8 @@ fn preflight(
     if dry_run && journal::writer_lock_busy(&common)? {
         return Ok(Some(journal::LOCK_HELD_MSG.into()));
     }
-    let code = common_read(&common, &ancestor_args(old, target))?.0;
-    match ancestor_status(Some(code)) {
-        Some(true) => (),
-        Some(false) => return Ok(Some("diverged".into())),
-        None => return Ok(Some("ancestry unavailable".into())),
+    if let Some(reason) = checkout_sync::fast_forward_ancestry_blocker(&common, old, target)? {
+        return Ok(Some(reason.into()));
     }
     let sparse = output(root, &["config", "--bool", "core.sparseCheckout"])?;
     if sparse.status.success() && String::from_utf8_lossy(&sparse.stdout).trim() == "true" {
@@ -3034,31 +3036,17 @@ fn observe_checkout(
     }
     let tracked = read.as_ref().ok().and_then(Option::as_ref);
     let mut paths = Vec::new();
-    let git_diffs: &[Vec<&str>] = if !matches!(read, Ok(None)) {
-        &[]
-    } else {
-        &[
-            vec![
-                "diff",
-                "--no-renames",
-                "--cached",
-                "--name-only",
-                "-z",
-                "HEAD",
-                "--",
-            ],
-            vec!["diff", "--no-renames", "--name-only", "-z", "--"],
-        ]
-    };
     if let Some(tracked) = tracked {
         paths.extend(tracked.staged.iter().cloned());
         paths.extend(tracked.unstaged.iter().cloned());
-    }
-    for args in git_diffs {
-        match names_from(output(&graph, args)?) {
-            Ok(changes) => paths.extend(changes),
-            Err(_) => {
-                states.push("Git cannot read tracked changes; inspect the index and HEAD".into())
+    } else if matches!(read, Ok(None)) {
+        let unreadable = "Git cannot read tracked changes; inspect the index and HEAD";
+        let mut staged = vec!["diff", "--no-renames", "--cached"];
+        staged.extend(["--name-only", "-z", "HEAD", "--"]);
+        for args in [staged.as_slice(), UNSTAGED] {
+            match names_from(output(&graph, args)?) {
+                Ok(changes) => paths.extend(changes),
+                Err(_) => states.push(unreadable.into()),
             }
         }
     }
@@ -3550,6 +3538,29 @@ mod tests {
             "{step}: git {git_starts}"
         );
         ours
+    }
+
+    #[test]
+    fn repair_status_git_fallback_preserves_the_index_after_a_touch() {
+        mdkg_git::with_worktree_trust(&Default::default(), || {
+            let (root, graph, _, _) = setup();
+            File::options()
+                .write(true)
+                .open(graph.join(".mdkg/config.json"))
+                .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)))
+                .expect("touch config");
+            let index = root.0.join(".git/worktrees/graph/index");
+            let before = fs::read(&index).expect("index");
+            let (status, starts) = status_and_starts(&graph, true);
+            assert_eq!(status, "Ok(None)");
+            assert!(starts > 0);
+            assert_eq!(fs::read(&index).expect("index"), before);
+            fs::write(graph.join(".mdkg/config.json"), format!("{CONFIG}\n")).expect("edit");
+            let (status, _) = status_and_starts(&graph, true);
+            assert!(status.contains(TRACKED_STATE), "{status}");
+            assert!(status.contains(".mdkg/config.json"), "{status}");
+            assert_eq!(fs::read(&index).expect("index"), before);
+        });
     }
 
     #[test]

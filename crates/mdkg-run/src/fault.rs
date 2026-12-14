@@ -567,7 +567,7 @@ pub fn rederive(
 /// Clears `agent`'s faults reporting `condition` (their `clears`), now
 /// seen to end: the store's open copies, and first any pending file of one
 /// whose send failed, so a later resend can't reopen a condition that has
-/// already ended (review of 08f0d606). A pending file that can't be read
+/// already ended. A pending file that can't be read
 /// or removed doesn't stop the store's clear; its error is returned after.
 pub fn clear(
     mail: &mut dyn Mail,

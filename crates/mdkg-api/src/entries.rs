@@ -1,6 +1,7 @@
 //! The ledger's failures as diagnostics: one mapping, whichever interface
 //! an entry op or a send's review round came through.
 
+pub mod batch;
 pub mod env;
 pub mod gate;
 pub mod judge;
@@ -74,6 +75,7 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
             ))
         }
         EntryError::BadTransition { .. }
+        | EntryError::StaleRequirement { .. }
         | EntryError::FixAfterRange { .. }
         | EntryError::NotCovered { .. }
         | EntryError::RangeMismatch { .. }
@@ -124,6 +126,8 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
                  after its head> --verify`; `{BIN} entry list {node} --kind review` shows each \
                  round's range and state"
             )),
+        EntryError::ReopenOutOfScope { .. } => GraphError::conflict(code, message)
+            .with_hint("open a separate follow-up finding or node for this concern"),
         // How to go on: the full id the request gave.
         EntryError::ShortHandle(_) => GraphError::usage(code, message).with_hint(format!(
             "give the full id from your review request (`<type>-<uuid>`, as `task-01a2...`), \
@@ -149,10 +153,10 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
              `withdrawn.successor_round`"
                 .to_string(),
         ),
-        EntryError::Git(_) => GraphError::failure(code, message),
+        EntryError::Git(_) | EntryError::Graph(..) => GraphError::failure(code, message),
         // A missing or bad field names where it's given first (e2e N5):
         // its flag, or its argument; a field no command takes, only the
-        // op file's key (review of 6baee0b9).
+        // op file's key.
         EntryError::BadOp(field) => {
             let key = shown_path(&field);
             let give = match bad_op_flag(&field) {

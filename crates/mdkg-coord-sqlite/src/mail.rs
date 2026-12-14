@@ -457,7 +457,7 @@ pub fn request_id(out: &Outgoing) -> Result<String, MailError> {
     request_digest(out, &body)
 }
 
-fn request_digest(out: &Outgoing, body_digest: &str) -> Result<String, MailError> {
+pub(crate) fn request_digest(out: &Outgoing, body_digest: &str) -> Result<String, MailError> {
     let to = match &out.to {
         To::Room(r) => serde_json::json!({"room": r}),
         To::Mailboxes(m) => {
@@ -673,7 +673,7 @@ pub(crate) fn delete_body(tx: &Transaction<'_>, seq: u64) -> rusqlite::Result<bo
     Ok(deleted)
 }
 
-fn purge_due(tx: &Transaction<'_>, now_ms: u64) -> Result<(), MailError> {
+pub(crate) fn purge_due(tx: &Transaction<'_>, now_ms: u64) -> Result<(), MailError> {
     tx.prepare_cached(CLEAR_SPENT_SQL)?
         .execute(params![sql_ms(now_ms)])?;
     let due: Vec<(i64, String)> = {
@@ -931,8 +931,7 @@ pub(super) fn heads(rows: &mut rusqlite::Rows<'_>) -> Result<Vec<Message>, MailE
     Ok(messages)
 }
 
-/// Audit reads never open a writer or migrate logical contents. SQLite may
-/// maintain WAL-index cache files during a read.
+/// Audit reads never open a writer or migrate logical contents.
 /// Missing stores have no decisions. Incompatible existing schemas refuse.
 pub fn read_decisions(
     path: &std::path::Path,
@@ -952,21 +951,16 @@ pub fn read_decisions(
     if !present {
         return Ok(Vec::new());
     }
-    let Some(conn) = Store::open_raw_read_only(path)? else {
-        return Ok(Vec::new());
-    };
-    crate::store::check_mail_schema(&conn)?;
-    if ids.is_empty() {
-        decision_rows(&conn, after, limit)
-    } else {
-        let mut records = Vec::new();
-        for id in ids {
-            if let Some(row) = decision_record(&conn, id)? {
-                records.push(row);
-            }
+    let read = |conn: &Connection| -> Result<Vec<Value>, MailError> {
+        crate::store::check_mail_schema(conn)?;
+        if ids.is_empty() {
+            return decision_rows(conn, after, limit);
         }
-        Ok(records)
-    }
+        ids.iter()
+            .filter_map(|id| decision_record(conn, id).transpose())
+            .collect()
+    };
+    Store::with_raw_read_only(path, |conn| Ok(read(conn)))?.unwrap_or_else(|| Ok(Vec::new()))
 }
 
 fn decision_rows(conn: &Connection, after: u64, limit: usize) -> Result<Vec<Value>, MailError> {
@@ -1122,7 +1116,7 @@ pub(crate) fn keep_for_grace(
 /// returned; a retried one's was recorded when it was new, and it has
 /// none.
 #[allow(clippy::too_many_arguments)]
-fn send_in(
+pub(crate) fn send_in(
     tx: &Transaction<'_>,
     out: &Outgoing,
     grant: Option<&DecisionGrant>,
@@ -2444,9 +2438,10 @@ impl Store {
         clock: impl FnOnce() -> u64,
     ) -> Result<(Vec<(Room, u64)>, String), MailError> {
         let ttl = self.ttl;
-        let tx = self.mail_tx()?;
+        let pure = self.pure_reads;
+        let tx = self.read_tx()?;
         let now_ms = clock();
-        purge_due(&tx, now_ms)?;
+        Self::purge_before_read(&tx, pure, now_ms)?;
         let mailboxes = own_mailboxes_on(&tx, ttl, actor, now_ms)?;
         let channels = channels_on(&tx, &mailboxes, mine)?;
         let cursor = crate::events::head_in(&tx)?.encode();

@@ -53,7 +53,7 @@ const CASES: &[Case] = &[
         new: Some("<head>"),
         old: "<zero>",
         only: &["packed-df"],
-        // A packed D/F neighbour is git's to refuse (GITSPAWNS F1's fix).
+        // A packed D/F neighbour is git's to refuse.
     },
     Case {
         label: "create refs/heads/c/d under packed refs/heads/c",
@@ -61,7 +61,7 @@ const CASES: &[Case] = &[
         new: Some("<head>"),
         old: "<zero>",
         only: &["packed-df"],
-        // A packed D/F neighbour is git's to refuse (GITSPAWNS F1's fix).
+        // A packed D/F neighbour is git's to refuse.
     },
     Case {
         label: "create refs/mdkg/backup/parent/0 under packed parent",
@@ -69,7 +69,7 @@ const CASES: &[Case] = &[
         new: Some("<head>"),
         old: "<zero>",
         only: &["packed-df"],
-        // A packed D/F neighbour is git's to refuse (GITSPAWNS F1's fix).
+        // A packed D/F neighbour is git's to refuse.
     },
     Case {
         label: "create refs/mdkg/backup/kid over packed kid/0",
@@ -77,7 +77,7 @@ const CASES: &[Case] = &[
         new: Some("<head>"),
         old: "<zero>",
         only: &["packed-df"],
-        // A packed D/F neighbour is git's to refuse (GITSPAWNS F1's fix).
+        // A packed D/F neighbour is git's to refuse.
     },
     Case {
         label: "create-only main at its own tip",
@@ -565,11 +565,16 @@ fn stamp(repo: &Repo, report: &mut Report) {
     );
 }
 
-/// git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT, with no identity
-/// overrides in the environment. Compare the identity and zone, omitting now.
+/// git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT, with the
+/// case's `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` (unset when
+/// `None`) and global file (no global file, as `GIT_CONFIG_GLOBAL=/dev/null`
+/// names, when `None`). Compare the identity and zone, omitting now.
 fn configured_identity(repo: &Repo, report: &mut Report) {
     use mdkg_git::plumbing::ident::{CommitConfig, configured};
 
+    const GLOBAL: &str = "[user]\nname = Global User\nemail = user@example.invalid\n[committer]\nemail = committer@example.invalid\n";
+    const ENV_NAME: Option<&str> = Some("Env User");
+    const ENV_EMAIL: Option<&str> = Some("env@example.invalid");
     let copy = repo.copy("configured-ident");
     let mut local = fs::OpenOptions::new()
         .append(true)
@@ -577,18 +582,97 @@ fn configured_identity(repo: &Repo, report: &mut Report) {
         .expect("local config");
     writeln!(local, "\n[user]\nname = Local User").expect("set local user name");
     let global = copy.dir.join("caller.gitconfig");
-    let settings = CommitConfig {
-        files: vec![global.clone()],
-        ..Default::default()
-    };
-    for (label, config) in [
-        ("no configured email", ""),
+    let cases = [
+        ("no configured email", Some(""), None, None),
         (
             "local user name and global committer email",
-            "[user]\nname = Global User\nemail = user@example.invalid\n[committer]\nemail = committer@example.invalid\n",
+            Some(GLOBAL),
+            None,
+            None,
         ),
-    ] {
-        fs::write(&global, config).expect("set caller config");
+        (
+            "environment committer over the configured one",
+            Some(GLOBAL),
+            ENV_NAME,
+            ENV_EMAIL,
+        ),
+        (
+            "environment committer name and configured email",
+            Some(GLOBAL),
+            ENV_NAME,
+            None,
+        ),
+        (
+            "environment committer email and configured name",
+            Some(GLOBAL),
+            None,
+            ENV_EMAIL,
+        ),
+        (
+            "no global file and an environment committer",
+            None,
+            ENV_NAME,
+            ENV_EMAIL,
+        ),
+        (
+            "no global file and no environment committer",
+            None,
+            None,
+            None,
+        ),
+        (
+            "empty environment committer name",
+            Some(GLOBAL),
+            Some(""),
+            None,
+        ),
+        (
+            "whitespace-padded environment committer name",
+            Some(GLOBAL),
+            Some(" Pat Example "),
+            ENV_EMAIL,
+        ),
+        (
+            "padded and punctuated environment committer",
+            Some(GLOBAL),
+            Some(" ,\"Pat Example\";: "),
+            Some(" <pat@example.invalid> "),
+        ),
+        (
+            "environment committer name ending in a period",
+            Some(GLOBAL),
+            Some("Pat Example Jr."),
+            ENV_EMAIL,
+        ),
+        (
+            "padded environment committer name ending in a period",
+            Some(GLOBAL),
+            Some(" Pat Example Jr., "),
+            ENV_EMAIL,
+        ),
+        (
+            "crud-only environment committer name",
+            Some(GLOBAL),
+            Some(" ,:;<> "),
+            None,
+        ),
+        (
+            "quotes-and-punctuation-only environment committer name",
+            Some(GLOBAL),
+            Some(" \"'\\,:; "),
+            None,
+        ),
+    ];
+    for (label, config, name, email) in cases {
+        if let Some(config) = config {
+            fs::write(&global, config).expect("set caller config");
+        }
+        let settings = CommitConfig {
+            files: config.map(|_| global.clone()).into_iter().collect(),
+            committer_name: name.map(Into::into),
+            committer_email: email.map(Into::into),
+            ..Default::default()
+        };
         let ours = observe_answer(|| {
             Outcome::from_result(configured(copy.repo.dir(), &settings), |id| {
                 Outcome::Value(format!(

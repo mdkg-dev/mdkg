@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+#[path = "remote_reach/abandon.rs"]
+mod abandon;
 mod common;
 
 const MDKG: &str = env!("CARGO_BIN_EXE_mdkg");
@@ -214,8 +216,12 @@ impl Fixture {
     }
 }
 
+/// `events wait` marks mail delivered to its reader shown only once the
+/// body is out: in text mode, the whole body as `msg wait` prints it, then
+/// the mark, and none when the output failed; in JSON mode, with the
+/// envelope. Until it's marked, an ack is refused.
 #[test]
-fn routed_events_wait_marks_only_the_json_body_as_shown() {
+fn routed_events_wait_marks_a_body_only_once_it_is_out() {
     let (f, graph) = Fixture::new();
     let near = f.clone("standin");
     let requests = f.0.join("requests");
@@ -231,52 +237,76 @@ fn routed_events_wait_marks_only_the_json_body_as_shown() {
         ],
     );
     let hub = f.hub();
-    f.ok(
-        &hub,
-        "sender",
-        &[
-            "msg",
-            "send",
-            "--to",
+    let send = |id: &str, text: &str| {
+        f.ok(
+            &hub,
+            "sender",
+            &[
+                "msg", "send", "--to", "reader", "--kind", "note", "--id", id, "--text", text,
+            ],
+        );
+    };
+    send("m1", "message body");
+    let wait = |after: &str| {
+        [
+            "events",
+            "wait",
+            "--mailbox",
             "reader",
-            "--kind",
-            "note",
-            "--id",
-            "m1",
-            "--text",
-            "message body",
-        ],
-    );
-    let wait = [
-        "events",
-        "wait",
-        "--mailbox",
-        "reader",
-        "--types",
-        "mdkg.message.sent",
-        "--after",
-        "start",
-        "--timeout",
-        "0",
-    ];
-    let text = f.command(&near, "reader", &wait, &[]).output().unwrap();
+            "--types",
+            "mdkg.message.sent",
+            "--after",
+            after,
+            "--timeout",
+            "0",
+        ]
+        .map(str::to_owned)
+    };
+    let args = wait("start");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let not_shown = |id: &str| {
+        let (unshown, exit) = f.run(&hub, "reader", &["msg", "ack", id], &[]);
+        assert_ne!(exit, 0, "{unshown}");
+        assert_eq!(code(&unshown), "msg.not_shown", "{unshown}");
+    };
+    not_shown("m1");
+
+    // Its stdout's reader is gone: nothing reached anyone, so nothing is
+    // marked, and the wait fails.
+    let (closed, gone) = std::io::pipe().expect("a pipe");
+    drop(closed);
+    let failed = f
+        .command(&near, "reader", &args, &[])
+        .stdout(gone)
+        .stderr(Stdio::null())
+        .status()
+        .expect("events wait");
+    assert!(failed.code().is_some_and(|code| code != 0), "{failed:?}");
+    not_shown("m1");
+
+    let text = f.command(&near, "reader", &args, &[]).output().unwrap();
     assert!(text.status.success(), "{text:?}");
     let stdout = String::from_utf8(text.stdout).unwrap();
     assert!(
-        stdout.contains("mdkg.message.sent") && !stdout.contains("message body"),
+        stdout.contains("mdkg.message.sent") && stdout.contains("message body"),
         "{stdout}"
     );
-    let ack = ["msg", "ack", "m1"];
-    let (unshown, exit) = f.run(&hub, "reader", &ack, &[]);
-    assert_ne!(exit, 0, "{unshown}");
-    assert_eq!(code(&unshown), "msg.not_shown", "{unshown}");
+    let cursor = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("cursor "))
+        .expect("a cursor")
+        .to_owned();
+    f.ok(&hub, "reader", &["msg", "ack", "m1"]);
 
-    let shown = f.ok(&near, "reader", &wait);
+    send("m2", "second body");
+    let args = wait(&cursor);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let shown = f.ok(&near, "reader", &args);
     assert_eq!(
         shown["event"]["data"]["message"]["parts"][0]["text"],
-        "message body"
+        "second body"
     );
-    f.ok(&hub, "reader", &ack);
+    f.ok(&hub, "reader", &["msg", "ack", "m2"]);
     let requests = fs::read_to_string(requests).unwrap();
     let calls: Vec<Value> = requests
         .lines()
@@ -287,9 +317,15 @@ fn routed_events_wait_marks_only_the_json_body_as_shown() {
             .iter()
             .map(|call| call["op"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["events.wait", "events.wait", "msg.inbox"]
+        [
+            "events.wait",
+            "events.wait",
+            "msg.inbox",
+            "events.wait",
+            "msg.inbox"
+        ]
     );
-    for wait in &calls[..2] {
+    for wait in calls.iter().filter(|c| c["op"] == "events.wait") {
         assert_eq!(wait["body"]["defer_mark"], true, "{wait}");
     }
     assert!(!store(&near).exists());
@@ -353,8 +389,11 @@ struct Mcp {
 
 impl Mcp {
     fn start(f: &Fixture, dir: &Path, actor: &str) -> Self {
-        let mut child = f
-            .command(dir, actor, &["mcp"], &[])
+        Self::spawn(f.command(dir, actor, &["mcp"], &[]))
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -685,7 +724,7 @@ fn a_stand_in_works_on_the_hub_s_store_and_never_opens_its_own() {
     assert!(store(&hub).exists());
 }
 
-/// F1: a join whose host root serves another graph writes nothing: the far
+/// A join whose host root serves another graph writes nothing: the far
 /// side answers no request for a graph it doesn't serve.
 #[test]
 fn a_join_to_another_graph_s_root_writes_nothing() {
@@ -2054,7 +2093,7 @@ fn peer_status_join_mail_and_disk_recovery() {
     assert_eq!(envelope["ok"], true, "{status}");
     let data = &envelope["data"];
     assert_eq!(data["peer"]["name"], "mac");
-    assert_eq!(data["schema_version"], "9");
+    assert_eq!(data["schema_version"], "10");
     assert!(
         data["features"]
             .as_array()
@@ -2127,7 +2166,7 @@ fn peer_status_join_mail_and_disk_recovery() {
     assert!(!near.join(".git/mdkg/config.local.json").exists());
     let (joined, _) = join(&["--peer", "mac", "--transport", MDKG]);
     assert_eq!(joined["data"]["peer"]["actor"], "lane-a", "{joined}");
-    assert_eq!(joined["data"]["hub_schema_version"], "9");
+    assert_eq!(joined["data"]["hub_schema_version"], "10");
     enroll(&f, &graph, 0);
     let (mut far, mut ask) = stdio_at(&hub, Some(&f.0), &["--peer", "mac"]);
     for _ in 0..2 {
@@ -2342,13 +2381,13 @@ sed "s/REQUEST_ID/$id/" "$0""#;
             &[],
         )
     };
-    let status = json!({"schema_version":"9","features":["peer_v1","watch_lease_v1","disk_full_v1"],"build_commit":"unknown","peer":{"name":"mac","actor":"lane-a","graph_id":graph,"mailbox":"lane-a","verbs":["coordination.status"]}});
+    let status = json!({"schema_version":"10","features":["peer_v1","watch_lease_v1","disk_full_v1"],"build_commit":"unknown","peer":{"name":"mac","actor":"lane-a","graph_id":graph,"mailbox":"lane-a","verbs":["coordination.status"]}});
     for (path, bad) in [
         ("/peer", Value::Null),
         ("/peer/name", json!("other")),
         ("/peer/actor", json!("other")),
         ("/peer/graph_id", json!("other")),
-        ("/schema_version", json!("10")),
+        ("/schema_version", json!("11")),
         ("/features", json!(["peer_v1"])),
     ] {
         let mut data = status.clone();
@@ -2455,4 +2494,361 @@ fn a_fenced_msg_ack_keeps_the_stdio_session_and_watch_lease_alive() {
     assert_eq!(done["exit"], 0, "{done}");
     drop(ask);
     assert!(far.wait().expect("stdio session exits cleanly").success());
+}
+
+/// `serve --stdio` and its replies: the child, its stdin, and a channel of
+/// its reply lines, read on a thread of their own.
+fn stdio_piped(
+    hub: &Path,
+) -> (
+    std::process::Child,
+    std::process::ChildStdin,
+    std::sync::mpsc::Receiver<Value>,
+) {
+    let mut far = isolated(&mut Command::new(MDKG))
+        .args([
+            "--root",
+            hub.to_str().expect("a UTF-8 path"),
+            "serve",
+            "--stdio",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("serve --stdio");
+    let input = far.stdin.take().expect("stdin");
+    let output = BufReader::new(far.stdout.take().expect("stdout"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for reply in output.lines().map_while(Result::ok) {
+            if tx
+                .send(serde_json::from_str(&reply).expect("a reply"))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    (far, input, rx)
+}
+
+/// The longest request line `serve --stdio` reads: the reach protocol's.
+const MAX_LINE: usize = 256 << 20;
+
+/// A process's peak resident memory, from `/proc/<pid>/status`, in bytes.
+#[cfg(target_os = "linux")]
+fn peak_rss(pid: u32) -> usize {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("its status");
+    let kb: usize = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .expect("VmHWM");
+    kb * 1024
+}
+
+/// Writes `n` bytes of `a` to `input`, a mebibyte at a time.
+#[cfg(target_os = "linux")]
+fn flood(input: &mut impl std::io::Write, n: usize) {
+    let chunk = vec![b'a'; 1 << 20];
+    let mut left = n;
+    while left > 0 {
+        let k = left.min(chunk.len());
+        input.write_all(&chunk[..k]).expect("the flood");
+        left -= k;
+    }
+}
+
+fn reply(replies: &std::sync::mpsc::Receiver<Value>) -> Value {
+    replies
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("a reply")
+}
+
+/// A request line over the limit is answered `api.too_large`, with no id
+/// as it's never parsed, in its turn; the next is served. One that never
+/// ends is skipped as it comes, not held: serve's memory stays within one
+/// line's worth however long it runs, and its end gets the same answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn stdio_refuses_a_line_over_the_limit_and_never_holds_more_than_one() {
+    let (f, graph) = Fixture::new();
+    let (mut far, mut input, replies) = stdio_piped(&f.hub());
+    let status = |id: &str| json!({"v": 1, "id": id, "graph": graph, "op": "coordination.status", "body": {}, "actor": "lane-a"});
+    writeln!(input, "{}", status("first")).unwrap();
+    assert_eq!(reply(&replies)["id"], "first");
+    let baseline = peak_rss(far.id());
+
+    flood(&mut input, MAX_LINE + 1);
+    input.write_all(b"\n").unwrap();
+    writeln!(input, "{}", status("after")).unwrap();
+    input.flush().unwrap();
+    let refused = reply(&replies);
+    assert_eq!(
+        (
+            refused["v"].as_u64(),
+            refused["id"].as_str(),
+            refused["exit"].as_u64()
+        ),
+        (Some(1), Some(""), Some(1)),
+        "{refused}"
+    );
+    assert_eq!(refused["envelope"]["schema"], "mdkg.serve.v1", "{refused}");
+    assert_eq!(code(&refused["envelope"]), "api.too_large", "{refused}");
+    let after = reply(&replies);
+    assert_eq!(
+        (after["id"].as_str(), after["exit"].as_u64()),
+        (Some("after"), Some(0)),
+        "{after}"
+    );
+
+    // A line that doesn't end, twice the limit and more.
+    flood(&mut input, 2 * MAX_LINE);
+    input.flush().unwrap();
+    let peak = peak_rss(far.id());
+    assert!(
+        peak < baseline + MAX_LINE + (64 << 20),
+        "serve held {} MiB over its {} MiB at the start",
+        (peak - baseline) >> 20,
+        baseline >> 20
+    );
+    drop(input);
+    let refused = reply(&replies);
+    assert_eq!(code(&refused["envelope"]), "api.too_large", "{refused}");
+    assert_eq!(refused["id"], "");
+    assert!(far.wait().expect("serve").success());
+}
+
+/// Whether the far side `pid` holds the watch `name`'s live lease for an
+/// arm that still waits: neither kept between arms nor done, nor lapsed (a
+/// cancelled arm's ends now).
+fn waits_on_watch(hub: &Path, pid: u32, name: &str) -> bool {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_millis();
+    let now_ms = i64::try_from(now_ms).expect("a store time");
+    rusqlite::Connection::open_with_flags(store(hub), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM watch_leases WHERE name = ?1 AND holder_pid = ?2
+                 AND arm NOT LIKE 'kept:%' AND arm NOT LIKE 'done:%' AND expires_ms > ?3)",
+                rusqlite::params![name, pid, now_ms],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// A named long poll whose request is the longest legal line fills the
+/// whole in-flight budget while it runs, and the line behind it, unread,
+/// keeps the reader waiting for room, where it can't see its input end.
+/// Once the wait is armed (this process holds its watch's lease), the near
+/// side's going still ends it `api.draining` long before its timeout, its
+/// lease is free at once, and the line held behind it is answered.
+#[test]
+fn stdio_cancels_a_long_poll_of_the_longest_line_when_its_peer_goes() {
+    let (f, graph) = Fixture::new();
+    let hub = f.hub();
+    let (mut far, mut input, replies) = stdio_piped(&hub);
+    let mut line = json!({"v": 1, "id": "w", "graph": graph, "op": "msg.wait",
+        "body": {"watch": "loop", "timeout": 60}, "actor": "lane-a"})
+    .to_string()
+    .into_bytes();
+    line.resize(MAX_LINE, b' ');
+    line.push(b'\n');
+    input.write_all(&line).unwrap();
+    drop(line);
+    let status = json!({"v": 1, "id": "after", "graph": graph,
+        "op": "coordination.status", "body": {}, "actor": "lane-a"});
+    writeln!(input, "{status}").unwrap();
+    input.flush().unwrap();
+    // Armed: the liveness deadline is the timeout's, never the assertion.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(50);
+    while !waits_on_watch(&hub, far.id(), "loop") {
+        assert!(std::time::Instant::now() < until, "the wait never armed");
+        if let Ok(early) = replies.try_recv() {
+            panic!("answered before its peer went: {early}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let gone = std::time::Instant::now();
+    drop(input);
+    let ended = replies
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the wait answers when its peer goes");
+    assert_eq!(ended["id"], "w", "{ended}");
+    assert_eq!(code(&ended["envelope"]), "api.draining", "{ended}");
+    assert!(
+        gone.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        gone.elapsed()
+    );
+    assert!(!waits_on_watch(&hub, far.id(), "loop"), "its lease is live");
+    let after = reply(&replies);
+    assert_eq!(
+        (after["id"].as_str(), after["exit"].as_u64()),
+        (Some("after"), Some(0)),
+        "{after}"
+    );
+    // Another far side takes the watch at once.
+    let (mut other, mut ask) = far_side(&hub);
+    let taken = ask(json!({"v": 1, "id": "b", "graph": graph, "op": "msg.wait",
+        "body": {"watch": "loop", "timeout": 0}, "actor": "lane-a"}));
+    assert_eq!(code(&taken["envelope"]), "msg.wait_timeout", "{taken}");
+    assert!(far.wait().expect("serve").success());
+    drop(ask);
+    assert!(other.wait().expect("the other far side").success());
+}
+
+/// The syscalls `write` and `writev`, and `futex`, by number.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SYSCALLS: ([u64; 2], u64) = ([1, 20], 202);
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const SYSCALLS: ([u64; 2], u64) = ([64, 66], 98);
+
+/// Each thread of process `pid`: its name, and the syscall it's blocked
+/// in with that call's first argument (none while it runs), from
+/// `/proc/<pid>/task`. A thread gone meanwhile is left out.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn threads_blocked(pid: u32) -> Vec<(String, Option<(u64, u64)>)> {
+    let mut threads = Vec::new();
+    for task in fs::read_dir(format!("/proc/{pid}/task")).expect("its threads") {
+        let dir = task.expect("a thread").path();
+        let read = |name: &str| match fs::read_to_string(dir.join(name)) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{}: {e}", dir.join(name).display()),
+        };
+        let (Some(name), Some(call)) = (read("comm"), read("syscall")) else {
+            continue;
+        };
+        let mut fields = call.split_whitespace();
+        let number = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let first = fields
+            .next()
+            .and_then(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok());
+        threads.push((name.trim().to_owned(), number.zip(first)));
+    }
+    threads
+}
+
+/// Whether `serve --stdio` (process `pid`) is stalled for good on a peer
+/// that never reads: a thread (the dispatcher) blocked writing to stdout,
+/// which a pipe does only when it's full, and then its stdin reader
+/// (`serve-stdin`) parked on its budget's condition variable. While
+/// stdout isn't read nothing releases the budget, so it reads no more.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn stalled_on_stdout(pid: u32) -> bool {
+    let (writes, futex) = SYSCALLS;
+    let writing = threads_blocked(pid)
+        .iter()
+        .any(|(_, call)| call.is_some_and(|(n, fd)| writes.contains(&n) && fd == 1));
+    // The reader is looked at after the dispatcher was seen blocked.
+    writing
+        && threads_blocked(pid)
+            .iter()
+            .any(|(name, call)| name == "serve-stdin" && call.is_some_and(|(n, _)| n == futex))
+}
+
+/// A peer that sends without reading its answers stalls on its own
+/// writes: serve, its stdout full, reads no more than the frames it may
+/// hold, so its memory stays bounded however much the peer has to send.
+/// The peak is read only once serve is seen stalled for good: its stdout
+/// full with its dispatcher blocked writing to it, its reader parked for
+/// room, and then its stdin filled, the peer's writes refused. The fixture fails if serve
+/// never stalls before it takes the whole flood.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn stdio_holds_a_bounded_backlog_for_a_peer_that_never_reads() {
+    let (f, graph) = Fixture::new();
+    let mut far = isolated(&mut Command::new(MDKG))
+        .args([
+            "--root",
+            f.hub().to_str().expect("a UTF-8 path"),
+            "serve",
+            "--stdio",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("serve --stdio");
+    let mut input = far.stdin.take().expect("stdin");
+    let mut output = BufReader::new(far.stdout.take().expect("stdout"));
+    let status = json!({"v": 1, "id": "first", "graph": graph, "op": "coordination.status", "body": {}, "actor": "lane-a"});
+    writeln!(input, "{status}").unwrap();
+    let mut first = String::new();
+    output.read_line(&mut first).unwrap();
+    let baseline = peak_rss(far.id());
+    // From here stdout is never read, and the peer's writes don't block:
+    // one refused says serve's stdin is full.
+    rustix::io::ioctl_fionbio(&input, true).expect("non-blocking writes");
+    let frame = 256 << 10;
+    let total = 512 << 20;
+    let mut line = json!({"v": 1, "id": "n", "graph": graph, "op": "coordination.status",
+        "body": {}, "actor": "lane-a"})
+    .to_string()
+    .into_bytes();
+    line.resize(frame - 1, b' ');
+    line.push(b'\n');
+    let (mut sent, mut at) = (0_usize, 0);
+    let full = |input: &mut std::process::ChildStdin, at: usize| match input.write(&line[at..]) {
+        Ok(n) => Some(n),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(e) => panic!("the flood: {e}"),
+    };
+    // Until serve stalls: a liveness deadline, never the assertion.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        assert!(sent < total, "serve took all {} MiB unanswered", sent >> 20);
+        if let Some(n) = full(&mut input, at) {
+            sent += n;
+            at = (at + n) % line.len();
+            continue;
+        }
+        if stalled_on_stdout(far.id()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "serve never stalled on its stdout: {} MiB sent, {:?}",
+            sent >> 20,
+            threads_blocked(far.id())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The reader may have read once more before it parked: fill its stdin
+    // again, which it now never reads, so the peer's writes stay refused.
+    while let Some(n) = full(&mut input, at) {
+        sent += n;
+        at = (at + n) % line.len();
+        assert!(sent < total, "serve took all {} MiB unanswered", sent >> 20);
+    }
+    assert!(
+        stalled_on_stdout(far.id()),
+        "{:?}",
+        threads_blocked(far.id())
+    );
+    assert_eq!(full(&mut input, at), None, "serve read on after it stalled");
+    let unread = rustix::io::ioctl_fionread(output.get_ref()).expect("stdout's backlog");
+    assert!(unread > 0, "serve's stdout is empty");
+    let peak = peak_rss(far.id());
+    assert!(
+        peak < baseline + (96 << 20),
+        "serve held {} MiB over its {} MiB with {} MiB sent",
+        (peak - baseline) >> 20,
+        baseline >> 20,
+        sent >> 20
+    );
+    far.kill().ok();
+    far.wait().ok();
 }

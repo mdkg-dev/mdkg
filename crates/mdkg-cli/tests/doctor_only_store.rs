@@ -247,7 +247,7 @@ fn with_store(name: &str) -> Scratch {
 }
 
 /// A git repository nested under a graph with a store reads its own
-/// store, not the parent's its config would name (review of fad81967).
+/// store, not the parent's its config would name.
 #[test]
 fn only_store_in_a_nested_repository_reads_that_repository() {
     let dir = with_store("mdkg-cli-doctor-nested");

@@ -417,18 +417,17 @@ pub fn catch_up(
         // through a reader, even while a real writer owns the WAL lock.
         let path = raw::store_path(&mode.checkout).map_err(io_error)?;
         unreachable_store(&path)?;
-        let store =
-            Store::open_read_only(&path).map_err(|e| store_error_in(e, Some(&mode.checkout)))?;
-        let mut reserved = 0;
-        for intent in &pending {
-            let recorded = match &store {
-                Some(store) => recorded(store, intent)?,
-                None => intent.leases.is_empty(),
-            };
-            if recorded {
-                reserved += 1;
-            }
-        }
+        let state = Store::with_read_only(&path, |store| store.coordinator())
+            .map_err(|e| store_error_in(e, Some(&mode.checkout)))?;
+        let reserved = pending
+            .iter()
+            .filter(|intent| {
+                intent.leases.is_empty()
+                    || state
+                        .as_ref()
+                        .is_some_and(|state| reserved_commit(state, intent))
+            })
+            .count();
         return Err(
             graph_error(
                 "graph.intents",
@@ -531,10 +530,14 @@ fn recorded(store: &Store, intent: &Intent) -> Result<bool, GraphError> {
         return Ok(true);
     }
     let state = store.coordinator().map_err(store_error)?;
+    Ok(reserved_commit(&state, intent))
+}
+
+fn reserved_commit(state: &mdkg_coord::Coordinator, intent: &Intent) -> bool {
     let commit = &intent.prepared.commit;
-    Ok(state
+    state
         .changesets()
-        .any(|c| c.source.as_ref().is_some_and(|s| &s.commit == commit)))
+        .any(|c| c.source.as_ref().is_some_and(|s| &s.commit == commit))
 }
 
 /// Replays this clone's pending graph write intents under `lock`, for graph

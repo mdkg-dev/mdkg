@@ -13,7 +13,7 @@ use mdkg_format::settings::{self, Effective, Input, Layer, Origin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Harness, Role, RunError};
+use crate::{AgentHarness, Role, RunError};
 
 pub const SCHEMA: &str = "mdkg.agent.v1";
 
@@ -49,7 +49,7 @@ pub struct Definition {
     #[schemars(schema_with = "extends_field")]
     pub extends: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<Harness>,
+    pub harness: Option<AgentHarness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

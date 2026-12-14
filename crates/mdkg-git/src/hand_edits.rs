@@ -522,7 +522,7 @@ mod tests {
     /// A graph folder under a symbolic link (`nested` leads outside the
     /// checkout) lists nothing beyond the link, as git's status doesn't
     /// follow it, and the link itself as git does when it's the folder
-    /// named (GITSPAWNS-DOCTOR F1).
+    /// named.
     #[test]
     fn checkout_paths_never_walk_through_a_symbolic_link() {
         for format in ["sha1", "sha256"] {
@@ -554,8 +554,7 @@ mod tests {
     }
 
     /// A graph folder inside an untracked nested repository lists nothing,
-    /// as git's status lists nothing of another repository's files
-    /// (GITSPAWNS-DOCTOR F7).
+    /// as git's status lists nothing of another repository's files.
     #[test]
     fn checkout_paths_never_walk_into_a_nested_repository() {
         for format in ["sha1", "sha256"] {
@@ -578,7 +577,7 @@ mod tests {
     }
 
     /// An include in the repository's own config may name the excludes
-    /// file: the reader leaves the listing to git (GITSPAWNS-DOCTOR F4).
+    /// file: the reader leaves the listing to git.
     #[test]
     fn checkout_paths_leave_an_included_excludes_file_to_git() {
         let fx = fixture("sha1");

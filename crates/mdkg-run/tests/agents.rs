@@ -1,7 +1,7 @@
 //! The launcher's agents operations on a kernel call, as every interface
 //! runs them (the CLI, MCP and serve dispatch to these rows of
 //! `mdkg_run::ops::OPS`). Moved from mdkg-api's kernel tests with the
-//! operations (C16).
+//! operations.
 
 #![cfg(test)]
 

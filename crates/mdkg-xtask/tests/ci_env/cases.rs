@@ -35,10 +35,12 @@ pub(super) fn a_one_file_export_runs_with_exactly_the_listed_environment(world: 
         "{child:?}"
     );
     let seed = Path::new(&child["HOME"]).parent().unwrap().to_owned();
-    assert!(
-        seed.starts_with("/tmp") && seed.to_string_lossy().contains("/mci."),
-        "{seed:?}"
+    assert_eq!(
+        seed.parent().unwrap(),
+        std::fs::canonicalize("/tmp").unwrap()
     );
+    let name = seed.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("mci."), "{seed:?}");
     let dir = world.dir.display().to_string();
     let expect = [
         (

@@ -257,11 +257,9 @@ fn sigterm_reaches_git_under_agents_up_once() {
     );
 }
 
-/// A continuous `agents up` drains on SIGTERM instead of forwarding it
-/// (review of 9e274d1f): a SIGTERM during its startup's git (the first git
-/// it runs) no longer kills mdkg by the default action with that git still
-/// running. mdkg waits for the git, then stops, and nothing it started
-/// outlives it.
+/// A continuous `agents up` drains on SIGTERM received during its first
+/// git invocation. It waits for git to finish before stopping and leaves
+/// no child processes running.
 #[test]
 fn sigterm_during_a_continuous_agents_ups_startup_git_waits_for_it() {
     let scratch = setup(false, "");

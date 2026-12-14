@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -74,17 +75,21 @@ impl Guard {
     /// is there but can't be read, so no automatic turn runs on a record
     /// that lost its count.
     pub fn read(dir: &Path, name: &str) -> Result<Self, RunError> {
-        match fs::read(guard_path(dir, name)) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| {
-                RunError::failure(
-                    mdkg_session::error::CODE_AGENT_FAILED,
-                    format!("{name}'s loop guard record can't be read: {e}"),
-                )
-                .with_hint(format!("`{BIN} agents resume {name}` starts it over"))
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(RunError::io("can't read the loop guard", e)),
-        }
+        let read_error = |e| RunError::io("can't read the loop guard", e);
+        let Some(mut file) =
+            mdkg_format::fs::open_regular(&guard_path(dir, name)).map_err(read_error)?
+        else {
+            return Ok(Self::default());
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(read_error)?;
+        serde_json::from_slice(&bytes).map_err(|e| {
+            RunError::failure(
+                mdkg_session::error::CODE_AGENT_FAILED,
+                format!("{name}'s loop guard record can't be read: {e}"),
+            )
+            .with_hint(format!("`{BIN} agents resume {name}` starts it over"))
+        })
     }
 
     /// Changes the agent's record under its lock, so a turn's charge and a
@@ -107,7 +112,7 @@ impl Guard {
             .open(path.with_extension("lock"))
             .map_err(|e| RunError::io("can't lock the loop guard", e))?;
         // No lock, no change: without one a charge and a clear could lose
-        // each other's write (review of ce461ba).
+        // each other's write.
         #[expect(
             clippy::disallowed_methods,
             reason = "serializes updates to the supervisor loop guard"
@@ -870,8 +875,8 @@ fn supervise(
             // it or newer mail started this turn.
             restart.admitted();
             // A turn that ended holding a task it didn't hold when it began
-            // starts the next turn on it at once, with no mail (decided
-            // 2026-11-14): the turn's end is the event, so nothing waits or
+            // starts the next turn on it at once, with no mail: the turn's
+            // end is the event, so nothing waits or
             // polls, and one claim queues one turn. A new task starts in a
             // fresh session (turn::session).
             let queued = restart.claimed(match &result {

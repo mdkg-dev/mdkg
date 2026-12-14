@@ -1,4 +1,4 @@
-//! Test-only instruments for K8 (N7): hooks at a look's barriers, and
+//! Test-only instruments for idle-WAL reads: hooks at a look's barriers, and
 //! `mdkg-k8-trace`, a VFS around SQLite's `unix` VFS that records, on the
 //! recording thread only, every file it creates and every write, truncate,
 //! delete, sync, growing `-shm` map and exclusive `-shm` lock. Registered
@@ -17,10 +17,22 @@ use rusqlite::ffi;
 pub(crate) enum Point {
     /// The in-process inode gate is held; `open_immutable` hasn't run yet.
     BeforeOpen,
+    /// The connection the lock is taken through is open; the SHARED lock
+    /// isn't taken yet.
+    Opened,
     /// The SHARED lock is held; nothing is read yet.
     Locked,
     /// The strict connection opened; SQLite's first SQL read hasn't run yet.
     BeforeFirstRead,
+    /// A probe or a look read the store's format and side files under its
+    /// SHARED lock; the connection its immutable read of a cold WAL or a
+    /// rollback-mode store runs on isn't open yet.
+    Inspected,
+    /// A probe looked at a rollback-mode store's `-journal` (its lstat,
+    /// then no RESERVED holder); the journal isn't opened yet.
+    JournalLooked,
+    /// A probe opened that `-journal`; nothing is checked or read on it yet.
+    JournalOpened,
     /// The idle read is done; the second probe hasn't run.
     Read,
     /// The strict open and read are done; the post-read move check hasn't run.
@@ -38,6 +50,20 @@ thread_local! {
     static HOOKS: RefCell<Hooks> = RefCell::new(Vec::new());
     static RECORDING: Cell<bool> = const { Cell::new(false) };
     static OPS: RefCell<Vec<Op>> = const { RefCell::new(Vec::new()) };
+    static LOCKING: Cell<bool> = const { Cell::new(false) };
+    static LOCKS: RefCell<Vec<c_int>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with the lock levels this thread asks SQLite's VFS for
+/// (`xLock`, on any connection) recorded, and returns them. An immutable
+/// connection's pager asks for none.
+pub(crate) fn locks<T>(f: impl FnOnce() -> T) -> (T, Vec<c_int>) {
+    register();
+    LOCKS.with(|l| l.borrow_mut().clear());
+    LOCKING.with(|r| r.set(true));
+    let out = f();
+    LOCKING.with(|r| r.set(false));
+    (out, LOCKS.with(|l| std::mem::take(&mut *l.borrow_mut())))
 }
 
 /// Runs `hook` once, the next time a look on this thread reaches `point`.
@@ -241,6 +267,9 @@ unsafe extern "C" fn file_size(f: *mut ffi::sqlite3_file, size: *mut ffi::sqlite
     pass!(f, xFileSize, size)
 }
 unsafe extern "C" fn lock(f: *mut ffi::sqlite3_file, level: c_int) -> c_int {
+    if LOCKING.with(Cell::get) {
+        LOCKS.with(|l| l.borrow_mut().push(level));
+    }
     pass!(f, xLock, level)
 }
 unsafe extern "C" fn unlock(f: *mut ffi::sqlite3_file, level: c_int) -> c_int {

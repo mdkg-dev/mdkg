@@ -32,7 +32,7 @@ pub fn ignore_files(
     targets: &[&str],
     undo_dir: Option<&Path>,
 ) -> Result<Vec<String>, RunError> {
-    let _held = lock_undo(undo_dir)?;
+    let _held = lock_undo(undo_dir, false)?;
     let path = root.join(".gitignore");
     let (old, at) = read_text(root, &path)?;
     let mut text = old.clone().unwrap_or_default();

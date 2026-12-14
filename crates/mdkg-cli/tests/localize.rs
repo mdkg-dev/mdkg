@@ -302,3 +302,134 @@ fn localize_refuses_committed_body_links_into_moved_work() {
     assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), head);
     assert!(!f.root.join(".git/mdkg/localize").exists());
 }
+
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// Every folder under `dir` (itself as `""`), with its permission bits.
+fn folder_modes(dir: &Path) -> Vec<(PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, u32)>) {
+        let mode = fs::symlink_metadata(dir)
+            .expect("mode")
+            .permissions()
+            .mode()
+            & 0o777;
+        out.push((dir.strip_prefix(base).expect("rel").to_path_buf(), mode));
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let entry = entry.expect("entry");
+            if entry.file_type().expect("type").is_dir() {
+                walk(base, &entry.path(), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Under umask 022: a 0700 graph root, its node's folder read-only (0500)
+/// and every other folder 0750.
+fn private_graph(f: &Fixture) {
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let graph = f.root.join(".mdkg");
+    let node_dir = f.root.join(&f.path).parent().expect("folder").to_path_buf();
+    for (rel, _) in folder_modes(&graph).into_iter().rev() {
+        let path = graph.join(&rel);
+        if path != graph && path != node_dir {
+            chmod(&path, 0o750);
+        }
+    }
+    chmod(&node_dir, 0o500);
+    chmod(&graph, 0o700);
+}
+
+#[test]
+fn localize_keeps_folder_modes_and_moves_a_node_out_of_a_read_only_folder() {
+    let f = Fixture::new();
+    private_graph(&f);
+    let graph = f.root.join(".mdkg");
+    let before = folder_modes(&graph);
+    assert!(before.iter().any(|(_, m)| *m == 0o500), "{before:?}");
+    let p = f.plan();
+    let hash = p["data"]["plan"].as_str().expect("valid localize fixture");
+    ok(&f.root, &["work", "localize", "--apply", hash]);
+    assert!(!f.root.join(&f.path).exists(), "the node moved out");
+    let after = folder_modes(&graph);
+    for (rel, mode) in &before {
+        let now = after.iter().find(|(r, _)| r == rel).map(|(_, m)| *m);
+        assert_eq!(now, Some(*mode), "{}", rel.display());
+    }
+}
+
+#[test]
+fn localize_refuses_a_graph_root_its_owner_cant_write_up_front() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can write any folder, so nothing is refused
+    }
+    let f = Fixture::new();
+    let p = f.plan();
+    let hash = p["data"]["plan"].as_str().expect("valid localize fixture");
+    let graph = f.root.join(".mdkg");
+    chmod(&graph, 0o500);
+    let (bytes, modes) = (graph_bytes(&f.root), folder_modes(&graph));
+    let head = git(&f.root, &["rev-parse", "HEAD"]);
+    let made = |root: &Path| (paths_under(&root.join(".git/mdkg")), paths_under(root));
+    let fingerprint = made(&f.root);
+    let (code, out) = run(&f.root, "localizer", &["work", "localize", "--apply", hash]);
+    assert_ne!(code, 0, "{out}");
+    let text = out.to_string();
+    assert!(text.contains(&graph.display().to_string()), "{out}");
+    assert!(text.contains("write permission"), "{out}");
+    assert_eq!(graph_bytes(&f.root), bytes);
+    assert_eq!(folder_modes(&graph), modes);
+    assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), head);
+    assert!(
+        !f.root.join(".git/mdkg/localize").exists(),
+        "nothing staged or journaled"
+    );
+    assert_eq!(
+        made(&f.root),
+        fingerprint,
+        "no lock or folder made anywhere"
+    );
+    chmod(&graph, 0o700);
+}
+
+/// Every path under `dir`, folders included, with its kind; `.git` is
+/// left out unless `dir` is in it. A missing `dir` has none.
+fn paths_under(dir: &Path) -> std::collections::BTreeSet<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeSet<String>) {
+        let Ok(list) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in list {
+            let entry = entry.expect("entry");
+            let path = entry.path();
+            let rel = path.strip_prefix(base).expect("rel").to_string_lossy();
+            if rel == ".git" {
+                continue;
+            }
+            let kind = entry.file_type().expect("type");
+            let tag = if kind.is_symlink() {
+                'l'
+            } else if kind.is_dir() {
+                'd'
+            } else if kind.is_file() {
+                'f'
+            } else {
+                'o'
+            };
+            out.insert(format!("{tag} {rel}"));
+            if kind.is_dir() {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    walk(dir, dir, &mut out);
+    out
+}

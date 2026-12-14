@@ -1535,7 +1535,7 @@ mod tests {
 
     #[test]
     fn yaml_flow_map_validation_non_string_scalars_and_valid_yaml_edge_cases() {
-        // M4: malformed flow mappings and invalid escapes rejected.
+        // Malformed flow mappings and invalid escapes rejected.
         for bad in [
             "---\nname: s\ndescription: d\nx-ex.opt: {limit: 3,,}\n---\n",
             "---\nname: s\ndescription: d\nx-ex.opt: {,limit: 3}\n---\n",

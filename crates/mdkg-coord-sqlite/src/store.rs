@@ -19,7 +19,7 @@ use rusqlite::{
 };
 
 mod save;
-mod schema_v9;
+mod schema;
 pub(crate) mod strict_read;
 #[cfg(test)]
 use strict_read::note_side_file_created;
@@ -28,6 +28,10 @@ use strict_read::{SIDE_FILES_CREATED, hold_wal, strict_read_sides};
 use crate::git;
 use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 
+/// "10" since session abandonment atomically records evidence, cancels
+/// resumes and fences claims. An older writer could skip all three.
+/// The only addition is session_abandonments. Keep every older row.
+///
 /// "9" since `session.boot` can atomically persist caller-validated boot
 /// dispositions in `session_boot_dispositions`, `queue` adds partial
 /// earliest-due indexes (`queue_items_due`, `queue_items_due_all`) for
@@ -94,14 +98,14 @@ use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 /// behind the journal's back. A lease or claim without a mode reads as
 /// exclusive. There is no way back: an older binary refuses an upgraded
 /// store.
-pub const SCHEMA_VERSION: &str = "9";
+pub const SCHEMA_VERSION: &str = "10";
 
 /// How long a lease lasts when the store is created with no other TTL: 2
 /// hours.
 pub const DEFAULT_TTL_MS: u64 = 2 * 60 * 60 * 1000;
 
 /// Versions this binary upgrades in place on open.
-const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
+const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -196,6 +200,15 @@ pub enum StoreError {
     },
     /// A read-only handle cannot roll back a hot SQLite journal.
     ReadRecoveryRequired(rusqlite::Error),
+    /// A `-wal` or `-shm` (most often both) sits beside a store in
+    /// rollback mode: a copy or a partial restore left it, since no writer
+    /// makes one while the header says rollback. No crash recovery: opening
+    /// the store, a writer's or a recovery copy's, could lay a `-wal`'s old
+    /// frames over it, so it is neither read nor opened, and only an
+    /// operator moving the files aside clears it. Every read
+    /// refuses it, a strict (`--read-only`) one and one on a filesystem
+    /// without trusted locks included. Nothing was changed.
+    StrayWalPair,
     /// A reader found no store, and creates none: only a writer does.
     ReadAbsent,
     /// The record chain can't be written or doesn't verify.
@@ -203,13 +216,13 @@ pub enum StoreError {
     /// This process forbade store writes ([`forbid_store_writes`],
     /// `--read-only`), and the command needed one: nothing was written.
     WritesForbidden,
-    /// A store in WAL mode has no `-wal` or `-shm` beside it, and this
-    /// process forbade store writes: SQLite can't read it through its locks
-    /// without creating them, so the read was refused and nothing created.
+    /// A WAL read would have to create the missing side file. The read
+    /// refuses even when the process permits other commands to write.
     ReadWouldCreate(&'static str),
-    /// Both WAL side files were absent at the strict read. No snapshot
-    /// was read, so this conveys no assertion about coordinator contents.
+    /// No WAL snapshot was available. A wait can retry after a writer wakes it.
     ReadIdleWal,
+    /// A WAL probe cannot rely on this filesystem's POSIX locking.
+    ReadLockUnconfirmed,
     /// The machine-local config beside the store routes its checkout to a
     /// store on another machine ([`crate::managed::store_routed`]):
     /// this one is never opened, created, copied or restored.
@@ -231,9 +244,7 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Sqlite(e) => {
                 write!(f, "coordinator store: {e}")?;
-                if matches!(e, rusqlite::Error::SqliteFailure(code, _)
-                    if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
-                {
+                if self.is_contended() {
                     write!(
                         f,
                         " (bounded lock wait; SQLite does not report the lock holder)"
@@ -296,6 +307,11 @@ impl fmt::Display for StoreError {
                 f,
                 "coordinator store needs SQLite journal recovery before this read: {error}; this read left it unchanged"
             ),
+            StoreError::StrayWalPair => f.write_str(
+                "the coordinator store is in rollback mode with a -wal or -shm beside it, which \
+                 a copy or a partial restore left: opening it could read a -wal's old pages over \
+                 the store, so it was neither read nor opened for writing, and nothing changed",
+            ),
             StoreError::ReadAbsent => {
                 f.write_str("coordinator store is absent, and this read creates none")
             }
@@ -303,12 +319,11 @@ impl fmt::Display for StoreError {
             StoreError::WritesForbidden => f.write_str(WRITES_FORBIDDEN),
             StoreError::Routed => f.write_str(crate::managed::ROUTED),
             StoreError::ReadIdleWal => f.write_str(READ_IDLE_WAL),
+            StoreError::ReadLockUnconfirmed => f.write_str(crate::idle_look::LOCK_UNCONFIRMED),
             StoreError::ReadWouldCreate(missing) => write!(
                 f,
                 "the coordinator store has no {missing} beside it, and SQLite can't read it \
-                 without creating one, which a read with \
-                 store writes forbidden refuses; nothing was read or created. Read it while \
-                 mdkg is running here, or with writes allowed"
+                 without creating one. This read left the store unchanged"
             ),
         }
     }
@@ -320,6 +335,9 @@ impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         if matches!(&e, rusqlite::Error::SqliteFailure(_, Some(m)) if m == READ_IDLE_WAL) {
             return StoreError::ReadIdleWal;
+        }
+        if matches!(&e, rusqlite::Error::SqliteFailure(_, Some(m)) if m == STRAY_WAL_SIDE) {
+            return StoreError::StrayWalPair;
         }
         if is_writes_forbidden(&e) {
             return StoreError::WritesForbidden;
@@ -687,7 +705,7 @@ pub struct Store {
     /// ([`Store::set_cancel`]): an ack checks it under its write lock,
     /// before its commit, and a cancelled one writes nothing.
     pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// Rings the watchers once the close left the store idle (K8 N2): after
+    /// Rings the watchers once the close left the store idle: after
     /// `conn`, so it drops after the connection's close.
     _closed: crate::idle_look::CloseRing,
 }
@@ -980,7 +998,7 @@ fn reference_columns(table: &str) -> Option<&'static [Column]> {
         .iter()
         .find(|(name, _)| *name == table)
         .map(|(_, columns)| *columns)
-        .or_else(|| schema_v9::reference_columns(table))
+        .or_else(|| schema::reference_columns(table))
 }
 
 /// Each table's columns, from the creation definitions run in memory:
@@ -993,6 +1011,7 @@ fn build_reference_columns() -> Result<std::collections::BTreeMap<String, TableC
     reference.execute_batch(crate::mail::MAIL_SCHEMA)?;
     reference.execute_batch(crate::ledger::LEDGER_SCHEMA)?;
     crate::session::create_schema_9(&reference)?;
+    crate::session::create_schema_10(&reference)?;
     let tables: Vec<String> = reference
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
         .query_map([], |row| row.get(0))?
@@ -1031,7 +1050,7 @@ pub(crate) fn check_coordinator_structure(
             ));
         }
     };
-    for (table, required_table) in schema_v9::coordinator_tables(schema, mail) {
+    for (table, required_table) in schema::coordinator_tables(schema, mail) {
         let kind: Option<String> = conn
             .query_row(
                 "SELECT type FROM sqlite_master WHERE name=?1",
@@ -1157,6 +1176,12 @@ impl Drop for RecoveryCopy {
 
 /// Byte-for-byte recovery copy of `path` (plus `-journal`/`-wal`, never
 /// `-shm`) beside it under [`crate::snapshot::with_source_gate`] (`0o600`).
+///
+/// A `-wal` is copied only beside a copy whose header is in WAL mode. A
+/// `-wal` or `-shm` beside a store whose copied header isn't is refused
+/// ([`StoreError::StrayWalPair`]), the copy removed: the probe refuses it
+/// first, and this is its defence in depth, by `lstat` alone, with no
+/// lock taken and nothing written.
 pub(crate) fn copy_for_recovery(path: &Path) -> Result<RecoveryCopy, StoreError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1168,7 +1193,18 @@ pub(crate) fn copy_for_recovery(path: &Path) -> Result<RecoveryCopy, StoreError>
     let copy = RecoveryCopy(dir.join(format!("{}{pid}-{nanos}.sqlite", recovery_prefix(&name))));
     copy_new(path, &copy.0)?;
     injected("recovery_copy")?;
-    for end in ["-journal", "-wal"] {
+    // The copy's header, not the live one: it is what the copy opens as.
+    // Unreadable reads as not WAL, so a side file beside it is refused.
+    let wal = in_wal_mode(&copy.0);
+    if !wal && wal_side_present(path)? {
+        return Err(StoreError::StrayWalPair);
+    }
+    let sides: &[&str] = if wal {
+        &["-journal", "-wal"]
+    } else {
+        &["-journal"]
+    };
+    for &end in sides {
         match copy_new(&side_path(path, end), &side_path(&copy.0, end)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             other => other?,
@@ -1294,10 +1330,7 @@ pub(super) fn current_ttl(conn: &Connection) -> Result<Ms, StoreError> {
 /// `<name>.pre-<from>-to-<to>.sqlite`, with a number when that's taken.
 fn backup_path(path: &Path, from: &str, to: &str) -> PathBuf {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut n = 1;
     loop {
         let candidate = if n == 1 {
@@ -1403,7 +1436,7 @@ fn open_durable_wait(
     // in between can't hand its inode to the one made after it.
     let held_wal = if strict { hold_wal(path) } else { None };
     let sides = if strict {
-        strict_read_sides(path)?
+        strict_read_sides(path, lock)?
     } else {
         None
     };
@@ -1450,12 +1483,33 @@ const READ_IDLE_WAL: &str =
     "the WAL coordinator is idle (both -wal and -shm are absent); no snapshot was read";
 /// The marker a refused strict read puts before the missing file's name.
 const READ_WOULD_CREATE: &str = "mdkg: a read-only open would create ";
+/// The marker of a strict read refusing a `-wal` or `-shm` beside a store
+/// in rollback mode, which `?` turns into [`StoreError::StrayWalPair`].
+const STRAY_WAL_SIDE: &str = "mdkg: a -wal or -shm beside a store in rollback mode";
 
 /// A side file of the store at `path` (`-wal` or `-shm`).
 pub(crate) fn side_path(path: &Path, end: &str) -> PathBuf {
     let mut side = path.as_os_str().to_owned();
     side.push(end);
     PathBuf::from(side)
+}
+
+/// Whether a `-wal` or a `-shm` is beside the store at `path`, by `lstat`
+/// alone: nothing is opened, created or locked. A look that fails for any
+/// reason but absence is an error, since the check then can't say there is
+/// none, and its caller refuses to open the store. SQLite
+/// opens a store in WAL mode whenever a `-wal` is there, whatever its
+/// header says, so a reader that finds one beside a rollback-mode header
+/// must not open the store.
+pub(crate) fn wal_side_present(path: &Path) -> std::io::Result<bool> {
+    for end in ["-wal", "-shm"] {
+        match std::fs::symlink_metadata(side_path(path, end)) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -1472,17 +1526,39 @@ pub(crate) fn on_between_check_and_open(hook: impl FnOnce() + 'static) {
 }
 
 thread_local! {
-    /// How many [`Store::open_read_only`] opens ran on this thread
+    /// How many read-only opens ran on this thread
     /// ([`read_only_opens_on_this_thread`]).
     static READ_ONLY_OPENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many [`Store::open_read_only`] opens have run on this thread, for
-/// the tests that count an operation's opens: a read that opens the store
-/// once, not twice, is a test of the number.
+/// How many read-only opens have run on this thread, for the tests that
+/// count an operation's opens: a read that opens the store once, not
+/// twice, is a test of the number. Each [`Store::open_read_only`] and
+/// [`Store::with_read_only`] counts once, and a
+/// [`Store::open_read_only_unless_idle`] that gives a handle or finds no
+/// store.
 #[doc(hidden)]
 pub fn read_only_opens_on_this_thread() -> u64 {
     READ_ONLY_OPENS.with(std::cell::Cell::get)
+}
+
+pub(crate) fn count_read_only_open() {
+    READ_ONLY_OPENS.with(|n| n.set(n.get() + 1));
+}
+
+/// What [`Store::open_read_only_unless_idle`] found at a store's path.
+#[derive(Debug)]
+pub enum ReadOnlyOpen {
+    /// No store, or a file with no coordinator in it, as
+    /// [`Store::open_read_only`]'s `None`.
+    Absent,
+    /// The store, opened for queries as [`Store::open_read_only`] opens it.
+    Open(Box<Store>),
+    /// A store with a current schema and no WAL side file (an idle WAL
+    /// store, or one in rollback mode that a writer could switch to WAL
+    /// once the check's lock is gone), checked and left closed: read it
+    /// with [`Store::with_read_only`], which creates no side file.
+    Idle,
 }
 
 pub use strict_read::{SideFileCreated, take_side_files_created};
@@ -1749,9 +1825,7 @@ fn sync_folder(dir: &Path, step: &'static str) -> Result<bool, StoreError> {
 /// are not durable identity. A proof goes whenever its copy does
 /// ([`remove_copy`]).
 fn proof_path(copy: &Path) -> PathBuf {
-    let mut name = copy.as_os_str().to_owned();
-    name.push(".synced");
-    PathBuf::from(name)
+    side_path(copy, ".synced")
 }
 
 /// Removes a copy and, in the same step, its proof.
@@ -1813,13 +1887,8 @@ fn write_proof(copy: &Path, generation: &str) -> Result<(), StoreError> {
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(&proof)?;
         file.write_all(text.as_bytes())?;
-        if sync(&file, "proof_sync")? {
-            return Err(StoreError::Backup(
-                "the proof settled for a plain fsync".into(),
-            ));
-        }
         let dir = proof.parent().unwrap_or(Path::new("."));
-        if sync_folder(dir, "proof_folder")? {
+        if sync(&file, "proof_sync")? || sync_folder(dir, "proof_folder")? {
             return Err(StoreError::Backup(
                 "the proof settled for a plain fsync".into(),
             ));
@@ -1865,6 +1934,8 @@ fn back_up_noting(
     from: &str,
     to: &str,
 ) -> Result<(PathBuf, bool), StoreError> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    crate::managed::fence(path)?;
     may_write()?;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let fail = |e: &dyn fmt::Display| StoreError::Backup(e.to_string());
@@ -1878,33 +1949,36 @@ fn back_up_noting(
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     ));
+    // SQLite's NOFOLLOW checks every component. Resolve only the parent.
+    let dir = partial.with_file_name(".");
+    let dir = dir.canonicalize().map_err(|e| fail(&e))?;
+    let partial = dir.join(partial.file_name().unwrap_or_default());
+    let seed = format!("{}-{}", mdkg_format::Uuid7::now(), partial.display());
+    let generation = mdkg_format::Digest::of_bytes(seed.as_bytes()).hex()[..32].to_string();
     let mut weak = false;
-    // This copy's own generation, which its proof must name.
-    let generation = mdkg_format::Digest::of_bytes(
-        format!("{}-{}", mdkg_format::Uuid7::now(), partial.display()).as_bytes(),
-    )
-    .hex()[..32]
-        .to_string();
+    // Start cleanup only after exclusive creation succeeds.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&partial)
+        .map_err(|e| fail(&e))?;
     let result = (|| -> Result<PathBuf, StoreError> {
-        let mut copy = open_durable(
-            &partial,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
+        // Restore any owner bits the umask removed before SQLite opens the file.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut copy = open_durable(&partial, flags)?;
         copy_all(conn, &mut copy)?;
-        // The source's WAL header came along: a copy that reads without
-        // creating `-wal` and `-shm` beside it.
+        injected("copy_open")?;
+        // Clear the copied WAL mode so readers need no side files.
         let _: String = copy.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
         copy.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('backup_of', ?1)",
             [of.to_string_lossy()],
         )?;
-        // Born marked weak, and the copy itself never loses the mark: the
-        // marker is this copy's own (never one the source inherited from a
-        // weak restore), and a copy reads as fully synced only beside the
-        // proof written once the final folder barrier held
-        // ([`copy_barrier`]). So a lost write, a reader listing it before
-        // that barrier, or a removal that a crash undoes, leaves a copy
-        // marked weak, never strong.
+        // Always mark this generation weak. Only its own proof, written
+        // after the final folder barrier, can lift the mark (see `copy_barrier`).
         copy.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('backup_barrier', 'fsync')",
             [],
@@ -1914,14 +1988,10 @@ fn back_up_noting(
             [&generation],
         )?;
         copy.close().map_err(|(_, e)| e)?;
-        weak |= sync(&File::open(&partial)?, "copy_sync")?;
-        // The folder's barrier, tried before the publish (which also makes
-        // the partial's own name durable).
-        let dir = partial.parent().unwrap_or(Path::new("."));
-        weak |= sync_folder(dir, "copy_folder_barrier")?;
-        // Published under the first free name: a link fails rather than
-        // replace a copy another process published there first. Nothing is
-        // written to the copy after this.
+        weak |= sync(&file, "copy_sync")?;
+        drop(file);
+        weak |= sync_folder(&dir, "copy_folder_barrier")?;
+        // Publish under the first free name without replacing another copy.
         let target = loop {
             let target = backup_path(path, from, to);
             match std::fs::hard_link(&partial, &target) {
@@ -1931,12 +2001,10 @@ fn back_up_noting(
             }
         };
         std::fs::remove_file(&partial).ok();
-        // The copy's name, and the partial's removal, are durable only once
-        // the folder is synced. A copy whose folder can't be synced isn't
-        // one to rely on: its name is removed again, and should a crash
-        // undo that removal, the copy is still marked weak.
+        // Remove the copy if its name and the partial's removal can't be
+        // made durable. A crash that restores it leaves it marked weak.
         let synced =
-            injected("copy_folder_sync").and_then(|()| sync_folder(dir, "copy_folder_published"));
+            injected("copy_folder_sync").and_then(|()| sync_folder(&dir, "copy_folder_published"));
         match synced {
             Ok(later_weak) => weak |= later_weak,
             Err(e) => {
@@ -2489,8 +2557,40 @@ impl Store {
         path: &Path,
         lock: Option<&crate::sqlite_header::HeaderConnection>,
     ) -> Result<Option<Self>, StoreError> {
+        count_read_only_open();
+        match Self::read_only_uncounted(path, lock, false)? {
+            ReadOnlyOpen::Open(store) => Ok(Some(*store)),
+            ReadOnlyOpen::Absent | ReadOnlyOpen::Idle => Ok(None),
+        }
+    }
+
+    /// [`Store::open_read_only`], except that a store with no `-wal` and no
+    /// `-shm` (an idle WAL, or a rollback-mode store) is checked under the
+    /// lock of [`crate::idle_look`] and left closed as
+    /// [`ReadOnlyOpen::Idle`]: a handle on it would make SQLite create both
+    /// side files, at once or after a writer switched it to WAL. Its
+    /// reader reads it with [`Store::with_read_only`]. Every refusal of
+    /// [`Store::open_read_only`] (a newer or older schema, a hot journal,
+    /// a half pair) is the same. Only an open that gives a handle or finds
+    /// no store counts as a read-only open
+    /// ([`read_only_opens_on_this_thread`]).
+    pub fn open_read_only_unless_idle(path: &Path) -> Result<ReadOnlyOpen, StoreError> {
+        let opened = Self::read_only_uncounted(path, None, true);
+        if !matches!(opened, Ok(ReadOnlyOpen::Idle)) {
+            count_read_only_open();
+        }
+        opened
+    }
+
+    /// The read-only open, not counted: `idle` returns an idle WAL store
+    /// as [`ReadOnlyOpen::Idle`] instead of opening it.
+    fn read_only_uncounted(
+        path: &Path,
+        lock: Option<&crate::sqlite_header::HeaderConnection>,
+        idle: bool,
+    ) -> Result<ReadOnlyOpen, StoreError> {
         crate::managed::fence(path)?;
-        Self::read_only_inner(path, lock).map_err(read_only_error)
+        Self::read_only_inner(path, lock, idle).map_err(read_only_error)
     }
 
     /// A guarded read handle without version validation, for diagnostics and
@@ -2523,12 +2623,7 @@ impl Store {
         read().map_err(read_only_error)
     }
 
-    /// Event readers share the same absence, schema and journal validation.
-    pub(crate) fn open_read_only_connection(path: &Path) -> Result<Option<Connection>, StoreError> {
-        Ok(Self::open_read_only(path)?.map(|store| store.conn))
-    }
-
-    /// [`Store::open_read_only_connection`] bound to a look's SHARED lock
+    /// [`Store::open_read_only`] bound to a look's SHARED lock
     /// handle so a replacement inode is never read without its lock.
     pub(crate) fn open_read_only_connection_locked(
         path: &Path,
@@ -2540,13 +2635,14 @@ impl Store {
     fn read_only_inner(
         path: &Path,
         lock: Option<&crate::sqlite_header::HeaderConnection>,
-    ) -> Result<Option<Self>, StoreError> {
-        READ_ONLY_OPENS.with(|n| n.set(n.get() + 1));
+        idle: bool,
+    ) -> Result<ReadOnlyOpen, StoreError> {
         if !store_writes_forbidden() && lock.is_none() {
             enum Probed {
                 Store(Box<Store>),
                 Empty,
                 Fallback,
+                Idle,
             }
             let live = |canonical: &Path,
                         hdr: &crate::sqlite_header::HeaderConnection,
@@ -2579,33 +2675,42 @@ impl Store {
                 path,
                 |conn, _| match strict_read::validate_read_only_connection(conn)? {
                     None => Ok(Probed::Empty),
-                    // Schema is current and valid on a cold WAL store: return
+                    // Schema is current and valid on a cold WAL store, or a
+                    // rollback-mode one (a handle on it would create both
+                    // side files once a writer switched it to WAL).
+                    // An `idle` open reports it closed. Otherwise return
                     // Fallback so the caller opens a normal live Store handle
                     // (a schema-8 cold store already errored above with
                     // ReadUpgradeRequired before creating any sidecars!).
+                    Some(_) if idle => Ok(Probed::Idle),
                     Some(_) => Ok(Probed::Fallback),
                 },
                 live,
             )? {
-                crate::idle_look::ProbeOutcome::Handled(Probed::Store(s)) => return Ok(Some(*s)),
+                crate::idle_look::ProbeOutcome::Handled(Probed::Store(s)) => {
+                    return Ok(ReadOnlyOpen::Open(s));
+                }
+                crate::idle_look::ProbeOutcome::Handled(Probed::Idle) => {
+                    return Ok(ReadOnlyOpen::Idle);
+                }
                 crate::idle_look::ProbeOutcome::Handled(Probed::Empty)
-                | crate::idle_look::ProbeOutcome::Absent => return Ok(None),
+                | crate::idle_look::ProbeOutcome::Absent => return Ok(ReadOnlyOpen::Absent),
                 crate::idle_look::ProbeOutcome::Handled(Probed::Fallback)
                 | crate::idle_look::ProbeOutcome::NormalOpen => {}
             }
         }
         let before = crate::activity::identity_at(path)?;
         let Some(conn) = Self::open_raw_read_only_locked(path, lock)? else {
-            return Ok(None);
+            return Ok(ReadOnlyOpen::Absent);
         };
         let file = crate::activity::identity_at(path)?;
         if before != file {
             return Err(crate::activity::replaced());
         }
         let Some(ttl) = strict_read::validate_read_only_connection(&conn)? else {
-            return Ok(None);
+            return Ok(ReadOnlyOpen::Absent);
         };
-        Ok(Some(Self {
+        Ok(ReadOnlyOpen::Open(Box::new(Self {
             conn,
             file,
             ttl,
@@ -2617,7 +2722,7 @@ impl Store {
             role_clock: mdkg_format::time::now_ms,
             cancel: None,
             _closed: crate::idle_look::CloseRing::default(),
-        }))
+        })))
     }
 
     /// Keep the public name absent until all initial schema and metadata are
@@ -2833,13 +2938,7 @@ impl Store {
         // write lock, and goes no further if the copy fails.
         let upgrading = pending.clone();
         let backup = match pending {
-            Some((from, to)) => {
-                // Read through a second connection: this one's write lock
-                // keeps every other writer out, and it has written nothing.
-                let reader = open_durable(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                    .map_err(|e| StoreError::Backup(e.to_string()))?;
-                Some(back_up_noting(&reader, path, &from, &to)?)
-            }
+            Some((from, to)) => Some(schema::verified_backup(path, &from, &to)?),
             None => None,
         };
         let weak = backup.as_ref().is_some_and(|(_, weak)| *weak);
@@ -2898,7 +2997,7 @@ impl Store {
         crate::mail::upgrade(&tx)?;
         // Schema 4's flow tables, Schema 8's watch tables, and
         // Schema 9's boot-disposition table and queue earliest-due indexes.
-        schema_v9::create(&tx)?;
+        schema::create(&tx)?;
         let mail = meta(&tx, "msg_schema")?.unwrap_or_default();
         if mail != crate::mail::MAIL_SCHEMA_VERSION {
             return Err(schema_error(
@@ -2973,6 +3072,19 @@ impl Store {
         // reports an error although the upgrade may stand.
         injected("after_commit")?;
         Ok(ttl)
+    }
+
+    /// Whether this store's file isn't on a filesystem known to give
+    /// SQLite's POSIX locking ([`crate::snapshot::known_local_fs`]), or that
+    /// can't be told. This check describes an existing handle. Before a
+    /// writer or snapshot reader opens a WAL store there, the probe returns
+    /// `ReadLockUnconfirmed` even with both side files present. It also
+    /// rejects stray side files in rollback mode. An in-memory store is local.
+    pub fn lock_unconfirmed(&self) -> bool {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .is_some_and(|p| !crate::snapshot::known_local_fs(Path::new(p)).unwrap_or(false))
     }
 
     /// The copy this open took before upgrading the store, if it did.
@@ -3701,7 +3813,7 @@ mod tests {
         let built = build_reference_columns().expect("reference");
         for (table, columns) in REFERENCE_COLUMNS
             .iter()
-            .chain(schema_v9::REFERENCE_COLUMNS.iter())
+            .chain(schema::REFERENCE_COLUMNS.iter())
         {
             let made: Vec<String> = built
                 .get(*table)
@@ -4203,6 +4315,213 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// B3: on an idle WAL store, the snapshot preflight's open
+    /// ([`Store::open_read_only_unless_idle`]) and a scoped read
+    /// ([`Store::with_read_only`]) create no side file and change no byte;
+    /// the check counts no open, since it gives no handle. N1: a writer
+    /// still makes both side files, as SQLite's WAL mode requires, and
+    /// while they exist the preflight gets a handle.
+    #[test]
+    fn an_idle_store_is_read_without_side_files_and_a_writer_still_makes_them() {
+        let dir = scratch("b3-idle");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let sides = || ["-wal", "-shm"].map(|end| dir.join(format!("coord.sqlite{end}")).exists());
+        drop(Store::open(&path, 1000).unwrap());
+        assert_eq!(sides(), [false, false], "a closed store is idle");
+        let bytes = std::fs::read(&path).unwrap();
+        let opens = read_only_opens_on_this_thread();
+        assert!(matches!(
+            Store::open_read_only_unless_idle(&path).unwrap(),
+            ReadOnlyOpen::Idle
+        ));
+        assert_eq!(read_only_opens_on_this_thread(), opens, "no handle given");
+        let id = Store::with_read_only(&path, |store| store.store_id())
+            .unwrap()
+            .expect("an idle store reads");
+        assert_eq!(read_only_opens_on_this_thread(), opens + 1, "one read");
+        assert_eq!(sides(), [false, false], "the reads created no side file");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "and wrote nothing");
+
+        let writer = Store::open(&path, 1000).unwrap();
+        assert_eq!(sides(), [true, true], "a writer makes both side files");
+        match Store::open_read_only_unless_idle(&path).unwrap() {
+            ReadOnlyOpen::Open(store) => assert_eq!(store.store_id().unwrap(), id),
+            other => panic!("a live store gives a handle: {other:?}"),
+        }
+        drop(writer);
+        assert_eq!(sides(), [false, false], "the last close removes them");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A writer that switches a rollback-mode store to WAL
+    /// and closes, once the probe has looked at its format, can't make the
+    /// read create the side files. The probe's SHARED lock is held from the
+    /// look through the read, so the switch waits on it (with no busy wait,
+    /// it's refused at once). The preflight gives no handle on a
+    /// rollback-mode store, since a writer could switch it after the check.
+    #[test]
+    fn a_rollback_store_is_read_under_the_probes_lock_against_a_switch_to_wal() {
+        use crate::idle_look::trace::{self, Point};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let dir = scratch("b3-rollback");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let sides = || ["-wal", "-shm"].map(|end| dir.join(format!("coord.sqlite{end}")).exists());
+        let header = |path: &Path| std::fs::read(path).unwrap()[18..20].to_vec();
+        let id = Store::open(&path, 1000).unwrap().store_id().unwrap();
+        {
+            let c = Connection::open(&path).unwrap();
+            let mode: String = c
+                .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "delete");
+        }
+        assert_eq!(header(&path), [1, 1], "rollback mode");
+        assert_eq!(sides(), [false, false]);
+        // A writer switching the store to WAL, then closing: whether it could.
+        let switch = {
+            let path = path.clone();
+            move || -> bool {
+                let c = Connection::open(&path).unwrap();
+                c.busy_timeout(Duration::ZERO).unwrap();
+                let switched = c
+                    .query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+                    .is_ok_and(|mode| mode == "wal");
+                if switched {
+                    c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+                        .unwrap();
+                }
+                switched
+            }
+        };
+        let switched = Rc::new(Cell::new(None));
+        let on_inspected = || {
+            let (switched, switch) = (Rc::clone(&switched), switch.clone());
+            trace::on(Point::Inspected, move || switched.set(Some(switch())));
+        };
+
+        on_inspected();
+        let mut during = None;
+        let read = Store::with_read_only(&path, |store| {
+            during = Some(sides());
+            store.store_id()
+        })
+        .unwrap();
+        assert_eq!(
+            switched.take(),
+            Some(false),
+            "the switch waited on the lock"
+        );
+        assert_eq!(read.as_ref(), Some(&id), "the rollback store read");
+        assert_eq!(during, Some([false, false]), "with no side file");
+        assert_eq!(sides(), [false, false], "and left none");
+        assert_eq!(header(&path), [1, 1], "still in rollback mode");
+
+        on_inspected();
+        let opens = read_only_opens_on_this_thread();
+        assert!(matches!(
+            Store::open_read_only_unless_idle(&path).unwrap(),
+            ReadOnlyOpen::Idle
+        ));
+        assert_eq!(
+            switched.take(),
+            Some(false),
+            "the switch waited on the lock"
+        );
+        assert_eq!(read_only_opens_on_this_thread(), opens, "no handle given");
+        assert_eq!(sides(), [false, false]);
+
+        // With no read running, the writer switches it, and its close
+        // leaves an idle WAL, read as one.
+        assert!(switch(), "nothing holds the store now");
+        assert_eq!(header(&path), [2, 2]);
+        assert_eq!(sides(), [false, false], "the writer's close removed them");
+        let read = Store::with_read_only(&path, |store| store.store_id()).unwrap();
+        assert_eq!(read, Some(id));
+        assert_eq!(sides(), [false, false]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A probe holding its SHARED lock asks SQLite
+    /// for no other lock. A `-journal` beside a rollback-mode store, a
+    /// writer's mid transaction or an empty one left behind, is told apart
+    /// on the probe's own handle, and the store reads: the only lock taken
+    /// is the probe's own.
+    #[test]
+    fn a_probe_takes_no_second_lock_for_a_journal_beside_a_rollback_store() {
+        use crate::idle_look::trace;
+        let dir = scratch("b3-one-lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        let journal = dir.join("coord.sqlite-journal");
+        let id = Store::open(&path, 1000).unwrap().store_id().unwrap();
+        let writer = Connection::open(&path).unwrap();
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        writer
+            .execute_batch(
+                "BEGIN IMMEDIATE; INSERT INTO meta (key, value) VALUES ('b3-one-lock', '1');",
+            )
+            .unwrap();
+        assert!(journal.exists(), "the writer's journal");
+        let (read, locks) = trace::locks(|| Store::with_read_only(&path, |store| store.store_id()));
+        assert_eq!(read.unwrap(), Some(id.clone()), "read beside the writer");
+        assert_eq!(
+            locks,
+            [rusqlite::ffi::SQLITE_LOCK_SHARED],
+            "the probe's lock only"
+        );
+        writer.execute_batch("COMMIT;").unwrap();
+        drop(writer);
+        assert!(!journal.exists(), "the commit removed it");
+
+        std::fs::write(&journal, b"").unwrap();
+        let (read, locks) = trace::locks(|| Store::with_read_only(&path, |store| store.store_id()));
+        assert_eq!(read.unwrap(), Some(id), "an empty journal isn't hot");
+        assert_eq!(
+            locks,
+            [rusqlite::ffi::SQLITE_LOCK_SHARED],
+            "the probe's lock only"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A writer waking an idle store during a scoped
+    /// read discards that read, and the retry reads the live store,
+    /// committed change included.
+    #[test]
+    fn a_scoped_read_a_writer_wakes_reads_again_and_sees_its_commit() {
+        let dir = scratch("b3-woken");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("coord.sqlite");
+        drop(Store::open(&path, 1000).unwrap());
+        let mut writer = None;
+        let mut attempts = 0;
+        let found = Store::with_read_only(&path, |store| {
+            attempts += 1;
+            let seen: i64 = store.conn.query_row(
+                "SELECT count(*) FROM meta WHERE key = 'b3-woken'",
+                [],
+                |r| r.get(0),
+            )?;
+            if writer.is_none() {
+                let conn = Connection::open(&path)?;
+                conn.execute("INSERT INTO meta (key, value) VALUES ('b3-woken', '1')", [])?;
+                writer = Some(conn);
+            }
+            Ok(seen)
+        })
+        .unwrap();
+        assert_eq!(attempts, 2, "the woken read was read again");
+        assert_eq!(found, Some(1), "on the live store, with the commit");
+        drop(writer);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn shared_store_opens_never_use_an_immutable_pager() {
         let implementation = include_str!("store.rs")
@@ -4514,7 +4833,7 @@ mod tests {
 
         const CHILD: &str = "MDKG_TEST_STORE_CREATION_CHILD";
         const PHASE: &str = "MDKG_TEST_STORE_CREATION_PHASE";
-        const PHASES: [(&str, bool); 8] = [
+        const PHASES: [(&str, bool); 9] = [
             ("creation_file", false),
             ("creation_opened", false),
             ("creation_schema", false),
@@ -4522,6 +4841,7 @@ mod tests {
             ("after_commit", false),
             ("creation_published", true),
             ("creation_wal", true),
+            ("copy_open", true),
             ("creation_complete", true),
         ];
         if let Some(dir) = std::env::var_os(CHILD) {
@@ -4532,6 +4852,13 @@ mod tests {
             let _store =
                 Store::open_with(&dir.join(".git/mdkg/coord.sqlite"), 100, Upgrade::Refuse)
                     .unwrap();
+            let path = dir.join(".git/mdkg/legacy.sqlite");
+            schema_3_at(&path);
+            let upgraded = Store::open_with(&path, 1_000, Upgrade::Allow).unwrap();
+            let copy = snapshot(&path, "manual").unwrap();
+            for file in [upgraded.backup().unwrap(), &copy] {
+                assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+            }
             injected("creation_complete").unwrap();
             panic!("creation checkpoint was not reached");
         }
@@ -4572,22 +4899,23 @@ mod tests {
                 assert!(Instant::now() < deadline, "creation did not reach {phase}");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let mut saw_partial = false;
             for entry in std::fs::read_dir(path.parent().unwrap()).unwrap() {
                 let entry = entry.unwrap();
+                let name = entry.file_name();
+                saw_partial |= name.to_string_lossy().contains(".sqlite.partial-");
                 let metadata = entry.metadata().unwrap();
                 if metadata.is_dir() {
                     assert_eq!(metadata.mode() & 0o777, 0o700, "{phase}");
                     for child in std::fs::read_dir(entry.path()).unwrap() {
-                        assert_eq!(
-                            child.unwrap().metadata().unwrap().mode() & 0o777,
-                            0o600,
-                            "{phase}"
-                        );
+                        let mode = child.unwrap().metadata().unwrap().mode();
+                        assert_eq!(mode & 0o777, 0o600, "{phase}");
                     }
                 } else {
                     assert_eq!(metadata.mode() & 0o777, 0o600, "{phase}");
                 }
             }
+            assert_eq!(saw_partial, phase == "copy_open");
             child.0.kill().unwrap();
             assert_eq!(child.0.wait().unwrap().signal(), Some(9));
             assert_eq!(path.exists(), published, "{phase}");
@@ -4767,6 +5095,11 @@ mod tests {
                 )
                 .unwrap();
         }
+        for end in ["-wal", "-shm"] {
+            let side = side_path(&crashed, end);
+            assert!(!side.exists(), "the event reader created {end}");
+            std::fs::write(side, []).unwrap();
+        }
         std::fs::copy(&source, &crashed).unwrap();
         let journal = dir.join("crashed.sqlite-journal");
         std::fs::copy(dir.join("source.sqlite-journal"), &journal).unwrap();
@@ -4774,6 +5107,21 @@ mod tests {
         drop(writer);
         let before = std::fs::read(&crashed).unwrap();
         let rollback = std::fs::read(&journal).unwrap();
+        // Readers and writers refuse the stray pair before inspecting
+        // the journal. Moving the pair aside exposes the hot journal.
+        assert!(matches!(
+            Store::open_read_only(&crashed),
+            Err(StoreError::StrayWalPair)
+        ));
+        assert!(matches!(
+            Store::open_with(&crashed, 100, Upgrade::Refuse),
+            Err(StoreError::StrayWalPair)
+        ));
+        assert_eq!(std::fs::read(&crashed).unwrap(), before);
+        assert_eq!(std::fs::read(&journal).unwrap(), rollback);
+        for end in ["-wal", "-shm"] {
+            std::fs::remove_file(side_path(&crashed, end)).unwrap();
+        }
         let error = Store::open_read_only(&crashed).unwrap_err();
         assert!(
             matches!(error, StoreError::ReadRecoveryRequired(_)),
@@ -5468,6 +5816,347 @@ mod tests {
         }
     }
 
+    /// A store in rollback mode (`journal_mode = DELETE`) with a `-wal`
+    /// and `-shm` pair beside it that an open writer left, its `-wal`
+    /// holding a frame of a row the store doesn't have: what a copy or a
+    /// partial restore leaves. In its own scratch folder.
+    fn stray_pair_store(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(tag);
+        let path = dir.join("coord.sqlite");
+        drop(Store::open(&path, 100).unwrap());
+        let stale = |end: &str| dir.join(format!("stale{end}"));
+        {
+            // A pair with frames in it, as an open writer leaves it.
+            let writer = Connection::open(&path).unwrap();
+            writer
+                .execute(
+                    "INSERT INTO events (seq, event) VALUES (?1, ?2)",
+                    params![1, "stale"],
+                )
+                .unwrap();
+            for end in ["-wal", "-shm"] {
+                std::fs::copy(side_path(&path, end), stale(end)).unwrap();
+            }
+        }
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        conn.execute("DELETE FROM events WHERE seq = 1", [])
+            .unwrap();
+        drop(conn);
+        for end in ["-wal", "-shm"] {
+            std::fs::rename(stale(end), side_path(&path, end)).unwrap();
+        }
+        (dir, path)
+    }
+
+    /// Every file in `dir`, with its bytes.
+    fn folder_bytes(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// A strict read (`--read-only`, and a library host's
+    /// [`without_store_writes`] scope, where `status --no-observe` reads)
+    /// refuses a `-wal` and `-shm` pair beside a rollback-mode store, and a
+    /// lone `-wal`, as the guarded read does: it never opens the store,
+    /// which would read the `-wal`'s old row over it and make a `-shm` for
+    /// a lone `-wal`. Every file in the folder is left byte for byte.
+    #[test]
+    fn a_strict_read_refuses_a_stray_wal_pair_beside_a_rollback_store_unopened() {
+        let (dir, path) = stray_pair_store("strict-stray-pair");
+        let strict_reads = |path: &Path| -> Vec<(&'static str, Result<(), StoreError>)> {
+            vec![
+                ("open_read_only", Store::open_read_only(path).map(drop)),
+                (
+                    "with_read_only",
+                    Store::with_read_only(path, |store| {
+                        let n: i64 = store.conn.query_row(
+                            "SELECT COUNT(*) FROM events WHERE seq = 1",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        assert_eq!(n, 0, "the stray -wal's row was read over the store");
+                        Ok(())
+                    })
+                    .map(drop),
+                ),
+                (
+                    "open_raw_read_only",
+                    Store::open_raw_read_only(path).map(drop),
+                ),
+                ("stored_label", stored_label(path).map(drop)),
+                ("check_on_open", check_on_open(path).map(drop)),
+            ]
+        };
+        let refused = |reads: Vec<(&'static str, Result<(), StoreError>)>, mode: &str| {
+            for (read, result) in reads {
+                assert!(
+                    matches!(result, Err(StoreError::StrayWalPair)),
+                    "{mode} {read}: {result:?}"
+                );
+            }
+        };
+        let before = folder_bytes(&dir);
+        let (reads, created) = without_store_writes(|| strict_reads(&path));
+        refused(reads, "scoped");
+        assert_eq!(created, Vec::new());
+        assert_eq!(folder_bytes(&dir), before, "scoped: nothing changed");
+        forbid_store_writes();
+        refused(strict_reads(&path), "--read-only");
+        assert_eq!(folder_bytes(&dir), before, "--read-only: nothing changed");
+        // A lone -wal: SQLite would read it, and make the -shm.
+        std::fs::remove_file(side_path(&path, "-shm")).unwrap();
+        let before = folder_bytes(&dir);
+        refused(strict_reads(&path), "lone -wal");
+        assert_eq!(folder_bytes(&dir), before, "lone -wal: no -shm made");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// On a filesystem not known to be local, where no lock
+    /// holds the header, a writer's preflight refuses a stray pair beside a
+    /// rollback-mode store, and a lone `-wal`, before it opens the store or
+    /// makes a recovery copy (the injected copy failure would show one), and
+    /// so does a guarded read. On a local filesystem a lone `-wal` is
+    /// refused as the pair is, at once, not sent to a recovery copy as a
+    /// half pair. Every file in the folder is left byte for byte.
+    #[test]
+    fn a_writer_refuses_stray_wal_sides_on_any_filesystem_without_a_recovery_copy() {
+        for (not_local, lone) in [(true, false), (true, true), (false, true)] {
+            let case = format!("not_local={not_local} lone={lone}");
+            let (dir, path) = stray_pair_store("stray-sides-any-fs");
+            if lone {
+                std::fs::remove_file(side_path(&path, "-shm")).unwrap();
+            }
+            let before = folder_bytes(&dir);
+            crate::snapshot::NOT_LOCAL.with(|n| n.set(not_local));
+            FAIL_AT.with(|f| f.set(Some("recovery_copy")));
+            let error = Store::open_with(&path, 100, Upgrade::Refuse).err();
+            FAIL_AT.with(|f| f.set(None));
+            let read = Store::open_read_only(&path).map(drop);
+            crate::snapshot::NOT_LOCAL.with(|n| n.set(false));
+            assert!(
+                matches!(error, Some(StoreError::StrayWalPair)),
+                "{case}: {error:?}"
+            );
+            assert!(
+                matches!(read, Err(StoreError::StrayWalPair)),
+                "{case}: {read:?}"
+            );
+            assert_eq!(
+                folder_bytes(&dir),
+                before,
+                "{case}: nothing changed, no copy"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// A lone `-wal` (its frames never checkpointed) or a
+    /// lone `-shm` beside a rollback-mode store, on a local filesystem and
+    /// off one, is refused with its own kind, never as a half pair, by a
+    /// writer's open (before any recovery copy: the injected copy failure
+    /// would show one), by the guarded reads, and by the strict ones. Every
+    /// file in the folder is left byte for byte.
+    #[test]
+    fn a_lone_wal_side_beside_a_rollback_store_is_refused_on_every_path() {
+        for (lone, other) in [("-wal", "-shm"), ("-shm", "-wal")] {
+            for not_local in [false, true] {
+                let case = format!("lone {lone}, not_local={not_local}");
+                let (dir, path) = stray_pair_store("lone-side-every-path");
+                std::fs::remove_file(side_path(&path, other)).unwrap();
+                if lone == "-wal" {
+                    let frames = std::fs::metadata(side_path(&path, "-wal")).unwrap();
+                    assert!(frames.len() > 32, "{case}: the -wal holds frames");
+                }
+                let before = folder_bytes(&dir);
+                let reads = |path: &Path| {
+                    [
+                        ("open_read_only", Store::open_read_only(path).map(drop)),
+                        ("check_on_open", check_on_open(path).map(drop)),
+                    ]
+                };
+                crate::snapshot::NOT_LOCAL.with(|n| n.set(not_local));
+                FAIL_AT.with(|f| f.set(Some("recovery_copy")));
+                let writer = Store::open_with(&path, 100, Upgrade::Refuse).map(drop);
+                FAIL_AT.with(|f| f.set(None));
+                let guarded = reads(&path);
+                let (strict, created) = without_store_writes(|| reads(&path));
+                crate::snapshot::NOT_LOCAL.with(|n| n.set(false));
+                assert!(
+                    matches!(writer, Err(StoreError::StrayWalPair)),
+                    "{case} writer: {writer:?}"
+                );
+                for (mode, results) in [("guarded", guarded), ("strict", strict)] {
+                    for (read, result) in results {
+                        assert!(
+                            matches!(result, Err(StoreError::StrayWalPair)),
+                            "{case} {mode} {read}: {result:?}"
+                        );
+                    }
+                }
+                assert_eq!(created, Vec::new(), "{case}");
+                assert_eq!(
+                    folder_bytes(&dir),
+                    before,
+                    "{case}: nothing changed, no copy"
+                );
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+
+    /// A recovery copy never takes a `-wal` beside a store whose header
+    /// isn't in WAL mode. With the pair,
+    /// a lone `-wal` or a lone `-shm` there it refuses with
+    /// [`StoreError::StrayWalPair`] and removes its copy, the folder left
+    /// byte for byte. A WAL-mode store's `-wal` is still copied with it.
+    #[test]
+    fn a_recovery_copy_never_takes_a_wal_beside_a_rollback_store() {
+        for gone in [None, Some("-shm"), Some("-wal")] {
+            let (dir, path) = stray_pair_store("copy-stray-side");
+            if let Some(end) = gone {
+                std::fs::remove_file(side_path(&path, end)).unwrap();
+            }
+            let before = folder_bytes(&dir);
+            let copied = copy_for_recovery(&path).map(|copy| copy.0.clone());
+            assert!(
+                matches!(copied, Err(StoreError::StrayWalPair)),
+                "{gone:?}: {copied:?}"
+            );
+            assert_eq!(folder_bytes(&dir), before, "{gone:?}: no copy left");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        let dir = scratch("copy-wal-store");
+        let path = dir.join("coord.sqlite");
+        drop(Store::open(&path, 100).unwrap());
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute(
+                "INSERT INTO events (seq, event) VALUES (?1, ?2)",
+                params![1, "live"],
+            )
+            .unwrap();
+        let copy = copy_for_recovery(&path).unwrap();
+        assert!(
+            side_path(&copy.0, "-wal").exists(),
+            "a WAL store's -wal is copied"
+        );
+        assert!(!side_path(&copy.0, "-shm").exists(), "never a -shm");
+        drop(copy);
+        drop(writer);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wal_preflight_and_lease_snapshot_refuse_unconfirmed_locking_even_with_live_sides() {
+        use crate::events::{ReadError, Reader};
+
+        let dir = scratch("wal-not-local");
+        let path = dir.join("coord.sqlite");
+        let held = Store::open(&path, 100).unwrap();
+        let check = |live| {
+            assert_eq!(side_path(&path, "-wal").exists(), live);
+            assert_eq!(side_path(&path, "-shm").exists(), live);
+            let before = folder_bytes(&dir);
+            crate::snapshot::NOT_LOCAL.with(|n| n.set(true));
+            let checked = check_on_open(&path);
+            let snapshot = Store::with_read_only_snapshot(&path, |store| store.coordinator());
+            let (strict, created) = without_store_writes(|| {
+                Store::with_read_only_snapshot(&path, |store| store.coordinator())
+            });
+            let mail = Store::open_read_only(&path);
+            let wait = Reader::open_for_wait(&path, "graph", None);
+            let follow = Reader::open(&path, "graph", None);
+            crate::snapshot::NOT_LOCAL.with(|n| n.set(false));
+            assert!(matches!(checked, Err(StoreError::ReadLockUnconfirmed)));
+            assert!(matches!(snapshot, Err(StoreError::ReadLockUnconfirmed)));
+            assert!(matches!(strict, Err(StoreError::ReadLockUnconfirmed)));
+            assert!(created.is_empty());
+            assert!(matches!(mail, Err(StoreError::ReadLockUnconfirmed)));
+            for opened in [wait, follow] {
+                assert!(matches!(
+                    opened,
+                    Err(ReadError::Store(StoreError::ReadLockUnconfirmed))
+                ));
+            }
+            assert_eq!(folder_bytes(&dir), before);
+            assert!(check_on_open(&path).is_ok());
+            assert!(
+                Store::with_read_only_snapshot(&path, |store| store.coordinator())
+                    .unwrap()
+                    .is_some()
+            );
+        };
+        check(true);
+        drop(held);
+        check(false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A store already open can warn that its locking is unconfirmed.
+    #[test]
+    fn a_store_off_a_known_local_filesystem_says_its_locking_is_unconfirmed() {
+        let dir = scratch("lock-unconfirmed");
+        let path = dir.join("coord.sqlite");
+        let store = Store::open(&path, 100).unwrap();
+        assert!(!store.lock_unconfirmed(), "a local store");
+        crate::snapshot::NOT_LOCAL.with(|n| n.set(true));
+        let unconfirmed = store.lock_unconfirmed();
+        crate::snapshot::NOT_LOCAL.with(|n| n.set(false));
+        assert!(unconfirmed, "a store off a known-local filesystem");
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `-wal` and `-shm` pair left beside a rollback-mode
+    /// store (a copy or a partial restore) is no crash recovery. A writer's
+    /// open refuses it with its own kind before any recovery copy is made
+    /// (the injected copy failure would show one), the store and the pair
+    /// are left byte for byte, and the reads refuse with the same kind.
+    /// Moving the pair aside, as the hint says, lets the writer open.
+    #[test]
+    fn a_writer_refuses_a_stray_wal_pair_beside_a_rollback_store_without_a_recovery_copy() {
+        let (dir, path) = stray_pair_store("stray-wal-pair");
+        let bytes = |path: &Path| {
+            ["", "-wal", "-shm"].map(|end| std::fs::read(side_path(path, end)).unwrap())
+        };
+        let before = bytes(&path);
+        assert!(!before[1].is_empty(), "the stray -wal holds frames");
+        FAIL_AT.with(|f| f.set(Some("recovery_copy")));
+        let error = Store::open_with(&path, 100, Upgrade::Refuse).err();
+        FAIL_AT.with(|f| f.set(None));
+        assert!(matches!(error, Some(StoreError::StrayWalPair)), "{error:?}");
+        assert!(!error.unwrap().to_string().contains("recovery"));
+        assert_eq!(recovery_files(&dir), Vec::<String>::new(), "no copy");
+        assert!(matches!(
+            Store::open_read_only(&path),
+            Err(StoreError::StrayWalPair)
+        ));
+        assert!(matches!(
+            check_on_open(&path),
+            Err(StoreError::StrayWalPair)
+        ));
+        assert_eq!(bytes(&path), before, "store and pair untouched");
+        for end in ["-wal", "-shm"] {
+            std::fs::remove_file(side_path(&path, end)).unwrap();
+        }
+        drop(Store::open_with(&path, 100, Upgrade::Refuse).unwrap());
+        assert!(Store::open_read_only(&path).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A process killed while it made its recovery copy leaves the copy
     /// behind; a failure there removes it. Either way the store is
     /// untouched, and the next writer's open recovers it, removing a copy
@@ -5731,7 +6420,7 @@ mod tests {
         let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
             .expect("dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.to_string_lossy().contains(".pre-3+msg5-to-9+msg5"))
+            .filter(|p| p.to_string_lossy().contains(".pre-3+msg5-to-10+msg5"))
             .filter(|p| !p.to_string_lossy().ends_with(".synced"))
             .collect();
         out.sort();

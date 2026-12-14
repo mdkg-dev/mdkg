@@ -229,7 +229,7 @@ pub fn legacy_targets(config: &Value) -> Vec<&str> {
 /// Where one marked block is in `text`, with the line break after its end
 /// marker: `None` when neither marker is there, and `Err` for anything but
 /// each marker once, start before end, which is refused rather than
-/// guessed at (review of b9efa46).
+/// guessed at.
 #[allow(clippy::result_unit_err)]
 pub fn block_span(text: &str, start: &str, end: &str) -> Result<Option<(usize, usize)>, ()> {
     match (text.matches(start).count(), text.matches(end).count()) {

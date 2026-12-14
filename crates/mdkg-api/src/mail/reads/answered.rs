@@ -13,7 +13,7 @@
 //!   answered, so a caller can tell it from one that is still open.
 //! - It marks and writes nothing, so it runs under `--read-only` too.
 
-use mdkg_coord_sqlite::mail::answered::Ask as StoreAsk;
+use mdkg_coord_sqlite::mail::answered::{Answered, Ask as StoreAsk};
 use mdkg_format::Code;
 use mdkg_graph::GraphError;
 use mdkg_ops::Report;
@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::super::mail_error;
-use super::{actor, check_kind, check_message_id, list, pure_store, usage, warned};
+use super::{actor, check_kind, check_message_id, list, report, report_store, usage};
 use crate::Call;
 use crate::actor::check_mailbox;
 
@@ -194,7 +194,6 @@ pub(crate) fn answered(call: &Call, req: &AnsweredRequest) -> Report<AnsweredDat
         }
         // Anyone reads threads; a human must still be one.
         actor::human_actor(call)?;
-        let (mut store, warning) = pure_store(call)?;
         let asks: Vec<StoreAsk> = req
             .ask
             .iter()
@@ -204,7 +203,18 @@ pub(crate) fn answered(call: &Call, req: &AnsweredRequest) -> Report<AnsweredDat
                 after_seq: a.after_seq,
             })
             .collect();
-        let found = store.answered(&asks, &kinds).map_err(mail_error)?;
+        let found = report_store(call, |store| {
+            store.answered(&asks, &kinds).map_err(mail_error)
+        })?
+        .unwrap_or_else(|| {
+            vec![
+                Answered {
+                    known: false,
+                    seq: None,
+                };
+                asks.len()
+            ]
+        });
         let answers = req
             .ask
             .iter()
@@ -218,9 +228,9 @@ pub(crate) fn answered(call: &Call, req: &AnsweredRequest) -> Report<AnsweredDat
                 seq: found.seq,
             })
             .collect();
-        Ok::<_, GraphError>((AnsweredData { kinds, answers }, warning))
+        Ok(AnsweredData { kinds, answers })
     };
-    warned(read())
+    report(read())
 }
 
 #[cfg(test)]

@@ -104,7 +104,7 @@ impl WatchArgs {
         }
     }
 
-    /// Whether this watch runs under --read-only (K8): only with
+    /// Whether this watch runs under --read-only: only with
     /// `--idle-wal wait`, whose kernel open refuses a named watch itself.
     pub(crate) fn read_only_eligible(&self) -> bool {
         self.idle_wal == Some(IdleWalArg::Wait)

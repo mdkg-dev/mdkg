@@ -146,6 +146,12 @@ fn ok(root: &Path, args: &[&str]) -> Value {
 }
 
 fn fixture() -> Fixture {
+    let f = uninstalled_fixture();
+    ok(&f.top, &["install"]);
+    f
+}
+
+fn uninstalled_fixture() -> Fixture {
     let top = common::temp::dir("mdkg-graph-repair");
     let top = top.canonical();
     common::test_git::init(&top, "main");
@@ -153,14 +159,14 @@ fn fixture() -> Fixture {
     common::claimable_work_template(&top, "task");
     git(&top, &["add", ".mdkg"]);
     git(&top, &["commit", "-qm", "fixture graph"]);
-    ok(&top, &["install"]);
     let graph = top.join(".worktrees/graph");
     Fixture { top, graph }
 }
 
 #[test]
 fn graph_writer_waits_before_reading_and_preserves_a_sync_edit() {
-    let f = fixture();
+    // Seed main before install gives the graph checkout sole ownership of new nodes.
+    let f = uninstalled_fixture();
     let config_path = f.top.join(".mdkg/config.json");
     let mut config: Value =
         serde_json::from_slice(&fs::read(&config_path).expect("config")).expect("JSON");
@@ -377,6 +383,55 @@ fn frozen_localize_refuses_before_config_reads_or_journal_creation() {
             assert_eq!(git(&f.graph, &["rev-parse", "HEAD"]), head);
         }
     }
+}
+
+#[test]
+fn localize_refuses_an_unwritable_root_before_the_writers_lock_or_recovery() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can write any folder, so nothing is refused
+    }
+    let f = fixture();
+    let planned = ok(&f.graph, &["work", "localize", "--dry-run"]);
+    let hash = planned["data"]["plan"].as_str().expect("localize plan");
+    let writers = f.top.join(".git/mdkg/graph-worktree.lock");
+    // Install makes the writers' lock file; one that's gone is made again
+    // by whatever takes the lock, so a refusal that took it would show.
+    assert!(writers.is_file(), "install made the writers' lock");
+    fs::remove_file(&writers).expect("unlock");
+    // A crashed writer's journal the next writer would recover, putting
+    // the config back.
+    let config = f.graph.join(".mdkg/config.json");
+    let head = git(&f.graph, &["rev-parse", "HEAD"]);
+    let old = git(&f.graph, &["hash-object", ".mdkg/config.json"]);
+    let mut dirty = fs::read(&config).expect("config");
+    dirty.push(b'\n');
+    fs::write(&config, &dirty).expect("dirty config");
+    let new = git(&f.graph, &["hash-object", ".mdkg/config.json"]);
+    let journal = f.top.join(".git/mdkg/graph-write.journal");
+    let entries = serde_json::json!({
+        "head": head,
+        "entries": [{"path": ".mdkg/config.json", "old": old, "new": new}],
+    });
+    fs::write(&journal, serde_json::to_vec(&entries).expect("json")).expect("journal");
+    let root = f.graph.join(".mdkg");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).expect("0500");
+    let before = snapshot(&f.graph);
+    let metadata = snapshot(&f.top.join(".git/mdkg"));
+    let (out, body) = run(&f.graph, &["work", "localize", "--apply", hash]);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("0700");
+    assert!(!out.status.success(), "{body}");
+    let text = body.to_string();
+    assert!(text.contains(&root.display().to_string()), "{body}");
+    assert!(text.contains("write permission"), "{body}");
+    assert!(!writers.exists(), "no writers' lock made");
+    assert_eq!(
+        fs::read(&config).expect("config"),
+        dirty,
+        "nothing recovered"
+    );
+    assert_eq!(snapshot(&f.graph), before);
+    assert_eq!(snapshot(&f.top.join(".git/mdkg")), metadata);
+    assert_eq!(git(&f.graph, &["rev-parse", "HEAD"]), head);
 }
 
 #[test]

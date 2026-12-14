@@ -4,6 +4,8 @@
 //! own hooks share (Claude's per-user `.claude/settings.local.json`); OpenCode's is a plugin file of its own. Enabling one
 //! never trusts it for the harness: each asks its user to review hooks.
 
+mod records;
+
 use super::Value;
 use crate::harness::Adapted as _;
 use mdkg_session::Harness;
@@ -47,8 +49,7 @@ impl ReadCapped {
 /// bytes without following symlinks on any path component or blocking on FIFOs
 /// or special files.
 fn read_capped_under(root: &Path, rel: &str) -> ReadCapped {
-    use mdkg_session::install::at::{Links, Tree, open_file};
-    use std::io::Read as _;
+    use mdkg_session::install::at::{Links, Tree};
 
     let rel_path = Path::new(rel);
     let parent = rel_path.parent().unwrap_or_else(|| Path::new(""));
@@ -63,15 +64,27 @@ fn read_capped_under(root: &Path, rel: &str) -> ReadCapped {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReadCapped::Missing,
         Err(_) => return ReadCapped::Rejected,
     };
-    let file = match open_file(&folder.fd, name) {
+    read_capped_file(&folder, name, false)
+}
+
+fn read_capped_file(
+    folder: &mdkg_session::install::at::Folder,
+    name: &std::ffi::OsStr,
+    executable: bool,
+) -> ReadCapped {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let file = match mdkg_session::install::at::open_file(&folder.fd, name) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReadCapped::Missing,
         Err(_) => return ReadCapped::Rejected,
     };
-    if !file
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= HOOK_FILE_CAP)
-    {
+    if !file.metadata().is_ok_and(|m| {
+        m.is_file()
+            && m.len() <= HOOK_FILE_CAP
+            && (!executable || m.permissions().mode() & 0o100 != 0)
+    }) {
         return ReadCapped::Rejected;
     }
     let mut text = String::new();
@@ -403,16 +416,13 @@ pub fn status_with_canonical(root: &Path, h: Harness, canonical: Option<&str>) -
         ReadCapped::Rejected => {
             return Some(if h == Harness::OpenCode {
                 format!(
-                    "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes; replace a link or special file with a plain copy of {} before running `{} install`",
-                    l.target,
-                    l.canonical,
-                    mdkg_format::program::BIN
+                    "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes. Replace a link or special file with a plain copy of {}",
+                    l.target, l.canonical
                 )
             } else {
                 format!(
-                    "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes; replace a link or special file with a plain file before running `{} install`",
-                    l.target,
-                    mdkg_format::program::BIN
+                    "{} must be a readable plain file of at most {HOOK_FILE_CAP} bytes. Replace a link or special file with a plain file",
+                    l.target
                 )
             });
         }
@@ -745,43 +755,6 @@ fn effective_hooks_path(top: &Path) -> Result<Option<(String, String)>, RunError
     }))
 }
 
-fn read_record(dir: &Path, name: &str) -> Option<String> {
-    let path = dir.join(name);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|t| t.trim_end_matches('\n').to_string())
-}
-
-/// What `hooks:git` chains to and restores: the effective `core.hooksPath`
-/// and the repository's own, as they were before it. A value that isn't
-/// mdkg's folder is the current one (another tool may have set it since);
-/// else the recorded one.
-fn git_previous(top: &Path, common: &Path) -> Result<(String, Option<String>), RunError> {
-    let ours = git_hooks_dir(common);
-    let is_ours = |v: &Option<String>| v.as_deref().map(Path::new) == Some(ours.as_path());
-    let local = local_config(top, common, &["--get", "core.hooksPath"])?;
-    // As a path, the way git reads it: `~/.githooks` expanded.
-    let effective = git_config_at(top, None, &["--type=path", "--get", "core.hooksPath"])?;
-    let chain = if is_ours(&effective) {
-        read_record(&ours, GIT_PREVIOUS).unwrap_or_default()
-    } else {
-        effective.unwrap_or_default()
-    };
-    let restore = if is_ours(&local) {
-        match read_record(&ours, GIT_PREVIOUS_LOCAL).as_deref() {
-            Some(r) => r.strip_prefix("set ").map(String::from),
-            None => None,
-        }
-    } else {
-        local
-    };
-    Ok((chain, restore))
-}
-
 /// The hooks `hooks:git` writes: mdkg's routed ones, and one for each
 /// runnable hook the previous folder has (a link to one too; `top`
 /// resolves a relative folder), so they keep running. A hook added there
@@ -946,7 +919,7 @@ fn git_install_inputs(root: &Path) -> Result<GitInstall, RunError> {
             worktrees.join(", ")
         )));
     }
-    let (previous, local) = git_previous(&top, &common)?;
+    let (previous, local) = records::install_paths(&top, &common)?;
     Ok(GitInstall {
         top,
         common,
@@ -1102,6 +1075,11 @@ pub fn git_install(root: &Path, bin: &str) -> Result<(), RunError> {
 /// was (unset when it had none) when it still names mdkg's folder, and the
 /// folder gone. The repository's own hooks were never touched.
 pub fn git_uninstall(root: &Path) -> Result<(), RunError> {
+    git_removal(root, false)
+}
+
+/// Validate the restore record before publishing a disable or undoing files.
+pub(super) fn git_removal(root: &Path, dry_run: bool) -> Result<(), RunError> {
     let Ok(top) = mdkg_git::toplevel(root) else {
         // Not a git checkout: there's nothing of git's to undo.
         return Ok(());
@@ -1109,18 +1087,21 @@ pub fn git_uninstall(root: &Path) -> Result<(), RunError> {
     let common =
         mdkg_git::common_dir(&top).map_err(|e| RunError::io("can't find the git common dir", e))?;
     let dir = git_hooks_dir(&common);
-    if std::fs::symlink_metadata(&dir).is_err() {
-        return Ok(());
-    }
-    let (_, restore) = git_previous(&top, &common)?;
     let current = local_config(&top, &common, &["--get", "core.hooksPath"])?;
     if current.as_deref().map(Path::new) == Some(dir.as_path()) {
+        // Undo needs only the raw local value, even if the chain record was lost.
+        let restore = records::folder(&common)
+            .and_then(|folder| records::local(&folder))
+            .map_err(records::refusal)?;
+        if dry_run {
+            return Ok(());
+        }
         match &restore {
             None => local_config(&top, &common, &["--unset", "core.hooksPath"])?,
             Some(v) => local_config(&top, &common, &["core.hooksPath", v])?,
         };
     }
-    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+    if !dry_run && std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         std::fs::remove_dir_all(&dir)
             .map_err(|e| RunError::io("can't remove the git hooks folder", e))?;
     }
@@ -1138,20 +1119,115 @@ pub fn git_installed_here(root: &Path) -> bool {
     };
     let dir = git_hooks_dir(&common);
     if std::fs::symlink_metadata(&dir).is_err() {
-        return false;
+        // A deleted folder loses the ownership marker too. Git still points
+        // at it, so undo must check the restore record before changing files.
+        return local_config(&top, &common, &["--get", "core.hooksPath"])
+            .is_ok_and(|raw| raw.as_deref().map(Path::new) == Some(dir.as_path()));
     }
-    read_record(&dir, GIT_INSTALLED_FROM).is_none_or(|from| from == canonical(&top))
+    records::folder(&common)
+        .ok()
+        .and_then(|folder| {
+            read_capped_file(&folder, GIT_INSTALLED_FROM.as_ref(), false).into_text()
+        })
+        .is_none_or(|from| from.trim_end_matches('\n') == canonical(&top))
 }
 
-/// Whether `hooks:git` is installed as an install would leave it: `None`,
-/// or what differs.
-pub fn git_status(root: &Path) -> Option<String> {
+/// Whether install selects listed Git hooks without an explicit request.
+pub(super) fn git_opted_in(root: &Path, off: &[String]) -> bool {
+    !off.iter().any(|o| o == mdkg_session::projection::GIT_HOOKS) && git_installed_here(root)
+}
+
+/// A targeted change to another projection can leave damaged Git wrappers
+/// alone. Plain sync, --hooks and explicit Git requests still preflight them.
+pub(super) fn defer_git_repair(
+    root: &Path,
+    syncing: &mut mdkg_session::projection::Projections,
+    hooks: bool,
+    enable: &[&str],
+    disable: &[&str],
+) -> Option<String> {
+    use mdkg_session::projection::GIT_HOOKS;
+    if !syncing.git_hooks()
+        || hooks
+        || enable.contains(&GIT_HOOKS)
+        || (enable.is_empty() && disable.is_empty())
+    {
+        return None;
+    }
+    let problem = deferrable_git_problem(root)?;
+    *syncing = syncing.with(&[], &[GIT_HOOKS]);
+    Some(format!(
+        "Left hooks:git unchanged. {problem}. {}",
+        records::RESTORE
+    ))
+}
+
+/// Even when Git is opted in, a targeted harness install can defer it if
+/// its managed path is configured locally and its provenance is unreadable.
+fn deferrable_git_problem(root: &Path) -> Option<String> {
+    let top = mdkg_git::toplevel(root).ok()?;
+    let common = mdkg_git::common_dir(&top).ok()?;
+    let problem = records::provenance(&common).err()?;
+    let raw = local_config(&top, &common, &["--get", "core.hooksPath"]).ok()?;
+    if raw.as_deref().map(Path::new) != Some(git_hooks_dir(&common).as_path()) {
+        return None;
+    }
+    Some(problem)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GitHookProblem {
+    pub summary: String,
+    /// A refusal from the same read-only validation install will run.
+    pub manual_remedy: Option<String>,
+    /// Whether this Git refusal also blocks a harness-only enable here.
+    pub blocks_targeted_install: bool,
+}
+
+fn targeted_install_syncs_git(root: &Path) -> bool {
+    use mdkg_session::install::record;
+
+    let Ok(top) = mdkg_git::toplevel(root) else {
+        return false;
+    };
+    let Ok(common) = mdkg_git::common_dir(&top) else {
+        return false;
+    };
+    let undo = record::undo_dir(&common.join("mdkg/install"), &top);
+    // A real install sets aside an earlier checkout's records before opt-in.
+    let mut off = super::hooks_off(&undo);
+    if !off.is_empty() && record::records_stale(&top, &undo) {
+        off.clear();
+    }
+    git_opted_in(&top, &off) && deferrable_git_problem(&top).is_none()
+}
+
+/// Diagnose drift and offer reinstall only where it can run.
+pub fn git_status(root: &Path) -> Option<GitHookProblem> {
+    let summary = git_drift(root)?;
+    let manual_remedy = git_install_preflight(root)
+        .err()
+        .map(|e| e.hint.unwrap_or(e.message));
+    Some(GitHookProblem {
+        summary,
+        blocks_targeted_install: manual_remedy.is_some() && targeted_install_syncs_git(root),
+        manual_remedy,
+    })
+}
+
+fn git_drift(root: &Path) -> Option<String> {
     let top = mdkg_git::toplevel(root).ok()?;
     let common = mdkg_git::common_dir(&top).ok()?;
     let dir = git_hooks_dir(&common);
     // The value git uses here: a worktree's own config, or a global one
     // when the repository has none, can hide the repository's.
     let current = effective_hooks_path(&top).ok().flatten();
+    if current.as_ref().is_some_and(|(_, value)| value.is_empty())
+        || local_config(&top, &common, &["--get", "core.hooksPath"])
+            .is_ok_and(|value| value.as_deref() == Some(""))
+    {
+        return Some(records::EMPTY_PATH.into());
+    }
     if current.as_ref().map(|(_, v)| Path::new(v)) != Some(dir.as_path()) {
         let from = current.map_or(String::new(), |(scope, _)| format!(" (its {scope} config)"));
         return Some(format!(
@@ -1167,13 +1243,31 @@ pub fn git_status(root: &Path) -> Option<String> {
             o.len()
         ));
     }
-    let previous = read_record(&dir, GIT_PREVIOUS)?;
-    let bin = read_record(&dir, GIT_BINARY)?;
-    let stale = git_names(&common, &top, &previous).into_iter().any(|name| {
-        read_record(&dir, &name).map(|t| format!("{t}\n"))
-            != Some(git_hook_script(&name, &bin, &previous))
-    });
-    stale.then(|| "hooks:git's hooks differ from what an install writes".into())
+    let (folder, previous) = match records::provenance(&common) {
+        Ok(records) => records,
+        Err(problem) => return Some(problem),
+    };
+    let (Some(bin), Some(_)) = (
+        records::read(&folder, GIT_BINARY).filter(|s| !s.is_empty()),
+        records::read(&folder, GIT_INSTALLED_FROM).filter(|s| !s.is_empty()),
+    ) else {
+        return Some("hooks:git's installation records are missing, unreadable or invalid".into());
+    };
+    for name in git_names(&common, &top, &previous) {
+        let text = match read_capped_file(&folder, name.as_ref(), true) {
+            ReadCapped::Missing => return Some(format!("hooks:git's {name} wrapper is missing")),
+            ReadCapped::Rejected => {
+                return Some(format!(
+                    "hooks:git's {name} must be a readable regular file executable by its owner"
+                ));
+            }
+            ReadCapped::Text(text) => text,
+        };
+        if text != git_hook_script(&name, &bin, &previous) {
+            return Some("hooks:git's hooks differ from what an install writes".into());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

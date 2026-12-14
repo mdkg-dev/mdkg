@@ -198,7 +198,7 @@ impl OpenFailure {
 /// answers to the name, which needn't be one that can upgrade this store. It
 /// names the graph root, not the git checkout, since a graph may sit in a
 /// folder inside it, and `the same --root` when the caller doesn't know it.
-/// `status` never writes, so it is named as not enough.
+/// Recovery and creation hints name a command that can open a writer.
 pub fn store_error_in(e: mdkg_coord_sqlite::StoreError, root: Option<&Path>) -> GraphError {
     OpenFailure::new(e, root).into_error()
 }
@@ -231,7 +231,7 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
         mdkg_coord_sqlite::StoreError::ReadRecoveryRequired(_) => Some(format!(
             "this store needs crash recovery, which opening it for writing does (a newer or \
              older store is refused unchanged): run a writing command, such as `msg inbox`, \
-             with {place}{without} (`status` and `holds` only read), then {again}"
+             with {place}{without}, then {again}"
         )),
         _ => None,
     };
@@ -243,24 +243,37 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
         };
         return error.with_hint(hint);
     }
-    if let Some(code) = match e {
-        mdkg_coord_sqlite::StoreError::ReadIdleWal => Some(Code::StoreReadIdleWal),
-        mdkg_coord_sqlite::StoreError::ReadWouldCreate(_) => Some(Code::StoreReadWouldCreate),
-        _ => None,
-    } {
-        return GraphError::usage(code, e.to_string()).with_hint(
-            "run it while mdkg is running in this repository (a supervisor or server holds the \
-             store open), or without --read-only",
+    // Not crash recovery, and no writing command clears it: only moving
+    // the pair aside does.
+    if matches!(e, mdkg_coord_sqlite::StoreError::StrayWalPair) {
+        return GraphError::failure(Code::CoordStoreFailed, e.to_string()).with_hint(format!(
+            "{STRAY_WAL_PAIR_HINT}, then run the command again with {place}"
+        ));
+    }
+    if matches!(e, StoreError::ReadWouldCreate(_)) {
+        return GraphError::usage(Code::StoreReadWouldCreate, e.to_string()).with_hint(format!(
+            "run a writing command such as `renew` with {place}{without} to let SQLite \
+             recreate the missing side file, then {again}"
+        ));
+    }
+    if matches!(e, StoreError::ReadLockUnconfirmed) {
+        return GraphError::usage(Code::CoordStoreNotLocal, e.to_string()).with_hint(
+            "keep the repository's git folder on a local disk with known POSIX locking",
         );
     }
+    if matches!(e, StoreError::ReadIdleWal) {
+        let hint = "run it while mdkg is running in this repository (a supervisor or server holds \
+                    the store open)";
+        return GraphError::usage(Code::StoreReadIdleWal, e.to_string()).with_hint(if read_only {
+            format!("{hint}, or without --read-only")
+        } else {
+            hint.to_owned()
+        });
+    }
     if matches!(e, mdkg_coord_sqlite::StoreError::WritesForbidden) {
-        return GraphError::usage(Code::StoreReadOnly, e.to_string()).with_hint(
-            "run it without --read-only to let it write. The flag accepts `status`, `agents status`, \
-             `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, \
-             `main contains`, `main receipt`, `main wave --dry-run`, `session turns`, `session events`, \
-             `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. \
-             A coordinator read can still be refused if SQLite needs to create its `-wal` or `-shm` files",
-        );
+        return GraphError::usage(Code::StoreReadOnly, e.to_string()).with_hint(format!(
+            "run it without --read-only to let it write. See `{BIN} --help` for eligible commands"
+        ));
     }
     if matches!(e, mdkg_coord_sqlite::StoreError::UpgradeHeld { .. }) {
         return GraphError::failure(Code::StoreUpgradeRefused, e.to_string())
@@ -297,6 +310,14 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
     }
 }
 
+/// The hint for a store in rollback mode with a `-wal` and `-shm` pair
+/// beside it ([`mdkg_coord_sqlite::StoreError::StrayWalPair`]): an
+/// operator's action, never a writing command, which would refuse it too.
+pub(crate) const STRAY_WAL_PAIR_HINT: &str = "this is not crash recovery, and a writing command \
+     refuses it too: check that no mdkg process has this repository's store open, then move the \
+     store's -wal and -shm files (<git common dir>/mdkg/coord.sqlite-wal and coord.sqlite-shm) out \
+     of that folder, keeping them until the store reads as expected";
+
 /// The hint for an older store this caller didn't allow to be upgraded
 /// (a linked host's default, [`mdkg_coord_sqlite::Upgrade::Refuse`]).
 pub(crate) const UPGRADE_REFUSED_HINT: &str = "open it with upgrades allowed: a host's own \
@@ -316,6 +337,34 @@ pub(crate) const UPGRADE_HELD_HINT: &str = "restart the service that manages thi
 
 pub fn git_error(e: std::io::Error) -> GraphError {
     GraphError::failure(Code::IoGitFailed, e.to_string())
+}
+
+/// Refuse a disallowed upgrade before a writer prepares graph files.
+/// Leave access failures to the normal open so an operation can still
+/// contact its lease authority when the local store is unavailable.
+pub fn preflight_upgrade(top: &Path) -> Result<(), GraphError> {
+    let Ok(path) = git::store_path(top) else {
+        return Ok(());
+    };
+    preflight_upgrade_at(&path, top)
+}
+
+pub(crate) fn preflight_upgrade_at(path: &Path, root: &Path) -> Result<(), GraphError> {
+    if let Err(e) = Store::preflight_upgrade(path)
+        && matches!(
+            e,
+            StoreError::UpgradeHeld { .. }
+                | StoreError::UpgradeManaged { .. }
+                | StoreError::UpgradeRefused { .. }
+                | StoreError::ManagedMarker(_)
+                | StoreError::Schema(_)
+                | StoreError::StrayWalPair
+                | StoreError::Routed
+        )
+    {
+        return Err(crate::kernel::store_error(e, root));
+    }
+    Ok(())
 }
 
 /// The clone's store, opened one way for every caller: never past a link to a
@@ -393,10 +442,27 @@ pub fn read_only_notice(skipped: &str) -> Diagnostic {
     .with_hint("use a session with store write access to mark mail shown or change the store")
 }
 
+/// The warning for a store off a filesystem known to give SQLite's POSIX
+/// locking ([`mdkg_coord_sqlite::Store::lock_unconfirmed`]). A writable
+/// open of a rollback-mode store can reach this warning. For a WAL store,
+/// the upgrade probe returns `ReadLockUnconfirmed` before the writer opens.
+pub(crate) fn not_local_notice() -> Diagnostic {
+    Diagnostic::warning(
+        Code::CoordStoreNotLocal,
+        "the filesystem's POSIX locking guarantees are unconfirmed. Store lock and liveness \
+         checks are less reliable, and WAL snapshot probes can refuse even with both side files",
+    )
+    .with_hint("keep the repository's git folder on a local disk for the full guarantee")
+}
+
 /// Says so when opening the store just upgraded it, with where the copy of it
-/// as it was went; and when it just created it with a plain fsync only.
+/// as it was went; when it just created it with a plain fsync only; and
+/// when it isn't on a filesystem known to be local.
 pub fn upgrade_notices(store: &Store) -> Vec<Diagnostic> {
     let mut notices = Vec::new();
+    if store.lock_unconfirmed() {
+        notices.push(not_local_notice());
+    }
     if store.created_weak() {
         notices.push(
             Diagnostic::warning(
@@ -680,6 +746,90 @@ mod tests {
             ),
             before
         );
+    }
+
+    /// An open store with unconfirmed locking carries a warning. A WAL
+    /// probe that cannot confirm locking returns a separate refusal.
+    #[test]
+    fn a_store_off_a_known_local_filesystem_is_a_typed_warning() {
+        let notice = not_local_notice();
+        assert_eq!(notice.code, Code::CoordStoreNotLocal);
+        assert_eq!(notice.severity, mdkg_format::Severity::Warning);
+        assert!(notice.hint.is_some());
+        assert!(!notice.message.contains(Code::StoreReadIdleWal.as_str()));
+        assert!(
+            !notice
+                .code
+                .summary()
+                .contains(Code::StoreReadIdleWal.as_str())
+        );
+        let dir = std::env::temp_dir().join(format!("mdkg-api-not-local-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = mdkg_coord_sqlite::Store::open(&dir.join("coord.sqlite"), 1000).unwrap();
+        let codes: Vec<Code> = upgrade_notices(&store).iter().map(|d| d.code).collect();
+        assert!(!codes.contains(&Code::CoordStoreNotLocal), "{codes:?}");
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn idle_wal_and_unconfirmed_locking_have_distinct_remedies() {
+        let check = |strict| {
+            let idle = store_error(StoreError::ReadIdleWal);
+            assert_eq!(idle.code(), Code::StoreReadIdleWal);
+            assert!(idle.diagnostic.message.contains("idle"));
+            assert!(!idle.diagnostic.message.contains("locking"));
+            assert!(!idle.code().summary().contains("locking"));
+            let hint = idle.diagnostic.hint.unwrap();
+            assert!(hint.contains("holds the store open"), "{hint}");
+            assert_eq!(hint.contains("without --read-only"), strict);
+            assert!(!hint.contains("local disk"), "{hint}");
+
+            let refused = store_error(StoreError::ReadLockUnconfirmed);
+            assert_eq!(refused.code(), Code::CoordStoreNotLocal);
+            assert_eq!(refused.diagnostic.severity, mdkg_format::Severity::Error);
+            assert!(refused.diagnostic.message.contains("locking"));
+            let hint = refused.diagnostic.hint.unwrap();
+            assert!(hint.contains("local disk"), "{hint}");
+            assert!(!hint.contains("without --read-only"), "{hint}");
+        };
+        check(false);
+        mdkg_coord_sqlite::without_store_writes(|| check(true));
+    }
+
+    #[test]
+    fn store_read_half_pair_hint_depends_on_read_only() {
+        let hint = || {
+            store_error(StoreError::ReadWouldCreate("-shm"))
+                .diagnostic
+                .hint
+                .expect("recovery hint")
+        };
+        let normal = hint();
+        assert!(normal.contains("`renew` with the same --root"), "{normal}");
+        assert!(!normal.contains("--read-only"), "{normal}");
+        let (strict, _) = mdkg_coord_sqlite::without_store_writes(hint);
+        assert!(strict.contains("`renew` with the same --root"), "{strict}");
+        assert!(strict.contains("without --read-only"), "{strict}");
+    }
+
+    #[test]
+    fn a_stray_wal_pair_gets_its_own_hint_not_crash_recovery() {
+        let OpenFailure::Refused(error) =
+            OpenFailure::new(StoreError::StrayWalPair, Some(Path::new("/repo")))
+        else {
+            panic!("a stray pair must refuse at open");
+        };
+        assert_eq!(error.diagnostic.code, Code::CoordStoreFailed);
+        assert_eq!(
+            error.diagnostic.message,
+            StoreError::StrayWalPair.to_string()
+        );
+        let hint = error.diagnostic.hint.as_deref().unwrap_or_default();
+        assert!(hint.starts_with(STRAY_WAL_PAIR_HINT), "{hint}");
+        assert!(hint.ends_with("with --root /repo"), "{hint}");
+        assert!(!hint.contains("crash recovery, which"), "{hint}");
     }
 
     #[test]

@@ -56,6 +56,88 @@ mod tests {
         );
     }
 
+    /// Check `destructiveHint` and result framing for every MCP tool,
+    /// including the launcher's. Review changes to the lists of writes that
+    /// only add records or advance the caller's own bookkeeping, tools that
+    /// return no one else's text, and mail tools that identify their writers.
+    #[test]
+    fn every_tool_s_hint_and_framing_is_reviewed() {
+        const ADDITIVE: &[&str] = &[
+            "channel_create",
+            "channel_join",
+            "entry_add",
+            "entry_ask",
+            "entry_attest",
+            "lease_claim",
+            "lease_renew",
+            "node_new",
+            "queue_enqueue",
+            "review_finding",
+            "room_post",
+            "session_open",
+            "session_touch",
+            "store_snapshot",
+        ];
+        // Results that are mdkg's own words or the caller's own input.
+        const UNFRAMED: &[&str] = &[
+            "agents_use_key",
+            "graph_init",
+            "mail_answered",
+            "main_contains",
+            "scratch_path",
+            "store_snapshot",
+            "store_verify",
+        ];
+        // Mail names its writers; a mail tool with no fallback notice is
+        // unlabelled only when no one else wrote what it returns.
+        const MAIL: &[&str] = &[
+            "channel_post",
+            "channel_read",
+            "inbox",
+            "inbox_wait",
+            "mail_sent",
+            "msg_digest",
+            "msg_forward",
+            "msg_pending",
+            "room_post",
+            "room_read",
+        ];
+        let tools: Vec<_> = ops().iter().flat_map(|op| op.mcp).collect();
+        let names = |keep: &dyn Fn(&mdkg_ops::registry::Contract) -> bool| {
+            let mut names: Vec<&str> = tools
+                .iter()
+                .filter(|t| keep(&t.contract))
+                .map(|t| t.name)
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(names(&|c| !c.read_only && !c.destructive), ADDITIVE);
+        assert_eq!(names(&|c| c.notice.is_none() && !c.mail), UNFRAMED);
+        assert_eq!(names(&|c| c.mail), MAIL);
+        let mut unique: Vec<&str> = tools.iter().map(|t| t.name).collect();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), tools.len(), "a tool name is listed twice");
+    }
+
+    /// Check the merged tool table. Every tool, the launcher's
+    /// (`agents_events`, `agents_use_key`) among them, is listed with its
+    /// contract's hints, input schema and required set, and frames its
+    /// results as its contract says ([`mdkg_api::mcp::wire_parity`]).
+    #[test]
+    fn every_merged_tool_is_listed_and_framed_as_its_contract_says() {
+        let launcher: Vec<&str> = mdkg_run::ops::OPS
+            .iter()
+            .flat_map(|op| op.mcp)
+            .map(|t| t.name)
+            .collect();
+        for name in ["agents_events", "agents_use_key"] {
+            assert!(launcher.contains(&name), "{name}");
+        }
+        assert_eq!(mdkg_api::mcp::wire_parity(ops()), Vec::<String>::new());
+    }
+
     #[test]
     fn the_table_is_built_once_kernel_rows_first() {
         assert!(std::ptr::eq(ops(), ops()));

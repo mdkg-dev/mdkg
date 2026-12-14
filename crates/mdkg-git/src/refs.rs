@@ -685,7 +685,7 @@ pub fn list_refs_with_prefix(common: &Path, prefix: &str) -> io::Result<Vec<(Str
 /// Syncs the parent directory chain of `full_name` under `common` (from the
 /// nearest existing parent directory up to `<common>/refs`, plus `<common>`
 /// when `packed-refs` exists, or `<common>/reftable` on reftable repos).
-/// Never discards `sync_dir` errors (F4).
+/// Surfaces `sync_dir` errors.
 pub fn sync_ref_parent_dir(common: &Path, full_name: &str) -> io::Result<()> {
     let reftable = common.join("reftable");
     if reftable.is_dir() {
@@ -807,7 +807,7 @@ pub fn update_ref_no_deref(
 /// strict expected-target CAS under `<name>.lock` + fsync + dir sync.
 /// Idempotent when `name` already points to `new_target` (still enforces
 /// parent dir sync barrier on replay). Refuses reftable repositories
-/// explicitly with `ErrorKind::Unsupported` (F11).
+/// explicitly with `ErrorKind::Unsupported`.
 pub fn set_symbolic_ref_cas(
     git_dir: &Path,
     name: &str,
@@ -903,10 +903,9 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
-    /// A chain of symbolic refs is followed to its last name, as `git
-    /// symbolic-ref -q` prints it, in-process; a dangling end is that
-    /// name; a loop and a target that isn't UTF-8 are git's, refused
-    /// (review 1 F1 of GITSPAWNS-SESSION).
+    /// Like `git symbolic-ref -q`, the in-process reader follows a chain to
+    /// its last name, even if it dangles, and refuses loops. Git prints a
+    /// non-UTF-8 target as raw bytes. The reader rejects it.
     #[test]
     fn symbolic_ref_follows_a_chain_as_git_does() {
         let dir = fixture("sha1");
@@ -1288,7 +1287,7 @@ mod tests {
             "ref: refs/heads/mdkg-sync"
         );
 
-        // F9: ref_name_conflicts detects loose & packed ancestor/descendant D/F conflicts.
+        // `ref_name_conflicts` detects loose and packed ancestor/descendant D/F conflicts.
         assert!(!ref_name_conflicts(&common, "refs/heads/free-branch").unwrap());
         assert!(ref_name_conflicts(&common, "refs/heads/main/sub").unwrap());
         update_ref_no_deref(&common, "refs/heads/ns/topic", Some(&main_oid), None, None).unwrap();
@@ -1304,7 +1303,7 @@ mod tests {
         assert!(ref_name_conflicts(&common, "refs/heads/ns").unwrap());
         assert!(ref_name_conflicts(&common, "refs/heads/ns/topic/child").unwrap());
 
-        // F11: set_symbolic_ref_cas refuses reftable directories cleanly.
+        // `set_symbolic_ref_cas` refuses reftable directories cleanly.
         let rt_dir = dir.join(".git/fake-reftable-wt");
         std::fs::create_dir_all(rt_dir.join("reftable")).unwrap();
         std::fs::write(rt_dir.join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
@@ -1317,7 +1316,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
 
-        // F7: set_batch_cas atomically verifies & updates all keys under one lock,
+        // `set_batch_cas` atomically verifies and updates all keys under one lock,
         // and leaves the file untouched if any key diverged.
         let cfg = common.join("config");
         crate::config::set(&cfg, "mdkg.graph.ref", "refs/heads/old").unwrap();

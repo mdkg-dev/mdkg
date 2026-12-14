@@ -63,7 +63,7 @@ pub struct MigrationJournal {
     /// Expected symbolic `HEAD` target before migration (equals `from`).
     pub symbolic_head: Option<String>,
     /// Pinned `mdkg.graph.remoteRef` value when `mdkg.graph.remote` was set
-    /// and `mdkg.graph.remoteRef` was unset (Decision Q7A).
+    /// and `mdkg.graph.remoteRef` was unset.
     pub pin_remote_ref: Option<String>,
 }
 

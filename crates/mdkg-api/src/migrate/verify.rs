@@ -27,43 +27,6 @@ fn same_raw_path(actual: &Path, expected: &Path) -> bool {
     actual.as_os_str() == expected.as_os_str()
 }
 
-/// Reads a regular file without following a symbolic link at the leaf.
-#[cfg(unix)]
-pub fn read_regular_no_follow(path: &Path) -> io::Result<Vec<u8>> {
-    use rustix::fs::{Mode, OFlags};
-    use std::io::Read as _;
-
-    let fd = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    let mut file = fs::File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is not a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// Reads a regular file without following a symbolic link at the leaf.
-#[cfg(not(unix))]
-pub fn read_regular_no_follow(path: &Path) -> io::Result<Vec<u8>> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is a symbolic link or not a regular file",
-        ));
-    }
-    fs::read(path)
-}
-
 /// Returns whether `plan` is a canonical `sha256:<64 lowercase hex>` digest.
 pub fn is_valid_plan_hash(plan: &str) -> bool {
     let Some(hex) = plan.strip_prefix("sha256:") else {
@@ -949,6 +912,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn read_regular_no_follow_refuses_symlinks() {
+        use crate::migration_fs::read_regular_no_follow;
         let dir = std::env::temp_dir().join(format!(
             "mdkg-verify-nofollow-{}",
             mdkg_format::Uuid7::now()

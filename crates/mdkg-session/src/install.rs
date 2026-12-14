@@ -164,8 +164,7 @@ pub struct Planned {
     pub op: Op,
     /// Where `path` led when install planned it (through a link at the
     /// end for a write, the name itself for a removal), and so where the
-    /// file it read is: `apply` acts there and nowhere else (review of
-    /// d0a0f84).
+    /// file it read is: `apply` acts there and nowhere else.
     pub at: at::Landing,
 }
 
@@ -348,8 +347,7 @@ mod tests {
     use super::*;
 
     /// A `--get` of the repository's own config is read in-process: no
-    /// git child, the value git wrote, and none for an unset key
-    /// (GITSPAWNS-SESSION).
+    /// git child, the value git wrote, and none for an unset key.
     #[test]
     fn local_config_reads_a_key_in_process() {
         let top = std::env::temp_dir().join(format!("mdkg-local-config-{}", uuid::Uuid::now_v7()));
@@ -378,7 +376,7 @@ mod tests {
 
     /// What the in-process reader refuses and git reads is git's answer:
     /// a value that isn't UTF-8, decoded lossily, and a config over the
-    /// reader's 1 MiB bound (review 1 F3).
+    /// reader's 1 MiB bound.
     #[test]
     fn local_config_asks_git_what_the_in_process_reader_refuses() {
         let top = std::env::temp_dir().join(format!("mdkg-local-config-{}", uuid::Uuid::now_v7()));

@@ -31,7 +31,7 @@
     "annotations": {
       "title": "Create a channel",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -80,7 +80,7 @@
     "annotations": {
       "title": "Join a channel",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -239,7 +239,7 @@
     "annotations": {
       "title": "Add a ledger entry",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -376,7 +376,7 @@
     "annotations": {
       "title": "Ask a ledger question",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -470,7 +470,7 @@
     "annotations": {
       "title": "Attest ledger evidence",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -1510,6 +1510,13 @@
           "description": "Report unchanged task files in the repository's approved EARS baseline as warnings.",
           "default": false
         },
+        "ready": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Check only this goal's scope tasks: each open one missing EARS\nrequirements, Out of scope, Limits or Done when, holding template\ntext, or landed but not closed. Fails when any isn't ready, or the\nscope holds no task."
+        },
         "quiet": {
           "type": "boolean",
           "description": "How text output shows warnings (none); the report always carries\nevery one.",
@@ -1610,7 +1617,7 @@
     "annotations": {
       "title": "Renew held leases",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -1915,7 +1922,7 @@
     "annotations": {
       "title": "Create a graph node",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -2167,7 +2174,7 @@
     "annotations": {
       "title": "Enqueue a work item",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },
@@ -2400,7 +2407,7 @@
     "annotations": {
       "title": "Capture a coordinator snapshot",
       "readOnlyHint": false,
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },

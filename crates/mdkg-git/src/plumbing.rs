@@ -1108,13 +1108,10 @@ impl Ident {
     /// Whether git would store the name and email as given: nothing it
     /// strips from either end, and no `<`, `>` or newline in either.
     pub(crate) fn stored_as_is(&self) -> bool {
-        let crud = |c: char| {
-            c <= ' ' || matches!(c, '.' | ',' | ':' | ';' | '<' | '>' | '"' | '\\' | '\'')
-        };
         [&self.name, &self.email].iter().all(|s| {
             !s.is_empty()
-                && !s.starts_with(crud)
-                && !s.ends_with(crud)
+                && !s.starts_with(ident::is_crud)
+                && !s.ends_with(ident::is_crud)
                 && !s.contains(['<', '>', '\n'])
         }) && self.offset_minutes.unsigned_abs() < 24 * 60
     }
@@ -1315,7 +1312,7 @@ pub enum Updated {
 /// old value, under every ref lock taken again, each log only while it
 /// ends with exactly that line; any other log is left as it is and the
 /// error says so. This one path differs from git, whose files backend
-/// leaves the line after a failed rename (KCOMMITGAPS B1).
+/// leaves the line after a failed rename.
 pub fn update_ref(
     common: &Path,
     name: &str,
@@ -1531,7 +1528,7 @@ pub(crate) fn prepare_ref_update<'repo>(
     // lock first (store/file/transaction/prepare.rs:306-336), then each
     // ref in the order of the edits (prepare.rs:343-347). The packed refs'
     // lock goes in front once `prepare` shows it took it. One order for
-    // every lock this transaction takes or takes again (KCOMMITGAPS F8):
+    // every lock this transaction takes or takes again:
     // with the packed refs first, a writer holding a ref lock never waits
     // for one this recovery holds.
     let mut locks = Vec::with_capacity(edits.len() + 1);

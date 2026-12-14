@@ -381,7 +381,7 @@ fn a_stopper_ends_a_blocked_next_at_once_from_another_thread() {
     assert_eq!(sub.next(soon()).unwrap(), None);
 }
 
-/// GIDLE R1: a stop rings the waiter's own socket, so an idle
+/// A stop rings the waiter's own socket, so an idle
 /// subscription's wait isn't sliced to ask its stop flag: no stop look
 /// while it waits. A signal handler's two actions, the flag `signal_stop`
 /// names set and then a byte to its socket, end it at once.
@@ -436,7 +436,7 @@ fn ticks(call: &mdkg_api::Call, req: &TicksReq) -> mdkg_api::sub::Subscribed<Tic
 /// The tests' own stream operations, each the registry's `msg.watch` row
 /// with a stream of the tests', registered as a host registers its
 /// launcher's ([`Options::launcher_ops`]): `Call::stream` opens only a
-/// registry row, by its name (TYPEDPRIVATE F1).
+/// registry row, by its name.
 static TEST_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
     std::sync::LazyLock::new(|| {
         let watch = *mdkg_api::find("msg.watch").unwrap();

@@ -298,7 +298,7 @@ pub fn remotes(top: &Path) -> Vec<String> {
 }
 
 /// The graph remote a setup names, checked: it exists (mdkg never creates
-/// one, G18), and a professional one shares no URL with another remote,
+/// one), and a professional one shares no URL with another remote,
 /// so the company remote is never touched (Sync, "Destination guard").
 fn graph_remote(
     common: &Common,
@@ -628,7 +628,7 @@ impl<'a> ShapeWalk<'a> {
                 self.full_seen = true;
             }
             // A full shape still needs every later path checked, including
-            // unowned subtrees: G20 doesn't permit unreadable paths.
+            // unowned subtrees: unreadable paths are refused.
             if tree {
                 full |= self.tree(&entry.oid, &path, depth + 1)?;
             }
@@ -993,11 +993,12 @@ fn has_edits(checkout: &Path) -> bool {
 /// `paths`: HEAD's entries read into a private index carry no stat data,
 /// so its refresh hashes each file. `None` when git can't tell.
 fn content_differs(checkout: &Path, paths: Option<&[String]>) -> Option<bool> {
-    // A private index in this process's own scratch folder, as above.
+    // A split index would leave its shared file in the checkout's Git directory.
     let index = std::env::temp_dir().join(format!("mdkg-view-index-{}", uuid::Uuid::now_v7()));
     let run = |args: &[&str], input: Option<&[u8]>| {
         mdkg_coord_sqlite::git::command(checkout)
             .env("GIT_INDEX_FILE", &index)
+            .args(["-c", "core.splitIndex=false"])
             .args(args)
             .run(input)
             .ok()
@@ -1563,26 +1564,33 @@ pub fn setup(
             Source::Create(commit) => format!("the checkout's commit {}", short(commit)),
         },
     )?;
-    if let Some(tip) = tip {
+    let readme_update = if let Some(tip) = tip {
         let authority = graphref::authority_at(top, tip).map_err(from_ref)?;
         let listed = mdkg_session::projection::Projections::from_config(&authority.config)
             .map_err(mdkg_session::error::RunError::into_graph_error)?;
         let snapshot = ProjectionSource::read(top, tip)?;
         preflight(&snapshot.0, &snapshot.1, &listed, setup)?;
-    }
-    let readme_update = match &src {
-        Source::Create(commit) => classify_readme(top, commit, setup),
-        Source::Keep(tip) | Source::Adopt { tip, .. }
-            if existing.is_none() || choice.setup.is_some() =>
+        if snapshot
+            .1
+            .iter()
+            .any(|p| p == Path::new(crate::init::README_PATH))
         {
+            ReadmeUpdate::Customized
+        } else {
             classify_readme(top, tip, setup)
         }
-        _ => ReadmeUpdate::Keep,
+    } else {
+        ReadmeUpdate::Keep
     };
     notes.push(action);
-    if let Some(note) = readme_note(&src, &readme_update, existing.is_none(), name, setup) {
-        notes.push(note);
-    }
+    let mut guide_note = readme_note(
+        &src,
+        &readme_update,
+        name,
+        setup,
+        existing.is_none() || explicit,
+        choice.dry_run,
+    );
     for (key, value) in &keys {
         notes.push(match value {
             Some(v) => format!("{key} = {v}"),
@@ -1613,6 +1621,7 @@ pub fn setup(
         _ => None,
     };
     if choice.dry_run {
+        notes.extend(guide_note);
         let mut dry: Vec<String> = notes.into_iter().map(|n| format!("dry run: {n}")).collect();
         dry.push(format!(
             "dry run: {} would exclude {EDIT_IGNORE}",
@@ -1625,7 +1634,7 @@ pub fn setup(
             adopts,
         });
     }
-    let _lock = mdkg_graph::refwrite::GraphLock::exclusive(
+    let lock = mdkg_graph::refwrite::GraphLock::exclusive(
         &common_dir,
         mdkg_graph::refwrite::LockMode::Local,
     )
@@ -1714,6 +1723,19 @@ pub fn setup(
     if let Some(key) = &stale {
         common.unset_all(key)?;
     }
+    if let Source::Keep(tip) | Source::Adopt { tip, .. } = &src
+        && let ReadmeUpdate::Replace(guide) = readme_update
+        && let Err(e) = readme::refresh(top, name, tip, guide, &lock)
+    {
+        // Setup is complete. A refused guide write must not block projections.
+        guide_note = Some(format!(
+            "could not finish refreshing {} on {name} ({}). In ref mode use `{BIN} install` \
+             to refresh skill mirrors.",
+            crate::init::README_PATH,
+            e.diagnostic.code.as_str()
+        ));
+    }
+    notes.extend(guide_note);
     if choice.view {
         notes.push(view(top, &common_dir, name)?);
     }

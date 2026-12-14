@@ -23,9 +23,9 @@ pub use findings::{Finding, find};
 /// so each decoded layer, up to [`PERCENT_LAYERS`] of them, is read the
 /// same way (e2e B10). A URL is read for its password once, on the
 /// layer where its `://` first appears: as written, or on the layer
-/// whose decoding made it (a URL encoded whole, review of bf42c75e). A
-/// later layer decodes that URL's own `%3A` into a `:` that delimits
-/// nothing, so it isn't read again (reviews of c0130d38 and 154d5016);
+/// whose decoding made it (a URL encoded whole). A later layer decodes
+/// that URL's own `%3A` into a `:` that delimits nothing, so it isn't
+/// read again;
 /// another URL elsewhere in the text doesn't change which are read.
 pub fn looks_secret(text: &str) -> bool {
     word_shape(text, true).is_some()
@@ -1255,7 +1255,6 @@ mod tests {
         }
         assert!(looks_secret(concat!("redis://:hunter2", "@cache:6379")));
         assert!(looks_secret(&format!("x {}", ".eyJabcdefghij".repeat(3))));
-        // Review round 2 of audit-core.
         for secret in [
             concat!("key_AKIA", "IOSFODNN7EXAMPLE"),
             concat!("AKIA", "IOSFODNN7EXAMPLE_backup"),
@@ -1278,7 +1277,6 @@ mod tests {
         ] {
             assert!(!looks_secret(ordinary), "{ordinary}");
         }
-        // Review round 4 of audit-core.
         for secret in [
             concat!("postgres://app:$ecretsauce", "@db.prod"),
             concat!("postgres://app:$hunter2", "@db.prod"),
@@ -1288,7 +1286,6 @@ mod tests {
             assert!(looks_secret(secret), "{secret}");
         }
         assert!(!looks_secret("see http://example.com:8080;admin@corp"));
-        // Review round 3 of audit-core.
         for secret in [
             concat!("postgres://app:pa;ss9Zk2", "@db.prod"),
             concat!("postgres://app:Zx9,kq2Lm", "@db.prod"),
@@ -1303,7 +1300,7 @@ mod tests {
         ] {
             assert!(!looks_secret(ordinary), "{ordinary}");
         }
-        // Review round 1 of audit-core: ordinary text stays sendable.
+        // Ordinary text stays sendable.
         for ordinary in [
             "ssh://git@github.com/x/y",
             "https://example.com/a:b@c",

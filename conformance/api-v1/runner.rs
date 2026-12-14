@@ -392,8 +392,8 @@ fn imported<D: Driver>(case: &Value) {
 }
 
 /// Only mdkg sends `receipt` and `fault`, and only its own senders take a
-/// `fault.` id (a-flow A26, F2): each refusal is one envelope and records
-/// nothing, so the stream's only send is the ordinary one.
+/// `fault.` id: each refusal is one envelope and records nothing, so the
+/// stream's only send is the ordinary one.
 fn reserved<D: Driver>(case: &Value) {
     let driver = D::new(&case["fixture"]);
     operations(case, &driver, &mut Bindings::new());

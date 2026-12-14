@@ -405,12 +405,36 @@ pub(crate) fn contains(call: &Call, req: &ContainsRequest) -> Report<ContainsDat
             .collect::<Result<Vec<_>, _>>()?;
         let ref_name = code_ref(call)?;
         let common = git::common_dir(call.top()).map_err(git_error)?;
-        let (store, writable) = call.graph()?.open_store_or_read_only()?;
-        let Some(mut store) = store else {
-            return Err(unobserved(&ref_name, Unobserved::Never));
+        let uuids: Vec<String> = tasks.iter().map(|t| t.uuid.to_ascii_lowercase()).collect();
+        let missing = || unobserved(&ref_name, Unobserved::Never);
+        let lookup = |store: &Store| {
+            store
+                .code_main_lookup(&ref_name, &commits, &uuids)
+                .map_err(store_error)
         };
-        let (observed, moved, stale_by) =
-            caught_up(&mut store, writable, &common, &ref_name, actor(call))?;
+        let snapshot = call
+            .with_read_only_store(|store| {
+                let state = caught_up(store, false, &common, &ref_name, actor(call))?;
+                let (observed, moved, behind) = &state;
+                if observed.change == MainChange::Unchanged
+                    && (*moved || *behind > 0)
+                    && !call.read_only()
+                {
+                    return Ok(None);
+                }
+                Ok(Some((state, lookup(store)?)))
+            })?
+            .ok_or_else(missing)?;
+        let ((observed, moved, stale_by), found) = match snapshot {
+            Some(answer) => answer,
+            None => {
+                // Recheck the ref and projection after releasing the snapshot.
+                let (store, writable) = call.graph()?.open_store_or_read_only()?;
+                let mut store = store.ok_or_else(missing)?;
+                let state = caught_up(&mut store, writable, &common, &ref_name, actor(call))?;
+                (state, lookup(&store)?)
+            }
+        };
         match observed.change {
             MainChange::NoRef => return Err(no_commit(&ref_name)),
             MainChange::Unobserved => return Err(unobserved(&ref_name, Unobserved::Never)),
@@ -424,10 +448,6 @@ pub(crate) fn contains(call: &Call, req: &ContainsRequest) -> Report<ContainsDat
             MainChange::Newer { version } => return Err(newer(version)),
             MainChange::Unchanged | MainChange::Advanced | MainChange::Rewritten => {}
         }
-        let uuids: Vec<String> = tasks.iter().map(|t| t.uuid.to_ascii_lowercase()).collect();
-        let found = store
-            .code_main_lookup(&ref_name, &commits, &uuids)
-            .map_err(store_error)?;
         let (observed_tip, observed_seq) = found
             .observed
             .ok_or_else(|| unobserved(&ref_name, Unobserved::Never))?;
@@ -552,8 +572,14 @@ pub(crate) fn wave(call: &Call, req: &WaveRequest) -> Report<WaveData> {
         let inputs = crate::entries::ops::inputs(call, &open);
         if req.dry_run {
             let env = RepoEnv::preview(&repo, &inputs)?;
-            let store = call.switch().without_writes(|| wave_read_store(call))?;
-            return match plan_wave_receipt(store.as_ref(), &write, &env).map_err(entry_failure)? {
+            let plan = call.with_read_only_store(|store| {
+                plan_wave_receipt(Some(store), &write, &env).map_err(entry_failure)
+            })?;
+            let plan = match plan {
+                Some(plan) => plan,
+                None => plan_wave_receipt(None, &write, &env).map_err(entry_failure)?,
+            };
+            return match plan {
                 WavePlan::Unchanged(receipt) => Ok(wave_data(receipt, false, true)),
                 WavePlan::Write {
                     base,
@@ -594,16 +620,6 @@ fn wave_data(receipt: Receipt, changed: bool, dry_run: bool) -> WaveData {
         seq: Some(receipt.seq),
         changed,
         dry_run,
-    }
-}
-
-fn wave_read_store(call: &Call) -> Result<Option<Store>, GraphError> {
-    let graph = call.graph()?;
-    let path = graph.store()?;
-    crate::store::unreachable_store(path)?;
-    match call.take_snapshot(path) {
-        Some(store) => Ok(store),
-        None => Store::open_read_only(path).map_err(|e| crate::kernel::store_error(e, call.root())),
     }
 }
 
@@ -655,11 +671,9 @@ pub(crate) fn receipt(call: &Call, req: &ReceiptRequest) -> Report<ReceiptData> 
                 "wave: one word of letters, digits, `.`, `_` and `-`, at most 100 bytes",
             ));
         }
-        let store = wave_read_store(call)?;
-        let found = match &store {
-            Some(store) => store.wave_receipt(wave).map_err(entry_failure)?,
-            None => None,
-        };
+        let found = call
+            .with_read_only_store(|store| store.wave_receipt(wave).map_err(entry_failure))?
+            .flatten();
         Ok(ReceiptData {
             wave: wave.to_string(),
             recorded: found.is_some(),

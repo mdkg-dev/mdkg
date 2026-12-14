@@ -235,6 +235,7 @@ pub struct GitEnv {
     /// The graph's review round cap, from its committed config
     /// ([`GitEnv::with_round_cap`], [`Env::round_cap`]).
     round_cap: usize,
+    round_requirements: Option<Vec<entries::RequirementKey>>,
 }
 
 impl std::fmt::Debug for GitEnv {
@@ -308,6 +309,7 @@ impl GitEnv {
             graph_tip: None,
             routing: Vec::new(),
             round_cap: entries::DEFAULT_ROUND_CAP,
+            round_requirements: None,
         })
     }
 
@@ -421,6 +423,10 @@ impl GitEnv {
 /// Only the git half: no node resolves here, and no role is held, since
 /// a round's anchoring reads neither.
 impl Env for GitEnv {
+    fn round_requirements(&self) -> Option<&[entries::RequirementKey]> {
+        self.round_requirements.as_deref()
+    }
+
     fn node(&self, handle: &str) -> Result<NodeLink, EntryError> {
         Err(EntryError::NodeNotFound(handle.into()))
     }
@@ -1085,8 +1091,7 @@ pub fn committed_graph_config(
 
 /// What `git <args>` against the common directory prints and exits with:
 /// read in-process for the read commands [`mdkg_git::history::read`]
-/// answers, so the gate starts no `git` (the architecture boundary rule,
-/// DECISION of 2026-11-12), and run by git for any other. Inside
+/// answers, so the gate starts no `git`, and run by git for any other. Inside
 /// [`in_process_only`], any other is refused as [`Unanswered`].
 pub fn git_answer(common: &Path, args: &[&str]) -> Result<mdkg_git::history::Output, EntryError> {
     if let Some(out) = mdkg_git::history::read(common, args).map_err(git_error)? {
@@ -1603,7 +1608,8 @@ pub struct SendRound {
     /// A code round; a round on a graph range, a design node's text, whose
     /// rounds never anchor on main ([`Env::graph_range`]); or a verify
     /// round ([`SendRound::verifying`]).
-    kind: entries::rounds::RoundKind,
+    kind: entries::rounds::RoundKind<'static>,
+    findings: Vec<String>,
     title: String,
     /// The routing request's round this request withdraws as its own opens
     /// (`--withdraw-round`): its id, the request that opened it, and why.
@@ -1671,6 +1677,7 @@ impl SendRound {
             head,
             landing_ref: None,
             kind,
+            findings: Vec::new(),
             title,
             withdraw: None,
             refused: None,
@@ -1691,6 +1698,10 @@ impl SendRound {
     pub(crate) fn with_landing_ref(mut self, landing_ref: Option<String>) -> Self {
         self.landing_ref = landing_ref;
         self
+    }
+
+    pub(crate) fn pin_requirements(&mut self, keys: Vec<entries::RequirementKey>) {
+        self.env.round_requirements = Some(keys);
     }
 
     /// The graph's routing mailboxes, which the round records when it
@@ -1720,6 +1731,11 @@ impl SendRound {
         }
         self.kind = entries::rounds::RoundKind::Verify;
         Ok(self)
+    }
+
+    pub(crate) fn with_findings(mut self, findings: Vec<String>) -> Self {
+        self.findings = findings;
+        self
     }
 
     /// Whether the round is a verify round: part of the send's request, so
@@ -1785,7 +1801,7 @@ impl SendRound {
             .ok_or_else(|| unreadable(format!("can't read the review range {base}..{head}")))?;
         // Exact ancestry, not the walk's order, says a commit is in the
         // range: after a clock correction the time-ordered walks can list
-        // one the base already holds (review 1's F1).
+        // one the base already holds.
         let base_tip = std::slice::from_ref(base);
         let in_range = |commit: &str| -> Result<bool, GraphError> {
             Ok(!reachable_from_any(&repo, commit, base_tip)?)
@@ -1863,6 +1879,11 @@ impl SendRound {
         if let Err(error) = self.check_range() {
             return Err(self.refuse(error));
         }
+        let kind = if self.findings.is_empty() {
+            self.kind
+        } else {
+            entries::rounds::RoundKind::ScopedVerify(&self.findings)
+        };
         let opened = match (&self.withdraw, classes) {
             (None, _) => entries::rounds::open_round_in(
                 tx,
@@ -1873,7 +1894,7 @@ impl SendRound {
                 &message.sender,
                 &message.message_id,
                 message.sent_ms,
-                self.kind,
+                kind,
                 &self.env,
             )
             .map(|opened| {
@@ -1895,7 +1916,7 @@ impl SendRound {
                 &message.sender,
                 &message.message_id,
                 message.sent_ms,
-                self.kind,
+                kind,
                 &entries::withdraw::WithdrawRound {
                     round,
                     request,
@@ -3169,7 +3190,7 @@ mod tests {
 
     /// Refs are read in the named worktree's context, per-worktree refs
     /// (`refs/worktree/...`, `refs/bisect/...`) that worktree's and shared
-    /// refs the common folder's, as git reads them. F1: a checkout whose
+    /// refs the common folder's, as git reads them. A checkout whose
     /// `core.worktree` names its own top, with an include, is read with no
     /// discovery and no git; a folder that's no repository refuses, still
     /// with no git.

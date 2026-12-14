@@ -9,6 +9,9 @@ use mdkg_api::backup::{
 #[derive(Debug, Subcommand)]
 pub enum StoreCommand {
     /// Capture a standalone coordinator snapshot into a new local file.
+    ///
+    /// Check this file with `store verify`. Even a verified standalone
+    /// snapshot cannot be restored with `store restore`.
     Snapshot {
         destination: String,
         #[arg(long)]
@@ -20,21 +23,29 @@ pub enum StoreCommand {
         #[arg(long)]
         json: bool,
     },
-    /// List the copies of the coordinator store taken before upgrades and
-    /// restores.
+    /// List rollback copies made before upgrades and restores.
+    ///
+    /// Standalone files made by `store snapshot` are excluded.
     #[command(after_help = examples!("store snapshots", "store snapshots --json"))]
     Snapshots {
         /// Print JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Put a store copy back.
+    /// Restore a rollback copy listed by `store snapshots`.
     ///
-    /// Stop every process using the repository's store first: commands, the
-    /// MCP server and the launcher.
-    #[command(after_help = examples!("store restore <copy>"))]
+    /// This accepts copies made before upgrades and restores. Standalone
+    /// snapshots from `store snapshot` cannot be restored here.
+    ///
+    /// First stop every mdkg process using the store, including `mdkg serve`,
+    /// MCP servers and launchers. A running `mdkg serve` upgrades a restored
+    /// older store again on its next write if upgrades are allowed.
+    ///
+    /// Pass the absolute path from `store snapshots`. A bare filename can
+    /// select a same-named copy in the working directory instead.
+    #[command(after_help = examples!("store restore <absolute-snapshot-path>"))]
     Restore {
-        /// The copy: a path, or a file name beside the store.
+        /// The absolute path listed by `store snapshots`.
         snapshot: String,
         /// Print JSON.
         #[arg(long)]

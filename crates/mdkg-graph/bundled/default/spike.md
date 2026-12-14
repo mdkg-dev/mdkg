@@ -82,7 +82,7 @@ Summarize the recommended direction and why.
 
 - note 1
 
-# mdkg.dev Launch Implications
+# Launch Implications
 
 - implication 1
 

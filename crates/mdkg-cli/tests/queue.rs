@@ -472,7 +472,7 @@ fn queue_due_cli_filters_handlers_and_deadline_windows() {
     assert!(none.get("item").is_none(), "{none}");
     assert_eq!(none["due_now"], false, "{none}");
 
-    // Blank handler entry is rejected instead of silently broadening (F9).
+    // Blank handler entry is rejected instead of silently broadening.
     let (bad, exit) = f.run(&["queue", "due", "--handler", " "]);
     assert_eq!(exit, 1, "{bad}");
     assert_eq!(code(&bad), "usage.invalid_arguments", "{bad}");

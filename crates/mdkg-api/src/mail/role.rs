@@ -52,7 +52,7 @@ mod tests {
         assert!(!reads_role_mailbox("host", None));
     }
 
-    /// Review 1: a decision's provenance carries the body's digest, so the
+    /// A decision's provenance carries the body's digest, so the
     /// metadata view leaves it out with the body.
     #[test]
     fn the_metadata_view_leaves_out_every_digest_of_the_body() {

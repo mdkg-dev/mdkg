@@ -217,9 +217,8 @@ pub struct Cache {
     read_only: bool,
 }
 
-/// The prefix of a [`Cache::materialize`]d folder's name, which
-/// [`discard_materialized`] checks before it removes one.
-pub const MATERIALIZED_PREFIX: &str = "mdkg-read-only-graph-";
+pub use crate::materialized::{MATERIALIZED_PREFIX, materialized_folder, sweep_materialized};
+pub use crate::store_work::discard_materialized;
 
 /// A verified cache at one graph-ref tip, protected by its shared lock.
 #[derive(Debug)]
@@ -271,42 +270,27 @@ impl Cache {
         Ok(self.changed(from, to, paths)?.len())
     }
 
-    /// The graph files under `paths` at `commit`, written into `into`, a
-    /// folder this makes (it mustn't exist yet) outside the clone, whose name starts
-    /// with [`MATERIALIZED_PREFIX`], as a cache rooted there: for a read
-    /// that may write nothing in the clone and finds no cache. Only `into`
-    /// is written: no manifest, lock or record in the clone's git folder.
-    /// Remove it with [`discard_materialized`].
+    /// Copy the committed graph to a fresh [`materialized_folder`] outside
+    /// the clone. The registry owns it until [`discard_materialized`], even
+    /// if the returned cache is dropped before the caller finishes reading.
     pub fn materialize(&self, commit: &str, paths: &[String], into: &Path) -> Result<Cache> {
-        if !into
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(MATERIALIZED_PREFIX))
-        {
-            return Err(invalid(format!(
-                "{} isn't a folder for a materialized graph",
-                into.display()
-            )));
-        }
         let mut paths = paths.to_vec();
         paths.sort();
         let wanted = self.listing(commit, &paths)?;
-        let scratch = Cache {
-            root: into.to_path_buf(),
-            ..self.clone()
+        let root = crate::materialized::create(into, &self.common, wanted.keys())?;
+        let copy = || -> Result<()> {
+            let oids: Vec<_> = wanted.values().map(|(_, oid, _)| oid.as_str()).collect();
+            let bodies = self.cat(&oids)?;
+            for ((path, (mode, _, _)), bytes) in wanted.into_iter().zip(bodies) {
+                crate::materialized::place(&root, &path, &bytes, file_mode(&mode))?;
+            }
+            Ok(())
         };
-        // Only the new leaf is made, private: the temporary folder it's in
-        // may be reached through a link (macOS's /tmp), which a check of
-        // every folder above would refuse.
-        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(into)?;
-        let blobs = wanted
-            .iter()
-            .map(|(p, (m, o, _))| (p.clone(), o.clone(), m.clone()))
-            .collect();
-        let write = scratch.write_blobs(&mut Manifest::default(), blobs);
-        write.inspect_err(|_| drop(discard_materialized(into)))?;
-        // Its graph reads keep the clone's local work.
-        crate::store_work::materialized_from(into, &self.common);
-        Ok(scratch)
+        copy().inspect_err(|_| drop(discard_materialized(&root)))?;
+        Ok(Cache {
+            root,
+            ..self.clone()
+        })
     }
 
     /// The cache folder a graph read may use as it is, with the shared
@@ -2155,21 +2139,6 @@ pub(crate) fn place(
 fn remove_entry(root: &Path, rel: &str) -> Result<()> {
     confined(root, rel)?;
     remove_entry_any(&root.join(rel))
-}
-
-/// Removes a folder [`Cache::materialize`] made; refuses any other.
-pub fn discard_materialized(root: &Path) -> Result<()> {
-    if !root
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with(MATERIALIZED_PREFIX))
-    {
-        return Err(invalid(format!(
-            "{} isn't a materialized graph folder",
-            root.display()
-        )));
-    }
-    crate::store_work::forget_materialized(root);
-    remove_entry_any(root)
 }
 
 fn remove_entry_any(path: &Path) -> Result<()> {

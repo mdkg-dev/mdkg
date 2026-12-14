@@ -1,5 +1,5 @@
 //! `done` in the fresh-agent happy path (claim, notes in the task's body,
-//! commit, done), RC1: the holder's own commits under its lease, on main
+//! commit, done): the holder's own commits under its lease, on main
 //! itself or through its merged branch, aren't a change under the lease
 //! when no outside work is lost; a real outside edit still is. A
 //! second `done` is a no-op that says so, and a commit that landed but

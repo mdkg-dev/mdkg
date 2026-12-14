@@ -64,11 +64,10 @@ fn merge(
 }
 
 /// Reads a template, `None` when there's none. A template that leads out
-/// of the repository through a link is refused (audit, 2026-10-22): the
+/// of the repository through a link is refused: the
 /// config checks the folder at load, and a file or folder can be linked
 /// since. It's read through folder handles from the repository root
-/// ([`open_inside`]), so a link swapped in can't win (reviews of c99eb3b
-/// and 13b3e6e).
+/// ([`open_inside`]), so a link swapped in can't win.
 fn read_template(root: &Path, path: &Path) -> Result<Option<String>, GraphError> {
     use std::io::Read as _;
     let failed = |e: std::io::Error| {
@@ -347,7 +346,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_template_file_linked_out_of_the_repository_is_refused_when_read() {
-        // audit, 2026-10-22: the config checks the folder, not each file.
+        // The config checks the folder, not each file.
         let dir = std::env::temp_dir().join(format!(
             "mdkg-templates-link-{}-{}",
             std::process::id(),
@@ -384,7 +383,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_template_link_swapped_while_it_is_read_never_yields_the_outside_file() {
-        // Review of c99eb3b: a check before the read lost 250 of 3000 races.
+        // A check before the read lost 250 of 3000 races.
         let dir = std::env::temp_dir().join(format!(
             "mdkg-templates-race-{}-{}",
             std::process::id(),

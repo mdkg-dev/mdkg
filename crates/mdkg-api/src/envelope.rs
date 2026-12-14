@@ -1,7 +1,7 @@
-//! The output contract every interface answers with (T3 HOSTENTRY): one
-//! envelope per command, with coded diagnostics. The CLI prints it with
-//! `--json`; MCP and serve answer it for a call their host ran in process,
-//! so a host linking only mdkg-api answers what `mdkg` prints.
+//! Every interface returns one envelope per command with coded diagnostics.
+//! The CLI prints it with `--json`. MCP and serve return the same envelope
+//! for in-process calls, so a host linking only mdkg-api returns what
+//! `mdkg` prints.
 
 use std::borrow::Cow;
 

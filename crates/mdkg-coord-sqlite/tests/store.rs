@@ -454,7 +454,7 @@ fn a_schema_1_store_upgrades_in_place_and_others_are_refused() {
     store.execute(&claim("x", "w/a", 0)).unwrap();
     let before = store.coordinator().unwrap();
     drop(store);
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
 
     // A store as a pre-mode binary left it: schema "1", leases without a
     // mode field.
@@ -499,12 +499,12 @@ fn a_schema_1_store_upgrades_in_place_and_others_are_refused() {
     assert_eq!(store.coordinator().unwrap(), before);
     store.verify().unwrap();
     drop(store);
-    assert_eq!(schema_of(&dir.db()), "9", "upgraded in place");
+    assert_eq!(schema_of(&dir.db()), "10", "upgraded in place");
 
-    set_schema(&dir.db(), "10");
+    set_schema(&dir.db(), "11");
     assert!(matches!(
         allowing(&dir.db(), 100),
-        Err(StoreError::Schema(v)) if v == "10"
+        Err(StoreError::Schema(v)) if v == "11"
     ));
     // A value no build wrote is damage, not a newer build's store.
     for damaged in ["", "0", "two"] {
@@ -523,10 +523,10 @@ fn a_handle_opened_before_an_upgrade_refuses_to_write() {
     let dir = Scratch::new("schema-race");
     let mut store = allowing(&dir.db(), 100).unwrap();
     store.execute(&register("w/a")).unwrap();
-    set_schema(&dir.db(), "10");
+    set_schema(&dir.db(), "11");
     assert!(matches!(
         store.execute(&claim("x", "w/a", 0)),
-        Err(StoreError::Schema(v)) if v == "10"
+        Err(StoreError::Schema(v)) if v == "11"
     ));
     assert!(matches!(store.coordinator(), Err(StoreError::Schema(_))));
     assert!(matches!(store.rebuild(), Err(StoreError::Schema(_))));
@@ -551,7 +551,7 @@ fn a_schema_4_store_upgrades_to_5_and_its_leases_hold_on_every_branch() {
     set_schema(&dir.db(), "4");
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("4+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("4+msg5", "10+msg5"));
         }
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a refusing build upgraded the store"),
@@ -560,10 +560,10 @@ fn a_schema_4_store_upgrades_to_5_and_its_leases_hold_on_every_branch() {
     assert!(copies_of(&dir.db()).is_empty());
 
     let mut store = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-4+msg5-to-9+msg5.sqlite"]
+        ["coord.sqlite.pre-4+msg5-to-10+msg5.sqlite"]
     );
     assert_eq!(store.coordinator().unwrap(), before);
     store.verify_log().expect("the chain goes on");
@@ -600,7 +600,7 @@ fn a_schema_5_store_upgrades_to_6_and_a_session_lease_survives_a_reopen() {
     set_schema(&dir.db(), "5");
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("5+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("5+msg5", "10+msg5"));
         }
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a refusing build upgraded the store"),
@@ -609,10 +609,10 @@ fn a_schema_5_store_upgrades_to_6_and_a_session_lease_survives_a_reopen() {
     assert!(copies_of(&dir.db()).is_empty());
 
     let mut store = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-5+msg5-to-9+msg5.sqlite"]
+        ["coord.sqlite.pre-5+msg5-to-10+msg5.sqlite"]
     );
     assert_eq!(store.coordinator().unwrap(), before);
     store.verify_log().expect("the chain goes on");
@@ -711,7 +711,7 @@ fn a_schema_6_store_upgrades_to_7_and_keeps_its_rounds_unmarked() {
     set_schema(&dir.db(), "6");
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("6+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("6+msg5", "10+msg5"));
         }
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a refusing build upgraded the store"),
@@ -720,10 +720,10 @@ fn a_schema_6_store_upgrades_to_7_and_keeps_its_rounds_unmarked() {
     assert!(copies_of(&dir.db()).is_empty());
 
     let store = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-6+msg5-to-9+msg5.sqlite"]
+        ["coord.sqlite.pre-6+msg5-to-10+msg5.sqlite"]
     );
     assert_eq!(store.coordinator().unwrap(), before);
     store.verify_log().expect("the chain goes on");
@@ -736,10 +736,10 @@ fn a_schema_6_store_upgrades_to_7_and_keeps_its_rounds_unmarked() {
     );
     drop(store);
     // A "6" build reads the schema first and refuses any other version.
-    set_schema(&dir.db(), "10");
+    set_schema(&dir.db(), "11");
     assert!(matches!(
         allowing(&dir.db(), 100),
-        Err(StoreError::Schema(v)) if v == "10"
+        Err(StoreError::Schema(v)) if v == "11"
     ));
 }
 
@@ -783,7 +783,7 @@ fn a_schema_7_store_upgrades_to_8_with_the_watch_tables_and_older_builds_refuse_
     set_schema(&dir.db(), "7");
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("7+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("7+msg5", "10+msg5"));
         }
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a refusing build upgraded the store"),
@@ -793,10 +793,10 @@ fn a_schema_7_store_upgrades_to_8_with_the_watch_tables_and_older_builds_refuse_
     assert!(copies_of(&dir.db()).is_empty());
 
     let store = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-7+msg5-to-9+msg5.sqlite"]
+        ["coord.sqlite.pre-7+msg5-to-10+msg5.sqlite"]
     );
     assert!(TABLES.iter().all(|t| has_table(&dir.db(), t)));
     assert_eq!(store.coordinator().unwrap(), before);
@@ -806,21 +806,21 @@ fn a_schema_7_store_upgrades_to_8_with_the_watch_tables_and_older_builds_refuse_
     // build refuses "9".
     let newer = Scratch::new("schema-10");
     drop(allowing(&newer.db(), 100).unwrap());
-    set_schema(&newer.db(), "10");
+    set_schema(&newer.db(), "11");
     assert!(matches!(
         allowing(&newer.db(), 100),
-        Err(StoreError::Schema(v)) if v == "10"
+        Err(StoreError::Schema(v)) if v == "11"
     ));
 }
 
-/// Schema "8" -> "9" upgrade: an existing Schema "8" store (with sessions, turns,
+/// Schema "8" -> "10" upgrade: an existing Schema "8" store (with sessions, turns,
 /// leases, and queued items with deadlines) upgrades forward-only and
-/// additively to Schema "9", creating `coord.sqlite.pre-8+msg5-to-9+msg5.sqlite`,
+/// additively to Schema "10", creating `coord.sqlite.pre-8+msg5-to-10+msg5.sqlite`,
 /// adding `session_boot_dispositions` and the partial earliest-due indexes with
 /// zero data loss, is idempotent on reopen, refuses older/newer mismatches, and
 /// restores cleanly back to Schema "8" via `mdkg_coord_sqlite::restore`.
 #[test]
-fn a_schema_8_store_upgrades_to_9_additively_with_backup_restore_and_idempotency() {
+fn a_schema_8_store_upgrades_to_10_additively_with_backup_restore_and_idempotency() {
     use mdkg_coord_sqlite::queue::{DueFilter, DueState, EnqueueSpec};
     use mdkg_coord_sqlite::session::OpenSpec;
 
@@ -875,7 +875,8 @@ fn a_schema_8_store_upgrades_to_9_additively_with_backup_restore_and_idempotency
     {
         let raw = rusqlite::Connection::open(dir.db()).unwrap();
         raw.execute_batch(
-            "DROP TABLE IF EXISTS session_boot_dispositions;
+            "DROP TABLE IF EXISTS session_abandonments;
+             DROP TABLE IF EXISTS session_boot_dispositions;
              DROP INDEX IF EXISTS queue_items_due;
              DROP INDEX IF EXISTS queue_items_due_all;",
         )
@@ -886,7 +887,7 @@ fn a_schema_8_store_upgrades_to_9_additively_with_backup_restore_and_idempotency
     // Refusing opener leaves Schema "8" untouched with no backup or DDL.
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "10+msg5"));
         }
         other => panic!("expected UpgradeRefused, got {other:?}"),
     }
@@ -896,12 +897,12 @@ fn a_schema_8_store_upgrades_to_9_additively_with_backup_restore_and_idempotency
     assert!(!has_index(&dir.db(), "queue_items_due_all"));
     assert!(copies_of(&dir.db()).is_empty());
 
-    // Allowed upgrade moves "8" -> "9", backs up first, preserves all data, and adds Schema "9" objects.
+    // The upgrade backs up first, preserves data and adds schema 9 and 10 objects.
     let store = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-8+msg5-to-9+msg5.sqlite"]
+        ["coord.sqlite.pre-8+msg5-to-10+msg5.sqlite"]
     );
     assert!(has_table(&dir.db(), "session_boot_dispositions"));
     assert!(has_index(&dir.db(), "queue_items_due"));
@@ -927,28 +928,28 @@ fn a_schema_8_store_upgrades_to_9_additively_with_backup_restore_and_idempotency
     assert_eq!(due.item.item_id, queued.item.item_id);
     drop(store);
 
-    // Idempotency: reopening an already-upgraded Schema "9" store creates no second backup.
+    // Idempotency: reopening an already-upgraded Schema "10" store creates no second backup.
     let reopened = allowing(&dir.db(), 100).unwrap();
     assert!(reopened.backup().is_none());
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-8+msg5-to-9+msg5.sqlite"]
+        ["coord.sqlite.pre-8+msg5-to-10+msg5.sqlite"]
     );
     drop(reopened);
 
-    // Restore from pre-8-to-9 backup cleanly reverts to Schema "8" without losing data.
+    // Restore from pre-8-to-10 backup cleanly reverts to Schema "8" without losing data.
     let backup = dir
         .db()
-        .with_file_name("coord.sqlite.pre-8+msg5-to-9+msg5.sqlite");
+        .with_file_name("coord.sqlite.pre-8+msg5-to-10+msg5.sqlite");
     let restored = mdkg_coord_sqlite::restore(&dir.db(), &backup).expect("restore to 8");
-    assert_eq!(restored.replaced, "9+msg5");
+    assert_eq!(restored.replaced, "10+msg5");
     assert_eq!(restored.restored, "8+msg5");
     assert_eq!(schema_of(&dir.db()), "8");
     assert!(!has_table(&dir.db(), "session_boot_dispositions"));
 
     // Re-upgrading after restore succeeds cleanly and retains original queue + session rows.
     let reupgraded = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert!(reupgraded.session_show("ses-8").unwrap().is_some());
     assert!(reupgraded.queue_show("qi-8", 100).unwrap().is_some());
     reupgraded
@@ -956,11 +957,11 @@ fn a_schema_8_store_upgrades_to_9_additively_with_backup_restore_and_idempotency
         .expect("chain intact after restore + reupgrade");
     drop(reupgraded);
 
-    // Newer-schema refusal (downgrade guard): Schema "10" is refused cleanly.
-    set_schema(&dir.db(), "10");
+    // Newer-schema refusal (downgrade guard): Schema "11" is refused cleanly.
+    set_schema(&dir.db(), "11");
     assert!(matches!(
         allowing(&dir.db(), 100),
-        Err(StoreError::Schema(v)) if v == "10"
+        Err(StoreError::Schema(v)) if v == "11"
     ));
 }
 
@@ -992,7 +993,7 @@ fn an_upgrade_copies_the_store_first_or_not_at_all() {
     let before = schema_1_store(&dir);
     let copy = dir
         .db()
-        .with_file_name("coord.sqlite.pre-1+msg5-to-9+msg5.sqlite");
+        .with_file_name("coord.sqlite.pre-1+msg5-to-10+msg5.sqlite");
 
     // The copy can't be written (its folder takes no new files, while a
     // held connection keeps the WAL the store itself writes to): nothing
@@ -1019,7 +1020,7 @@ fn an_upgrade_copies_the_store_first_or_not_at_all() {
     assert_eq!(store.backup(), Some(copy.as_path()));
     assert_eq!(store.coordinator().unwrap(), before);
     drop(store);
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
     assert_eq!(schema_of(&copy), "1", "the copy is the store as it was");
     assert_eq!(
         meta_of(&copy, "backup_of").as_deref(),
@@ -1056,7 +1057,7 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
         "{refused:?}"
     );
     drop(held);
-    assert_eq!(schema_of(&dir.db()), "9");
+    assert_eq!(schema_of(&dir.db()), "10");
 
     // A WAL left behind with a write in it, and nothing holding it.
     let db = dir.db();
@@ -1082,7 +1083,7 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
     let restored = mdkg_coord_sqlite::restore(&dir.db(), &copy).unwrap();
     assert_eq!(
         (restored.replaced.as_str(), restored.restored.as_str()),
-        ("9+msg5", "1+msg5")
+        ("10+msg5", "1+msg5")
     );
     assert!(!wal.exists(), "no WAL left behind");
     assert_eq!(schema_of(&dir.db()), "1");
@@ -1101,9 +1102,9 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
     drop(store);
 
     // A copy a newer build wrote.
-    let newer = dir.db().with_file_name("coord.sqlite.pre-10-to-11.sqlite");
+    let newer = dir.db().with_file_name("coord.sqlite.pre-11-to-12.sqlite");
     std::fs::copy(&copy, &newer).unwrap();
-    set_schema(&newer, "10");
+    set_schema(&newer, "11");
     let refused = mdkg_coord_sqlite::restore(&dir.db(), &newer);
     assert!(
         matches!(&refused, Err(StoreError::Restore(m)) if m.contains("newer build")),
@@ -1123,7 +1124,7 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
         matches!(&refused, Err(StoreError::Restore(m)) if m.contains("isn't a copy")),
         "{refused:?}"
     );
-    assert_eq!(schema_of(&dir.db()), "9", "none of them changed the store");
+    assert_eq!(schema_of(&dir.db()), "10", "none of them changed the store");
 }
 
 fn copies_of(db: &std::path::Path) -> Vec<String> {
@@ -1154,7 +1155,7 @@ fn every_upgrade_copies_and_a_failed_one_leaves_nothing() {
     assert!(
         store
             .backup()
-            .is_some_and(|b| b.ends_with("coord.sqlite.pre-9+msg2-to-9+msg5.sqlite")),
+            .is_some_and(|b| b.ends_with("coord.sqlite.pre-10+msg2-to-10+msg5.sqlite")),
         "{:?}",
         store.backup()
     );
@@ -1184,7 +1185,7 @@ fn every_upgrade_copies_and_a_failed_one_leaves_nothing() {
     assert!(
         store
             .backup()
-            .is_some_and(|b| b.ends_with("coord.sqlite.pre-9-to-9+msg5.sqlite")),
+            .is_some_and(|b| b.ends_with("coord.sqlite.pre-10-to-10+msg5.sqlite")),
         "{:?}",
         store.backup()
     );
@@ -1192,10 +1193,10 @@ fn every_upgrade_copies_and_a_failed_one_leaves_nothing() {
     // Listing reads a copy without leaving a WAL beside it.
     let listed = mdkg_coord_sqlite::backups(&dir.db()).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].schema.as_deref(), Some("9"));
+    assert_eq!(listed[0].schema.as_deref(), Some("10"));
     assert_eq!(
         copies_of(&dir.db()),
-        vec!["coord.sqlite.pre-9-to-9+msg5.sqlite"]
+        vec!["coord.sqlite.pre-10-to-10+msg5.sqlite"]
     );
 
     // The upgrade fails after the copy (a damaged ttl): nothing is left,
@@ -1313,7 +1314,7 @@ fn a_managed_store_refuses_a_standalone_upgrade() {
     std::fs::create_dir_all(fresh.db().parent().unwrap()).unwrap();
     managed(&fresh);
     drop(Store::open(&fresh.db(), 100).expect("a new store"));
-    assert_eq!(schema_of(&fresh.db()), "9");
+    assert_eq!(schema_of(&fresh.db()), "10");
 
     let dir = Scratch::new("guard");
     let before = schema_1_store(&dir);
@@ -1321,7 +1322,7 @@ fn a_managed_store_refuses_a_standalone_upgrade() {
     for _ in 0..2 {
         match Store::open(&dir.db(), 100) {
             Err(StoreError::UpgradeManaged { from, to }) => {
-                assert_eq!((from.as_str(), to.as_str()), ("1+msg5", "9+msg5"));
+                assert_eq!((from.as_str(), to.as_str()), ("1+msg5", "10+msg5"));
             }
             other => panic!("not refused: {other:?}"),
         }
@@ -1362,7 +1363,7 @@ fn a_managed_store_refuses_a_standalone_upgrade() {
     assert!(store.backup().is_some());
     assert_eq!(store.coordinator().unwrap(), before);
     drop(store);
-    assert_eq!(schema_of(&open.db()), "9");
+    assert_eq!(schema_of(&open.db()), "10");
 }
 
 /// A refusal doesn't checkpoint a WAL that a crashed writer left: the store
@@ -1554,9 +1555,9 @@ fn schema_9_validation_rejects_missing_or_incompatible_boot_dispositions_table()
         .unwrap()
         .capture(&db_path, &snap_path)
         .unwrap();
-    mdkg_coord_sqlite::snapshot::verify(&snap_path).expect("valid v9 snapshot");
+    mdkg_coord_sqlite::snapshot::verify(&snap_path).expect("valid current snapshot");
 
-    // Drop `session_boot_dispositions` on a Schema "9" store AND snapshot:
+    // Drop `session_boot_dispositions` on the current store and snapshot.
     // writable open and snapshot verification must both reject it before DDL.
     for path in [dir.db(), snap_path.clone()] {
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -1596,7 +1597,7 @@ fn schema_9_validation_rejects_missing_or_incompatible_boot_dispositions_table()
     );
 
     // On Schema "8", absence of `session_boot_dispositions` is permitted by
-    // `check_coordinator_structure` and upgrades cleanly to Schema "9" on open.
+    // `check_coordinator_structure` and upgrades cleanly to Schema "10" on open.
     {
         let conn = rusqlite::Connection::open(dir.db()).unwrap();
         conn.execute("DROP TABLE session_boot_dispositions", [])
@@ -1604,8 +1605,8 @@ fn schema_9_validation_rejects_missing_or_incompatible_boot_dispositions_table()
         conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
             .unwrap();
     }
-    drop(Store::open(&dir.db(), 1_000).expect("schema 8 store upgrades to 9"));
-    assert_eq!(schema_of(&dir.db()), "9");
+    drop(Store::open(&dir.db(), 1_000).expect("schema 8 store upgrades to 10"));
+    assert_eq!(schema_of(&dir.db()), "10");
 }
 
 /// `session_clear_boot_disposition` appends a log record when a row
@@ -1828,7 +1829,7 @@ fn cold_schema8_wal_refusal_and_probes_create_no_sidecars() {
     // 1. Upgrade::Refuse leaves primary DB byte-identical and creates no sidecars or backups.
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "10+msg5"));
         }
         other => panic!("expected UpgradeRefused, got {other:?}"),
     }
@@ -1840,7 +1841,7 @@ fn cold_schema8_wal_refusal_and_probes_create_no_sidecars() {
     // 2. Upgrade::Held leaves primary DB byte-identical and creates no sidecars.
     match Store::open_with(&dir.db(), 100, Upgrade::Held) {
         Err(StoreError::UpgradeHeld { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "10+msg5"));
         }
         other => panic!("expected UpgradeHeld, got {other:?}"),
     }
@@ -1854,7 +1855,7 @@ fn cold_schema8_wal_refusal_and_probes_create_no_sidecars() {
     fs::write(&local_cfg, r#"{"coordination":{"store":{"managed":true}}}"#).expect("managed cfg");
     match Store::open_with(&dir.db(), 100, Upgrade::Standalone) {
         Err(StoreError::UpgradeManaged { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "10+msg5"));
         }
         other => panic!("expected UpgradeManaged, got {other:?}"),
     }
@@ -1868,7 +1869,7 @@ fn cold_schema8_wal_refusal_and_probes_create_no_sidecars() {
     assert_eq!(checked.label.as_deref(), Some("8+msg5"));
     assert_eq!(
         checked.upgrade,
-        Some(("8+msg5".to_string(), "9+msg5".to_string()))
+        Some(("8+msg5".to_string(), "10+msg5".to_string()))
     );
     assert!(!wal.exists(), "check_on_open must not create -wal");
     assert!(!shm.exists(), "check_on_open must not create -shm");
@@ -1893,7 +1894,7 @@ fn cold_schema8_wal_refusal_and_probes_create_no_sidecars() {
 
     match Store::open_read_only(&dir.db()) {
         Err(StoreError::ReadUpgradeRequired { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "9+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("8+msg5", "10+msg5"));
         }
         other => panic!("expected ReadUpgradeRequired, got {other:?}"),
     }

@@ -29,16 +29,56 @@ fn is_external_uri(value: &str) -> bool {
     ids::is_uri_ref(value) && ids::parse_identity_ref(value).is_none()
 }
 
+/// A dangling local `scope_refs` entry on a goal node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingScopeRef {
+    pub node: String,
+    pub ws: String,
+    pub path: String,
+    pub qid: String,
+    pub value: String,
+}
+
+/// Every dangling local `scope_refs` entry across all goal nodes in `index`.
+pub fn missing_scope_refs(index: &Index) -> Vec<MissingScopeRef> {
+    let mut out = Vec::new();
+    for node in index.nodes.iter().filter(|n| n.node_type == "goal") {
+        let scope = goal_scope(index, node);
+        for value in scope.missing_refs {
+            out.push(MissingScopeRef {
+                node: node.id.clone(),
+                ws: node.ws.clone(),
+                path: node.path.clone(),
+                qid: node.qid.clone(),
+                value,
+            });
+        }
+    }
+    out
+}
+
 /// All graph errors, in reference order.
 pub fn collect(
     index: &Index,
     allow_missing: bool,
     external_workspaces: &HashSet<&str>,
 ) -> Vec<Diagnostic> {
+    collect_with_scope_tolerance(index, allow_missing, false, external_workspaces)
+}
+
+/// Like [`collect`], optionally isolating missing goal `scope_refs` so
+/// read paths can keep the graph and report dangling scope targets per ref
+/// while strict validation still rejects them via [`collect`].
+pub fn collect_with_scope_tolerance(
+    index: &Index,
+    allow_missing: bool,
+    allow_missing_scope_refs: bool,
+    external_workspaces: &HashSet<&str>,
+) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     edge_targets(index, allow_missing, external_workspaces, &mut errors);
     prev_next_symmetry(index, &mut errors);
-    goal_refs(index, allow_missing, &mut errors);
+    goal_refs(index, allow_missing, allow_missing_scope_refs, &mut errors);
     other_ref_targets(index, allow_missing, &mut errors);
     single_active_root_goal(index, &mut errors);
     prev_next_cycles(index, &mut errors);
@@ -216,11 +256,16 @@ pub fn goal_scope(index: &Index, goal: &IndexNode) -> GoalScope {
     }
 }
 
-fn goal_refs(index: &Index, allow_missing: bool, errors: &mut Vec<Diagnostic>) {
+fn goal_refs(
+    index: &Index,
+    allow_missing: bool,
+    allow_missing_scope_refs: bool,
+    errors: &mut Vec<Diagnostic>,
+) {
     for node in index.nodes.iter().filter(|n| n.node_type == "goal") {
         let scope = goal_scope(index, node);
         for value in &scope.missing_refs {
-            if !allow_missing {
+            if !allow_missing && !allow_missing_scope_refs {
                 errors.push(node_error(
                     node,
                     Code::GoalScopeRefMissing,
@@ -274,7 +319,9 @@ fn goal_refs(index: &Index, allow_missing: bool, errors: &mut Vec<Diagnostic>) {
             ));
             continue;
         }
-        if !scope.qids.is_empty() && !scope.actionable.contains(&active_qid) {
+        let partial_scope =
+            (allow_missing || allow_missing_scope_refs) && !scope.missing_refs.is_empty();
+        if !partial_scope && !scope.qids.is_empty() && !scope.actionable.contains(&active_qid) {
             errors.push(node_error(
                 node,
                 Code::GoalActiveNodeOutsideScope,
@@ -402,7 +449,7 @@ pub fn ancestor_blocks(index: &Index) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     for node in &index.nodes {
         // Only a node some blocking edge touches walks its ancestry, so a
-        // deep hierarchy without such edges stays linear (RC1 audit E9).
+        // deep hierarchy without such edges stays linear.
         let blocked_from = index.reverse("blocks", &node.qid);
         if node.edges.blocked_by.is_empty() && blocked_from.is_empty() {
             continue;
@@ -436,7 +483,7 @@ pub fn ancestor_blocks(index: &Index) -> Vec<Diagnostic> {
     warnings
 }
 
-/// Profile C (RC1 audit E1, decided 2026-10-25): work refers to design,
+/// Profile C: work refers to design,
 /// never the other way round. A committed node that names a work node in
 /// the store's folder, which git never holds, breaks every fresh clone, so
 /// `validate` and `new` refuse it (`edge.private_target`). A goal's
@@ -506,8 +553,8 @@ fn absent_private_work(index: &Index, value: &str) -> bool {
 
 /// Profile C: a goal's `active_node` or `last_active_node` naming a work
 /// node this checkout doesn't have (a fresh clone has no store nodes).
-/// They're the goal's runtime pointers, so a warning, never an error (RC1
-/// audit E1, orchestrator 2026-10-25; keeping them in the store is 0.7.1's).
+/// They're the goal's runtime pointers, stored outside the graph since
+/// 0.7.1, so their absence is a warning.
 pub fn absent_pointers(index: &Index, node: &IndexNode) -> Vec<Diagnostic> {
     ["active_node", "last_active_node"]
         .into_iter()
@@ -602,4 +649,111 @@ fn not_on_branch(node: &IndexNode, key: &str, value: &str) -> Diagnostic {
     );
     d.severity = mdkg_format::Severity::Warning;
     d.with_hint("a shared work node may name knowledge another branch holds; it resolves once that branch merges")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use mdkg_format::frontmatter::{Frontmatter, Value};
+    use mdkg_format::node::EdgeMap;
+    use mdkg_format::{Code, Uuid7};
+
+    use super::*;
+    use crate::index::{Index, IndexNode};
+
+    fn make_node(id: &str, node_type: &str, attrs: Frontmatter) -> IndexNode {
+        IndexNode {
+            id: id.into(),
+            legacy_id: None,
+            identity: None,
+            qid: format!("root:{id}"),
+            ws: "root".into(),
+            node_type: node_type.into(),
+            title: id.into(),
+            status: Some("todo".into()),
+            priority: None,
+            created: "2026-10-24T00:00:00.000Z".into(),
+            updated: "2026-10-24T00:00:00.000Z".into(),
+            tags: Vec::new(),
+            owners: Vec::new(),
+            links: Vec::new(),
+            artifacts: Vec::new(),
+            refs: Vec::new(),
+            aliases: Vec::new(),
+            skills: Vec::new(),
+            scope: Vec::new(),
+            attributes: attrs,
+            extensions: Frontmatter::default(),
+            path: format!(".mdkg/work/{id}.md"),
+            edges: EdgeMap::default(),
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn tolerant_goal_refs_skips_active_node_outside_scope_when_scope_is_partial() {
+        let dangling_epic = "epic-0192f3a4-0000-7000-8000-0000000000ee";
+        let other_task = "task-0192f3a4-0000-7000-8000-000000000001";
+        let child_task = "task-0192f3a4-0000-7000-8000-000000000002";
+        let goal_id = "goal-0192f3a4-0000-7000-8000-000000000009";
+
+        let mut goal_attrs = Frontmatter::default();
+        goal_attrs.insert(
+            "scope_refs",
+            Value::List(vec![dangling_epic.into(), other_task.into()]),
+        );
+        goal_attrs.insert("active_node", Value::String(child_task.into()));
+
+        let index = Index::assemble_in(
+            vec![
+                make_node(goal_id, "goal", goal_attrs),
+                make_node(other_task, "task", Frontmatter::default()),
+                make_node(child_task, "task", Frontmatter::default()),
+            ],
+            vec!["root".into()],
+            Some(Uuid7::parse("0192f3a0-0000-7000-8000-0000000000a1").expect("uuid")),
+        );
+        let external: HashSet<&str> = HashSet::new();
+
+        // Tolerant mode: partial scope (missing epic) must not derive GoalActiveNodeOutsideScope.
+        let tolerant = collect_with_scope_tolerance(&index, false, true, &external);
+        assert!(
+            tolerant.is_empty(),
+            "tolerant mode must not error on partial scope: {tolerant:?}"
+        );
+
+        // Strict validate mode: reports both GoalScopeRefMissing and GoalActiveNodeOutsideScope.
+        let strict = collect(&index, false, &external);
+        let strict_codes: Vec<Code> = strict.iter().map(|d| d.code).collect();
+        assert!(
+            strict_codes.contains(&Code::GoalScopeRefMissing),
+            "{strict:?}"
+        );
+        assert!(
+            strict_codes.contains(&Code::GoalActiveNodeOutsideScope),
+            "{strict:?}"
+        );
+
+        // Complete scope (no missing scope_refs): even tolerant mode still catches outside active_node.
+        let mut complete_attrs = Frontmatter::default();
+        complete_attrs.insert("scope_refs", Value::List(vec![other_task.into()]));
+        complete_attrs.insert("active_node", Value::String(child_task.into()));
+        let complete_index = Index::assemble_in(
+            vec![
+                make_node(goal_id, "goal", complete_attrs),
+                make_node(other_task, "task", Frontmatter::default()),
+                make_node(child_task, "task", Frontmatter::default()),
+            ],
+            vec!["root".into()],
+            Some(Uuid7::parse("0192f3a0-0000-7000-8000-0000000000a1").expect("uuid")),
+        );
+        let complete_tolerant =
+            collect_with_scope_tolerance(&complete_index, false, true, &external);
+        assert_eq!(
+            complete_tolerant.iter().map(|d| d.code).collect::<Vec<_>>(),
+            vec![Code::GoalActiveNodeOutsideScope],
+            "{complete_tolerant:?}"
+        );
+    }
 }

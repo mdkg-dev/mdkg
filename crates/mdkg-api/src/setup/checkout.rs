@@ -122,6 +122,17 @@ pub fn checkout_mode(top: &Path, main: &str, dry_run: bool) -> Result<Vec<String
     let view = slot(top)?;
     // Check that the branch can be checked out before changing modes.
     occupied(top, &common, &common_dir, &view, graph)?;
+    if tip
+        .as_deref()
+        .and_then(|rev| super::read_blob_text(top, rev, crate::init::README_PATH))
+        .is_some_and(|text| crate::init::is_stock_ref_readme(&text))
+    {
+        notes.push(format!(
+            "{} on {graph} still contains the ref-mode guide. In checkout mode use the \
+             graph checkout at `.worktrees/graph` and `{BIN} skills sync` to refresh mirrors.",
+            crate::init::README_PATH
+        ));
+    }
     if dry_run {
         if let Some(custom) = &custom {
             if let Some(tip) = &created {

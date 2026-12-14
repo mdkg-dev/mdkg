@@ -279,7 +279,7 @@ pub fn unsettled(
 }
 
 /// Whether a node file's front matter says `status: done`.
-fn file_says_done(bytes: &[u8]) -> bool {
+pub(crate) fn file_says_done(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let mut lines = text.lines();
     if lines.next().map(str::trim_end) != Some("---") {

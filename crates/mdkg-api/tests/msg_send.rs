@@ -1362,7 +1362,7 @@ fn a_late_findings_reply_to_a_withdrawn_round_records_no_finding() {
     assert_eq!(findings[0]["recorded"]["round"], "V2", "{findings:#?}");
 }
 
-/// R4, rehearsal 4 in process: one real round and the worker's
+/// In process, one real round and the worker's
 /// placeholder fill the cap; the replacement opens, and a third real round
 /// is refused with `entry.round_cap`.
 #[test]

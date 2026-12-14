@@ -7,8 +7,8 @@
 //!   reach an agent, so a stray key in the launcher's shell can't switch a
 //!   turn to API billing, whatever the agent's environment mode
 //!   ([`crate::env`]).
-//! - **A key only by the user's choice.** Nothing bills the key on its own
-//!   (decided 2026-10-29): `mdkg agents use-key <agent>` bills the agent's
+//! - **A key only by the user's choice.** Nothing bills the key on its own.
+//!   `mdkg agents use-key <agent>` bills the agent's
 //!   next turn, one, on it, where `auth.api_key_fallback` allows that. A
 //!   harness that isn't logged in refuses the turn, and a usage limit ends
 //!   it; both name use-key. 0.7.0's automatic key turns (after a limit, and
@@ -42,8 +42,8 @@ use mdkg_session::error::{CODE_UNSUPPORTED, RunError};
 
 /// Provider key and token variables no agent inherits, by name: the ones
 /// Claude Code, Codex and OpenCode read to bill an API account instead of
-/// the user's login (OpenCode's from its 2.1 provider list; RC1 security
-/// audit). [`KEY_PREFIXES`] withholds whole families besides. Subscription
+/// the user's login (OpenCode's from its 2.1 provider list).
+/// [`KEY_PREFIXES`] withholds whole families besides. Subscription
 /// tokens (`CLAUDE_CODE_OAUTH_TOKEN`) stay, and so do general cloud and
 /// service credentials (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`,
 /// `GOOGLE_APPLICATION_CREDENTIALS`, `GITLAB_TOKEN`), which an agent's own
@@ -90,7 +90,7 @@ pub const KEY_VARS: &[&str] = &[
 ];
 
 /// Whole families no agent inherits, so a provider switch or credential a
-/// harness adds later is withheld too (fail closed; review of 14867b8):
+/// harness adds later is withheld too (fail closed):
 /// every `ANTHROPIC_*` (keys, tokens, custom headers, endpoints, cloud
 /// projects, identity federation) but the model choices in
 /// [`KEPT_ANTHROPIC`]; every `CLAUDE_CODE_USE_*`, which selects a provider
@@ -544,8 +544,8 @@ pub enum Billing {
 /// OpenCode's own configured auth), else a refusal naming the login command
 /// and `agents use-key`. It never picks the key: only a turn whose use-key
 /// mark is consumed bills it (crate::turn). 0.7.0's fallback to the key for
-/// a harness that isn't logged in, or that bills a key of its own, is gone
-/// (decided 2026-10-29), and no setting bills the key on every turn.
+/// a harness that isn't logged in, or that bills a key of its own, is gone,
+/// and no setting bills the key on every turn.
 pub fn choose(
     h: Harness,
     program: &Path,

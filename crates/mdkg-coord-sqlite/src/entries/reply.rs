@@ -1,7 +1,7 @@
-//! The findings a reviewer's reply lists, as the importer reads them
-//! (FINDINGSIMPORT R1): one per `F<n>` line, with the lines after it up
+//! The findings a reviewer's reply lists, as the importer reads them,
+//! one per `F<n>` line, with the lines after it up
 //! to the next one as its text. Ported from the host's single-use verdict
-//! reader (SUROUNDCLOSE), whose recording path moved here.
+//! reader, whose recording path moved here.
 
 use super::TITLE_MAX;
 
@@ -132,11 +132,11 @@ fn marked_severity(line: &str) -> Option<String> {
 }
 
 /// The severity finding `label`'s first `line` names: its heading's
-/// first (SUROUNDCLOSE review 1 F6; FINDINGSIMPORT review 1 F3), else an
+/// first, else an
 /// explicit marker in the line (in `F1: minor version upgrade loses
 /// state (major)` the marker wins). `None` otherwise, and the finding
 /// takes the stated verdict: a severity word in its prose (`credential
-/// info leaks`) is no severity (FINDINGSIMPORT review 2 F5).
+/// info leaks`) is no severity.
 fn named_severity(line: &str, label: &str) -> Option<String> {
     heading_severity(line, label).or_else(|| marked_severity(line))
 }
@@ -237,8 +237,8 @@ mod tests {
         assert_eq!(found.text, line);
     }
 
-    /// FINDINGSIMPORT review 2: a review 2 audit's table rows and
-    /// disposition lines open no finding; its new finding does.
+    /// In a second review's audit, only new findings open entries.
+    /// Table rows and disposition lines open none.
     #[test]
     fn a_review_2_audit_opens_only_its_new_findings() {
         let reply = "Verdict: major\n\n\

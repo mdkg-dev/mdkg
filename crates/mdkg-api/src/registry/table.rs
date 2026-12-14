@@ -117,6 +117,7 @@ const CORE: &[OpSpec] = &[
         "Create a graph node",
         "Create a node from its type, title and fields.",
         Some(NODE_NOTICE),
+        [additive],
         write(&["new"], post("/v1/graphs/{graph_id}/nodes"), "mdkg.new.v1",)
     )
     .graph_files(),
@@ -507,6 +508,18 @@ const CORE: &[OpSpec] = &[
     .graph_files()
     .no_actor(),
     OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::entries::batch::gate_many)),
+        ..read(
+            "entry.gate_many",
+            &["entry", "gate-many"],
+            post("/v1/graphs/{graph_id}/gates:read"),
+            "mdkg.entry.gate-many.v1",
+        )
+    }
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler)
+    .graph_files()
+    .no_actor(),
+    OpSpec {
         handler: Some(crate::op::kernel_op!(crate::entries::ops::standing)),
         ..read(
             "entry.standing",
@@ -532,6 +545,18 @@ const CORE: &[OpSpec] = &[
             "mdkg.entry.landing.v1",
         )
     )
+    .graph_files()
+    .no_actor(),
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::entries::batch::landing_order)),
+        ..read(
+            "entry.landing_order",
+            &["entry", "landing-order"],
+            post("/v1/graphs/{graph_id}/landings:read"),
+            "mdkg.entry.landing-order.v1",
+        )
+    }
+    .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     .graph_files()
     .no_actor(),
     // The review round cap's read: the rule a review request is refused by,
@@ -570,7 +595,7 @@ const CORE: &[OpSpec] = &[
         "Add a ledger entry",
         "Add a ledger entry with its kind, title and text.",
         Some(WORK_DATA_NOTICE),
-        [input(crate::entries::ops::mcp_request)],
+        [input(crate::entries::ops::mcp_request), additive],
         write(
             &["entry", "add"],
             post("/v1/graphs/{graph_id}/nodes/{node}/entries:add"),
@@ -584,7 +609,7 @@ const CORE: &[OpSpec] = &[
         "Ask a ledger question",
         "Record a question on a node and name who should answer it.",
         Some(WORK_DATA_NOTICE),
-        [input(crate::entries::ops::mcp_request)],
+        [input(crate::entries::ops::mcp_request), additive],
         write(
             &["entry", "ask"],
             post("/v1/graphs/{graph_id}/nodes/{node}/entries:ask"),
@@ -694,7 +719,7 @@ const CORE: &[OpSpec] = &[
         "Attest ledger evidence",
         "Add an attestation to the named ledger entry.",
         Some(WORK_DATA_NOTICE),
-        [input(crate::entries::ops::mcp_request)],
+        [input(crate::entries::ops::mcp_request), additive],
         write(
             &["entry", "attest"],
             post("/v1/graphs/{graph_id}/nodes/{node}/entries:attest"),
@@ -898,6 +923,7 @@ const CORE: &[OpSpec] = &[
         "Renew held leases",
         "Renew the caller's held leases or the named local turn lease.",
         Some(WORK_DATA_NOTICE),
+        [additive],
         write(&["renew"], post("/v1/leases:renew"), "mdkg.renew.v1",)
     )
     .coordinator()
@@ -1173,6 +1199,7 @@ const CORE: &[OpSpec] = &[
         "Enqueue a work item",
         "Add a work item under an incarnation and idempotency key.",
         Some(WORK_DATA_NOTICE),
+        [additive],
         write(
             &["queue", "enqueue"],
             post("/v1/queue"),
@@ -1369,7 +1396,7 @@ const CORE: &[OpSpec] = &[
         // ref mode binds first; the binding ends as the subscription
         // opens, so the stream holds no graph lock.
         .graph_files()
-        // The stream handler validates request options (including K8's
+        // The stream handler validates request options (including the
         // `idle_wal=wait` refusals) before touching the store, then opens
         // its reader read-only without recovering or upgrading it.
         .store_opening(mdkg_ops::registry::StoreOpening::Handler)
@@ -1460,6 +1487,7 @@ const CORE: &[OpSpec] = &[
         "Create a channel",
         "Create a channel with the caller and the named members.",
         Some(WORK_DATA_NOTICE),
+        [additive],
         write(
             &["channel", "create"],
             post("/v1/channels"),
@@ -1475,6 +1503,7 @@ const CORE: &[OpSpec] = &[
         "Join a channel",
         "Add the caller or named members subject to channel access.",
         Some(WORK_DATA_NOTICE),
+        [additive],
         write(
             &["channel", "join"],
             post("/v1/channels/{name}:join"),

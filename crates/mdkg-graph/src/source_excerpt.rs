@@ -212,11 +212,11 @@ pub fn excerpt(
         e.digest = Some(digest);
         return e;
     };
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let range = match source.anchor.as_deref() {
-        None => 0..lines.len(),
-        Some(anchor) => match Anchor::parse(anchor).and_then(|a| source_anchor::find(text, &a)) {
-            Some(range) => range,
+    let total_lines = text.lines().count();
+    let (range, selected) = match source.anchor.as_deref() {
+        None => (0..total_lines, text),
+        Some(anchor) => match Anchor::parse(anchor).and_then(|a| source_anchor::select(text, &a)) {
+            Some(selection) => selection,
             None => {
                 let mut e = none(
                     State::MissingAnchor,
@@ -249,10 +249,10 @@ pub fn excerpt(
         digest: Some(digest),
         lines: to_lines(range.len()),
         named: to_lines(range.len()),
-        total_lines: Some(lines.len()),
+        total_lines: Some(total_lines),
         cut: false,
         cap: usize::MAX,
-        text: Some(lines[range].concat()),
+        text: Some(selected.to_string()),
     }
     .cut_to(cap)
 }
@@ -326,5 +326,12 @@ mod tests {
         assert_eq!(capped(&["ééé\n"], 3), ("é".into(), 1, true));
         assert_eq!(capped(&["ééé\n"], 1), (String::new(), 0, true));
         assert_eq!(capped(&[], 10), (String::new(), 0, false));
+
+        let mut e = Excerpt::without_text(&Source::default(), 5, State::Ok, None);
+        e.text = Some("step 1\rstep 2\nERROR\n".into());
+        e.named = Some((1, 2));
+        let cut = e.cut_to(4);
+        assert_eq!(cut.text.as_deref(), Some("step 1\rstep 2\n"));
+        assert_eq!(cut.lines, Some((1, 1)));
     }
 }

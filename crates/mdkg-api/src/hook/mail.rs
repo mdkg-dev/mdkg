@@ -347,7 +347,7 @@ pub fn confirm_reminder(
 /// [`claim_reminder`], returning what the record said just before this
 /// claim, read under the same lock: the value [`unclaim_reminder`] puts
 /// back, so a reminder another producer delivered meanwhile is never
-/// erased (review of 19335c8). `None` when nothing was claimed, including
+/// erased. `None` when nothing was claimed, including
 /// a read/write failure. A failed read never replaces the damaged record.
 pub fn reserve_reminder(common: &Path, actor: &str, session: &str, seq: u64) -> Option<u64> {
     let mut previous = None;

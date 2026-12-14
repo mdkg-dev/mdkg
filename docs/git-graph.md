@@ -352,15 +352,22 @@ $ git config mdkg.graph.ref refs/heads/mdkg-sync
 ```
 
 A fresh `mdkg init` then publishes the graph's first commit to that ref as an
-orphan, with a compare-and-swap that fails if the ref appeared meanwhile: the
-committed config with its identity, the `.mdkg/README.md` and, unless
-`--graph-only`, the workflow skill. It writes nothing to the checkout and
-changes no branch; like `install --setup`, it adds `/.mdkg-edit/` to the
+orphan, with a compare-and-swap that fails if the ref appeared meanwhile.
+The commit includes the config with its identity, `.mdkg/README.md` and,
+unless you pass `--graph-only`, the `mdkg-workflow` and
+`mdkg-capability-advisor` skills.
+
+Init writes nothing to the checkout and changes no branch.
+Like `install --setup`, it adds `/.mdkg-edit/` to the
 common `info/exclude`, so `node edit` copies stay out of git and doctor's
 `graph.exclude` check passes. Init records the clone's identity in the common config
 (`mdkg.graph.<graph_id>.ref`, plus `.root` for a graph below the repository
 root and `.dir` for a folder that isn't `.mdkg`), and adopts nothing else: an
 existing graph ref this init didn't create is install's to adopt.
+
+Run `mdkg install` in each checkout to refresh its enabled skill mirrors
+from the graph ref. In ref mode, `mdkg skills sync` exits with
+`skill.ref_mode`.
 
 Every command then runs against the graph ref's tip:
 
@@ -412,6 +419,13 @@ always wins over it.
 The launcher uses the same authority reader, including from a linked
 checkout: it pins the graph ref's commit and reads definitions and
 configuration from that commit, not the checkout's copy.
+
+Reports use the graph cache when it is current. If the cache is missing
+or stale after a sync, each report that needs graph files copies the
+committed graph into a temporary folder and removes it afterward. This
+costs time and temporary disk space on every request, including MCP and
+HTTP calls. Run `mdkg status` once to rebuild the cache before a series
+of reads. If a write is pending, run `mdkg renew` to finish it first.
 
 In ref mode the graph's files are materialized in a private cache,
 `<git common dir>/mdkg/graph/cache/`, with a manifest beside it. It isn't a
@@ -559,11 +573,11 @@ terminal. Ordinary edits, identical values and config dry runs remain available.
 ## How work settles
 
 A ref-mode write is prepared, recorded as an intent in the store, and
-published to the graph ref; a crash between the steps is replayed by a later
-graph command such as `mdkg renew`. `status` reports `graph.intents` and leaves
-pending intents unchanged. A request id makes a retry return the first receipt
-instead of writing twice. `new`, `done`, `node save` and the goal actions all publish
-this way.
+published to the graph ref. If a crash interrupts publication, the next
+writing command such as `mdkg renew` replays the write. Reports and
+`status` leave pending intents unchanged. A request id makes a retry return
+the first receipt instead of writing twice. `new`, `done`, `node save` and
+the goal actions all publish this way.
 
 Because every reader reads the ref, there is nothing to bring into a
 checkout:

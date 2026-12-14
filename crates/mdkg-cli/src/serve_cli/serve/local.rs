@@ -56,7 +56,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// How long a drained stream has to write its last frame.
 const STREAM_END: Duration = Duration::from_secs(2);
 /// How often a request under way checks that its client is still there.
-const WATCH: Duration = Duration::from_millis(100);
+pub(super) const WATCH: Duration = Duration::from_millis(100);
 /// The most a long poll or a stream reads and drops of what its client
 /// sends while it runs: the codec's own bound for a lingering read.
 const AHEAD: usize = mdkg_wire::codec::LINGER_BYTES;
@@ -186,13 +186,10 @@ pub struct Request<'a> {
     pub marking: &'a DeliveryLocks,
 }
 
-/// When a request's call must stop. A long poll is a read, so it stops as
-/// soon as its client goes away or serve starts stopping; any other call runs
-/// to its end, even with its client gone, unless the drain cuts it off.
+/// Connection state for cancellation, read-ahead and delivery.
 #[derive(Debug, Default)]
 pub struct Cancel {
-    /// A long poll: the client went away, or serve is stopping. Shared
-    /// with an in-process call, whose wait it stops.
+    /// The client went away, or serve is stopping. Read calls receive this flag.
     pub poll: std::sync::Arc<AtomicBool>,
     /// The request is a long poll, so what its client sends while it
     /// waits is read and dropped, to see the client go behind it.
@@ -201,7 +198,18 @@ pub struct Cancel {
     /// it does for a pipelined request the codec buffered.
     dropped: AtomicBool,
     /// Receipt prepared by the kernel handler for this request only.
-    pub(super) mail: Mutex<Option<(String, mdkg_api::mail::reads::InboxRequest)>>,
+    pub(super) mail: Mutex<Option<Delivered>>,
+}
+
+/// A served mail listing's deferred receipt: its `msg.shown` mark, written
+/// once the response reached the client, for the request's actor and with
+/// the request's own W3C trace (none when it named none).
+#[derive(Debug)]
+pub struct Delivered {
+    pub actor: String,
+    pub mark: mdkg_api::mail::reads::InboxRequest,
+    /// The request's valid `traceparent`: the mark's record carries it.
+    pub traceparent: Option<String>,
 }
 
 impl Cancel {
@@ -212,8 +220,7 @@ impl Cancel {
         self.mail.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    /// The drain's cut: a long poll stops; any other call's connection
-    /// is closed.
+    /// The drain's cut also flags cancellation.
     fn cut(&self) {
         mdkg_api::sub::cancel(&self.poll);
     }
@@ -235,7 +242,7 @@ impl From<Response> for Reply {
 /// their own.
 pub trait Dispatch: Send + Sync {
     fn handle(&self, req: &Request<'_>) -> Reply;
-    fn delivered(&self, _actor: String, _mark: mdkg_api::mail::reads::InboxRequest, _peer: Peer) {}
+    fn delivered(&self, _delivered: Delivered, _peer: Peer) {}
 }
 
 /// The local listener's own facts, for `GET /`.
@@ -256,9 +263,9 @@ pub struct Routes {
 }
 
 impl Dispatch for Routes {
-    fn delivered(&self, actor: String, mark: mdkg_api::mail::reads::InboxRequest, peer: Peer) {
+    fn delivered(&self, delivered: Delivered, peer: Peer) {
         if let Some(ops) = &self.ops {
-            ops.mark_delivered(actor, mark, peer);
+            ops.mark_delivered(delivered, peer);
         }
     }
 
@@ -276,7 +283,7 @@ impl Dispatch for Routes {
                         .iter()
                         .find(|(n, _)| n == "mdkg-actor")
                         .map(|(_, v)| v.as_str());
-                    match self.watch.open(op, req.head, actor) {
+                    match self.watch.open(op, req.head, actor, req.peer) {
                         Ok(stream) => Reply::Stream(stream),
                         Err(r) => r.into(),
                     }
@@ -637,14 +644,14 @@ impl Local {
             let written = {
                 let mailbox = mark
                     .as_ref()
-                    .map(|(actor, req)| self.marking.mailbox(actor, req.mailbox.as_deref()));
+                    .map(|d| self.marking.mailbox(&d.actor, d.mark.mailbox.as_deref()));
                 let _marking = mailbox.as_ref().map(DeliveryLock::lock);
                 let written = http.write_response(&response, close, WRITE);
                 if written.is_ok()
                     && !conn.cancel.poll.load(Ordering::SeqCst)
-                    && let Some((actor, mark)) = mark
+                    && let Some(delivered) = mark
                 {
-                    self.dispatch.delivered(actor, mark, peer);
+                    self.dispatch.delivered(delivered, peer);
                 }
                 written
             };
@@ -789,9 +796,8 @@ impl Local {
         let dispatch = self.dispatch.clone();
         let done = AtomicBool::new(false);
         let answer = std::thread::scope(|scope| {
-            // While the request runs, a watcher stops a long poll whose
-            // client went away or once serve is stopping. Without a
-            // thread for it, the drain still stops one.
+            // The watcher flags cancellation for a gone client or a
+            // stopping server. The drain also sets the flag on its own.
             let watcher = std::thread::Builder::new().spawn_scoped(scope, || {
                 let mut dropped = 0;
                 while !done.load(Ordering::SeqCst) {
@@ -949,8 +955,8 @@ impl Local {
 
     /// The drain: the grace while `turns_running` and until `grace` or
     /// [`Local::end_grace`]; then no new connection or request (`stop` for
-    /// the accept loops), idle connections closed, long polls stopped at once
-    /// (they answer `api.draining`), and other requests under way given
+    /// the accept loops), idle connections closed, cancellable reads stopped
+    /// at their next checkpoint (they answer `api.draining`), and other requests under way given
     /// [`DRAIN_INFLIGHT`] before they're cut. A cut request's call is stopped
     /// too, and given [`REAP`] to kill and reap its child, so none outlives
     /// serve.

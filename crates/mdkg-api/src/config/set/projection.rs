@@ -524,7 +524,7 @@ mod redirect_tests {
             assert_eq!(err.code(), Code::GraphIdentityMismatch);
         }
 
-        // Same-path repository replacement (identical pathnames, new dev/ino!) refuses (A-M3).
+        // Same-path repository replacement (identical pathnames, new dev/ino!) refuses.
         let moved_a = root.join("repo-a-moved");
         fs::rename(&repo_a, &moved_a).expect("move repo-a");
         init_repo(&repo_a);

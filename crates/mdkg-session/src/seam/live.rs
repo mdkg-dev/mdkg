@@ -377,7 +377,7 @@ pub fn starting(
 /// The harness's process is running as `pid`, the leader of its own
 /// process group: the record names it at once. Its start time, which
 /// takes a process-table read, is read on a thread of its own, so nothing
-/// on the turn's path waits for it (review of 3a6d8300): the runner's
+/// on the turn's path waits for it: the runner's
 /// watch loop calls [`LiveTurn::settle`] to add it once it's read.
 pub fn spawned(live: Option<&mut LiveTurn>, pid: u32) {
     spawned_with(live, pid, |pid| {

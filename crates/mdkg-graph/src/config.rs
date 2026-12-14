@@ -476,7 +476,7 @@ fn js_number(n: f64) -> String {
     }
 }
 
-/// Keeps the template folder in the repository (audit, 2026-10-22): an
+/// Keeps the template folder in the repository: an
 /// absolute `templates.root_path` or `default_set`, a `..` in one, or a
 /// link on the way out of the repository is an error, like a workspace
 /// path's.
@@ -1194,7 +1194,7 @@ mod tests {
 
     #[test]
     fn a_templates_root_outside_the_repository_is_an_error() {
-        // audit, 2026-10-22: templates were read from wherever it pointed.
+        // Templates were read from wherever it pointed.
         for (templates, expected) in [
             (
                 serde_json::json!({ "root_path": "/etc" }),
@@ -1640,7 +1640,7 @@ mod tests {
         assert_eq!(p.mode_for("docs", &g(), false), S, "docs as a file");
 
         // A shared default: a folder no glob matches is shared only when no
-        // exclusive glob could match inside it (review of 1932559).
+        // exclusive glob could match inside it.
         let p = policy(S, &[("src/lib.rs", X)]);
         assert_eq!(p.mode_for("src", &g(), true), X);
         assert_eq!(p.mode_for("docs", &g(), true), S);
@@ -1653,8 +1653,7 @@ mod tests {
         );
         assert_eq!(p.mode_for("docs", &g(), false), S);
 
-        // A glob ending in `**` can match below a folder it starts at
-        // (review round 2 of 1932559).
+        // A glob ending in `**` can match below a folder it starts at.
         let p = policy(S, &[("docs", S), ("docs/**", X)]);
         assert_eq!(p.mode_for("docs/a.md", &g(), false), X);
         assert_eq!(p.mode_for("docs", &g(), true), X);

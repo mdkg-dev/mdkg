@@ -12,9 +12,11 @@
 //!   each step's `tokens` and `cost`, summed.
 //!
 //! A line no mapping covers is a `native` event, which readers show only
-//! when asked; a stderr line is a `status`. Output text is the agent's and
-//! untrusted; on an API-key turn it's the redacted text the launcher
-//! wrote.
+//! when asked; a stderr line is a `status`. Claude's and OpenCode's
+//! stderr status names only the line's class, from fixed constants, and
+//! its length and line number: never its text (docs/design/stderr-status.md).
+//! Output text is the agent's and untrusted; on an API-key turn it's the
+//! redacted text the launcher wrote.
 //!
 //! [`Tailer`] reads the turn's stdout and stderr files as they grow, in
 //! the order it finds their lines, and appends every event to the journal,
@@ -132,6 +134,161 @@ fn native_metadata(event: &Value) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// The most bytes of a Claude or OpenCode stderr line's header the
+/// classifier reads, after its leading spaces and tabs.
+const STDERR_HEADER: usize = 128;
+
+/// The Node.js warning names a `(node:N)` stderr line's `kind` may carry:
+/// only these constants, never the line's own bytes. Adding one is a code
+/// change.
+const NODE_WARNINGS: [&str; 9] = [
+    "DeprecationWarning",
+    "ExperimentalWarning",
+    "MaxListenersExceededWarning",
+    "TimeoutOverflowWarning",
+    "TimeoutNegativeWarning",
+    "SecurityWarning",
+    "UnhandledPromiseRejectionWarning",
+    "PromiseRejectionHandledWarning",
+    "Warning",
+];
+
+/// OpenCode's log levels, as its stderr log lines start.
+const OPENCODE_LEVELS: [&str; 4] = ["DEBUG", "INFO", "WARN", "ERROR"];
+
+/// The class of a Claude or OpenCode stderr line, from its header alone
+/// (docs/design/stderr-status.md). Every string it carries is a constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StderrClass {
+    /// A Node.js `(node:N)` warning, with its listed name when it has one.
+    RuntimeWarning(Option<&'static str>),
+    /// An `Error:` or `error:` line.
+    HarnessError,
+    /// An OpenCode log line, with its level.
+    HarnessLog(&'static str),
+    /// Anything else.
+    Unrecognized,
+}
+
+impl StderrClass {
+    fn name(self) -> &'static str {
+        match self {
+            Self::RuntimeWarning(_) => "runtime_warning",
+            Self::HarnessError => "harness_error",
+            Self::HarnessLog(_) => "harness_log",
+            Self::Unrecognized => "unrecognized",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::RuntimeWarning(_) => "harness runtime warning on stderr",
+            Self::HarnessError => "harness reported an error on stderr",
+            Self::HarnessLog(_) => "harness log line on stderr",
+            Self::Unrecognized => "harness wrote unrecognized stderr",
+        }
+    }
+}
+
+/// The length of the run of bytes at the start of `b` that `ok` accepts,
+/// if it is `min` to `max` long.
+fn run_of(b: &[u8], min: usize, max: usize, ok: impl Fn(u8) -> bool) -> Option<usize> {
+    let n = b.iter().take(max + 1).take_while(|c| ok(**c)).count();
+    (min..=max).contains(&n).then_some(n)
+}
+
+/// Row 1: `(node:<1-10 digits>) `, an optional `[<1-40 of A-Z 0-9 _>] `,
+/// then a NAME. A NAME, up to its first `:` or space, that holds an ESC or
+/// a CR fails closed (none), as does a NAME cut short by the header cap.
+/// A listed NAME followed by `:` gives its `kind`.
+fn node_warning(h: &[u8], truncated: bool) -> Option<StderrClass> {
+    let rest = h.strip_prefix(b"(node:")?;
+    let digits = run_of(rest, 1, 10, |c| c.is_ascii_digit())?;
+    let mut name = rest[digits..].strip_prefix(b") ")?;
+    if let Some(code) = name.strip_prefix(b"[")
+        && let Some(n) = run_of(code, 1, 40, |c| {
+            c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'
+        })
+        && let Some(after) = code[n..].strip_prefix(b"] ")
+    {
+        name = after;
+    }
+    let candidate = match name.iter().position(|c| matches!(c, b':' | b' ')) {
+        Some(end) => &name[..end],
+        None if truncated => return None,
+        None => name,
+    };
+    if candidate.iter().any(|c| matches!(c, 0x1b | b'\r')) {
+        return None;
+    }
+    let kind = NODE_WARNINGS.into_iter().find(|k| {
+        name.strip_prefix(k.as_bytes())
+            .is_some_and(|after| after.first() == Some(&b':'))
+    });
+    Some(StderrClass::RuntimeWarning(kind))
+}
+
+/// Row 3, OpenCode only: a level, one or two spaces, `DDDD-DD-DD`, then
+/// `T` or a space.
+fn opencode_log(h: &[u8]) -> Option<StderrClass> {
+    let level = OPENCODE_LEVELS
+        .into_iter()
+        .find(|l| h.starts_with(l.as_bytes()))?;
+    let rest = &h[level.len()..];
+    let spaces = run_of(rest, 1, 2, |c| c == b' ')?;
+    let date = rest.get(spaces..spaces + 11)?;
+    let shape = date.iter().enumerate().all(|(i, c)| match i {
+        4 | 7 => *c == b'-',
+        10 => matches!(c, b'T' | b' '),
+        _ => c.is_ascii_digit(),
+    });
+    shape.then_some(StderrClass::HarnessLog(level))
+}
+
+/// The class of a stderr line that isn't blank, from at most
+/// [`STDERR_HEADER`] bytes after its leading spaces and tabs; nothing after
+/// a class's header is read. The first row that matches wins.
+fn stderr_class(harness: Harness, line: &str) -> StderrClass {
+    let b = line.as_bytes();
+    let start = b
+        .iter()
+        .position(|c| !matches!(c, b' ' | b'\t'))
+        .unwrap_or(b.len());
+    let rest = &b[start..];
+    let h = &rest[..rest.len().min(STDERR_HEADER)];
+    if let Some(class) = node_warning(h, rest.len() > h.len()) {
+        return class;
+    }
+    if h.starts_with(b"Error:") || h.starts_with(b"error:") {
+        return StderrClass::HarnessError;
+    }
+    if harness == Harness::OpenCode
+        && let Some(class) = opencode_log(h)
+    {
+        return class;
+    }
+    StderrClass::Unrecognized
+}
+
+/// A Claude or OpenCode stderr line's `status` data: its class's constants
+/// and two counts, the decoded line's UTF-8 length (`bytes`) and its
+/// 1-based number in the stderr stream (`line`). No byte of the line.
+fn stderr_status(class: StderrClass, bytes: u64, line: u64) -> Value {
+    let mut data = json!({
+        "text": class.text(),
+        "source": "stderr",
+        "class": class.name(),
+        "bytes": bytes,
+        "line": line,
+    });
+    match class {
+        StderrClass::RuntimeWarning(Some(kind)) => data["kind"] = kind.into(),
+        StderrClass::HarnessLog(level) => data["level"] = level.into(),
+        _ => {}
+    }
+    data
 }
 
 /// Fixed status text emitted when a structured JSON stream (Claude or OpenCode)
@@ -319,6 +476,8 @@ pub struct Parser {
     /// Codex's header rules (`--------`) seen: its fields are between the
     /// first two.
     codex_rules: u8,
+    /// Stderr lines read so far, blank ones too: a stderr status's `line`.
+    stderr_lines: u64,
 }
 
 impl Parser {
@@ -345,6 +504,7 @@ impl Parser {
             session: None,
             ran: super::usage::Ran::default(),
             codex_rules: 0,
+            stderr_lines: 0,
         }
     }
 
@@ -431,6 +591,9 @@ impl Parser {
 
     /// The events one line gives.
     pub fn line(&mut self, stream: Stream, line: &str) -> Vec<Out> {
+        if stream == Stream::Stderr {
+            self.stderr_lines = self.stderr_lines.saturating_add(1);
+        }
         let line = line.trim_end_matches('\r');
         if line.trim().is_empty() {
             return Vec::new();
@@ -442,7 +605,13 @@ impl Parser {
             (Harness::Codex, Stream::Stdout) => {
                 vec![("status", json!({"text": cut(line, MAX_TEXT)}))]
             }
-            (_, Stream::Stderr) => vec![("status", json!({"text": cut(line, MAX_TEXT)}))],
+            // Claude's and OpenCode's stderr: its class only, never its
+            // bytes (docs/design/stderr-status.md).
+            (harness, Stream::Stderr) => {
+                let bytes = u64::try_from(line.len()).unwrap_or(u64::MAX);
+                let class = stderr_class(harness, line);
+                vec![("status", stderr_status(class, bytes, self.stderr_lines))]
+            }
             (Harness::Claude, Stream::Stdout) => self.claude(line),
             (Harness::OpenCode, Stream::Stdout) => self.opencode(line),
         }
@@ -1855,5 +2024,320 @@ mod tests {
         assert_eq!(resumed_usages[0].1["total_tokens"], 8_001);
         assert_eq!(resumed_usages[0].1["session_total_tokens"], 9_001);
         assert_eq!(resumed_usages[0].1["breakdown"]["total_tokens"], "derived");
+    }
+
+    /// What a stderr line's status must be, written out here, not taken
+    /// from the code under test: the class, its one extra field, and the
+    /// two counts.
+    fn stderr_want(class: &str, extra: Option<(&str, &str)>, bytes: u64, line: u64) -> Value {
+        let text = match class {
+            "runtime_warning" => "harness runtime warning on stderr",
+            "harness_error" => "harness reported an error on stderr",
+            "harness_log" => "harness log line on stderr",
+            "unrecognized" => "harness wrote unrecognized stderr",
+            other => panic!("class {other}"),
+        };
+        let mut data = json!({"text": text, "source": "stderr", "class": class,
+            "bytes": bytes, "line": line});
+        if let Some((key, value)) = extra {
+            data[key] = value.into();
+        }
+        data
+    }
+
+    /// A stderr line's expected class and extra field for one harness;
+    /// `None` when the line is blank and gives nothing.
+    type Want = Option<(&'static str, Option<(&'static str, &'static str)>)>;
+
+    /// T1: Claude's and OpenCode's stderr, written as raw bytes and read by
+    /// the file tailer, journal one status per line that isn't blank,
+    /// classed by its header alone, with no byte of the line: every row,
+    /// fallback and hostile byte of the design note's tables, CRLF,
+    /// whitespace-only lines, a 70 KiB line and an unterminated last line.
+    /// Every status's data is under 256 bytes (C4).
+    #[test]
+    fn claude_and_opencode_stderr_journals_only_its_class_through_the_tailer() {
+        const RW: &str = "runtime_warning";
+        const HE: &str = "harness_error";
+        const HL: &str = "harness_log";
+        const UN: &str = "unrecognized";
+        let kind = |k: &'static str| Some(("kind", k));
+        let level = |l: &'static str| Some(("level", l));
+        let both = |w: Want| (w, w);
+        let a41 = format!("(node:7) [{}] DeprecationWarning: x", "A".repeat(41));
+        let far = format!("{}Error: far", " ".repeat(200));
+        let long = "x".repeat(70 * 1024);
+        let node_prefix = "(node:7) ";
+        let capped_name = format!(
+            "{node_prefix}{}",
+            "A".repeat(STDERR_HEADER - node_prefix.len())
+        );
+        let cr_beyond_cap = format!("{capped_name}\rWarning: x");
+        let esc_beyond_cap = format!("{capped_name}\x1b[0mWarning: x");
+        let delimiter_beyond_cap = format!("{capped_name}: x");
+        let delimiter_at_cap = format!("{}: \r\x1b[0mx", &capped_name[..STDERR_HEADER - 1]);
+        // (raw bytes, decoded UTF-8 length, (Claude, OpenCode)).
+        let rows: Vec<(&[u8], u64, (Want, Want))> = vec![
+            // Row 1, with and without a code token, listed and not.
+            (
+                b"(node:12345) [DEP0040] DeprecationWarning: The punycode module is deprecated.",
+                77,
+                both(Some((RW, kind("DeprecationWarning")))),
+            ),
+            (
+                b"(node:7) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED variable",
+                67,
+                both(Some((RW, kind("Warning")))),
+            ),
+            (
+                b"(node:7) ExperimentalWarning: Fetch is experimental",
+                51,
+                both(Some((RW, kind("ExperimentalWarning")))),
+            ),
+            (
+                b"(node:7) MaxListenersExceededWarning: Possible leak",
+                51,
+                both(Some((RW, kind("MaxListenersExceededWarning")))),
+            ),
+            (
+                b"(node:7) SomeUnlistedWarning: x",
+                31,
+                both(Some((RW, None))),
+            ),
+            (
+                b"(node:7) [DEP0040]DeprecationWarning: x",
+                39,
+                both(Some((RW, None))),
+            ),
+            (a41.as_bytes(), 74, both(Some((RW, None)))),
+            (
+                b"(node:7) [dep0040] DeprecationWarning: x",
+                40,
+                both(Some((RW, None))),
+            ),
+            (b"(node:7) WarningX: x", 20, both(Some((RW, None)))),
+            (
+                b"(node:7) Deprecationwarning: x",
+                30,
+                both(Some((RW, None))),
+            ),
+            // Row 2.
+            (b"Error: boom", 11, both(Some((HE, None)))),
+            (b"error: boom", 11, both(Some((HE, None)))),
+            (b"  \tError: indented", 18, both(Some((HE, None)))),
+            (b"ERROR: shouty", 13, both(Some((UN, None)))),
+            // Row 3, OpenCode only.
+            (
+                b"INFO  2026-12-08T10:00:00 +1ms service=default",
+                46,
+                (Some((UN, None)), Some((HL, level("INFO")))),
+            ),
+            (
+                b"DEBUG 2026-12-08 10:00:00 x",
+                27,
+                (Some((UN, None)), Some((HL, level("DEBUG")))),
+            ),
+            (
+                b"WARN  2026-12-08T10:00:00 x",
+                27,
+                (Some((UN, None)), Some((HL, level("WARN")))),
+            ),
+            (
+                b"ERROR 2026-12-08T10:00:00 x",
+                27,
+                (Some((UN, None)), Some((HL, level("ERROR")))),
+            ),
+            // Fallbacks.
+            (b"(node:) Warning: x", 18, both(Some((UN, None)))),
+            (b"(node:12345678901) Warning: x", 29, both(Some((UN, None)))),
+            (
+                b"(node:1234567890) Warning: x",
+                28,
+                both(Some((RW, kind("Warning")))),
+            ),
+            (b"(node:7)Warning: x", 18, both(Some((UN, None)))),
+            (b"Error boom", 10, both(Some((UN, None)))),
+            (b"INFO 2026-1-08 x", 16, both(Some((UN, None)))),
+            (b"INFO   2026-12-08T10:00:00 x", 28, both(Some((UN, None)))),
+            (b"INFO  2026-12-08X10", 19, both(Some((UN, None)))),
+            // Hostile bytes in the header.
+            (b"\x00Error: nul first", 17, both(Some((UN, None)))),
+            (
+                b"(node:7) Deprecation\x00Warning: x",
+                31,
+                both(Some((RW, None))),
+            ),
+            (b"\x1b[31mError: red\x1b[0m", 19, both(Some((UN, None)))),
+            (b"progress\rError: x", 17, both(Some((UN, None)))),
+            (b"\xffError: x", 11, both(Some((UN, None)))),
+            (
+                b"(node:7) Deprecation\xffWarning: x",
+                33,
+                both(Some((RW, None))),
+            ),
+            // C1: an ESC or a CR in a (node:N) line's candidate NAME.
+            (
+                b"(node:7) \x1b[33mDeprecationWarning: x",
+                35,
+                both(Some((UN, None))),
+            ),
+            (
+                b"(node:7) Deprecation\rWarning: x",
+                31,
+                both(Some((UN, None))),
+            ),
+            (
+                b"(node:7) [DEP0040] Deprecation\x1b[0mWarning: x",
+                44,
+                both(Some((UN, None))),
+            ),
+            (b"(node:7) Warning\r: x", 20, both(Some((UN, None)))),
+            // The first delimiter must be visible if the header cuts the line short.
+            (cr_beyond_cap.as_bytes(), 139, both(Some((UN, None)))),
+            (esc_beyond_cap.as_bytes(), 142, both(Some((UN, None)))),
+            (delimiter_beyond_cap.as_bytes(), 131, both(Some((UN, None)))),
+            (delimiter_at_cap.as_bytes(), 135, both(Some((RW, None)))),
+            (capped_name.as_bytes(), 128, both(Some((RW, None)))),
+            // Hostile bytes in the suffix: ignored.
+            (
+                b"Error: \x00\x1b[31m\rhidden\xff tail",
+                28,
+                both(Some((HE, None))),
+            ),
+            (
+                b"(node:7) DeprecationWarning: \x1b[31m\r\x00\xff",
+                39,
+                both(Some((RW, kind("DeprecationWarning")))),
+            ),
+            (
+                b"INFO  2026-12-08T\x1b[31m\r\x00\xff",
+                27,
+                (Some((UN, None)), Some((HL, level("INFO")))),
+            ),
+            // CRLF, then blank lines, which still count.
+            (b"Error: crlf\r", 11, both(Some((HE, None)))),
+            (b"", 0, both(None)),
+            (b"   \t  ", 6, both(None)),
+            (b"\r", 0, both(None)),
+            ("\u{3000}".as_bytes(), 3, both(None)),
+            (far.as_bytes(), 210, both(Some((HE, None)))),
+            (long.as_bytes(), 70 * 1024, both(Some((UN, None)))),
+            // The last line, unterminated.
+            (b"Error: last", 11, both(Some((HE, None)))),
+        ];
+        let mut raw = Vec::new();
+        for (i, (line, _, _)) in rows.iter().enumerate() {
+            raw.extend_from_slice(line);
+            if i + 1 < rows.len() {
+                raw.push(b'\n');
+            }
+        }
+        let scratch = crate::supervise::Scratch::new("turn-live-stderr-class");
+        let run = scratch.run_dir();
+        for harness in [Harness::Claude, Harness::OpenCode] {
+            let want: Vec<(String, Value)> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, bytes, (claude, opencode)))| {
+                    let w = if harness == Harness::Claude {
+                        claude
+                    } else {
+                        opencode
+                    };
+                    w.map(|(class, extra)| {
+                        (
+                            "status".to_string(),
+                            stderr_want(class, extra, *bytes, i as u64 + 1),
+                        )
+                    })
+                })
+                .collect();
+            let id = uuid::Uuid::now_v7().to_string();
+            let out = run.join(format!("{}.stdout", harness.as_str()));
+            let err = run.join(format!("{}.stderr", harness.as_str()));
+            std::fs::write(&out, "").unwrap();
+            std::fs::write(&err, &raw).unwrap();
+            let tailer = Tailer::start(
+                &out,
+                &err,
+                Sink {
+                    writer: journal::Writer::create(&run, "a", &id, 1).unwrap(),
+                    parser: Parser::new(harness),
+                    failed: None,
+                },
+            );
+            let mut sink = tailer.finish().unwrap();
+            assert!(sink.failed.is_none(), "{harness:?}");
+            sink.writer.ended("replied").unwrap();
+            let events = journal::read(&run, "a", &id).unwrap().unwrap();
+            assert_eq!(
+                events.first().map(|e| e.kind.as_str()),
+                Some("turn.started")
+            );
+            assert_eq!(events.last().map(|e| e.kind.as_str()), Some("turn.ended"));
+            let got: Vec<(String, Value)> = events[1..events.len() - 1]
+                .iter()
+                .map(|e| (e.kind.clone(), e.data.clone()))
+                .collect();
+            assert_eq!(got, want, "{harness:?}");
+            for (_, data) in &got {
+                let size = serde_json::to_string(data).unwrap().len();
+                assert!(size < 256, "{harness:?}: {size} bytes: {data}");
+            }
+        }
+    }
+
+    /// Every class, listed kind and level a stderr status can carry, read
+    /// through the parser with its line count at the maximum (it saturates)
+    /// and `bytes` then set to the maximum too: the data is under 256 bytes
+    /// (C4), and no string in it looks like a credential, so the fixed text
+    /// never needs redacting.
+    #[test]
+    fn every_stderr_status_is_under_256_bytes_and_no_constant_looks_secret() {
+        let mut lines: Vec<(Harness, String)> = NODE_WARNINGS
+            .iter()
+            .map(|k| (Harness::Claude, format!("(node:1) {k}: x")))
+            .collect();
+        lines.extend(
+            OPENCODE_LEVELS
+                .iter()
+                .map(|l| (Harness::OpenCode, format!("{l} 2026-12-08T00:00:00 x"))),
+        );
+        for line in ["(node:1) Unlisted: x", "Error: x", "anything"] {
+            lines.push((Harness::Claude, line.into()));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (harness, line) in &lines {
+            let mut p = Parser::new(*harness);
+            p.stderr_lines = u64::MAX - 1;
+            let mut out = p.line(Stream::Stderr, line);
+            out.extend(p.line(Stream::Stderr, line));
+            assert_eq!(out.len(), 2, "{line}");
+            for (kind, mut data) in out {
+                assert_eq!(kind, "status", "{line}");
+                assert_eq!(data["line"], u64::MAX, "{line}: {data}");
+                data["bytes"] = u64::MAX.into();
+                let size = serde_json::to_string(&data).unwrap().len();
+                assert!(size < 256, "{size} bytes: {data}");
+                for key in ["text", "source", "class"] {
+                    assert!(data[key].is_string(), "{line}: no {key}: {data}");
+                }
+                for (key, value) in data.as_object().unwrap() {
+                    if let Some(text) = value.as_str() {
+                        assert!(!mdkg_api::redact::key_looks_secret(text), "{key}: {text}");
+                        seen.insert(text.to_string());
+                    }
+                }
+            }
+        }
+        // Every constant was carried.
+        for c in NODE_WARNINGS.iter().chain(&OPENCODE_LEVELS).chain(&[
+            "runtime_warning",
+            "harness_error",
+            "harness_log",
+            "unrecognized",
+        ]) {
+            assert!(seen.contains(*c), "{c} never carried: {seen:?}");
+        }
     }
 }

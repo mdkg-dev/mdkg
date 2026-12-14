@@ -398,13 +398,11 @@ impl Store {
         }
         let (seq, _) = crate::log::append(&tx, actor, crate::session::BOOT, vec![], body)?;
         let open: Vec<SessionRow> = {
-            let mut stmt = tx.prepare(
-                "SELECT session_id, open_key, type, flow, task, reports_to, harness, model, \
-                 effort, harness_session, harness_session_reason, cwd, branch, head, state, \
-                 reason, wait_on, turn, created_ms, updated_ms, closed_ms, owner \
-                 FROM sessions WHERE state IN ('starting', 'running') \
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {} FROM sessions WHERE state IN ('starting', 'running') \
                  AND owner IS NOT 'external' ORDER BY session_id",
-            )?;
+                super::session_columns(&tx)?
+            ))?;
             stmt.query_map([], session_row)?
                 .collect::<rusqlite::Result<_>>()?
         };

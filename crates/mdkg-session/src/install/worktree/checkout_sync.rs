@@ -342,12 +342,34 @@ fn main_can_forward(
 
 /// Whether the commit `a` is in the history of `b`.
 pub(super) fn is_ancestor(common: &Path, a: &str, b: &str) -> Result<bool, RunError> {
-    let code = common_read(common, &ancestor_args(a, b))?.0;
-    ancestor_status(Some(code)).ok_or_else(|| {
+    let (answer, code) = ancestry(common, a, b)?;
+    answer.ok_or_else(|| {
         RunError::failure(
             "io.git_failed",
             format!("git can't tell whether {a} is in {b}'s history (exit {code})"),
         )
+    })
+}
+
+fn ancestry(common: &Path, a: &str, b: &str) -> Result<(Option<bool>, i32), RunError> {
+    let code = common_read(common, &ancestor_args(a, b))?.0;
+    Ok((ancestor_status(Some(code)), code))
+}
+
+/// Why `old` cannot fast-forward to `target`, when history blocks it.
+pub(super) fn fast_forward_ancestry_blocker(
+    common: &Path,
+    old: &str,
+    target: &str,
+) -> Result<Option<&'static str>, RunError> {
+    Ok(match ancestry(common, old, target)?.0 {
+        Some(true) => None,
+        Some(false) => Some(match ancestry(common, target, old)?.0 {
+            Some(true) => "ahead",
+            Some(false) => "diverged",
+            None => "ancestry unavailable",
+        }),
+        None => Some("ancestry unavailable"),
     })
 }
 

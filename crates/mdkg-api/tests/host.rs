@@ -1,4 +1,4 @@
-//! A host binary that links only mdkg-api (T3 HOSTENTRY R1): it serves
+//! A host binary that links only mdkg-api: it serves
 //! an MCP tool through the kernel's session ([`mdkg_api::mcp`]) and a hook
 //! through the kernel's built-in rules ([`mdkg_api::hook::builtins`]), each
 //! call run in this process by the host's one dispatcher over the
@@ -361,8 +361,8 @@ fn a_host_reads_the_boot_identity_through_the_api() {
     }
 }
 
-/// A host that links only mdkg-api reads a pid's start time in place
-/// (HOSTSTARTED R1): this process's is the same on each read, a running
+/// A host that links only mdkg-api reads a pid's start time in place.
+/// This process's is the same on each read, a running
 /// child's is its own (started later than this process, so a reader
 /// that answered for the caller would read the same and fail),
 /// and once the child is reaped its pid names no process. No read
@@ -411,8 +411,8 @@ fn a_host_reads_a_pids_start_time_through_the_api() {
     );
 }
 
-/// A host that links only mdkg-api reads a pid's parent in place
-/// (KPARENT R1, R2): this process's is the one the OS gives it, a running
+/// A host that links only mdkg-api reads a pid's parent in place.
+/// This process's is the one the OS gives it, a running
 /// child's is this process, and once the child is reaped its pid is
 /// refused as gone, never answered with a guessed parent. No read starts
 /// a process.

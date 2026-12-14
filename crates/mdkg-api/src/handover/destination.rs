@@ -189,18 +189,22 @@ impl Destination {
         fs::read_to_string(&path).map_err(|e| read_error(&path, e))
     }
 
-    fn read_store(&self, call: &Call) -> Result<Option<Store>, GraphError> {
+    /// Runs `read` on this repository's coordinator, read-only: an idle
+    /// WAL store is read on a locked immutable connection and gains no
+    /// `-wal` or `-shm` (B3). `Ok(None)` when there's no store. `read` may
+    /// run more than once on contention.
+    fn read_store<T>(
+        &self,
+        call: &Call,
+        read: impl FnMut(&mut Store) -> Result<T, GraphError>,
+    ) -> Result<Option<T>, GraphError> {
         let path = call.graph()?.store()?;
         crate::store::unreachable_store(path)?;
-        Store::open_read_only(path).map_err(crate::store::store_error)
+        call.read_store_at(path, None, read)
     }
 
-    fn role(
-        &self,
-        store: Option<&Store>,
-        now: u64,
-    ) -> Result<Option<(String, String)>, GraphError> {
-        let Some(store) = store else { return Ok(None) };
+    /// The live `role:orchestrator` lease's holder and id.
+    fn role(store: &Store, now: u64) -> Result<Option<(String, String)>, GraphError> {
         let state = store.coordinator().map_err(crate::store::store_error)?;
         Ok(state
             .leases()
@@ -237,7 +241,6 @@ impl Destination {
             return Ok(row.result.role_lease.clone());
         }
         let actor = call.actor().ok_or_else(|| invalid("sender missing"))?;
-        let store = self.read_store(call)?;
         let repo = Repo::open(
             &self.checkout,
             call.inputs.git_config_files.as_deref(),
@@ -245,7 +248,7 @@ impl Destination {
         )?;
         let to = To::Mailboxes(vec![recipient.to_owned()]);
         let agents = mail::sending::recipient_agents(&repo, &to)?;
-        if let Some(store) = &store {
+        let read = self.read_store(call, |store| {
             mail::check_recipients(
                 &to,
                 actor,
@@ -254,25 +257,38 @@ impl Destination {
                 &repo.committed_config()?,
                 call.now_ms(),
             )?;
-        } else if let Some(agents) = &agents
-            && mail::unknown_recipient(&repo.committed_config()?)? == mail::UnknownRecipient::Refuse
-            && !agents.defined.contains(recipient)
-            && !agents.reports_to.contains(recipient)
-        {
-            return Err(invalid(
-                "unknown recipient in repository without mail history",
-            ));
-        }
-        let role = self.role(store.as_ref(), call.now_ms())?;
+            Self::role(store, call.now_ms())
+        })?;
+        let role = match read {
+            Some(role) => role,
+            None => {
+                if let Some(agents) = &agents
+                    && mail::unknown_recipient(&repo.committed_config()?)?
+                        == mail::UnknownRecipient::Refuse
+                    && !agents.defined.contains(recipient)
+                    && !agents.reports_to.contains(recipient)
+                {
+                    return Err(invalid(
+                        "unknown recipient in repository without mail history",
+                    ));
+                }
+                None
+            }
+        };
         if roleless {
             if role.is_some() {
                 return Err(invalid(
                     "roleless handover requires a vacant orchestrator role",
                 ));
             }
+            // The authority check reads only the graph (definitions and
+            // turns); a store open here is refused rather than kept as a
+            // handle, which on an idle store would create its side files.
             let open = || {
-                self.read_store(call)?
-                    .ok_or_else(|| invalid("no coordinator store"))
+                Err(GraphError::usage(
+                    Code::StoreReadOnly,
+                    "a roleless handover's authority check reads only the graph",
+                ))
             };
             let inputs = crate::entries::ops::inputs(call, &open);
             let env = crate::entries::env::RepoEnv::preview(&repo, &inputs)?;
@@ -381,21 +397,24 @@ impl Destination {
     }
 
     pub fn delivery_exists(&self, call: &Call, to: &str, row: &Row) -> Result<bool, GraphError> {
-        let Some(mut store) = self.read_store(call)? else {
+        let found = self.read_store(call, |store| {
+            let message = match store.message(&row.mail_key, call.now_ms()) {
+                Err(mdkg_coord_sqlite::mail::MailError::UnknownMessage(_)) => return Ok(None),
+                other => other.map_err(mail::mail_error)?,
+            };
+            let flow = store
+                .message_flow(&row.mail_key)
+                .map_err(mail::ledger_error)?;
+            Ok(Some((message, flow)))
+        })?;
+        let Some((message, flow)) = found.flatten() else {
             return Ok(false);
-        };
-        let message = match store.message(&row.mail_key, call.now_ms()) {
-            Err(mdkg_coord_sqlite::mail::MailError::UnknownMessage(_)) => return Ok(false),
-            other => other.map_err(mail::mail_error)?,
         };
         let checkpoint = row.checkpoint()?;
         let pack = self.read_snapshot(checkpoint)?;
         let parts = serde_json::json!([{"kind": "text", "text": pack}]);
         let (_, digest, _) =
             mdkg_coord_sqlite::mail::body_digest(&parts).map_err(|e| invalid(e.to_string()))?;
-        let flow = store
-            .message_flow(&row.mail_key)
-            .map_err(mail::ledger_error)?;
         if Some(message.sender.as_str()) != call.actor()
             || message.kind != "handoff"
             || message.to() != [to]
@@ -438,7 +457,9 @@ impl Destination {
 
     pub fn release(&self, parent: &Call, lease: &str) -> Result<String, GraphError> {
         self.with_call(parent, Access::Write, |call| {
-            let active = self.role(self.read_store(call)?.as_ref(), call.now_ms())?;
+            let active = self
+                .read_store(call, |store| Self::role(store, call.now_ms()))?
+                .flatten();
             if !active
                 .is_some_and(|(owner, id)| Some(owner.as_str()) == call.actor() && id == lease)
             {

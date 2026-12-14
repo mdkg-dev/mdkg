@@ -10,11 +10,12 @@ use super::opening::{
     evidence, findings_since, open, ref_paths, second_finding, supersede, superseded_ids,
 };
 use super::reqs::{
-    check_req_graph, req_change, req_change_as, residual, residual_walk, unmet_verdict_head,
+    check_req_graph, check_review_terms, req_change, req_change_as, residual, residual_walk,
+    unmet_verdict_head,
 };
 use super::rounds::{
-    check_delegation, complete_round, keep_delegation, node_rounds, repeated_ruling, rounds_in,
-    with_delegation,
+    check_delegation, check_reopen_scope, complete_round, keep_delegation, node_rounds,
+    repeated_ruling, rounds_in, with_delegation,
 };
 use super::rows::{
     Step, bad_transition, load, load_all, op_node, plain, stamp, transition, update,
@@ -23,9 +24,11 @@ use super::rules::{
     Rule, check_allowed, check_text, class_on, find, node_of, reviewed_here, target,
 };
 use super::withdraw::{repair_withdraw, withdrawn_error};
-use super::{Applied, Change, Class, EntryError, Env, Kind, New, Override, ReqState, Verdict};
+use super::{
+    Applied, Change, Class, Entry, EntryError, Env, Kind, New, Override, ReqState, Verdict,
+};
 use crate::ledger::NodeLink;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 
 /// Whether a round with `base` opened now on `node` is anchored, and how this function classifies its anchor:
@@ -135,7 +138,7 @@ fn apply_classed_in(
         }
         None => c,
     };
-    // Person ops are refused inside a turn (decided 2026-10-29): a turn's
+    // Person ops are refused inside a turn: a turn's
     // agent can't act as a person through the CLI or MCP.
     if c.class == Class::Person && c.turn.is_none() && env.in_turn(c.actor)? {
         return Err(EntryError::NotAllowed {
@@ -341,8 +344,8 @@ fn apply_classed_in(
                 return Err(bad_transition(&e, name));
             }
             check_allowed(c.class, Rule::Verify, name)?;
-            // A verified finding takes one more verify, a re-verify (decided
-            // 2026-10-29), recorded as op `reverify`.
+            // A verified finding takes one more verify, a re-verify, recorded
+            // as op `reverify`.
             let op_name = match e.state.as_str() {
                 "fixed" => name,
                 "verified" => "reverify",
@@ -387,14 +390,24 @@ fn apply_classed_in(
                 // or waived one is settled. A requirement has no fix
                 // record, so its fix commits are named here, at least
                 // one.
+                let node = node_of(entry, c, env)?;
+                check_req_graph(&e, &env.node_folder(&node)?, c)?;
+                let digest = env.requirement_digest(&node, &e.id)?;
+                if digest.as_deref().is_none_or(str::is_empty)
+                    || e.requirement_digest() != digest.as_deref()
+                {
+                    return Err(EntryError::StaleRequirement {
+                        entry: e.path(),
+                        state: e.state.clone(),
+                        op: "attest",
+                    });
+                }
                 if e.state != "unmet" {
                     return Err(bad_transition(&e, name));
                 }
                 if commits.is_empty() {
                     return Err(EntryError::BadOp("commits".into()));
                 }
-                let node = node_of(entry, c, env)?;
-                check_req_graph(&e, &env.node_folder(&node)?, c)?;
                 // Only commits after the review's verdict answer it: none
                 // the head it was judged unmet at already holds.
                 let verdict = unmet_verdict_head(tx, &e)?;
@@ -493,6 +506,7 @@ fn apply_classed_in(
                         at.as_deref()
                             .ok_or_else(|| EntryError::BadOp("at".into()))?,
                     )?;
+                    check_reopen_scope(tx, &e, Some(&at), c, env)?;
                     let fix = e.fix_sha().unwrap_or_default().to_string();
                     if fix.is_empty() || !env.contains(&fix, &at)? {
                         return Err(EntryError::FixAfterRange {
@@ -520,6 +534,7 @@ fn apply_classed_in(
                         at.as_deref()
                             .ok_or_else(|| EntryError::BadOp("at".into()))?,
                     )?;
+                    check_reopen_scope(tx, &e, Some(&at), c, env)?;
                     let (declared, fixers) = fix_record(tx, &e)?;
                     // A commit no longer in the object store is in no
                     // history here.
@@ -540,11 +555,11 @@ fn apply_classed_in(
                     if text.as_deref().is_none_or(|t| t.trim().is_empty()) {
                         return Err(EntryError::BadOp("text".into()));
                     }
-                    // Only a reviewer the node's latest round names (or a
-                    // role reviewer whose lease it holds), never a fixer,
-                    // a coordinator or a person: a verification is
-                    // withdrawn only by a fresh review (root on review
-                    // 1's F2).
+                    // Only a reviewer a round at the node's latest head
+                    // names (or a role reviewer whose lease it holds), never
+                    // a fixer, a coordinator or a person: a verification is
+                    // withdrawn only by a fresh review. Overlapping lanes
+                    // open a round each at one head, so any of them names.
                     let not_allowed = || EntryError::NotAllowed {
                         class: c.class,
                         op: name.into(),
@@ -555,15 +570,20 @@ fn apply_classed_in(
                     // At that round's head, the replacement head a review
                     // read, never an older round's.
                     let entries = load_all(tx, &e.node.uuid)?;
-                    let Some(latest) = rounds_in(&entries, false).pop().filter(|r| r.head == at)
-                    else {
+                    let rounds = rounds_in(&entries, false);
+                    if rounds.last().is_none_or(|r| r.head != at) {
                         return Err(EntryError::BadOp("at".into()));
-                    };
-                    let named = entries
+                    }
+                    let named: Vec<String> = rounds
                         .iter()
-                        .find(|r| r.kind == Kind::Review && r.id == latest.id)
-                        .map(|r| r.reviewers())
-                        .unwrap_or_default();
+                        .filter(|r| r.head == at)
+                        .filter_map(|r| {
+                            entries
+                                .iter()
+                                .find(|x| x.kind == Kind::Review && x.id == r.id)
+                        })
+                        .flat_map(Entry::reviewers)
+                        .collect();
                     if !named
                         .iter()
                         .any(|r| r == c.actor || (r.starts_with("role:") && env.holds(c.actor, r)))
@@ -579,6 +599,8 @@ fn apply_classed_in(
                     changed.push(transition(tx, &mut e, "reopened", step, c)?);
                 }
                 "disputed" => {
+                    let at = at.as_deref().and_then(|sha| env.commit(sha).ok());
+                    check_reopen_scope(tx, &e, at.as_deref(), c, env)?;
                     changed.push(transition(
                         tx,
                         &mut e,
@@ -1049,6 +1071,7 @@ fn apply_classed_in(
                 message: Some(message),
                 ..*c
             };
+            check_review_terms(&e, req, name, env)?;
             req_change(
                 tx,
                 &node,
@@ -1082,13 +1105,17 @@ fn apply_classed_in(
             // A round that isn't closed, names this reviewer directly, and
             // reviewed exactly `at`: the assignment a `review_request` with
             // `--node` and `--range` records.
-            let assigned = load_all(tx, &node.uuid)?.iter().any(|e| {
-                e.kind == Kind::Review
-                    && e.state != "closed"
-                    && e.reviewers().iter().any(|r| r == c.actor)
-                    && e.range().is_some_and(|(_, head)| head == at)
-            });
-            if !assigned {
+            let rounds = load_all(tx, &node.uuid)?;
+            let mut assigned = rounds
+                .iter()
+                .filter(|e| {
+                    e.kind == Kind::Review
+                        && e.state != "closed"
+                        && e.reviewers().iter().any(|r| r == c.actor)
+                        && e.range().is_some_and(|(_, head)| head == at)
+                })
+                .peekable();
+            if assigned.peek().is_none() {
                 return Err(EntryError::NotAllowed {
                     class: c.class,
                     op: "review.verdict (no open review round on this node names you at that head)"
@@ -1098,42 +1125,8 @@ fn apply_classed_in(
             // Given where that head is checked out, never from a stale
             // checkout that read other code.
             reviewed_here(c, env, || format!("{}#{req}", node.id), &at)?;
-            // A retry changes nothing: the requirement is still in that
-            // state, and this reviewer's own latest event on it is this
-            // verdict, at this head, with this text. Any other verdict (a
-            // second reviewer's, or one at a later head or with a new
-            // reason) is recorded, even when the state stays the same.
-            if let Some(e) = load(tx, &node.uuid, req)? {
-                let retry = e.state == state.as_str()
-                    && tx
-                        .query_row(
-                            "SELECT op, to_state, sha, note FROM entry_events
-                              WHERE node_uuid = ?1 AND entry_id = ?2 AND actor = ?3
-                              ORDER BY seq DESC LIMIT 1",
-                            params![node.uuid, req, c.actor],
-                            |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, Option<String>>(2)?,
-                                    r.get::<_, Option<String>>(3)?,
-                                ))
-                            },
-                        )
-                        .optional()?
-                        .is_some_and(|(op, to, sha, note)| {
-                            op == "req"
-                                && to == state.as_str()
-                                && sha.as_deref() == Some(at.as_str())
-                                && note == *text
-                        });
-                if retry {
-                    return Ok(Applied {
-                        changed,
-                        existing: None,
-                        unverified: Vec::new(),
-                    });
-                }
+            for round in assigned {
+                check_review_terms(round, req, name, env)?;
             }
             req_change_as(
                 tx,
@@ -1163,6 +1156,41 @@ fn apply_classed_in(
             check_allowed(c.class, rule, &format!("req {}", state.as_str()))?;
             let node = target(c, env)?;
             let at = at.as_deref().map(|s| env.commit(s)).transpose()?;
+            if c.class == Class::Reviewer {
+                // Only rounds that pinned terms constrain a plain verdict.
+                // Closed rounds still identify assigned heads, but a new
+                // review at the same head can judge revised terms.
+                let mut assigned = false;
+                let mut matched = false;
+                for round in load_all(tx, &node.uuid)?.iter().filter(|e| {
+                    e.kind == Kind::Review
+                        && !e.is_withdrawn()
+                        && e.data.contains_key("requirement_digests")
+                        && e.reviewers().iter().any(|r| r == c.actor)
+                }) {
+                    assigned = true;
+                    if round
+                        .range()
+                        .is_some_and(|(_, head)| at.as_ref() == Some(&head))
+                    {
+                        matched = true;
+                        if round.state != "closed" {
+                            check_review_terms(round, req, name, env)?;
+                        }
+                    }
+                }
+                if assigned && !matched {
+                    let op = if at.is_none() {
+                        "req (an assigned reviewer must name the round's head with --at <sha>)"
+                    } else {
+                        "req (no review round on this node names you at that head)"
+                    };
+                    return Err(EntryError::NotAllowed {
+                        class: c.class,
+                        op: op.into(),
+                    });
+                }
+            }
             req_change(
                 tx,
                 &node,

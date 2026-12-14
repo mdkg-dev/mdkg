@@ -1,4 +1,4 @@
-# `mdkg serve`: the local API (0.7.9)
+# `mdkg serve`: the local API (0.7.10)
 
 `mdkg serve` exposes mdkg operations and server-sent events over HTTP/1.1
 for programs on the same machine. It listens on a Unix socket and can
@@ -18,7 +18,7 @@ envelope once it listens (the socket, the graph, its `capabilities`),
 then JSON log lines on stderr.
 
 - **Ref mode serves the checkout top's graph.** With `mdkg.graph.ref` set,
-  serve reads the checkout top's graph from the ref. In 0.7.9, `--root`
+  serve reads the checkout top's graph from the ref. In 0.7.10, `--root`
   naming a nested graph is refused with `api.unsupported`. Serve uses the
   checkout top when `--root` is omitted. If serve can't determine the
   checkout top, it refuses with `api.unsupported`, or `io.git_failed`
@@ -30,10 +30,11 @@ then JSON log lines on stderr.
   `starting`, `absent` or `unreadable`.
 - **SIGTERM or SIGINT stops it gracefully.** Once any turn grace (below)
   ends, a long poll (`:wait`) under way is answered `api.draining` (503)
-  at once; other requests under way get up to 10 s to finish; an open
-  event stream gets a last `mdkg.stream.error` frame (`api.draining`)
-  and closes; then the socket and `serve.json` are removed and the lock
-  released. While an agent turn runs on the
+  at once and `GET /v1/agents` answers it at the next cancellation check.
+  Other requests under way get up to 10 s to finish. An open event stream
+  gets a last `mdkg.stream.error` frame (`api.draining`) and closes.
+  Serve then removes the socket and `serve.json` and releases the lock.
+  While an agent turn runs on the
   repository, serve keeps serving for up to `serve.drain_grace_s`
   (default 120 s) first; a second signal ends that wait. It exits 0 after
   a clean stop, and non-zero after a failed start or when the 10 s limit
@@ -177,13 +178,17 @@ calls: a decision comes only from your human's channel, as for MCP.
     envelope's `ok` can be true while a result there failed, so read
     them. A name the operation doesn't take is
     refused with the list of those it does.
-  - **`Mdkg-Actor`** is required: the actor, as `--as` gives it.
+  - **`Mdkg-Actor`** names the HTTP caller and is required. Only the current
+    coordinator acting as itself or a named person may abandon a session.
+    Both must use the Unix socket outside agent turns. Loopback cannot
+    check caller ancestry. Keep loopback disabled if local processes
+    with access to it cannot be trusted to name themselves correctly.
   - **Not served:** operator, host and decision operations, a decision
     post, a ledger `decide` or `residual`, a turn's or a role's lease;
-    streams other than `/v1/events`. On loopback, a `human:` actor's
-    ledger writes (`entry` operations, `done --residual`) and its mail
-    (`msg send`) are refused too: make them over the socket or with the
-    CLI.
+    streams other than `/v1/events`. Loopback also refuses session
+    abandonment for every actor and a `human:` actor's ledger writes
+    (`entry` operations, `done --residual`) and mail (`msg send`).
+    Use the socket or the CLI outside turns.
 - **HTTP status**, from the CLI's exit code; read `ok` and the
   diagnostic codes, not the status:
 
@@ -199,7 +204,7 @@ calls: a decision comes only from your human's channel, as for MCP.
   | `api.unsupported`, and an unknown route or method (clients re-read `capabilities` on it) | 501 |
   | a `HEAD` request whose head parses, answered before routing, with no body (one over the head limits is 413 first) | 405 |
   | `api.draining`, a busy store | 503 |
-  | `api.actor_not_allowed` from serve's turn check (see "Agents in a turn don't use serve"), or for a `human:` actor's ledger write or mail on loopback (the kernel's refusal, which serve answers 403); `api.origin_refused` | 403 |
+  | `api.actor_not_allowed` from serve's turn check (see "Agents in a turn don't use serve"), or for a `human:` actor's ledger write, mail or session abandonment on loopback, or `api.origin_refused` | 403 |
   | any other `api.actor_not_allowed` (the kernel's other actor refusals, such as an agent's read of mail waiting for another graph) | the status of its error kind, such as 400 for a usage error |
   | `api.unauthenticated` (loopback token) | 401 |
   | `api.too_large` (body or head over serve's limits) | 413 |
@@ -254,13 +259,20 @@ calls: a decision comes only from your human's channel, as for MCP.
   as a disconnect. A request that arrives after serve last looked, just
   before the answer, is buffered and runs as any pipelined request: don't
   send on a connection while its long poll waits.
+- `GET /v1/agents` checks for a disconnect while gathering status.
+  Shutting down the sending half of the socket during the read counts as
+  a disconnect and can return `api.draining` (503).
 - `GET /v1/events` streams events as server-sent events. Each `data:`
   line is exactly the line `mdkg msg watch --json` prints for the event;
   a durable event's `id:` is its cursor. Resume with
   `?after=<the last id you saw>` (`after=start` replays from the first
   record); `Last-Event-ID` is never read. The filters are `types`, `channel`
   (repeatable), `mailbox` and `agent`, as in `msg watch`. Unknown query
-  parameter names return 400.
+  parameter names return 400. `Mdkg-Actor` is required, as for the
+  operations; without it, or with a blank one, the stream is refused 400
+  `usage.invalid_arguments`. It names who reads, not what: without
+  `mailbox` or `agent` the stream is the whole graph's, as `msg watch`'s
+  is.
 - Operations honour their own idempotency keys, including `msg send --id`,
   claims and `new --request-id` (`request_id` in the request body, for
   format 0.7 graphs).
@@ -280,15 +292,15 @@ The machine-local file can only tighten: `listen` from it is ignored, and
 a limit applies only where it's lower. `drain_grace_s` is 0 to 3600; 0
 still gives requests under way their 10 s.
 
-## Not yet shipped in 0.7.9
+## Not yet shipped in 0.7.10
 
 - TCP beyond loopback, TLS, signed requests, machine enrolment, person
   keys for signed requests, and the remote CLI (`mdkg remote`, `mdkg person`).
-  In 0.7.9, `mdkg machine show` reports harness sign-in status and
+  In 0.7.10, `mdkg machine show` reports harness sign-in status and
   `mdkg machine join` routes a checkout to an owning store over a
   configured command transport (checking hub attestation when `--peer`
   names an already-enrolled peer), while machine enrolment commands
   remain unbuilt and refuse with `api.unsupported`.
 - A request table for idempotency keys on every write.
 - HTTP turn output streams (`/v1/agents/{name}/turns/{turn_id}/output`).
-  In 0.7.9, the CLI command is `mdkg agents logs`.
+  In 0.7.10, the CLI command is `mdkg agents logs`.

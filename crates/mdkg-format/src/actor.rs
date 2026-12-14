@@ -151,12 +151,14 @@ pub fn check_mailbox(m: &str) -> Result<(), ActorError> {
 
 /// Refuses an actor named like a human, a role, a turn, mdkg or another
 /// graph's actor (in any case): a role is read only by holding its lease,
-/// nobody acts as a human, and `graph:*` names an actor elsewhere.
+/// only specific operations allow a human actor, and `graph:*` names an actor
+/// elsewhere.
 pub fn check_actor(actor: &str) -> Result<(), ActorError> {
     if has_person_prefix(actor) {
         return Err(ActorError::new(
             Code::MsgHumanActor,
-            "this command can't run as a human:* mailbox",
+            "this command can't run as a human:* mailbox. Outside agent turns a named \
+             human can abandon a session with `session transition`. The hint covers messaging",
             "an agent acts as itself, and a human's answer goes in a `decision` it sends; \
              a human may only ack, read (`msg inbox|wait|thread`), leave a channel and send mail (`msg send`, outside agent turns)",
         ));

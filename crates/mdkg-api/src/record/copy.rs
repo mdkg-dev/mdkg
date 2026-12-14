@@ -308,7 +308,7 @@ fn plain_parts(graph_path: &str) -> Result<Vec<&str>, GraphError> {
 }
 
 /// A checkout node file's held folder and name: the write path's guard
-/// first (no linked folder on the way, RC1 audit SEC3), then each folder
+/// first (no linked folder on the way), then each folder
 /// opened relative to the last from the graph root, never through a link,
 /// so the file read for the preimage is the one replaced.
 fn node_dir(repo: &Repo, graph_path: &str) -> Result<(Dir, String), GraphError> {
@@ -326,7 +326,7 @@ fn node_dir(repo: &Repo, graph_path: &str) -> Result<(Dir, String), GraphError> 
 /// opened relative to the last. With `create` (`node edit`), a missing
 /// `--dir` inside the checkout is made; `node save` never makes one. A
 /// copy folder that is the node's own folder, under `--dir` or the
-/// default, is refused (S10 F3: a save removes its copy).
+/// default, is refused because a save removes its copy.
 fn copy_dir(
     repo: &Repo,
     (dir, create): (Option<&Path>, bool),
@@ -1097,7 +1097,7 @@ fn save_node(
                 // In ref mode the checkout, not the graph cache under. git
                 // (e2e N1). `--dir` stays as given: an edit record keeps the
                 // folder as typed, so a save retried with the same `--dir`
-                // finds the copy (review of e1045284).
+                // finds the copy.
                 word(
                     &if repo.mode.is_some() {
                         &repo.top
@@ -1901,9 +1901,8 @@ mod tests {
         fs::remove_dir_all(&tmp).ok();
     }
 
-    /// A replaced node file keeps its permissions; a new file is private,
-    /// and so is a copy written over a read-only one (review of 695d25ad
-    /// F3: the copy stays writable, as before).
+    /// A replaced node file keeps its permissions. A new file is private,
+    /// and a copy replacing a read-only copy is private and writable.
     #[test]
     fn a_replaced_file_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -2141,7 +2140,7 @@ mod tests {
         assert_eq!(c.active_leases(&repo, "tester"), 0);
     }
 
-    /// Review of 695d25ad F2: a save that crashed after its rename (the
+    /// A save that crashed after its rename (the
     /// node holds the edit, the copy and record are still there) is
     /// finished by its retry, which writes nothing, removes the copy and
     /// record, and ends the lease `node edit` took.
@@ -2569,7 +2568,7 @@ mod tests {
         fs::remove_dir_all(&outside).ok();
     }
 
-    /// S10 F1's ruling: an existing folder outside the checkout keeps
+    /// An existing folder outside the checkout keeps
     /// working for edit and save, as before.
     #[test]
     fn an_existing_dir_outside_the_checkout_still_works() {

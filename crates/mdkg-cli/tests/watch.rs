@@ -2195,7 +2195,7 @@ fn a_watch_stops_promptly_while_rings_keep_coming() {
 
 /// A watch whose open passes over a saved replay state (one in another
 /// replay format) says so on stderr before it waits, even when its filter
-/// selects nothing yet (KM2b slice 3 V5 F1).
+/// selects nothing yet.
 #[test]
 fn an_idle_watch_notes_a_passed_over_replay_state_before_it_waits() {
     let case = case("03-list-then-watch");

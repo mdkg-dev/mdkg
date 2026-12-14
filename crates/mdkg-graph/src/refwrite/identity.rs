@@ -10,8 +10,7 @@ use super::{Error, RefWriter, Result, git_error, invalid, text};
 /// process's folder: git moves to the worktree's top before it reads
 /// config, and stays put outside a worktree. The folder's own worktree,
 /// discovered with no pins: a pin (`MDKG_TRUSTED_WORKTREE`) names the
-/// worktree mdkg writes, which needn't be the one the user runs in
-/// (review of a5a90190).
+/// worktree mdkg writes, which needn't be the one the user runs in.
 fn relative_global_base() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
     mdkg_git::checked_worktree_with_trust(&cwd, &mdkg_git::WorktreeTrust::default())

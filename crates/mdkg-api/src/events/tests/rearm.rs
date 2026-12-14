@@ -182,7 +182,7 @@ fn lock_after_arm(
     locked
 }
 
-/// R6 F8: a writer that takes the store's lock after a named watch's
+/// A writer that takes the store's lock after a named watch's
 /// preflight and arm, before its reader opens, and holds it past a read's
 /// own wait (5 s): the re-arm waits for it and resumes after its kept
 /// position, with no gap and nothing twice.
@@ -208,7 +208,7 @@ fn a_named_watch_whose_reader_meets_a_held_lock_after_arming_resumes_after_its_k
     assert_eq!(drained(&mut sub), ["m2", "m3"]);
 }
 
-/// R6 F14: a writer that takes the store's lock after a named watch arms
+/// A writer that takes the store's lock after a named watch arms
 /// and lets go only once the call is cancelled, inside its reader's first
 /// wait: the re-arm answers `api.draining`, not ready, and the next one
 /// resumes after its kept position.

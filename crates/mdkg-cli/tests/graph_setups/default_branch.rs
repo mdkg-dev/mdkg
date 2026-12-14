@@ -361,8 +361,14 @@ fn a_legacy_graph_checkout_still_settles_work_and_detaches_for_ref_mode() {
     ok(&s, &graph, &["claim", id]);
     ok(&s, &graph, &["done", id]);
     ok(&s, &top, &["graph", "sync-checkout"]);
-    let tip = s.git(&["rev-parse", LEGACY]);
+    let before = s.git(&["rev-parse", LEGACY]);
     ok(&s, &top, &["install", "--setup", "local"]);
+    let tip = s.git(&["rev-parse", LEGACY]);
+    assert_eq!(s.git(&["rev-parse", &format!("{tip}^")]), before);
+    assert_eq!(
+        s.git(&["diff", "--name-only", &before, &tip]),
+        ".mdkg/README.md"
+    );
     assert_graph(&s, &top, LEGACY, &tip);
     assert_eq!(s.git_in(&graph, &["rev-parse", "HEAD"]), tip);
     assert_eq!(

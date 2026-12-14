@@ -148,7 +148,7 @@ fn read_tracked(dir: &Path) -> Option<Outcome> {
     }
 }
 
-/// An intent-to-add entry, as git answers it (CHANGES-A R2): `plain` with
+/// An intent-to-add entry, as git answers it: `plain` with
 /// `ita.md` written and the index `git add -N ita.md` left
 /// (fixtures/intent-to-add.index, captured once from Git 2.50.1). The
 /// entry is unstaged, never staged; the index's other entries' stat data

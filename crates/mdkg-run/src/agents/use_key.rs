@@ -122,8 +122,7 @@ fn writable(call: &Call) -> Result<(), GraphError> {
     .with_hint("run it on a graph opened for writes"))
 }
 
-/// The user's choice, never an agent's (review of 6b4ee963; orchestrator,
-/// 2026-10-29, for person-class actions): refused for an agent's actor
+/// The user's choice for person-class actions: refused for an agent's actor
 /// (`caller`, one the config defines or with saved state in `dir`), under
 /// a live turn of this repository anywhere in the call's caller's process
 /// chain (its MCP server included), which `env -i` can't hide, as the git

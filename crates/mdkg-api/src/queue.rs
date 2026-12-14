@@ -24,7 +24,7 @@
 
 use mdkg_coord_sqlite::queue::{
     AgentWork, ClaimSpec, DueFilter, DueState, EnqueueSpec, Filter, ItemRow, ItemState,
-    LOWEST_PRIORITY, MAX_CLAIM, MAX_LIST, Moved, QueueError, Writer,
+    LOWEST_PRIORITY, Listing, MAX_CLAIM, MAX_LIST, Moved, QueueError, Writer,
 };
 use mdkg_coord_sqlite::{Store, StoreError};
 use mdkg_format::Code;
@@ -575,14 +575,19 @@ pub(crate) fn cancel(call: &Call, req: &EndRequest) -> Report<MovedData> {
 
 /// `queue.list`: the items the filters select.
 pub(crate) fn list(call: &Call, req: &ListRequest) -> Report<ListData> {
-    list_with_store(call, req, || call.open_read_only_store())
+    list_with_store(call, req, |list| call.with_read_only_store(list))
 }
 
-/// The same pending-work projection for a caller supplying its read handle.
+/// One read of the queue's listing on a store, for [`list_with_store`].
+pub(crate) type ListOn<'a> = dyn FnMut(&mut Store) -> Result<Listing, GraphError> + 'a;
+
+/// The same pending-work projection for a caller supplying its read: `read`
+/// runs the listing on the store it reads, or gives `None` when there's
+/// no store.
 pub(crate) fn list_with_store(
     call: &Call,
     req: &ListRequest,
-    open: impl FnOnce() -> Result<Option<Store>, GraphError>,
+    read: impl FnOnce(&mut ListOn<'_>) -> Result<Option<Listing>, GraphError>,
 ) -> Report<ListData> {
     let ran = (|| {
         let filter = Filter {
@@ -600,15 +605,15 @@ pub(crate) fn list_with_store(
             subject: req.subject.as_deref().map(|s| s.trim().to_string()),
             limit: bounded("limit", req.limit, DEFAULT_LIST, MAX_LIST)?,
         };
-        let Some(store) = open()? else {
+        let now = call.now_ms();
+        let Some(listing) =
+            read(&mut |store: &mut Store| store.queue_list(&filter, now).map_err(queue_error))?
+        else {
             return Ok(ListData {
                 items: Vec::new(),
                 truncated: false,
             });
         };
-        let listing = store
-            .queue_list(&filter, call.now_ms())
-            .map_err(queue_error)?;
         Ok(ListData {
             items: listing.items.into_iter().map(Into::into).collect(),
             truncated: listing.truncated,
@@ -622,10 +627,10 @@ pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<ShowData> {
     let ran = (|| {
         let id = req.item.trim();
         let missing = || queue_error(QueueError::NotFound(id.to_string()));
-        let store = call.open_read_only_store()?.ok_or_else(missing)?;
-        let item = store
-            .queue_show(id, call.now_ms())
-            .map_err(store_error)?
+        let now = call.now_ms();
+        let item = call
+            .with_read_only_store(|store| store.queue_show(id, now).map_err(store_error))?
+            .flatten()
             .ok_or_else(missing)?;
         Ok(ShowData { item: item.into() })
     })();
@@ -635,15 +640,18 @@ pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<ShowData> {
 /// `queue.summary`: each agent's claimable and in-flight work.
 pub(crate) fn summary(call: &Call, req: &SummaryRequest) -> Report<SummaryData> {
     let ran = (|| {
-        let Some(store) = call.open_read_only_store()? else {
+        let now = call.now_ms();
+        let Some(summary) = call.with_read_only_store(|store| {
+            store
+                .queue_summary(req.agent.as_deref(), now)
+                .map_err(store_error)
+        })?
+        else {
             return Ok(SummaryData {
                 agents: Vec::new(),
                 revision: 0,
             });
         };
-        let summary = store
-            .queue_summary(req.agent.as_deref(), call.now_ms())
-            .map_err(store_error)?;
         Ok(SummaryData {
             agents: summary.agents.into_iter().map(Into::into).collect(),
             revision: summary.revision,
@@ -686,24 +694,13 @@ pub(crate) fn due(call: &Call, req: &DueRequest) -> Report<DueData> {
             after_ms,
             until_ms,
         };
-        let graph = call.graph()?;
-        let path = graph.store()?;
-        crate::store::unreachable_store(path)?;
-        let store = match call.take_snapshot(path) {
-            Some(store) => store,
-            None => Store::open_read_only(path)
-                .map_err(|e| crate::kernel::store_error(e, call.root()))?,
-        };
-        let Some(store) = store else {
-            return Ok(DueData {
-                deadline_ms: None,
-                due_now: false,
-                item: None,
-            });
-        };
-        let found = store
-            .queue_earliest_due(&filter, call.now_ms())
-            .map_err(queue_error)?;
+        let found = call
+            .with_read_only_store(|store| {
+                store
+                    .queue_earliest_due(&filter, call.now_ms())
+                    .map_err(queue_error)
+            })?
+            .flatten();
         Ok(match found {
             Some(earliest) => DueData {
                 deadline_ms: Some(earliest.deadline_ms),

@@ -4,7 +4,7 @@
 //! `coordination.close.blocking_severity` ([`Env::blocking_severity`])
 //! defaults to `major` and can also include `minor`, or `minor` and
 //! `info`. Findings with `blocker`, `major`, unset severity, or a word
-//! outside the four (which ranks as `major`, RC3) always meet the
+//! outside the four (which ranks as `major`) always meet the
 //! threshold.
 //!
 //! [`Env::blocking_severity`]: super::Env::blocking_severity
@@ -49,7 +49,7 @@ mod tests {
     use super::*;
 
     /// Blocker, major, unset severity and any other word (ranked as
-    /// major, RC3 R5) meet the default threshold; minor and info don't.
+    /// major) meet the default threshold; minor and info don't.
     #[test]
     fn the_default_blocks_blocker_major_unset_and_unknown_words() {
         for (severity, blocked) in [
@@ -71,7 +71,7 @@ mod tests {
 
     /// A configured severity only adds to what blocks: every value the
     /// setting takes still blocks a blocker, a major, an unset severity
-    /// (review 1 F2) and a word outside the ranked four (RC3 R5).
+    /// and a word outside the ranked four.
     /// `blocker`, which would drop major, isn't a value.
     #[test]
     fn a_configured_severity_only_adds_to_what_blocks() {
@@ -96,7 +96,7 @@ mod tests {
         }
     }
 
-    /// RC3 R5, R6 and N4: the four words keep their ranks, no severity (and
+    /// The four words keep their ranks, no severity (and
     /// an empty one an older ledger might hold) is major's 3, and every
     /// other word, in any case, ranks as major, so it blocks at the
     /// default and at every value the setting takes; a minor blocks only

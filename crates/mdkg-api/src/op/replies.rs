@@ -1,5 +1,5 @@
 //! Every reply the CLI prints from decoded data, and every request it
-//! builds itself, survives a JSON round trip (P2CLI-MAIN R2a): the CLI
+//! builds itself, survives a JSON round trip: the CLI
 //! runs each operation through `Call::run`, gets the reply as JSON, and
 //! decodes it back into the operation's data type to print its text; a
 //! request the CLI builds is encoded to the body `Call::run` decodes.

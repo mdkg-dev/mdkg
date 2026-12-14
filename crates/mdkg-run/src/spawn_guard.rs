@@ -49,8 +49,7 @@ impl Default for Limits {
     /// Counting a CLI child's own children (about five per call), a
     /// turn's start spawns about 200 processes in 3 to 5 seconds, and a
     /// receiver's one-second cycle bursts to about 110 a second (220 at
-    /// worst); a loop storm spawns about 450 a second, without end
-    /// (DECISION, 2026-11-11).
+    /// worst); a loop storm spawns about 450 a second, without end.
     fn default() -> Self {
         Self {
             per_second: 300,

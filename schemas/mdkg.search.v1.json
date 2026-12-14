@@ -65,6 +65,17 @@
           "items": {
             "$ref": "#/$defs/PointerRead"
           }
+        },
+        "index": {
+          "description": "The derived index a read-only search read: the saved index as it\nstands (`stale` when it is behind the graph, with the graph tip it\nwas last synced at), or one built in memory for the search. Absent\nfor a search that isn't read-only, which syncs the saved index or\nbuilds a current one in memory, so its hits match the text their\nreceipts describe.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IndexRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -248,7 +259,7 @@
           ]
         },
         "pointer_read": {
-          "description": "A pointer node's read, as `pack` gives it in `data.sources`.",
+          "description": "A pointer node's read, as `pack` gives it in `data.sources`. A\nread-only search of a stale saved index (`data.index.stale`) may\nhave matched older text than this read.",
           "anyOf": [
             {
               "$ref": "#/$defs/PointerRead"
@@ -548,6 +559,46 @@
         }
       ]
     },
+    "IndexRead": {
+      "description": "The derived index a read-only read used, the receipt of its answer:\nthe saved file as it stands, which may be behind the graph, or one\nbuilt in memory from the graph as read now.",
+      "type": "object",
+      "properties": {
+        "read": {
+          "description": "`saved`: the saved index file, read as it stands, never synced;\n`memory`: an index built in memory for this read from the graph as\nread now, current and kept nowhere.",
+          "$ref": "#/$defs/IndexReadKind"
+        },
+        "stale": {
+          "description": "The saved index is behind the graph (a `store.read_only` warning\nsays by how many nodes), so a hit may have matched older text than\nits receipt describes, and the answer may miss or misrank nodes.\nNever true for `memory`.",
+          "type": "boolean"
+        },
+        "built_at": {
+          "description": "The graph tip (the checkout's `HEAD` commit) the saved index was\nlast synced at, as that sync recorded it. Always given when\n`stale`: a saved index behind the graph that holds no recorded tip\nstill matching its rows (its last sync was an earlier build's, or\nhad no commit to name) isn't read, and the search builds one in\nmemory instead. Absent for `memory`, and for a current saved index\nthat holds no such tip.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "read",
+        "stale"
+      ]
+    },
+    "IndexReadKind": {
+      "description": "Which derived index a read-only read used: the saved file or memory.",
+      "oneOf": [
+        {
+          "description": "The saved index file, as it stands.",
+          "type": "string",
+          "const": "saved"
+        },
+        {
+          "description": "An index built in memory for this read.",
+          "type": "string",
+          "const": "memory"
+        }
+      ]
+    },
     "DiagnosticOut": {
       "type": "object",
       "properties": {
@@ -728,6 +779,9 @@
         "goal.none_active",
         "goal.not_goal",
         "goal.ledger_unreadable",
+        "goal.scope_empty",
+        "goal.scope_blocked",
+        "goal.landed_not_closed",
         "edge.missing_target",
         "edge.prev_next_asymmetric",
         "edge.cycle",
@@ -775,6 +829,7 @@
         "coord.store_too_new",
         "coord.store_upgrade_needed",
         "coord.store_weak_sync",
+        "coord.store_not_local",
         "coord.authority_failed",
         "coord.authority_remote",
         "coord.authority_note",
@@ -826,6 +881,7 @@
         "entry.bad_transition",
         "entry.not_allowed",
         "entry.fix_after_range",
+        "entry.reopen_out_of_scope",
         "entry.not_covered",
         "entry.range_mismatch",
         "entry.range_not_ancestor",
@@ -860,6 +916,8 @@
         "run.cwd_outside",
         "run.harness_orphaned",
         "install.unmergeable",
+        "install.undo_concurrent_change",
+        "install.undo_names_unverified",
         "install.unsupported_layout",
         "install.legacy_projections",
         "init.exists",
@@ -1079,6 +1137,8 @@
         "session.bad_reason",
         "session.key_reused",
         "session.task_busy",
+        "session.abandon_conflict",
+        "session.state_mismatch",
         "session.turn_mismatch",
         "session.ended",
         "session.lease_wait",

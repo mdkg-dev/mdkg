@@ -505,9 +505,9 @@ fn a_room_post_gets_its_reply_direct_to_its_sender() {
 
 #[test]
 fn a_note_replying_to_someone_elses_request_cant_take_the_agents_reply() {
-    // (audit, 2026-10-22) mallory's note joins alice's request's
+    // Mallory's note joins alice's request's
     // conversation with --reply-to; the findings still go to alice.
-    // Since audit-core only someone in the conversation can: alice copies
+    // Only someone in the conversation can: alice copies
     // mallory in.
     let (_dir, repo, lane) = repo();
     let sent = ok(
@@ -546,7 +546,7 @@ fn a_note_replying_to_someone_elses_request_cant_take_the_agents_reply() {
             ],
         )
     };
-    // Someone outside it is refused outright (audit-core).
+    // Someone outside it is refused outright.
     let (code, out) = note("eve");
     assert_ne!(code, 0, "{out}");
     assert_eq!(
@@ -1882,7 +1882,7 @@ fn install_and_run_name_the_binary_by_its_bare_name_on_path_else_as_invoked() {
     );
 }
 
-/// Round 6: install writes its lease record just after its claim, but its
+/// Install writes its lease record just after its claim, but its
 /// marker before; a turn refused in between is still told install holds it.
 #[test]
 fn a_turn_refused_before_installs_record_is_written_still_says_why() {
@@ -2974,7 +2974,7 @@ fn a_workers_node_changes_stay_uncommitted_with_or_without_a_lease() {
 
 #[test]
 fn install_and_undo_wait_for_an_agents_turn_in_the_worktree() {
-    // audit, 2026-10-22: a running agent could swap a folder install
+    // A running agent could swap a folder install
     // writes in.
     let (_dir, repo, lane) = repo();
     let run = repo.join(".git/mdkg/run");
@@ -3051,7 +3051,7 @@ fn a_turn_that_starts_while_install_holds_it_is_refused_and_says_why() {
     );
     assert_ne!(code, 0, "{out}");
     assert_eq!(out["diagnostics"][0]["code"], "coord.lease_held", "{out}");
-    // The coordinator names no holder since audit-core: the hint says it.
+    // The coordinator names no holder, and the hint says so.
     assert!(
         out["diagnostics"][0]["hint"]
             .as_str()
@@ -3620,7 +3620,7 @@ fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
             assert!(wake["bound"].as_u64().is_some_and(|n| n >= 1), "{wake}");
         }
         if mode == "poll" && other.is_none() {
-            // Review 1, F3: a supervisor that polls holds no socket, and
+            // A supervisor that polls holds no socket, and
             // status says none waits on the folder rather than that the
             // doorbell works.
             let status = ok(&root, "launcher", &["agents", "status"]);

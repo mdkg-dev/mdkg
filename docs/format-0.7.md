@@ -1293,10 +1293,13 @@ accepted `dec` or a type that isn't knowledge gets none.
   pointer node's hit (section 8.5). In a read that writes the derived
   index, the receipt, the pack's text and the index's source text come
   from one read of the target; a read that keeps the index as saved
-  (section 8.5) can match older text than its receipt describes. Reading
+  (section 8.5) can match older text than its receipt describes, and
+  its `data.index` says so. Reading
   changes nothing in the checkout. A writable read, `show` included, may
-  keep the target in the shared source cache; a `--read-only` read, or
-  one at a graph ref's tip, keeps nothing there. A v1 reader takes a source row with no
+  keep the target in the shared source cache. A `--read-only` read keeps
+  nothing there. On an uncached graph ref, a regular `search` can cache
+  a pinned local source only when it reads that source through a pointer
+  node that resolves. A v1 reader takes a source row with no
   receipt fields, as an earlier producer wrote it.
 - **What's left out.** In the concise profile only the seed's text is
   included; the others keep their label. A seed cut to fit the budget keeps
@@ -1317,13 +1320,23 @@ it. A hit on a node with source keys, whatever matched, carries
 (section 8.4), so it never reads as the graph's own text; a hit on any
 other node has neither. A search that writes the derived index matches
 the text from the same read its receipt describes. A `--read-only`
-search uses the saved index as it stands when it can: when that index is
-behind the graph, a `store.read_only` warning says so, and a hit's
-receipt describes the target as read now, which can differ from the text
-that matched. When no saved index can be used that way (none yet,
-another schema's, one a process has open, or one written while it was
-read), the search builds a current index in memory for that read, which
-matches the receipt's read and keeps nothing. A pointer
+search uses the saved index as it stands when it can, and says so in
+`data.index` (`read: "saved"`): when that index is behind the graph,
+`stale` is true and a `store.read_only` warning says by how many nodes,
+and a hit's receipt describes the target as read now, which can differ
+from the text that matched. `built_at` names the graph tip (the
+checkout's `HEAD` commit) the saved index was last synced at, which each sync that writes the index records
+with a digest of the rows it left, from the same `HEAD` before and after
+the sync's read of the graph (a checkout that moves in between records
+none); it's absent when the index holds no recorded tip that still
+matches its rows. When no saved index can be used that way (none yet,
+another schema's, one a process has open, one written while it was
+read, or one behind the graph that holds no such tip, as an index last
+synced by an earlier build does), the search builds a current index in
+memory for that read, which matches the receipt's read and keeps
+nothing, and `data.index` is `read: "memory"`. In ref mode the graph
+cache keeps no saved index, so a read-only search there always reads
+one in memory. A search that writes the index gives no `data.index`. A pointer
 hit past `--limit` keeps its receipt in `data.omitted_pointer_reads`. Over
 MCP these results stay text only, the untrusted-data notice first: the tag
 and the receipt are in the envelope's JSON there.
@@ -1531,7 +1544,11 @@ Any record's body MAY also carry `traceparent`: the W3C Trace Context
 `traceparent` of the command that wrote it (`--traceparent`, else
 `$TRACEPARENT`; a long-running `serve`, `agents up` supervisor or
 `msg watch` takes only the flag). The tool calls of `mcp` carry its
-trace; the requests `serve` runs never carry the server's. A record whose
+trace; the requests `serve` runs never carry the server's. A call that
+names its own trace carries that one, for that call alone: an MCP tool
+call's `_meta.traceparent`, an HTTP request's `traceparent` header, or a
+`serve --stdio` request line's `traceparent`; an invalid one names none,
+and the call carries what it would without it. A record whose
 kind names its own trace keeps that one. A value that isn't a valid
 `traceparent` is refused as a flag and ignored as a variable, so the key
 is never malformed. It is an ordinary body key: hashed with the rest, and

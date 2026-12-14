@@ -192,7 +192,8 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
     }
     // A listing that fails (a conflict's merge lost behind a shallow
     // boundary, say) is shown, never read as none.
-    let open = match sync::conflicts(&graph.common, tip(graph).as_deref()) {
+    let local_tip = tip(graph);
+    let open = match sync::conflicts(&graph.common, local_tip.as_deref()) {
         Ok(open) => open,
         Err(e) => {
             return Some(row(
@@ -214,12 +215,22 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
             )),
         ));
     }
-    if state.accepted.is_none() && tip(graph).is_some() {
-        // Approved, and nothing pushed or pulled yet.
+    // Approval records the destination, independent of sync history: only
+    // a finished sync (`last_ok`) is one. A sync that finds no remote graph
+    // and pushes none (pull-only, or not allowed to push) finishes without
+    // accepting a tip.
+    let history = if state.last_ok.is_none() {
+        Some("this clone has no recorded sync yet")
+    } else if state.accepted.is_none() {
+        Some("the last sync found no graph on the remote")
+    } else {
+        None
+    };
+    if let Some(history) = history {
         return Some(row(
             Level::Warning,
             format!(
-                "{} ({}), approved; not synced yet, so the local graph isn't on the remote",
+                "{} ({}), approved; {history}",
                 remote.name, remote.remote_ref
             ),
             Some(format!(
@@ -227,7 +238,7 @@ pub fn remote_row(top: &Path, graph: &GraphRef) -> Option<Row> {
             )),
         ));
     }
-    if let (Some(t), Some(a)) = (tip(graph), &state.accepted) {
+    if let (Some(t), Some(a)) = (local_tip, &state.accepted) {
         // In process where the history reads answer; git counts only for
         // a layout they leave to it (grafts, a shallow clone, reftable).
         let count = |range: &str| {

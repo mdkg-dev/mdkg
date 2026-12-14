@@ -117,6 +117,32 @@ pub(super) fn require_enabled(
     check_selection(&index(&repo)?, None)
 }
 
+/// The guard's script classification for an indexed file or a committed
+/// export source. Only extensionless files need the shebang probe.
+pub fn is_script(path: &Path, shebang: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+    Ok(match path.extension() {
+        Some(ext) => matches!(
+            ext.to_str(),
+            Some(
+                "sh" | "bash"
+                    | "zsh"
+                    | "fish"
+                    | "py"
+                    | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "ts"
+                    | "rb"
+                    | "pl"
+                    | "lua"
+                    | "ps1"
+                    | "command"
+            )
+        ),
+        None => shebang()?,
+    })
+}
+
 pub(super) fn check(
     top: &Path,
     baseline_path: &str,
@@ -139,29 +165,8 @@ pub(super) fn check(
     let mut tracked = BTreeSet::new();
     for file in &files {
         let path = &file.path;
-        let script = match path.extension() {
-            Some(ext) => matches!(
-                ext.to_str(),
-                Some(
-                    "sh" | "bash"
-                        | "zsh"
-                        | "fish"
-                        | "py"
-                        | "js"
-                        | "mjs"
-                        | "cjs"
-                        | "ts"
-                        | "rb"
-                        | "pl"
-                        | "lua"
-                        | "ps1"
-                        | "command"
-                )
-            ),
-            None => file
-                .starts_with(b"#!")
-                .map_err(|error| unreadable(&display(path), error.kind()))?,
-        };
+        let script = is_script(path, || file.starts_with(b"#!"))
+            .map_err(|error| unreadable(&display(path), error.kind()))?;
         if script && tracked.insert(path.as_path()) {
             let folder = path
                 .parent()

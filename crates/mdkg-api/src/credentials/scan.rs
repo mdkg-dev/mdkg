@@ -105,7 +105,7 @@ fn scan_diff(
         cmd.arg(":/");
     }
     // The path's own bytes, so a name that isn't UTF-8 is excluded as
-    // itself, never as a lossy look-alike (review of cc6e651a).
+    // itself, never as a lossy look-alike.
     for raw in &big {
         let mut spec = std::ffi::OsString::from(":(top,exclude,literal)");
         spec.push(std::ffi::OsStr::from_bytes(raw));
@@ -247,24 +247,50 @@ pub fn scan_commit(dir: &Path, stages: &crate::hook::event::Stages) -> Result<Sc
     if scanned.finding.is_some() || (!stages.all && stages.paths.is_empty()) {
         return Ok(scanned);
     }
+    // Ask Git for the active index too: a hook may inherit a partial index.
     let top = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", "--show-toplevel"])
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-path",
+            "index",
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
         .ok_or_else(|| ScanError("can't find the worktree's top".into()))?;
+    let locations: Vec<_> = top
+        .stdout
+        .strip_suffix(b"\n")
+        .unwrap_or(&top.stdout)
+        .split(|b| *b == b'\n')
+        .map(|p| Path::new(std::ffi::OsStr::from_bytes(p)))
+        .collect();
+    let [top, source] = locations.as_slice() else {
+        return Err(ScanError("ambiguous worktree or index path".into()));
+    };
+    if !top.is_absolute() || !source.is_absolute() {
+        return Err(ScanError("relative worktree or index path".into()));
+    }
+    let index = mdkg_git::DiffIndex::copy_from(source)
+        .map_err(|e| ScanError(format!("can't copy the index for inspection: {e}")))?;
     let git = |args: &[&str]| {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(dir).args(args);
+        cmd.arg("-C")
+            .arg(dir)
+            .env("GIT_INDEX_FILE", index.path())
+            .args(mdkg_git::DiffIndex::OPTIONS)
+            .args(args);
         cmd
     };
     let paths: &[String] = if stages.all { &[] } else { &stages.paths };
-    let worktree = scan_diff(git, &["diff"], paths, Some(&top), "")?;
+    let worktree = scan_diff(git, &["diff"], paths, Some(top), "")?;
+    drop(index);
     scanned.skipped.extend(worktree.skipped);
     scanned.finding = worktree.finding;
     if scanned.finding.is_some() || stages.paths.is_empty() {
@@ -963,6 +989,45 @@ mod tests {
                 .0
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn scan_commit_preserves_index_after_touch() {
+        use crate::hook::event::Stages;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!("mdkg-scan-{}", uuid::Uuid::now_v7()));
+        let _scratch = Scratch(dir.clone());
+        crate::test_git::init(&dir, "main");
+        git(&dir, &["config", "diff.autoRefreshIndex", "true"]);
+        let file = std::fs::File::create(dir.join("asset.bin")).expect("asset");
+        file.set_len(BLOB_MAX + 1).expect("oversized asset");
+        git(&dir, &["add", "asset.bin"]);
+        git(&dir, &["commit", "-qm", "initial"]);
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .expect("touch tracked file");
+        let index = dir.join(".git/index");
+        let before = std::fs::read(&index).expect("index");
+        let cases = [
+            Stages {
+                all: true,
+                ..Stages::default()
+            },
+            Stages {
+                paths: vec!["asset.bin".into()],
+                ..Stages::default()
+            },
+        ];
+        for stages in &cases {
+            assert_eq!(scan_commit(&dir, stages), Ok(Scanned::default()));
+            assert_eq!(std::fs::read(&index).expect("index"), before);
+        }
+        file.set_len(BLOB_MAX + 2).expect("edit asset");
+        for stages in &cases {
+            let scanned = scan_commit(&dir, stages).expect("scan");
+            assert_eq!(scanned.skipped, ["asset.bin"]);
+            assert_eq!(std::fs::read(&index).expect("index"), before);
+        }
     }
 
     #[test]

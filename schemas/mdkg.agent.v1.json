@@ -177,7 +177,8 @@
       "enum": [
         "claude",
         "codex",
-        "opencode"
+        "opencode",
+        "agy"
       ]
     },
     "Role": {

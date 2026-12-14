@@ -133,7 +133,7 @@ impl ProjectionSource {
 }
 
 /// What conversion or adoption in ref mode should do with `.mdkg/README.md` on
-/// the graph ref: replace an unchanged stock guide (when creating the ref),
+/// the graph ref: replace an unchanged stock checkout guide,
 /// note a stock ref guide written for a different setup, flag a customized
 /// guide for review, or leave it as-is.
 pub(super) enum ReadmeUpdate {
@@ -154,6 +154,10 @@ impl ReadmeUpdate {
 
 pub(super) fn read_blob_text(top: &Path, rev: &str, path: &str) -> Option<String> {
     let mut objects = mdkg_git::ObjectReader::open(top).ok()?;
+    blob_text(&mut objects, rev, path)
+}
+
+fn blob_text(objects: &mut mdkg_git::ObjectReader, rev: &str, path: &str) -> Option<String> {
     let spec = format!("{rev}:{path}");
     let (info, bytes) = objects.contents(&spec, 1 << 20).ok()??;
     if info.kind != "blob" {
@@ -162,19 +166,49 @@ pub(super) fn read_blob_text(top: &Path, rev: &str, path: &str) -> Option<String
     String::from_utf8(bytes).ok()
 }
 
+/// Whether `rev` holds the shipped workflow skill, under SKILL.md or the
+/// legacy SKILLS.md the skill reader still takes. An object store it
+/// can't read counts as holding it, which keeps the full ref guide, the
+/// choice before the skill was checked.
+fn has_workflow_skill(objects: &mut mdkg_git::ObjectReader, rev: &str) -> bool {
+    let canonical = crate::init::WORKFLOW_PATH;
+    let legacy = canonical.replace("/SKILL.md", "/SKILLS.md");
+    [canonical, legacy.as_str()].into_iter().any(|path| {
+        match objects.info(&format!("{rev}:{path}")) {
+            Ok(found) => found.is_some_and(|info| info.kind == "blob"),
+            Err(_) => true,
+        }
+    })
+}
+
 pub(super) fn classify_readme(top: &Path, rev: &str, setup: Setup) -> ReadmeUpdate {
-    let Some(text) = read_blob_text(top, rev, crate::init::README_PATH) else {
+    let Ok(mut objects) = mdkg_git::ObjectReader::open(top) else {
+        return ReadmeUpdate::Keep;
+    };
+    let Some(text) = blob_text(&mut objects, rev, crate::init::README_PATH) else {
+        if matches!(
+            objects.info(&format!("{rev}:{}", crate::init::README_PATH)),
+            Ok(Some(_))
+        ) {
+            return ReadmeUpdate::Customized;
+        }
         return ReadmeUpdate::Keep;
     };
     let normalized = text.replace("\r\n", "\n");
     // A graph-only init's guide becomes the graph-only ref guide, which
-    // still tells how to add the skills it left out.
-    let graph_only = crate::init::is_graph_only_checkout_readme(&normalized);
+    // still tells how to add the skills it left out. Before 0.7.9 both
+    // inits wrote one guide, so the source commit's workflow skill tells
+    // them apart: the full ref guide opens by showing it.
+    let graph_only = crate::init::converts_to_graph_only_ref_guide(&normalized, || {
+        has_workflow_skill(&mut objects, rev)
+    });
     let target = crate::init::ref_readme_for_init(Some(setup), graph_only);
     if normalized == target {
         return ReadmeUpdate::Keep;
     }
-    if crate::init::is_stock_checkout_readme(&normalized) {
+    // The recognizer also accepts CRLF for comparisons. Only the exact
+    // bytes init wrote authorize replacing the file.
+    if text == normalized && crate::init::is_stock_checkout_readme(&text) {
         return ReadmeUpdate::Replace(target);
     }
     if let Some(kind) = crate::init::stock_ref_guide(&normalized) {
@@ -188,6 +222,58 @@ pub(super) fn classify_readme(top: &Path, rev: &str, setup: Setup) -> ReadmeUpda
         return ReadmeUpdate::Keep;
     }
     ReadmeUpdate::Customized
+}
+
+/// A kept or adopted graph keeps its history. Use the classified tip as
+/// the write base so a concurrent edit to the guide refuses the update.
+pub(super) fn refresh(
+    top: &Path,
+    name: &str,
+    tip: &str,
+    guide: String,
+    lock: &mdkg_graph::refwrite::GraphLock,
+) -> Result<(), GraphError> {
+    use crate::leases::graph::{from_ref, from_write};
+    use mdkg_graph::refwrite::{Change, LockMode, Request};
+
+    let graph = mdkg_graph::graphref::resolve(top)
+        .map_err(from_ref)?
+        .filter(|graph| graph.name == name)
+        .ok_or_else(|| refused("graph.write_stale", "the graph ref changed during install"))?;
+    let writer = graph.writer(top, LockMode::Local).map_err(from_ref)?;
+    let request = Request {
+        id: format!("install-{}", uuid::Uuid::now_v7()),
+        base: Some(writer.snapshot_at(tip).map_err(from_write)?),
+        changes: vec![Change::Put {
+            path: crate::init::README_PATH.into(),
+            bytes: guide.into_bytes(),
+        }],
+        message: "refresh the ref-mode guide".into(),
+        trailers: Vec::new(),
+    };
+    let prepared = writer.prepare(lock, &request).map_err(from_write)?;
+    let updated = writer.publish(lock, &prepared).map_err(from_write)?;
+    writer.unpin(lock, &prepared).map_err(from_write)?;
+
+    // Keep a clean managed view at the tip for doctor and checkout rollback.
+    if let Some(view) = super::primary_slot(top)
+        && super::checkout::admin_name(&graph.common, &view).is_some()
+        && matches!(mdkg_git::symbolic_ref(&view, "HEAD"), Ok(None))
+        && super::commit_of(&view, "HEAD").as_deref() == Some(tip)
+        && !super::has_edits(&view)
+    {
+        super::git_ok(
+            &view,
+            &[
+                "checkout",
+                "-q",
+                "--no-overwrite-ignore",
+                "--detach",
+                &updated.commit,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether `commit` on the graph ref differs from `HEAD` under `paths` solely
@@ -218,9 +304,10 @@ pub(super) fn stock_readme_diff_matches(
 pub(super) fn readme_note(
     src: &Source,
     update: &ReadmeUpdate,
-    existing_is_none: bool,
     name: &str,
     setup: Setup,
+    show_setup_notes: bool,
+    dry_run: bool,
 ) -> Option<String> {
     let target_desc = match src {
         Source::Adopt { from, .. } => format!("adopted {from}"),
@@ -228,17 +315,17 @@ pub(super) fn readme_note(
         Source::Create(_) | Source::Init => name.to_owned(),
     };
     match (src, update) {
-        (Source::Create(_), ReadmeUpdate::Replace(_)) => Some(format!(
+        (_, ReadmeUpdate::Replace(_)) if dry_run => Some(format!(
+            "would attempt to update {} on {name} to the ref-mode guide ({})",
+            crate::init::README_PATH,
+            setup.name()
+        )),
+        (_, ReadmeUpdate::Replace(_)) => Some(format!(
             "{} on {name} updated to the ref-mode guide ({})",
             crate::init::README_PATH,
             setup.name()
         )),
-        (Source::Keep(_) | Source::Adopt { .. }, ReadmeUpdate::Replace(_)) => Some(format!(
-            "{} on {target_desc} still holds the checkout-mode guide; review it for ref mode \
-             (`{BIN} install` refreshes mirrors instead of `{BIN} skills sync`, and there is no \
-             `.worktrees/graph` checkout)",
-            crate::init::README_PATH
-        )),
+        (Source::Keep(_), _) if !show_setup_notes => None,
         (
             Source::Keep(_) | Source::Adopt { .. },
             ReadmeUpdate::SetupMismatch {
@@ -261,20 +348,18 @@ pub(super) fn readme_note(
                 crate::init::README_PATH
             )
         }),
-        (Source::Create(_), ReadmeUpdate::Customized) if existing_is_none => Some(format!(
+        (Source::Create(_), ReadmeUpdate::Customized) => Some(format!(
             "{} was customized, so conversion kept it on {name}; review it for ref mode \
              (`{BIN} install` refreshes mirrors instead of `{BIN} skills sync`, and there is no \
              `.worktrees/graph` checkout)",
             crate::init::README_PATH
         )),
-        (Source::Keep(_) | Source::Adopt { .. }, ReadmeUpdate::Customized) if existing_is_none => {
-            Some(format!(
-                "{} on {target_desc} is customized; review it for ref mode (`{BIN} install` \
-                 refreshes mirrors instead of `{BIN} skills sync`, and there is no \
-                 `.worktrees/graph` checkout)",
-                crate::init::README_PATH
-            ))
-        }
+        (Source::Keep(_) | Source::Adopt { .. }, ReadmeUpdate::Customized) => Some(format!(
+            "{} on {target_desc} is customized; review it for ref mode (`{BIN} install` \
+             refreshes mirrors instead of `{BIN} skills sync`, and there is no \
+             `.worktrees/graph` checkout)",
+            crate::init::README_PATH
+        )),
         _ => None,
     }
 }

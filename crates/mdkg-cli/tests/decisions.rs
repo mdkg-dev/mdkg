@@ -1235,7 +1235,7 @@ fn a_machine_local_grant_is_ignored_and_a_local_revocation_applies() {
 }
 
 /// A decision replaces nothing: `--supersedes` and `--slot` belong to
-/// other mail (review of 6d472ba1), and nothing is sent.
+/// other mail, and nothing is sent.
 #[test]
 fn decision_mail_takes_no_supersedes_or_slot() {
     let f = Fixture::new();

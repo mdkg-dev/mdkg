@@ -1509,7 +1509,7 @@ fn in_process_with(
 }
 
 /// One `tools/call` of `tool` on an MCP server started in `s`'s
-/// repository as `actor`: the CLI envelope it answers, or what the server
+/// repository as `actor`: its CLI envelope or RPC error, or what the server
 /// printed when it refused to start (an actor no MCP server runs as).
 fn over_mcp(s: &Scratch, actor: &str, tool: &str, arguments: Value) -> Result<Value, String> {
     use std::io::{BufRead as _, BufReader, Write as _};
@@ -1557,6 +1557,9 @@ fn over_mcp(s: &Scratch, actor: &str, tool: &str, arguments: Value) -> Result<Va
     let Some(reply) = reply else {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     };
+    if reply.get("error").is_some() {
+        return Ok(reply);
+    }
     let text = reply["result"]["content"]
         .as_array()
         .and_then(|c| c.last())
@@ -1704,15 +1707,18 @@ fn a_refused_set_is_refused_the_same_on_every_interface() {
                 report.diagnostics[0].message, cli["diagnostics"][0]["message"],
                 "{actor} {key}"
             );
-            // An MCP server never runs as a person or a reserved actor: it
-            // refuses to start with the same code. One that runs answers
-            // the call's refusal.
+            // A person's MCP server only offers session_transition.
+            // Reserved actors still fail at startup.
             match over_mcp(
                 &s,
                 actor,
                 "config_set",
                 serde_json::json!({ "key": key, "value": value }),
             ) {
+                Ok(mcp) if actor == "human:peer" => {
+                    assert_eq!(mcp["error"]["code"], -32602, "{mcp}");
+                    assert_eq!(mcp["error"]["message"], "unknown tool", "{mcp}");
+                }
                 Ok(mcp) => {
                     assert_eq!(mcp["ok"], false, "{mcp}");
                     assert_eq!(mcp["diagnostics"][0]["code"], want, "{actor} {key}: {mcp}");

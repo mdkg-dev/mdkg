@@ -1257,7 +1257,7 @@ fn a_checkout_cant_make_the_coordinator_run_its_programs() {
     assert_ne!(code, 0, "{out}");
 }
 
-/// Round 4 of the git chain: a FIFO planted in one worktree's git folder
+/// A FIFO planted in one worktree's git folder
 /// can't stall or fail another worktree's commands.
 #[test]
 fn one_worktree_cant_stall_another() {

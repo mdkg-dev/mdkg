@@ -5,8 +5,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::{policy::Policy, state};
-use mdkg_session::RunError;
 use mdkg_session::orchestration::agent::{Definition, SCHEMA, bad, check_name, valid_follow};
+use mdkg_session::{AgentHarness, RunError};
 
 /// Validation shared by every execution path, including saved agents.
 pub fn check_execution(config: &Value, name: &str) -> Result<(), RunError> {
@@ -103,7 +103,11 @@ pub fn parse(name: &str, value: Value) -> Result<Definition, RunError> {
     if definition.cwd.is_some() && definition.worktree == Some(true) {
         return Err(bad(format!("agent {name}: use cwd or worktree, not both")));
     }
-    state::check_configured_effort(definition.harness, definition.effort.as_deref()).map_err(
+    // A hosted harness (its host launches it, never this launcher) has no
+    // adapter here: its effort is checked as a remote definition's is, and
+    // its native sandbox and approvals values are its host's to check.
+    let launched = definition.harness.and_then(AgentHarness::launched);
+    state::check_configured_effort(launched, definition.effort.as_deref()).map_err(
         |mut error| {
             error.message = format!("agent {name}: {}", error.message);
             error
@@ -111,9 +115,9 @@ pub fn parse(name: &str, value: Value) -> Result<Definition, RunError> {
     )?;
     mdkg_session::state::check_reports_to(name, &definition.reports_to)?;
     check_wake_kinds(name, definition.wake_kinds.as_deref())?;
-    if let (Some(harness), Some(role)) = (definition.harness, definition.role) {
+    if let (Some(_), Some(role)) = (definition.harness, definition.role) {
         state::check_native(
-            harness,
+            launched,
             role,
             &definition.mode,
             definition.sandbox.as_deref(),
@@ -180,8 +184,10 @@ fn check_inline(name: &str, entry: &Value) -> Result<(), RunError> {
 /// The launcher's read of one committed definition, as the kernel's
 /// fail-closed readers take it (`mdkg_api::Options::launcher_read`): a
 /// definition file's whole definition ([`parse`]), or a legacy
-/// inline entry (`inline`) by its execution rules, refused when this
-/// launcher can't run it; and the goal node it names, if any.
+/// inline entry (`inline`) by its execution rules, refused when it's
+/// invalid; and the goal node it names, if any. A definition naming a
+/// hosted harness (agy) reads as valid here: only launching it is
+/// refused ([`crate::watch::hosted`]).
 pub fn launcher_read(
     name: &str,
     value: &Value,
@@ -985,5 +991,94 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A host's shipped reviewer template for agy, which that host launches.
+    fn reviewer_agy() -> Value {
+        json!({
+            "schema": SCHEMA, "harness": "agy", "role": "reviewer",
+            "model": "gemini-4-neon-high", "effort": "high",
+            "instructions": "Reviewer in this room.",
+            "reports_to": "orchestrator", "mode": "auto"
+        })
+    }
+
+    #[test]
+    fn an_agy_definition_parses_and_round_trips_as_written() {
+        let template = reviewer_agy();
+        let parsed = parse("r-neon-1", template.clone()).expect("agy reviewer");
+        assert_eq!(
+            parsed.harness,
+            Some(AgentHarness::Hosted(mdkg_session::HostedHarness::Agy))
+        );
+        assert_eq!(parsed.harness.and_then(AgentHarness::launched), None);
+        assert_eq!(
+            launcher_check("r-neon-1", template.clone()).unwrap(),
+            template
+        );
+        assert_eq!(launcher_read("r-neon-1", &template, false).unwrap(), None);
+        let mut worker = template.clone();
+        worker["role"] = json!("worker");
+        worker["worktree"] = json!(true);
+        worker["sandbox"] = json!("its-hosts-own-value");
+        assert_eq!(launcher_check("w-neon-1", worker.clone()).unwrap(), worker);
+        // Shared rules still hold: a read-only reviewer, a known effort,
+        // the auto preset.
+        for (field, value) in [
+            ("sandbox", json!("workspace-write")),
+            ("approvals", json!("never")),
+            ("effort", json!("unknown")),
+            ("mode", json!("fast")),
+        ] {
+            let mut bad = template.clone();
+            bad[field] = value;
+            assert!(parse("r-neon-1", bad).is_err(), "{field}");
+        }
+    }
+
+    /// A build that predates a harness reads a definition naming it as an
+    /// unknown variant of its harness type: a typed usage error naming the
+    /// harness, never a panic. This build refuses one it doesn't know the
+    /// same way, and the launcher's own `Harness` (the type the definition
+    /// field had before agy) still refuses agy by that path.
+    #[test]
+    fn a_harness_this_build_doesnt_know_is_a_typed_refusal_naming_it() {
+        let mut unknown = reviewer_agy();
+        unknown["harness"] = json!("neon-next");
+        let e = parse("r-neon-1", unknown.clone()).expect_err("unknown harness");
+        assert_eq!(e.code, "usage.invalid_arguments");
+        assert!(e.message.starts_with("agent r-neon-1: "), "{}", e.message);
+        assert!(
+            e.message.contains("unknown variant `neon-next`"),
+            "{}",
+            e.message
+        );
+        for known in ["`claude`", "`codex`", "`opencode`", "`agy`"] {
+            assert!(e.message.contains(known), "{}", e.message);
+        }
+        let read = launcher_read("r-neon-1", &unknown, false).expect_err("read refuses");
+        assert_eq!(read.diagnostic.code.as_str(), "usage.invalid_arguments");
+        let check = launcher_check("r-neon-1", unknown).expect_err("check refuses");
+        assert_eq!(check.diagnostic.code.as_str(), "usage.invalid_arguments");
+        // The pre-agy field type, as an older build deserializes it.
+        let old =
+            serde_json::from_value::<mdkg_session::Harness>(json!("agy")).expect_err("old build");
+        assert!(old.to_string().contains("unknown variant `agy`"), "{old}");
+    }
+
+    #[test]
+    fn launched_harness_definitions_round_trip_unchanged() {
+        for harness in mdkg_session::Harness::ALL {
+            let definition = json!({
+                "schema": SCHEMA, "harness": harness.as_str(), "role": "worker",
+                "model": "m", "reports_to": "orchestrator", "mode": "auto"
+            });
+            let parsed = parse("lane", definition.clone()).expect("launched harness");
+            assert_eq!(parsed.harness, Some(AgentHarness::Launched(harness)));
+            assert_eq!(
+                launcher_check("lane", definition.clone()).unwrap(),
+                definition
+            );
+        }
     }
 }

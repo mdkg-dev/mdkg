@@ -261,10 +261,10 @@ fn a_newer_store_is_refused_untouched() {
     assert_eq!(std::fs::read(fx.store()).unwrap(), before);
 }
 
-/// DECISION 3, 2026-11-14: one store-error mapping. A read-only open
+/// A read-only open
 /// refuses as the read's own (`store.read_only`, a usage error, exit 1),
 /// with a hint naming the graph's root; a writable open of the same store
-/// keeps DECISION 6's code. Both sides, so neither drifts.
+/// reports `coord.store_too_new`.
 #[test]
 fn a_newer_store_is_refused_as_the_read_s_own_only_on_a_read_only_open() {
     let fx = Fixture::new("newer-read");
@@ -429,6 +429,75 @@ fn a_writable_open_recovers_a_current_store_with_a_hot_journal() {
         )
         .unwrap();
     assert_eq!(tables, 0, "the crashed transaction is gone");
+}
+
+/// Leaves a `-wal` holding a frame of a row the store doesn't have, and a
+/// `-shm`, beside the store after it was switched to rollback mode: what a
+/// copy or a partial restore leaves.
+fn stray_sides(store: &Path) {
+    let side = |end: &str| store.with_file_name(format!("coord.sqlite{end}"));
+    let stale = |end: &str| store.with_file_name(format!("stale{end}"));
+    {
+        let writer = rusqlite::Connection::open(store).unwrap();
+        writer
+            .execute("INSERT INTO meta (key, value) VALUES ('stray', 'x')", [])
+            .unwrap();
+        for end in ["-wal", "-shm"] {
+            std::fs::copy(side(end), stale(end)).unwrap();
+        }
+    }
+    let conn = rusqlite::Connection::open(store).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    conn.execute("DELETE FROM meta WHERE key = 'stray'", [])
+        .unwrap();
+    drop(conn);
+    for end in ["-wal", "-shm"] {
+        std::fs::rename(stale(end), side(end)).unwrap();
+    }
+}
+
+/// A `-wal` and `-shm` pair, a lone `-wal` or a lone
+/// `-shm` beside a rollback-mode store refuses the graph's open, writable
+/// or read-only, with `coord.store_failed` and the stray-pair hint (not
+/// crash recovery), as a snapshot open does. It used to open, the check's
+/// refusal swallowed as a damaged store's. The store and its side files
+/// are left byte for byte, with no recovery copy.
+#[test]
+fn a_stray_wal_side_beside_a_rollback_store_refuses_the_graph_open() {
+    let kernel = kernel();
+    for (gone, options) in [
+        (None, OpenOptions::default()),
+        (None, OpenOptions::default().allow_store_upgrade(true)),
+        (None, OpenOptions::default().read_only(true)),
+        (Some("-shm"), OpenOptions::default()),
+        (Some("-wal"), OpenOptions::default()),
+    ] {
+        let fx = Fixture::new("stray-side");
+        fx.store_with("ttl", "1000");
+        stray_sides(&fx.store());
+        if let Some(end) = gone {
+            std::fs::remove_file(fx.store().with_file_name(format!("coord.sqlite{end}"))).unwrap();
+        }
+        let bytes = || {
+            ["", "-wal", "-shm"].map(|end| {
+                std::fs::read(fx.store().with_file_name(format!("coord.sqlite{end}"))).ok()
+            })
+        };
+        let before = bytes();
+        let e = kernel.open(fx.root(), options).unwrap_err();
+        assert_eq!(
+            code(&e),
+            Code::CoordStoreFailed,
+            "{gone:?} {options:?}: {e:?}"
+        );
+        let text = format!("{e:?}");
+        assert!(text.contains("this is not crash recovery"), "{text}");
+        assert_eq!(bytes(), before, "{gone:?} {options:?}: untouched");
+        assert_eq!(recovery_copies(&fx), Vec::<String>::new());
+    }
 }
 
 /// A read-only graph's refusal of a store that needs crash recovery says
@@ -950,7 +1019,7 @@ fn a_typed_session_end_clears_its_harness_session_in_process() {
         let req = TransitionRequest {
             session: session.into(),
             to: "done".into(),
-            reason: Some("abandoned".into()),
+            reason: Some("report".into()),
             clear_harness_session: clear,
             harness_session_reason: reason.map(Into::into),
             ..TransitionRequest::default()

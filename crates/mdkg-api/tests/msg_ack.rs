@@ -917,7 +917,7 @@ fn a_wait_request_omits_done_unless_it_completes() {
     assert_eq!(serde_json::to_value(&done).expect("JSON")["done"], true);
 }
 
-/// Review 1 F1: a cancelled call writes nothing, however long it waited:
+/// A cancelled call writes nothing, however long it waited:
 /// the store checks the cancel under its write lock, before the commit.
 #[test]
 fn a_cancelled_ack_writes_nothing() {
@@ -955,7 +955,7 @@ fn a_cancelled_ack_writes_nothing() {
     assert_eq!(own.failure, None, "{:?}", own.diagnostics);
 }
 
-/// Review 1 F2: a malformed ack is refused before any store is opened: a
+/// A malformed ack is refused before any store is opened: a
 /// newer store is never reached, and an older one isn't upgraded, even
 /// where upgrades are allowed. A well-formed one meets the store's own
 /// version checks in the handler.
@@ -1005,7 +1005,7 @@ fn a_malformed_ack_touches_no_store() {
     );
 }
 
-/// Review 1 F3: a whole-valued JSON double is the whole number it names,
+/// A whole-valued JSON double is the whole number it names,
 /// as MCP's tool arguments took it; a fraction is refused.
 #[test]
 fn through_takes_a_whole_valued_double() {

@@ -31,7 +31,7 @@ fn main_check(root: &Path, env: &CallerEnv) -> Check {
 /// tip, as git objects. Doctor never binds the command to the graph ref,
 /// which could replay an intent or refresh the cache: it stays a read.
 pub(super) struct RefGraph {
-    graph: mdkg_graph::graphref::GraphRef,
+    pub(super) graph: mdkg_graph::graphref::GraphRef,
     pub(super) top: PathBuf,
     pub(super) tip: String,
     graph_id: String,
@@ -319,7 +319,7 @@ fn graph_config(found: &RefGraph) -> Option<mdkg_graph::Config> {
     config::from_snapshot(found.config.clone()).ok()
 }
 
-/// `graph.shape`: graph-only, or the full shape G20 keeps for a personal
+/// `graph.shape`: graph-only, or the full shape allowed for a personal
 /// graph pushed to the code's own remote.
 fn shape_check(found: &RefGraph, env: &CallerEnv) -> Check {
     let Some(cfg) = graph_config(found) else {

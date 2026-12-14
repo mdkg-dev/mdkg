@@ -638,12 +638,11 @@ impl Repo {
             let files = self.graph_git().files_under(&spelled).map_err(git_error)?;
             return Ok(files.iter().any(|f| is_graph_config(f)));
         }
-        // In process, once per folder for a run of checks (the stop audit's;
-        // 1a04 review V2 F18), under the run's budget. In a run, a read the
-        // in-process listing can't finish is the run's refusal, never git
-        // (V3 F18); outside one, git answers it, as before.
+        // In process, once per folder for a run of checks such as the stop
+        // audit, under the run's budget. If the in-process listing can't
+        // finish during a run, the check refuses. Outside a run, git answers.
         // Each folder's answer, an error or refusal included, is read once
-        // a run, and after a refusal nothing more is read (V5 F26).
+        // a run, and after a refusal nothing more is read.
         if let Some(answer) = folder_memo::get(&self.top, &spelled) {
             return answer;
         }
@@ -651,8 +650,8 @@ impl Repo {
         let budget = run.unwrap_or(mdkg_git::Budget::DEFAULT);
         let answer = match folder_listing(&self.top, &spelled, &budget) {
             Ok((listed, left)) => {
-                // The run's next read gets only what this one left
-                // (codex-5 V4 #1), a listing error's read too (V5 F26).
+                // The run's next read gets only what this one left,
+                // even when the listing failed.
                 folder_memo::spent(left);
                 listed
                     .map(|names| names.iter().any(|f| is_graph_config(f)))
@@ -683,9 +682,9 @@ fn is_graph_config(f: &str) -> bool {
 /// process under `budget` with no process started, and what is left of
 /// `budget` after it: the index's paths, the untracked files no rule
 /// ignores, and each nested repository as its folder with a trailing `/`,
-/// as git lists one (codex-5 V4 #2). As that listing (the coordinator's
+/// as git lists one. As that listing (the coordinator's
 /// `files_in`) refuses, so does this: two names in the folder that differ
-/// only in case, a case-only rename staged (V3 F23), or a name that isn't
+/// only in case, a case-only rename staged, or a name that isn't
 /// UTF-8, each the inner error's text. A layout or a limit the in-process
 /// reads don't answer is the outer refusal.
 pub(crate) fn folder_listing(
@@ -885,7 +884,7 @@ pub(crate) mod folder_memo {
 
     /// A folder read the run couldn't finish, and the error it gave: the
     /// first is kept, and every later check in the run gives its error
-    /// without reading (V5 F26).
+    /// without reading.
     pub(super) fn refuse(refused: mdkg_git::Refusal, error: GraphError) {
         RUN.with(|r| {
             if let Some(run) = r.borrow_mut().as_mut() {
@@ -1001,7 +1000,7 @@ impl Repo {
 
     /// The ref both writers and status observe. Resolving it runs no store IO.
     pub fn observation_ref(&self) -> Result<Option<String>, GraphError> {
-        // Ref mode: the graph ref wins (G5). It was checked when bound.
+        // Ref mode: the graph ref wins. It was checked when bound.
         if let Some(mode) = &self.mode {
             return Ok(Some(mode.graph.name.clone()));
         }
@@ -1122,7 +1121,7 @@ impl Repo {
 
     /// A node's lease target, by qid.
     fn node_target(&self, index: &mdkg_graph::Index, qid: &str) -> Result<Target, GraphError> {
-        // One wording for a handle nothing matches (the audit's E2).
+        // One wording for a handle nothing matches.
         let node = index.get(qid).ok_or_else(no_node_matches)?;
         let scope = self.leaf(&node.path)?;
         let node_key = Some(self.node_key(&scope, qid));

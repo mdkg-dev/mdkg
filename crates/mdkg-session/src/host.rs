@@ -40,8 +40,8 @@ pub fn pid_absent(pid: u32) -> bool {
 
 /// A process's start time, `None` when it isn't running, read in place
 /// (libproc on macOS, `/proc` on Linux, [`crate::seam::procs::identity`]).
-/// An error when it can't be read, which never proves a process gone
-/// (review of 08ff0f9): a sandbox that refuses the read, or another
+/// An error when it can't be read, which never proves a process gone:
+/// a sandbox that refuses the read, or another
 /// user's process. No process is started to ask instead.
 pub fn started(pid: u32) -> std::io::Result<Option<String>> {
     use crate::seam::procs::{Lookup, identity};

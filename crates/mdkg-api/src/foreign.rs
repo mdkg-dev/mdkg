@@ -153,6 +153,20 @@ pub fn list(root: &Path, map: Option<&Path>) -> Result<Report<RefsData>, GraphEr
     let (graph, _) = foreign::read_own(root)?;
     let found = foreign::foreign_refs(&graph);
     let mut refs: Vec<ForeignRefRecord> = found.iter().map(|r| record(&graph, r)).collect();
+    let mut diagnostics: Vec<Diagnostic> = mdkg_graph::graph_checks::missing_scope_refs(&graph)
+        .into_iter()
+        .map(|missing| {
+            Diagnostic::warning(
+                Code::GoalScopeRefMissing,
+                shown_path(&format!(
+                    "{} scope_refs references missing node {}",
+                    missing.node, missing.value
+                )),
+            )
+            .at(&missing.path, None)
+            .for_node(&missing.qid)
+        })
+        .collect();
     let mut data = RefsData {
         graph_id: graph.graph_id.map(|g| g.to_string()),
         checked: map.is_some(),
@@ -162,9 +176,10 @@ pub fn list(root: &Path, map: Option<&Path>) -> Result<Report<RefsData>, GraphEr
     };
     let Some(map) = map else {
         data.refs = refs;
-        return Ok(Report::ok(data));
+        let mut report = Report::ok(data);
+        report.diagnostics = diagnostics;
+        return Ok(report);
     };
-    let mut diagnostics = Vec::new();
     // Each named graph once, in the order the refs first name it.
     let mut named: Vec<Uuid7> = Vec::new();
     for r in &found {
@@ -249,7 +264,9 @@ pub fn list(root: &Path, map: Option<&Path>) -> Result<Report<RefsData>, GraphEr
         }
         data.graphs.push(g);
     }
-    let failed = !diagnostics.is_empty();
+    let failed = diagnostics
+        .iter()
+        .any(|d| d.severity == mdkg_format::Severity::Error);
     data.refs = refs;
     let mut report = Report::ok(data);
     report.diagnostics = diagnostics;
@@ -257,4 +274,85 @@ pub fn list(root: &Path, map: Option<&Path>) -> Result<Report<RefsData>, GraphEr
         report.failure = Some(ErrorKind::Validation);
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdkg_format::Severity;
+
+    #[test]
+    fn foreign_list_isolates_dangling_scope_ref_while_validate_stays_strict() {
+        let dir = std::env::temp_dir().join(format!(
+            "mdkg-api-foreign-scope-{}",
+            mdkg_format::Uuid7::now()
+        ));
+        let graph_id = "0192f3a0-0000-7000-8000-0000000000d1";
+        let other_id = "0192f3a0-0000-7000-8000-0000000000d2";
+        let goal_id = "goal-0192f3a4-0000-7000-8000-0000000000d1";
+        let task_id = "task-0192f3a4-0000-7000-8000-0000000000d2";
+        let missing_id = "task-0192f3a4-0000-7000-8000-0000000000d9";
+        let foreign_target = "task-0192f3a4-0000-7000-8000-0000000000e1";
+
+        std::fs::create_dir_all(dir.join(".mdkg/work")).expect("mkdir");
+        std::fs::write(
+            dir.join(".mdkg/config.json"),
+            serde_json::json!({
+                "schema_version": 3,
+                "format_version": "0.7",
+                "graph_id": graph_id,
+                "workspaces": {
+                    "root": { "path": ".", "enabled": true, "mdkg_dir": ".mdkg" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("config");
+        std::fs::write(
+            dir.join(".mdkg/work/task.md"),
+            format!(
+                "---\nid: {task_id}\ntype: task\ntitle: Present task\nstatus: todo\n\
+                 created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n"
+            ),
+        )
+        .expect("task");
+        std::fs::write(
+            dir.join(".mdkg/work/goal.md"),
+            format!(
+                "---\nid: {goal_id}\ntype: goal\ntitle: Goal with dangling scope\nstatus: todo\n\
+                 goal_state: active\ngoal_condition: done\n\
+                 scope_refs: [{task_id}, {missing_id}, mdkg://{other_id}/{foreign_target}]\n\
+                 created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n"
+            ),
+        )
+        .expect("goal");
+        crate::test_git::init(&dir, "main");
+
+        let report = list(&dir, None).expect("foreign::list must not abort on dangling scope_ref");
+        assert!(report.failure.is_none(), "{report:?}");
+        let data = report.data.as_ref().expect("data");
+        assert_eq!(data.graph_id.as_deref(), Some(graph_id));
+        assert_eq!(data.refs.len(), 1);
+        assert_eq!(data.refs[0].target, foreign_target);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, Code::GoalScopeRefMissing);
+        assert_eq!(report.diagnostics[0].severity, Severity::Warning);
+        assert!(report.diagnostics[0].message.contains(missing_id));
+        assert!(report.diagnostics[0].message.contains("missing"));
+
+        // Explicit mdkg_graph::validate stays strict.
+        let config = mdkg_graph::config::load(&dir).expect("config");
+        let receipt = mdkg_graph::validate::validate(&dir, &config).expect("validate runs");
+        assert!(!receipt.ok());
+        assert!(
+            receipt
+                .errors
+                .iter()
+                .any(|d| d.code == Code::GoalScopeRefMissing && d.severity == Severity::Error),
+            "{:?}",
+            receipt.errors
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

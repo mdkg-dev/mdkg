@@ -261,6 +261,21 @@ fn missing_files_are_optional_and_other_read_failures_are_visible() {
 
 #[cfg(feature = "settings-fs")]
 #[test]
+fn malformed_source_path_preserves_the_read_error_and_cause() {
+    use std::error::Error as _;
+
+    let path = Path::new("settings\0.json");
+    let error = Input::read(Layer::Local, path).expect_err("interior NUL");
+    assert_eq!(error.kind, ErrorKind::Read);
+    let cause = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+        .expect("I/O cause");
+    assert_eq!(cause.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[cfg(feature = "settings-fs")]
+#[test]
 fn final_links_and_special_files_cannot_supply_a_layer() {
     let f = Fixture::new("links");
     let target = f.write("target.json", b"{\"model\":\"private\"}");

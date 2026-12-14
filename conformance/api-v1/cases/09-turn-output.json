@@ -23,7 +23,7 @@
         {"type": "tool.ended", "data": {"class": "read", "name": "Read", "call_id": "t1", "ok": true}},
         {"type": "tool.started", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "summary": ""}},
         {"type": "tool.ended", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "ok": false}},
-        {"type": "status", "data": {"text": "a harness notice"}},
+        {"type": "status", "data": {"text": "harness wrote unrecognized stderr", "source": "stderr", "class": "unrecognized", "bytes": 16, "line": 1}},
         {"type": "native"},
         {"type": "usage", "data": {"input_tokens": 3, "output_tokens": 4, "cache_read_tokens": 5, "cache_creation_tokens": null, "total_tokens": null, "cost_usd": 0.25, "session_cost_usd": 0.25, "session_total_tokens": null, "session_id": "s", "breakdown": {"input_tokens": "reported", "output_tokens": "reported", "cache_read_tokens": "reported", "cache_creation_tokens": "unknown", "total_tokens": "unreported", "cost_usd": "reported", "session_cost_usd": "reported", "session_total_tokens": "unreported", "session_id": "reported"}, "limit": {"window": "five_hour", "used_pct": 25.0, "reset_at": "2026-11-11T07:10:00.000Z", "status": "allowed", "windows": [{"window": "five_hour", "used_pct": 25.0, "reset_at": "2026-11-11T07:10:00.000Z", "status": "allowed"}], "reason": null}, "limit_reason": null}}
       ]

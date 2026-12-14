@@ -500,7 +500,7 @@ fn a_cancel_stops_the_pre_pass_before_its_first_listing() {
     ));
 }
 
-/// Review 1 F1: a listing too large for one directory read is asked about
+/// A listing too large for one directory read is asked about
 /// between its steps, so a cancel flipped once the first batch is in stops
 /// the listing there, before the next batch is read.
 #[test]
@@ -583,7 +583,7 @@ fn a_cancel_stops_the_digest_walk_between_entries() {
     ));
 }
 
-/// Review 1 F2: a cancel flipped after a file's first read stops the walk
+/// A cancel flipped after a file's first read stops the walk
 /// before its next read (the EOF read), with that file's bytes counted.
 #[test]
 fn a_cancel_stops_a_file_between_its_reads() {
@@ -616,7 +616,7 @@ fn a_cancel_stops_a_file_between_its_reads() {
     );
 }
 
-/// Review 1 F2: a check that says stop only once the last file is read and
+/// A check that says stop only once the last file is read and
 /// visited still gets no digest, from either pass.
 #[test]
 fn a_walk_that_saw_its_check_say_stop_returns_no_digest() {
@@ -873,8 +873,6 @@ fn the_profile_raises_the_limits_both_sides_use() {
     let high = Limits::from_profile(&profile(r#"{"ci_env_max_entries": 3}"#)).expect("high");
     assert!(open(tree.path(), &high, None, NEVER).is_ok());
 }
-
-// Review 1's findings (V1 at c5a60e0a0).
 
 /// The caller's own `.git` takes no entry from the budget, so a tree exactly
 /// at its limit passes with or without it.

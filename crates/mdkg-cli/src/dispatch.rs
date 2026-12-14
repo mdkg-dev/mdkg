@@ -166,6 +166,12 @@ pub(crate) fn non_writing_graph_bind(command: &Command) -> bool {
         Command::Batch { dry: true, .. }
         | Command::Format { write: false, .. }
         | Command::Validate { .. } => true,
+        // A report: it reads the coordinator's log, binds the committed
+        // graph tip and leaves a pending graph write to a writer (B1).
+        Command::Lease(coord::LeaseCommand::Stats { .. }) => true,
+        Command::Entry(entry::EntryCommand::GateMany(_) | entry::EntryCommand::LandingOrder(_)) => {
+            true
+        }
         Command::Msg(msg::MsgCommand::Inbox(a)) => a.no_mark,
         Command::Msg(msg::MsgCommand::Wait(a)) => a.no_mark && a.watch.is_none(),
         Command::Msg(msg::MsgCommand::Thread(a)) => a.no_mark,
@@ -178,6 +184,31 @@ pub(crate) fn non_writing_graph_bind(command: &Command) -> bool {
             | msg::MsgCommand::Stats(_),
         ) => true,
         _ => false,
+    }
+}
+
+/// Only graph writers reclaim abandoned temporary graphs. A write operation
+/// in the registry may still be a preview, such as format without --write.
+pub(crate) fn sweeps(command: &Command, read_only: bool, reports: bool) -> bool {
+    !read_only && !reports && writes_graph(command) && !non_writing_graph_bind(command)
+}
+
+#[cfg(test)]
+mod sweep_tests;
+
+/// Reports bind the committed tip without replaying a pending write.
+pub(crate) fn reports(command: &Command, matches: &ArgMatches) -> bool {
+    moved(route(command), matches).is_some_and(mdkg_api::kernel::reports)
+}
+
+/// The command's name as the dispatcher routes it: `room <verb>` is the
+/// older name of `channel <verb>`, one operation. Every lookup of a
+/// command's operation goes through this, so the alias is never a
+/// different (unknown) operation to one check and the operation to another.
+pub(crate) fn route(command: &Command) -> &'static str {
+    match command {
+        Command::Room(r) => r.channel_name(),
+        command => command.name(),
     }
 }
 
@@ -253,6 +284,19 @@ pub(crate) fn check_graph_write_gate(
     gate: mdkg_api::graph_repair::WriteGate,
 ) -> Result<(), mdkg_api::GraphError> {
     let res = if writes_graph(command) {
+        let preflight = match command {
+            // Plain init opens the store before creating a new ref and
+            // needs no store at all when the graph already exists.
+            Command::Init(a) => a.setup.is_some(),
+            // Context checks policy when publishing a graph change. Only
+            // a shared checkout can write a lock or recover a journal first.
+            Command::Context(_) => mdkg_api::graph_repair::is_graph_checkout(root, git_config)?,
+            Command::Install(a) => !a.request().unbound_rollback(root),
+            _ => true,
+        };
+        if preflight {
+            mdkg_api::store::preflight_upgrade(root)?;
+        }
         mdkg_api::graph_repair::require_writable_gate(root, git_config, gate)
     } else if inspects_graph_checkout(command) {
         mdkg_api::graph_repair::inspect_writable(root, git_config).map(|warning| {
@@ -272,11 +316,7 @@ pub(crate) fn check_graph_write_gate(
     })
 }
 
-/// The commands `--read-only` runs: reads whose store open is read-only
-/// (`status`, `agents status`, `holds --actor`, `main contains`, `main
-/// receipt`, `session turns`, `session events`, the mail reads that mark
-/// nothing under it, and the graph reads `show`, `list`, `search` and
-/// `goal next`, which keep no derived index under it).
+/// The commands `--read-only` runs, listed in the flag's long help.
 pub(crate) fn read_only_allowed(command: &Command) -> bool {
     if skips_graph_cache_preparation(command) {
         return true;
@@ -284,9 +324,19 @@ pub(crate) fn read_only_allowed(command: &Command) -> bool {
     if let Command::Msg(msg::MsgCommand::Watch(watch)) = command {
         return watch.read_only_eligible();
     }
+    if let Command::Agents(agents::AgentsCommand::Up(args)) = command {
+        return args.dry_run;
+    }
+    if let Command::Agents(agents::AgentsCommand::Events(args)) = command {
+        return !args.follow && args.wait.unwrap_or(0) == 0;
+    }
     matches!(
         command,
         Command::Status { .. }
+            | Command::Queue(crate::queue::QueueCommand::Due { .. })
+            | Command::Verify { bundle: None, .. }
+            | Command::Channel(msg::RoomCommand::List { .. })
+            | Command::Room(msg::RoomCommand::List { .. })
             | Command::Events(crate::events::EventsCommand::Wait { .. })
             | Command::Show { .. }
             | Command::List { .. }
@@ -305,6 +355,9 @@ pub(crate) fn read_only_allowed(command: &Command) -> bool {
                 holder: Some(_),
                 ..
             }
+            | Command::Entry(
+                entry::EntryCommand::GateMany(_) | entry::EntryCommand::LandingOrder(_),
+            )
             | Command::Msg(
                 msg::MsgCommand::Inbox(_)
                     | msg::MsgCommand::Pending(_)
@@ -355,8 +408,8 @@ pub(crate) fn actor(
 /// open), with the exit code; `None` when `op` runs. A coordination or
 /// launcher operation refuses with that reason, printed as its command
 /// printed it when it opened the repository itself. A graph-files
-/// operation, which answers outside git once an actor is named (DECISION
-/// 2, 2026-11-13), runs on to the call's own refusal for a missing actor,
+/// operation, which answers outside git once an actor is named,
+/// runs on to the call's own refusal for a missing actor,
 /// with the reason added to its hint ([`NO_ACTOR_HINT`]).
 pub(crate) fn unnamed(
     op: &OpSpec,
@@ -382,7 +435,7 @@ pub(crate) fn unnamed(
 static NO_ACTOR_HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// How a dispatched command opens its graph: the CLI's own upgrade rule,
-/// passed through (DECISION 6, 2026-11-12). `upgrade` is this process's
+/// passed through. `upgrade` is this process's
 /// ([`mdkg_api::Upgrade::for_this_process`]): standalone, upgrading an
 /// older store its machine doesn't mark managed; any store after
 /// `--allow-store-upgrade`; none under a host's
@@ -1044,7 +1097,7 @@ fn launcher_ops() -> &'static [OpSpec] {
 
 /// The launcher's operations and the tests' own: a test's stand-in
 /// handler runs only as a registered row of its own name, since a call
-/// runs only the registry's rows (TYPEDPRIVATE review 1 F1).
+/// runs only the registry's rows.
 #[cfg(test)]
 fn launcher_ops() -> &'static [OpSpec] {
     &tests::LAUNCHER_OPS
@@ -1065,6 +1118,17 @@ fn open_graph(
         return Ok((graph, None, Vec::new()));
     }
     let graph = kernel().open_for(on.root, on.options, op, inputs)?;
+    // Only observing CLI status gets a bounded cache refresh. Projected
+    // status keeps the snapshot opening and the normal report binding.
+    if on.transport == Transport::Cli
+        && op.name == "coordination.status"
+        && op.store_opening == mdkg_ops::registry::StoreOpening::Checked
+        && graph.mode() == mdkg_api::Mode::Ref
+        && let Some(cache) = coord::graph_git::bind_status(on.root)?
+    {
+        graph.bind_files(&cache)?;
+        return Ok((graph, None, Vec::new()));
+    }
     let mut notices = Vec::new();
     let bound = if op.graph_files {
         if non_writing {
@@ -1121,11 +1185,14 @@ pub(crate) fn call_with(
     if let Some(route) = crate::remote::route_for(op) {
         let how = mdkg_api::reach::Calling {
             actor: on.actor.as_deref(),
+            actor_origin: actor_metadata
+                .map(|(named, overridden)| mdkg_api::reach::ActorOrigin { named, overridden }),
             read_only: on.options.is_read_only(),
             interface: match on.transport {
                 Transport::Mcp => mdkg_api::reach::Interface::Mcp,
                 _ => mdkg_api::reach::Interface::Cli,
             },
+            traceparent: on.traceparent.as_deref(),
         };
         return crate::remote::forward(route, op, body, &how);
     }
@@ -1135,7 +1202,19 @@ pub(crate) fn call_with(
         return output::Report::failed(e);
     }
     let non_writing = mdkg_api::kernel::request_is_non_writing(op.name, &body);
-    let ran = on_call(op, on, actor_metadata, non_writing).map(|(call, _bound, bind_notices)| {
+    // Observing status can recover a hot rollback journal. Like other
+    // reports it leaves WAL recovery to a writer. Explicit read-only and
+    // projected status keep the snapshot preflight.
+    let mut opening = *op;
+    if op.name == "coordination.status"
+        && !on.options.is_read_only()
+        && serde_json::from_value::<mdkg_api::leases::status::StatusRequest>(body.clone())
+            .is_ok_and(|req| !req.no_observe)
+    {
+        opening.store_opening = mdkg_ops::registry::StoreOpening::Checked;
+    }
+    let opened = on_call(&opening, on, actor_metadata, non_writing);
+    let ran = opened.map(|(call, _bound, bind_notices)| {
         let mut r = call.run(op.name, &Request { op: op.name, body });
         for n in bind_notices {
             if !r.diagnostics.contains(&n) {
@@ -1182,10 +1261,16 @@ where
     Data: serde::de::DeserializeOwned + Send + 'static,
 {
     if let Some(route) = crate::remote::route_for(op) {
+        let trace = mdkg_api::op::process_traceparent();
         let how = mdkg_api::reach::Calling {
             actor: global.actor.as_deref(),
+            actor_origin: Some(mdkg_api::reach::ActorOrigin {
+                named: global.actor_named,
+                overridden: global.actor_override,
+            }),
             read_only: global.options.is_read_only(),
             interface: mdkg_api::reach::Interface::Cli,
+            traceparent: trace.as_deref(),
         };
         let report = match body_of(&req) {
             Ok(body) => crate::remote::forward(route, op, body, &how),
@@ -1265,8 +1350,9 @@ fn on_call_with_inputs(
     }
     // Every graph commit made in process (a context pin, unpin, prune or
     // render, `config set`'s projection, a handover's checkpoint) takes its
-    // identity from the caller's Git config files, as `git` reads them
-    // ([`crate::coord::commit_config`]: a `/dev/null` global names none),
+    // identity from the caller's `GIT_COMMITTER_NAME` and `_EMAIL`, then its
+    // Git config files, as `git` reads them ([`crate::coord::commit_config`]:
+    // a `/dev/null` global names none),
     // and checks the graph branch's tracking in ref mode against the
     // caller's config files too, so an upstream set only in the global
     // file is seen. The CLI and the MCP server run as their caller (the
@@ -1312,7 +1398,7 @@ fn on_call_with_inputs(
             Ok((call, bound, bind_notices))
         }
         Scope::Folder => {
-            let folder = kernel().at(on.root, on.options)?;
+            let folder = kernel().at_for(on.root, on.options, op)?;
             let call = folder
                 .call_via_with(
                     on.caller,
@@ -1340,6 +1426,18 @@ pub(crate) struct Answer {
 /// mdkg-api answers: with the kernel's envelope ([`mdkg_api::envelope::answer`]).
 pub(crate) fn answer(op: &'static OpSpec, body: Value, on: On<'_>) -> Answer {
     answer_report(op, call(op, body, on))
+}
+
+/// Only session transitions need the actor's origin for abandonment.
+/// Keep the existing lease and status semantics for other served calls.
+pub(crate) fn answer_with_actor(
+    op: &'static OpSpec,
+    body: Value,
+    on: On<'_>,
+    actor_metadata: (bool, bool),
+) -> Answer {
+    let origin = (op.name == "session.transition").then_some(actor_metadata);
+    answer_report(op, call_with(op, body, on, origin))
 }
 
 pub(crate) fn answer_peer(
@@ -1551,7 +1649,7 @@ pub(crate) mod tests {
 
     /// A reply that doesn't decode as the type its family reads it as
     /// fails its command in every build, not only where debug assertions
-    /// run (TYPEDDISPATCH V1 F1): the report keeps what it said, fails
+    /// run: the report keeps what it said, fails
     /// with `api.unsupported` and a nonzero exit, and text mode prints
     /// none of it. One that decodes prints and exits 0.
     #[test]
@@ -1595,7 +1693,7 @@ pub(crate) mod tests {
 
     /// A follower whose printer asks for no idle (heartbeats off) waits
     /// with no deadline it would reach, and an idle item never reaches its
-    /// printer (KM2b slice 3 V9 F3).
+    /// printer.
     #[test]
     fn a_stream_with_no_idle_interval_never_asks_its_printer_idle() {
         struct Fake {
@@ -1988,6 +2086,75 @@ pub(crate) mod tests {
         Err("no command line found".into())
     }
 
+    #[test]
+    fn read_only_help_matches_eligibility() {
+        use mdkg_api::store::{StoreError, store_error};
+        use std::collections::BTreeSet;
+
+        let refusal = store_error(StoreError::WritesForbidden);
+        let hint = refusal.diagnostic.hint.as_deref().expect("read-only hint");
+        assert!(hint.contains("--help"), "{hint}");
+        let cli = crate::Cli::command();
+        let help = cli
+            .get_arguments()
+            .find(|a| a.get_long() == Some("read-only"))
+            .and_then(|a| a.get_long_help())
+            .expect("read-only help")
+            .to_string();
+        let (_, list) = help.split_once("Eligible commands are ").unwrap();
+        let (list, _) = list.split_once("Other commands").unwrap();
+        let listed: BTreeSet<_> = list
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        let mut eligible = BTreeSet::new();
+        // The launcher and the deprecated channel alias have no registry rows.
+        let paths = crate::registry::ops()
+            .iter()
+            .map(|op| op.cli)
+            .chain([&["agents", "up"][..], &["room", "list"]]);
+        for path in paths {
+            let command = path.iter().fold(&cli, |c, word| {
+                c.find_subcommand(*word).expect("registered command")
+            });
+            let name = path.join(" ");
+            let allowed = |args: &[&str]| {
+                let parsed = parse(&[path, args].concat(), command).unwrap();
+                read_only_allowed(&parsed.command)
+            };
+            let plain = allowed(&[]);
+            if plain {
+                eligible.insert(name.clone());
+            }
+            let (flags, args): (&str, &[&str]) = match name.as_str() {
+                "holds" => ("--actor", &["--actor", "worker"]),
+                "agents up" => ("--dry-run", &["worker", "--once", "--dry-run"]),
+                "handover" | "main wave" | "graph migrate-ref" => ("--dry-run", &["--dry-run"]),
+                "msg watch" => {
+                    assert!(!allowed(&["--idle-wal", "refuse", "--json"]));
+                    ("--idle-wal wait", &["--idle-wal", "wait", "--json"])
+                }
+                "agents events" => {
+                    assert!(plain && allowed(&["--wait", "0"]));
+                    assert!(!allowed(&["--wait", "1"]));
+                    assert!(!allowed(&["--follow"]));
+                    continue;
+                }
+                "verify" => {
+                    assert!(plain && !allowed(&["bundle.jsonl"]));
+                    continue;
+                }
+                _ => continue,
+            };
+            assert!(!plain, "{name} requires {flags}");
+            assert!(allowed(args), "{name} {args:?}");
+            eligible.insert(format!("{name} {flags}"));
+        }
+        assert_eq!(listed, eligible);
+    }
+
     /// R2, the CLI's half: every operation's command words are a command
     /// of this CLI whose parsed `Command::name` (what `main` dispatches
     /// on) resolves to that operation, with its own handler, once it has
@@ -2041,6 +2208,46 @@ pub(crate) mod tests {
             assert_eq!(found.name, op.name);
             assert_eq!(found.handler, op.handler);
         }
+    }
+
+    /// `room <verb>` is the older name of `channel <verb>`: it routes to
+    /// the same operation, so every check by operation (a report's
+    /// binding, a stream's signals) treats the two alike (B2 R2 F5).
+    #[test]
+    fn a_room_command_routes_as_its_channel_operation() {
+        let cli = crate::Cli::command();
+        let mut seen = 0;
+        for op in crate::registry::ops()
+            .iter()
+            .filter(|op| op.cli.first() == Some(&"channel"))
+        {
+            let mut words = vec!["room"];
+            words.extend(&op.cli[1..]);
+            let mut command = &cli;
+            for word in &words {
+                command = command
+                    .find_subcommand(word)
+                    .unwrap_or_else(|| panic!("no command `{}`", words.join(" ")));
+            }
+            let parsed = parse(&words, command).unwrap_or_else(|e| panic!("{e}"));
+            assert!(matches!(parsed.command, Command::Room(_)), "{}", op.name);
+            assert_eq!(route(&parsed.command), op.cli.join("."), "{}", op.name);
+            let m = ArgMatches::default();
+            assert_eq!(
+                moved(route(&parsed.command), &m).map(|o| o.name),
+                moved(&op.cli.join("."), &m).map(|o| o.name),
+                "{}",
+                op.name
+            );
+            assert_eq!(
+                reports(&parsed.command, &m),
+                mdkg_api::kernel::reports(op),
+                "{}",
+                op.name
+            );
+            seen += 1;
+        }
+        assert!(seen >= 4, "the channel verbs: {seen}");
     }
 
     #[test]
@@ -2123,8 +2330,8 @@ pub(crate) mod tests {
     }
 
     /// A graph folder no git repository holds, as `init` makes one there,
-    /// runs a moved call as every interface dispatches it (DECISION 2,
-    /// 2026-11-13); a folder below a checkout's top is still refused.
+    /// runs a moved call as every interface dispatches it; a folder below a
+    /// checkout's top is still refused.
     #[test]
     fn a_moved_call_runs_on_a_graph_no_repository_holds() {
         let dir = std::env::temp_dir().join(format!(
@@ -2233,11 +2440,13 @@ pub(crate) mod tests {
             data["files"].as_str().map(std::path::PathBuf::from)
         };
         for transport in [Transport::Mcp, Transport::Http] {
+            let before = mdkg_git::git_runs();
             let ran = answer(read, json!({}), on(&clone.dir, transport));
             let files = want(&ran);
-            // The graph cache, which the binding made.
-            let cache = std::fs::canonicalize(clone.dir.join(".git/mdkg/graph/cache")).ok();
-            assert_eq!(files, cache, "{transport:?}");
+            assert_eq!(mdkg_git::git_runs(), before, "{transport:?}");
+            // An uncached read uses a private copy for this call alone.
+            assert!(!files.expect("bound tip").exists(), "{transport:?}");
+            assert!(!clone.dir.join(".git/mdkg/graph/cache").exists());
             assert!(
                 graph_git::bound().is_none(),
                 "{transport:?}: the call's binding ended with it"
@@ -2369,10 +2578,8 @@ pub(crate) mod tests {
         assert_eq!(refused.diagnostics[0].code, Code::ConfigMissing);
     }
 
-    /// A long-lived server's ref-mode read starts no git process (the
-    /// architecture boundary rule), whether the cache is at the graph
-    /// ref's tip or has to be caught up first; a binding that fails tells
-    /// MCP and serve only its code.
+    /// A long-lived server reads a current cache without starting git.
+    /// A binding that fails tells MCP and serve only its code.
     #[test]
     fn a_ref_mode_read_on_a_current_cache_starts_no_git() {
         use crate::coord::graph_git::{self, tests::Clone, tests::TASK};
@@ -2401,15 +2608,18 @@ pub(crate) mod tests {
             let files = ran.envelope["data"]["files"].as_str();
             assert_eq!(files.map(std::path::PathBuf::from), cache());
         };
-        // The first read brings the cache to the tip, through the full
-        // binding, and starts no git either.
+        // A cold report reads the tip. Status warms the cache for subsequent calls.
         let before = mdkg_git::git_runs();
-        works(&answer(read, json!({}), on(Transport::Mcp)));
-        assert_eq!(
-            mdkg_git::git_runs(),
-            before,
-            "a stale cache's binding starts no git"
-        );
+        let cold = answer(read, json!({}), on(Transport::Mcp));
+        assert_eq!(cold.failure, None, "{:?}", cold.diagnostics);
+        assert_eq!(cold.envelope["data"]["work"], json!([format!("{TASK}.md")]));
+        assert!(cache().is_none());
+        graph_git::bind_status(&clone.dir)
+            .expect("status")
+            .expect("ref mode");
+        graph_git::unbind();
+        assert!(cache().is_some());
+        assert_eq!(mdkg_git::git_runs(), before, "cold read and cache refresh");
         for transport in [Transport::Mcp, Transport::Http, Transport::Mcp] {
             works(&answer(read, json!({}), on(transport)));
             assert!(graph_git::bound().is_none(), "{transport:?}");

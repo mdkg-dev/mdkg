@@ -221,28 +221,49 @@ fn hooks_check(context: &CheckContext<'_>) -> Check {
             "`{BIN} install --enable hooks:claude,hooks:codex,hooks:opencode` writes them"
         ));
     }
-    let mut problems: Vec<String> = enabled
-        .iter()
-        .filter_map(|h| {
-            if let Some(tip) = context.graph_tip {
-                // Preserve the exact bytes, including the final newline:
-                // git_out trims output and cannot judge an exact default.
-                let path = h.adapter().hook_layout().canonical;
-                let canonical = tip_text(
-                    root,
-                    tip,
-                    path,
-                    mdkg_run::install::hook_files::HOOK_FILE_CAP,
-                );
-                mdkg_run::install::hook_files::status_with_canonical(root, *h, canonical.as_deref())
+    let mut problems = Vec::new();
+    let mut hints = Vec::new();
+    let mut sync = Vec::new();
+    for &h in &enabled {
+        let layout = h.adapter().hook_layout();
+        let problem = if let Some(tip) = context.graph_tip {
+            // Preserve the exact bytes, including the final newline.
+            let canonical = tip_text(
+                root,
+                tip,
+                layout.canonical,
+                mdkg_run::install::hook_files::HOOK_FILE_CAP,
+            );
+            mdkg_run::install::hook_files::status_with_canonical(root, h, canonical.as_deref())
+        } else {
+            mdkg_run::install::hook_files::status(root, h)
+        };
+        if let Some(problem) = problem {
+            problems.push(problem);
+            if let Some(note) = context.preservation_note(layout.target) {
+                hints.push(format!(
+                    "{note}. Review {} on the graph ref and apply its hooks manually to {}",
+                    layout.canonical, layout.target
+                ));
             } else {
-                mdkg_run::install::hook_files::status(root, *h)
+                sync.push(layout.name);
             }
-        })
-        .collect();
+        }
+    }
     let git = projections.git_hooks();
     if git && let Some(p) = mdkg_run::install::hook_files::git_status(root) {
-        problems.push(p);
+        problems.push(p.summary);
+        if let Some(remedy) = p.manual_remedy {
+            if p.blocks_targeted_install {
+                sync.clear();
+            }
+            hints.push(remedy);
+        } else {
+            sync.insert(0, "hooks:git");
+        }
+    }
+    if !sync.is_empty() {
+        hints.push(format!("Run `{BIN} install --enable {}`", sync.join(",")));
     }
     // The capability matrix: a rule whose events a harness lacks is named,
     // never silently skipped.
@@ -275,7 +296,7 @@ fn hooks_check(context: &CheckContext<'_>) -> Check {
             Status::Warning,
             format!("{}{matrix}", problems.join("; ")),
         )
-        .hint(format!("run `{BIN} install` to sync them"))
+        .hint(hints.join(". "))
     }
 }
 

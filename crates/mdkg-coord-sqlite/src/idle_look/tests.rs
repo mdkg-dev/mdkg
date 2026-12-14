@@ -1,4 +1,4 @@
-//! K8's look, at its barriers (`docs/design/k8-idle-wal-watch.md`).
+//! The idle-WAL look at its barriers (`docs/design/k8-idle-wal-watch.md`).
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -69,7 +69,7 @@ fn claim(store: &mut Store) {
 }
 
 /// Deterministically advances `path`'s mtime (and kernel ctime) without
-/// sleeping or opening a file descriptor in this process (K8 N5 / F7).
+/// sleeping or opening a file descriptor in this process.
 fn bump_mtime(path: &Path) {
     use std::os::unix::fs::MetadataExt as _;
     let meta = std::fs::symlink_metadata(path).unwrap();
@@ -93,7 +93,7 @@ fn bump_mtime(path: &Path) {
 }
 
 /// A cross-process child writer synchronized strictly on pipe barriers
-/// (zero wall-clock sleeps, K8 F7): responds to `open`, `commit`, `truncate`
+/// (zero wall-clock sleeps): responds to `open`, `commit`, `truncate`
 /// (`PRAGMA wal_checkpoint(TRUNCATE)`), and `close`.
 struct ChildWriter {
     child: Child,
@@ -148,6 +148,25 @@ impl ChildWriter {
         }
     }
 
+    /// Sends `cmd` without waiting for its ack ([`ChildWriter::expect`]).
+    fn send(&mut self, cmd: &str) {
+        writeln!(self.stdin, "{cmd}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// Waits for the child's next line, which must be `@k8:{line}`.
+    fn expect(&mut self, line: &str) {
+        loop {
+            let mut ack = String::new();
+            let n = self.stdout.read_line(&mut ack).unwrap();
+            assert!(n > 0, "child exited before `{line}`");
+            if let Some((_, rest)) = ack.trim().split_once("@k8:") {
+                assert_eq!(rest, line, "the child's next line");
+                return;
+            }
+        }
+    }
+
     fn finish(mut self) {
         drop(self.stdin);
         assert!(self.child.wait().unwrap().success());
@@ -160,8 +179,21 @@ fn run_child_if_requested() -> bool {
     let Some(dir) = std::env::var_os(CHILD_STEP) else {
         return false;
     };
-    let path = PathBuf::from(dir).join("coord.sqlite");
+    let dir = PathBuf::from(dir);
+    let path = dir.join("coord.sqlite");
     let mut store: Option<Store> = None;
+    let mut rollback: Option<Connection> = None;
+    /// Says once that the commit met the probe's SHARED lock: it holds
+    /// PENDING now, and RESERVED, and waits.
+    fn pending(tries: i32) -> bool {
+        if tries == 0 {
+            let mut out = std::io::stdout();
+            writeln!(out, "@k8:pending").unwrap();
+            out.flush().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        tries < 4000
+    }
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -193,6 +225,44 @@ fn run_child_if_requested() -> bool {
             "close" => {
                 store = None;
                 None
+            }
+            // A rollback-mode writer holding RESERVED, its journal written.
+            "begin-rollback" => {
+                let conn = Connection::open(&path).unwrap();
+                conn.busy_handler(Some(pending)).unwrap();
+                conn.execute_batch(
+                    "BEGIN IMMEDIATE; INSERT INTO meta (key, value) VALUES ('b3-pending', '1');",
+                )
+                .unwrap();
+                rollback = Some(conn);
+                None
+            }
+            "commit-rollback" => {
+                rollback
+                    .take()
+                    .expect("begun")
+                    .execute_batch("COMMIT;")
+                    .unwrap();
+                None
+            }
+            // Whether this process can take EXCLUSIVE on `dir/<name>` at once.
+            exclusive if exclusive.starts_with("exclusive:") => {
+                let name = exclusive.trim_start_matches("exclusive:");
+                let conn = Connection::open(dir.join(name)).unwrap();
+                conn.busy_timeout(Duration::ZERO).unwrap();
+                let held = match conn.execute_batch("BEGIN EXCLUSIVE;") {
+                    Ok(()) => {
+                        conn.execute_batch("ROLLBACK;").unwrap();
+                        "free"
+                    }
+                    Err(rusqlite::Error::SqliteFailure(e, _))
+                        if e.code == rusqlite::ErrorCode::DatabaseBusy =>
+                    {
+                        "busy"
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                Some(held.to_owned())
             }
             other => panic!("unknown child step: {other}"),
         };
@@ -271,8 +341,8 @@ fn all_after(path: &Path, from: Option<&str>, limit: usize) -> Vec<String> {
     }
 }
 
-/// The negative fixture (R3, F7): positive controls prove the tracing VFS
-/// detects BOTH read marks (`Op::ShmExclusive`, on a scoped strict read of a
+/// Positive controls prove the tracing VFS detects both read marks
+/// (`Op::ShmExclusive`, on a scoped strict read of a
 /// live store) AND file creation (`Op::Created`, on a scoped strict read in
 /// the last-writer window) before the process forbids store writes. Under
 /// process-wide `forbid_store_writes`, the trace records nothing across idle
@@ -375,7 +445,7 @@ fn holder(path: &Path) -> (std::thread::JoinHandle<()>, mpsc::Sender<()>) {
     (thread, tx)
 }
 
-/// N1: with a live writer (both side files there), the strict branch runs
+/// With a live writer (both side files there), the strict branch runs
 /// its probe under the gate the look already holds, instead of refusing
 /// itself with BUSY.
 #[test]
@@ -391,7 +461,7 @@ fn k8_strict_branch_under_held_gate() {
     held.join().unwrap();
 }
 
-/// The last-writer race (F7): a cross-process last writer closes RIGHT
+/// The last-writer race: a cross-process last writer closes RIGHT
 /// BETWEEN the strict side check and SQLite's open (`BETWEEN_CHECK_AND_OPEN`).
 /// Because the look holds SQLite's SHARED lock across that window, the close
 /// cannot take EXCLUSIVE, the side files stay, the strict open reads them,
@@ -423,9 +493,8 @@ fn k8_strict_branch_holds_last_writer() {
     assert!(take_side_files_created().is_empty());
 }
 
-/// R2 across processes (F7): inside the idle read transaction itself
-/// (`K8_IN_READ`), a child writer steps through open -> commit ->
-/// `PRAGMA wal_checkpoint(TRUNCATE)` -> close on pipe barriers. Its close
+/// While the idle read transaction is open, a child writer opens, commits,
+/// runs `PRAGMA wal_checkpoint(TRUNCATE)`, and closes on pipe barriers. Its close
 /// can't take EXCLUSIVE to unlink the -wal, so the look is discarded and the
 /// next look (strict) delivers every event once with exact cursors. A
 /// deterministic in-place stat change (zero sleep) discards too.
@@ -509,7 +578,7 @@ fn k8_torn_read_excluded() {
     assert_eq!(got, g_expected);
 }
 
-/// N5: a store renamed over the path while the look holds its lock is seen
+/// A store renamed over the path while the look holds its lock is seen
 /// through SQLite's own handle, and the look is discarded.
 #[test]
 fn k8_moved_store_discards() {
@@ -527,7 +596,7 @@ fn k8_moved_store_discards() {
     admitted(open(&path, Some("start")));
 }
 
-/// F1 regression: if the store is replaced between `with_source_gate_held`
+/// If the store is replaced between `with_source_gate_held`
 /// and `open_immutable`, the gate is on the old inode while `header` opened
 /// the new one; the look binds gate to handle and discards instead of reading
 /// without the new inode's gate.
@@ -553,7 +622,7 @@ fn k8_gate_mismatch_discards_look() {
     ));
 }
 
-/// F1 regression: on the strict branch, replacing the store either right
+/// On the strict branch, replacing the store either right
 /// before SQLite's open (`BETWEEN_CHECK_AND_OPEN`) or during the strict read
 /// discards the look, never reads the unlocked replacement, and never creates
 /// a `-wal` or `-shm` on an idle replacement.
@@ -689,7 +758,7 @@ fn k8_look_refuses_without_process_forbid() {
     assert_eq!(f.sides(), [false, false]);
 }
 
-/// F1 regression: an idle look whose store is unlinked during the read must
+/// An idle look whose store is unlinked during the read must
 /// discard (`Looked::Discarded`) rather than surfacing `state()`'s `ENOENT`
 /// as an I/O error; the subsequent look sees `ReadAbsent`.
 #[test]
@@ -716,7 +785,7 @@ fn k8_idle_move_to_enoent_discards() {
     );
 }
 
-/// F3 regression: the immutable idle branch shares `Store::open_read_only`'s
+/// The immutable idle branch shares `Store::open_read_only`'s
 /// upgrade check (`upgrade_of` / mail schema) and routing fence (`managed::fence`).
 #[test]
 fn k8_idle_look_checks_upgrade_and_routing_fence() {
@@ -773,7 +842,7 @@ fn k8_idle_look_checks_upgrade_and_routing_fence() {
     assert_eq!(routed.sides(), [false, false]);
 }
 
-/// F3 regression: `check_supported` must not turn `ENOENT` on a local absent
+/// `check_supported` must not turn `ENOENT` on a local absent
 /// store or dangling symlink into `SupportError::Unsupported`; `resolve` must
 /// preserve `ReadAbsent` and unreachable-link repair guidance.
 #[test]
@@ -942,7 +1011,7 @@ fn k8_replacement_and_reuse() {
     assert!(take_side_files_created().is_empty());
 }
 
-/// N2, with no doorbell too: a writable store's close that left the store
+/// With no doorbell, a writable store's close that left the store
 /// idle isn't counted as a commit on its thread (the ring's count never
 /// ran for it), and makes no side file.
 #[test]
@@ -975,7 +1044,7 @@ fn k8_error_only_when_stable() {
     assert_eq!(shape(looked), Looked::Discarded { sides: false });
 }
 
-/// N2 (F7): isolated in its own process so process-global `wake::stats()` is
+/// Isolated in its own process so process-global `wake::stats()` is
 /// unaffected by parallel unit tests. A writable store's close that left it
 /// idle rings its watchers, not its mail waiters, and isn't counted as a
 /// commit.
@@ -1150,7 +1219,7 @@ fn hold_lock(
     (holder, release)
 }
 
-/// R6 F4: under the caller's read deadline a probe stops waiting for a
+/// Under the caller's read deadline a probe stops waiting for a
 /// held lock, or for the in-process gate another thread holds, by that
 /// deadline, and answers busy; one already past looks once.
 #[test]
@@ -1193,7 +1262,7 @@ fn a_probe_waits_for_a_held_lock_or_gate_only_to_the_callers_deadline() {
     assert_eq!(f.sides(), [false, false]);
 }
 
-/// R6 F5: a half pair first seen after the probe spent its own half-pair
+/// A half pair first seen after the probe spent its own half-pair
 /// wait on contention gets that wait from when it appeared: a writer
 /// making its side files then is read, not refused. The writer's steps run
 /// while the probe waits between looks, so it sees the held lock, then the
@@ -1251,4 +1320,446 @@ fn a_half_pair_first_seen_after_contention_is_waited_for_from_then() {
     done_tx.send(()).unwrap();
     writer.join().unwrap();
     holder.join().unwrap();
+}
+
+/// A listing whose first attempt failed and was discarded (a
+/// writer woke the store during it) gives the retry's outcome. Here the
+/// writer's checkpoint changed the mail tables' version under the first
+/// attempt, which fails, and the store is gone by the retry: an empty
+/// listing, never the discarded attempt's error.
+#[test]
+fn a_discarded_listing_attempts_error_goes_with_it() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let q = crate::mail_list::ListQuery::default();
+    assert!(crate::mail_list::read_list(&path, &q).is_ok(), "it lists");
+    let writer = Rc::new(RefCell::new(None::<rusqlite::Connection>));
+    let (held, woken) = (Rc::clone(&writer), path.clone());
+    trace::on(Point::Inspected, move || {
+        let conn = rusqlite::Connection::open(&woken).unwrap();
+        conn.execute("UPDATE meta SET value = '0' WHERE key = 'msg_schema'", [])
+            .unwrap();
+        let (busy, log, done): (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((busy, log), (0, done), "the main file changed");
+        *held.borrow_mut() = Some(conn);
+    });
+    let (held, gone) = (Rc::clone(&writer), path.clone());
+    trace::on(Point::Contended, move || {
+        drop(held.borrow_mut().take());
+        for end in ["", "-wal", "-shm"] {
+            std::fs::remove_file(side_path(&gone, end)).ok();
+        }
+    });
+    let listing = crate::mail_list::read_list(&path, &q)
+        .expect("the retry's outcome: no store, so an empty listing");
+    assert!(listing.messages.is_empty());
+    assert!(writer.borrow().is_none(), "the first attempt was discarded");
+}
+
+/// A writer that grows the main file and closes, after a
+/// probe opened the connection its lock goes through and before it locks,
+/// leaves that connection sized for the old file. The read runs on one
+/// opened under the lock, so it sees the whole file and the new rows,
+/// never `SQLITE_CORRUPT`.
+#[test]
+fn a_probe_reads_a_store_grown_between_its_open_and_its_lock() {
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let len = |p: &Path| std::fs::metadata(p).unwrap().len();
+    let small = len(&path);
+    let grown = path.clone();
+    trace::on(Point::Opened, move || {
+        let conn = rusqlite::Connection::open(&grown).unwrap();
+        for i in 0..64 {
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("flakes-{i}"), "x".repeat(4000)],
+            )
+            .unwrap();
+        }
+        drop(conn);
+    });
+    let rows = Store::with_read_only(&path, |store| {
+        Ok(store.conn.query_row(
+            "SELECT count(*) FROM meta WHERE key LIKE 'flakes-%'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?)
+    })
+    .expect("the grown store reads");
+    assert_eq!(rows, Some(64), "with the writer's rows");
+    assert!(len(&path) > small, "the writer grew the main file");
+    assert_eq!(f.sides(), [false, false], "and closed");
+}
+
+/// For a watch, the same writer runs between the
+/// look's open and its lock (in another process, since this one forbids
+/// store writes), and the first look is admitted.
+#[test]
+fn a_look_reads_a_store_grown_between_its_open_and_its_lock() {
+    if run_child_if_requested() {
+        return;
+    }
+    let test_name = "idle_look::tests::a_look_reads_a_store_grown_between_its_open_and_its_lock";
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let before = plain(&path);
+    let small = std::fs::metadata(&path).unwrap().len();
+    forbid_store_writes();
+    let dir = f.0.clone();
+    trace::on(Point::Opened, move || {
+        let mut child = ChildWriter::spawn(test_name, &dir);
+        child.step("open");
+        for _ in 0..200 {
+            child.step("commit");
+        }
+        child.step("close");
+        child.finish();
+    });
+    let mut reader = admitted(open(&path, Some("start")));
+    assert!(
+        std::fs::metadata(&path).unwrap().len() > small,
+        "the writer grew the main file"
+    );
+    assert_eq!(f.sides(), [false, false], "and closed");
+    let page = admitted(poll(&path, &mut reader, 1000));
+    assert_eq!(page.events.len(), before.len() + 200, "every event");
+}
+
+/// An empty scratch folder; `path()` names its `coord.sqlite`.
+fn empty_dir() -> Fixture {
+    let dir = std::env::temp_dir().join(format!("mdkg-b3-{}", mdkg_format::Uuid7::now()));
+    std::fs::create_dir(&dir).unwrap();
+    Fixture(dir)
+}
+
+/// A store switched to rollback mode (`journal_mode = DELETE`, header
+/// `[1, 1]`), every connection closed.
+fn rollback_store() -> (Fixture, PathBuf) {
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let conn = Connection::open(&path).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    drop(conn);
+    (f, path)
+}
+
+/// A crashed rollback-mode writer's store: the main file half written
+/// (its cache spilled) and the hot journal beside it, as
+/// `read_only_hot_rollback_preserves_data_and_explains_writer_recovery`
+/// makes them.
+fn crashed_rollback_store() -> (Fixture, PathBuf) {
+    let f = empty_dir();
+    let source = f.0.join("source.sqlite");
+    drop(Store::open(&source, 1000).unwrap());
+    let writer = Connection::open(&source).unwrap();
+    writer
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    writer
+        .execute_batch("PRAGMA cache_size=1; BEGIN IMMEDIATE;")
+        .unwrap();
+    for i in 0..200 {
+        writer
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("crash-{i}"), "x".repeat(4000)],
+            )
+            .unwrap();
+    }
+    let path = f.0.join("coord.sqlite");
+    std::fs::copy(&source, &path).unwrap();
+    std::fs::copy(
+        f.0.join("source.sqlite-journal"),
+        f.0.join("coord.sqlite-journal"),
+    )
+    .unwrap();
+    writer.execute_batch("ROLLBACK;").unwrap();
+    drop(writer);
+    let path = f.path();
+    let journal = std::fs::read(side_path(&path, "-journal")).unwrap();
+    assert_ne!(journal.first(), Some(&0), "the journal is hot");
+    (f, path)
+}
+
+/// A hot journal swapped for an empty file between
+/// the probe's lstat of it and its open, and put back right after the
+/// open, is never read past: the descriptor is bound to the inode looked
+/// at, so the look is made again and finds the hot journal.
+#[test]
+fn a_hot_journal_swapped_for_an_empty_file_during_the_check_is_not_read_past() {
+    let (f, path) = crashed_rollback_store();
+    let journal = side_path(&path, "-journal");
+    let aside = f.0.join("hot-journal");
+    let main = std::fs::read(&path).unwrap();
+    let hot = std::fs::read(&journal).unwrap();
+    let (from, to) = (journal.clone(), aside.clone());
+    trace::on(Point::JournalLooked, move || {
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&from, b"").unwrap();
+    });
+    let (from, to) = (aside.clone(), journal.clone());
+    trace::on(Point::JournalOpened, move || {
+        std::fs::rename(&from, &to).unwrap();
+    });
+    let read = Store::with_read_only(&path, |store| store.store_id());
+    assert!(
+        matches!(read, Err(StoreError::ReadRecoveryRequired(_))),
+        "{read:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), main, "the main file");
+    assert_eq!(std::fs::read(&journal).unwrap(), hot, "the journal");
+}
+
+/// A FIFO where the `-journal` goes is refused
+/// before it is opened, so it can't hold the probe (which holds SHARED).
+#[test]
+fn a_fifo_journal_is_refused_without_blocking_the_probe() {
+    use std::os::unix::fs::FileTypeExt as _;
+    let (_f, path) = rollback_store();
+    let journal = side_path(&path, "-journal");
+    let made = ProcessCommand::new("mkfifo")
+        .arg(&journal)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo");
+    let (tx, rx) = mpsc::channel();
+    let probed = path.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(Store::with_read_only(&probed, |store| store.store_id()));
+    });
+    let read = match rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(read) => read,
+        Err(_) => {
+            // Let the blocked open go before failing.
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let _writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                .open(&journal);
+            panic!("the probe blocked on the FIFO journal");
+        }
+    };
+    match read {
+        Err(StoreError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    assert!(
+        std::fs::symlink_metadata(&journal)
+            .unwrap()
+            .file_type()
+            .is_fifo(),
+        "left as it was"
+    );
+}
+
+/// A `-journal` hard-linked to another database
+/// this process holds locked is refused unopened, so no descriptor of
+/// that database is closed here and its POSIX locks stay: another
+/// process still can't take EXCLUSIVE on it.
+#[test]
+fn a_journal_linked_to_another_database_is_refused_with_its_locks_kept() {
+    if run_child_if_requested() {
+        return;
+    }
+    let test_name =
+        "idle_look::tests::a_journal_linked_to_another_database_is_refused_with_its_locks_kept";
+    let (f, path) = rollback_store();
+    let other = Connection::open(f.0.join("other.sqlite")).unwrap();
+    other
+        .execute_batch("CREATE TABLE t (x); BEGIN IMMEDIATE; INSERT INTO t VALUES (1);")
+        .unwrap();
+    std::fs::hard_link(f.0.join("other.sqlite"), side_path(&path, "-journal")).unwrap();
+    let mut child = ChildWriter::spawn(test_name, &f.0);
+    assert_eq!(child.step_reply("exclusive:other.sqlite"), "busy", "held");
+    let read = Store::with_read_only(&path, |store| store.store_id());
+    assert_eq!(
+        child.step_reply("exclusive:other.sqlite"),
+        "busy",
+        "the other database's locks were dropped"
+    );
+    match read {
+        Err(StoreError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    child.finish();
+    other.execute_batch("ROLLBACK;").unwrap();
+}
+
+/// A `-wal` and `-shm` pair left beside a
+/// rollback-mode store is refused before any reader opens, so no second
+/// lock is asked for under the probe's own, and the pair is left as it
+/// was. The refusal is distinct from a crash recovery error.
+#[test]
+fn a_rollback_store_with_a_leftover_wal_pair_is_refused_unopened() {
+    let (f, path) = rollback_store();
+    for end in ["-wal", "-shm"] {
+        std::fs::write(side_path(&path, end), b"").unwrap();
+    }
+    let (read, locks) = trace::locks(|| Store::with_read_only(&path, |store| store.store_id()));
+    assert_eq!(
+        locks,
+        [rusqlite::ffi::SQLITE_LOCK_SHARED],
+        "the probe's lock only"
+    );
+    assert!(matches!(read, Err(StoreError::StrayWalPair)), "{read:?}");
+    assert_eq!(f.sides(), [true, true]);
+    for end in ["-wal", "-shm"] {
+        assert_eq!(std::fs::metadata(side_path(&path, end)).unwrap().len(), 0);
+    }
+}
+
+/// A store unlinked, or replaced by a link
+/// to itself, after the probe's checks and before its read connection
+/// opens is a move (`replaced`), not the open's `SQLITE_CANTOPEN`.
+#[test]
+fn a_probe_discards_a_store_moved_just_before_its_read_opens() {
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let real = f.0.join("real.sqlite");
+    let replaced = crate::activity::replaced().to_string();
+
+    let (from, to) = (path.clone(), real.clone());
+    trace::on(Point::Inspected, move || {
+        std::fs::rename(&from, &to).unwrap()
+    });
+    let read = Store::with_read_only(&path, |store| store.store_id());
+    assert_eq!(
+        read.map_err(|e| e.to_string()).unwrap_err(),
+        replaced,
+        "unlinked"
+    );
+
+    std::fs::rename(&real, &path).unwrap();
+    let (from, to) = (path.clone(), real.clone());
+    trace::on(Point::Inspected, move || {
+        std::fs::rename(&from, &to).unwrap();
+        std::os::unix::fs::symlink(&to, &from).unwrap();
+    });
+    let read = Store::with_read_only(&path, |store| store.store_id());
+    assert_eq!(
+        read.map_err(|e| e.to_string()).unwrap_err(),
+        replaced,
+        "a link"
+    );
+}
+
+/// The same for a watch's look: the look is discarded.
+#[test]
+fn a_look_discards_a_store_moved_just_before_its_read_opens() {
+    let f = Fixture::idle(1);
+    let path = f.path();
+    let real = f.0.join("real.sqlite");
+    forbid_store_writes();
+
+    let (from, to) = (path.clone(), real.clone());
+    trace::on(Point::Inspected, move || {
+        std::fs::rename(&from, &to).unwrap()
+    });
+    assert_eq!(
+        shape(open(&path, Some("start"))),
+        Looked::Discarded { sides: false },
+        "unlinked"
+    );
+
+    std::fs::rename(&real, &path).unwrap();
+    let (from, to) = (path.clone(), real.clone());
+    trace::on(Point::Inspected, move || {
+        std::fs::rename(&from, &to).unwrap();
+        std::os::unix::fs::symlink(&to, &from).unwrap();
+    });
+    assert_eq!(
+        shape(open(&path, Some("start"))),
+        Looked::Discarded { sides: false },
+        "a link"
+    );
+}
+
+/// A writer in another process holding
+/// RESERVED goes to PENDING (its commit) after the probe took SHARED.
+/// The probe sees RESERVED through `F_GETLK` (no in-process lock table
+/// to answer it), reads the last committed state without waiting for the
+/// writer's lock, and asks for no lock of its own beyond SHARED. The
+/// commit lands once the probe lets go.
+#[test]
+fn a_probe_reads_past_a_writer_in_another_process_going_pending_after_its_lock() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    if run_child_if_requested() {
+        return;
+    }
+    let test_name = "idle_look::tests::\
+        a_probe_reads_past_a_writer_in_another_process_going_pending_after_its_lock";
+    let (f, path) = rollback_store();
+    let count = |store: &mut Store| -> Result<i64, StoreError> {
+        Ok(store.conn.query_row(
+            "SELECT count(*) FROM meta WHERE key = 'b3-pending'",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    let child = Rc::new(RefCell::new(ChildWriter::spawn(test_name, &f.0)));
+    child.borrow_mut().step("begin-rollback");
+    assert!(
+        side_path(&path, "-journal").exists(),
+        "the writer's journal"
+    );
+    let committing = Rc::clone(&child);
+    trace::on(Point::Locked, move || {
+        let mut child = committing.borrow_mut();
+        child.send("commit-rollback");
+        child.expect("pending");
+    });
+    let contended = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&contended);
+    trace::on(Point::Contended, move || seen.set(true));
+    let (read, locks) = trace::locks(|| Store::with_read_only(&path, count));
+    assert_eq!(read.unwrap(), Some(0), "the last committed state");
+    assert_eq!(
+        locks,
+        [rusqlite::ffi::SQLITE_LOCK_SHARED],
+        "the probe's lock only"
+    );
+    assert!(!contended.get(), "read at the first look");
+    let mut child = Rc::try_unwrap(child).ok().unwrap().into_inner();
+    child.expect("ok:commit-rollback");
+    child.finish();
+    assert_eq!(
+        Store::with_read_only(&path, count).unwrap(),
+        Some(1),
+        "the commit landed"
+    );
+}
+
+/// A journal removed while the probe looks at
+/// it makes the probe look again, and the store reads.
+#[test]
+fn a_journal_removed_during_the_check_is_looked_at_again() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (_f, path) = rollback_store();
+    let journal = side_path(&path, "-journal");
+    std::fs::write(&journal, b"").unwrap();
+    let id = Store::with_read_only(&path, |store| store.store_id()).unwrap();
+    assert!(id.is_some());
+    let gone = journal.clone();
+    trace::on(Point::JournalLooked, move || {
+        std::fs::remove_file(&gone).unwrap();
+    });
+    let contended = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&contended);
+    trace::on(Point::Contended, move || seen.set(true));
+    let read = Store::with_read_only(&path, |store| store.store_id()).unwrap();
+    assert_eq!(read, id);
+    assert!(contended.get(), "looked again");
+    assert!(!journal.exists());
 }

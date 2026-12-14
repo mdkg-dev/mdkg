@@ -733,7 +733,7 @@ pub fn has_changes(l: &Lease, changed: &[Scope]) -> bool {
 }
 
 /// Each worktree's changed paths, read once a command. A file lease protects
-/// uncommitted edits only (decided 2026-10-30).
+/// uncommitted edits only.
 #[derive(Debug, Default)]
 pub struct Changes {
     pub read: std::collections::HashMap<PathBuf, Option<Vec<Scope>>>,
@@ -1180,8 +1180,7 @@ mod tests {
             &[],
         );
         // An empty folder, or one holding only empty folders: git lists
-        // neither, and nor does the walk (review 1 F2, answered in process
-        // since 1a04).
+        // neither, and nor does the in-process walk.
         std::fs::create_dir_all(r.0.join("empty/sub")).expect("empty");
         r.expect(
             "empty folders",
@@ -1190,7 +1189,7 @@ mod tests {
         );
     }
 
-    /// Review 1 F2: an empty folder an ignore rule names (`target/`) is
+    /// An empty folder an ignore rule names (`target/`) is
     /// open work to git's `--ignored=matching` read, and to the walk, which
     /// lists it as one ignored folder (answered in process since 1a04).
     #[test]
@@ -1235,7 +1234,7 @@ mod tests {
         }
     }
 
-    /// Review 1 F3: a nested repository is one entry whatever order the
+    /// A nested repository is one entry whatever order the
     /// disk lists its entries in, never entered, so a file in it never
     /// decides a scope by the scope's letter case (`nested/F` and a file
     /// `f`); a scope inside it is open work when its path is there.

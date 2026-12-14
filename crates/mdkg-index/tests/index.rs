@@ -781,6 +781,314 @@ fn packs_rank_neighbours_and_keep_the_budget() {
     assert_eq!(p.omitted, 1);
 }
 
+mod fence_parity {
+    use mdkg_format::fence::{FenceRecovery, FenceScanner};
+    use mdkg_format::source_anchor::{atx_headings, unclosed_fence};
+
+    use super::{Index, mem, pack};
+
+    // Check the readers against explicit expectations, including the actual
+    // decision section. Concise only summarizes nodes after the seed.
+    fn check(body: &str, expected: &str, close: Option<&str>, at: Option<usize>) {
+        let headings: Vec<_> = at
+            .into_iter()
+            .map(|line| (line, 1, String::from("Decision")))
+            .collect();
+        assert_eq!(atx_headings(body), headings, "{body:?}");
+        assert_eq!(unclosed_fence(body).as_deref(), close, "{body:?}");
+        check_pack(body, expected);
+    }
+
+    fn check_pack(body: &str, expected: &str) {
+        assert_eq!(pack::summary(body), expected, "{body:?}");
+
+        let mut seed = mem("task-1", "task", "Seed");
+        let mut decision = mem("dec-1", "dec", "Review");
+        let seed_body = "Seed\n```\nSeed example\n```";
+        seed.body = seed_body.into();
+        seed.edges.parent = Some(decision.qid.clone());
+        decision.body = body.into();
+        let card_end = format!("path: {}\n\n", decision.path);
+        let graph = Index::assemble(vec![seed, decision], vec!["root".into()]);
+        let ranked = pack::rank(&graph, &[("root:task-1".into(), 1.0)]);
+        let opts = pack::Options {
+            profile: pack::Profile::Concise,
+            budget: 8_000,
+            max_nodes: 2,
+        };
+        let result = pack::build(&graph, &ranked, opts);
+        assert!(result.tokens <= opts.budget);
+        assert_eq!(result.omitted, 0);
+        assert_eq!(result.nodes.len(), 2);
+        assert_eq!(result.nodes[1].qid, "root:dec-1");
+        assert!(result.markdown.contains(seed_body));
+        let (_, rendered) = result.markdown.split_once(&card_end).expect("body");
+        assert_eq!(rendered, format!("{expected}\n"), "{body:?}");
+        if expected.ends_with('…') {
+            // Account for the marker before admitting the entire decision.
+            let fit = pack::Options {
+                budget: result.tokens,
+                ..opts
+            };
+            let exact = pack::build(&graph, &ranked, fit);
+            assert!(exact.tokens <= fit.budget);
+            assert!(exact.markdown.ends_with(rendered));
+            let small = pack::Options {
+                budget: pack::MIN_BUDGET,
+                ..opts
+            };
+            let tight = pack::build(&graph, &ranked, small);
+            assert!(tight.tokens <= small.budget);
+            assert_eq!(tight.omitted, 1);
+            assert!(!tight.markdown.contains(&card_end));
+        }
+    }
+
+    fn visible(example: &str, kept: &str) {
+        let body = format!("{example}\n# Decision\nKeep.");
+        let expected = format!("{kept}\n# Decision\nKeep.");
+        let at = example.lines().count();
+        check(&body, expected.trim_start(), None, Some(at));
+    }
+
+    #[test]
+    fn marker_runs() {
+        for (open, literal, close) in [
+            ("````markdown", "```", "````"),
+            ("```", "~~~~", "```` \t"),
+            ("~~~a`b", "````", "~~~~"),
+            ("~~~~", "~~~", "~~~~~  "),
+            ("```", "```text", "```"),
+            ("~~~", "~~~ more", "~~~"),
+            ("```", "```\u{a0}", "```\t"),
+            ("```", "```` \u{2003}", "``` "),
+        ] {
+            let example = format!("{open}\n{literal}\n# Example\nDiscard.\n{close}");
+            visible(&example, "");
+        }
+    }
+
+    #[test]
+    fn opener_rules() {
+        for prose in ["```a`b", "```a```", "``", "~~"] {
+            visible(prose, prose);
+        }
+        for pad in ["", " ", "  ", "   "] {
+            let example = format!("Intro\n{pad}```md\n# Example\n{pad}```");
+            visible(&example, "Intro");
+        }
+        for pad in ["    ", "\t", "  \t"] {
+            let prose = format!("Intro\n{pad}```md");
+            visible(&prose, &prose);
+            let example = format!("Intro\n```\n{pad}```\n# Example\nDiscard.\n```");
+            visible(&example, "Intro");
+        }
+    }
+
+    #[test]
+    fn list_examples() {
+        for (items, pad) in [
+            ("- outer\n  * middle\n    + inner", "      "),
+            ("* outer\n  + inner", "    "),
+            ("1. item", "   "),
+            ("1) item", "   "),
+            ("10. item", "    "),
+            ("+ item", "\t"),
+            ("-\titem\n\t1)\tnested", "\t\t"),
+            ("1. item\n   - nested", "     "),
+        ] {
+            let example = format!(
+                "{items}\n{pad}```\n{pad}    ```\n{pad}# Example\n{pad}Discard.\n\
+                 {pad}```\n{pad}Continue."
+            );
+            visible(&example, &format!("{items}\n{pad}Continue."));
+        }
+        visible("- + ```md\n    Discard.\n    ```", "");
+        visible("1) ~~~\n   # Example\n   ~~~", "");
+    }
+
+    #[test]
+    fn list_outdents() {
+        visible("- item\n\t```\n  # Example\n\n  Discard.", "- item");
+        let items = "- outer\n  1. inner";
+        // Column four leaves the inner item (column five) but is still
+        // within three columns of the parent. The tilde opens there.
+        let example = format!("{items}\n     ```\n     Discard.\n    ~~~\n  # Example\n  ~~~");
+        visible(&example, items);
+        let sibling = "- item\n  ```\n  Discard.\n* next\n  ~~~\n  Discard.\n  ~~~";
+        visible(sibling, "- item\n* next");
+    }
+
+    #[test]
+    fn quoted_examples() {
+        for prefix in [">", "> ", "   > ", ">\t", "> > "] {
+            let example = format!("{prefix}```rust\n{prefix}Discard.\n{prefix}```");
+            visible(&example, "");
+        }
+        visible("> ~~~\n> Example", "");
+        visible("> \t  ~~~", "> \t  ~~~");
+        visible("> - outer\n>   ~~~\n>   hidden\n>   ~~~", "> - outer");
+        let item = "- outer\n  > ~~~\n  > hidden\n  Continue.";
+        visible(item, "- outer\n  Continue.");
+        for (body, close) in [
+            ("> ```rust\n> # Example", "> ```"),
+            ("> - ```\n>   hidden", ">   ```"),
+            ("- > ~~~\n  > hidden", "  > ~~~"),
+            ("> > ```\n>> hidden", "> > ```"),
+        ] {
+            check(body, "…", Some(close), None);
+            visible(&format!("{body}\n{close}"), "");
+        }
+    }
+
+    #[test]
+    fn thematic_precedence() {
+        for rule in ["- - -", "* * *", "- --"] {
+            let prose = format!("{rule}\n    ```\n    Keep.");
+            visible(&prose, &prose);
+            let nested = format!("+ item\n  {rule}\n      ~~~");
+            visible(&nested, &nested);
+        }
+    }
+
+    #[test]
+    fn empty_items() {
+        for item in ["10.", "-", "+\t", "1)  "] {
+            let prose = format!("{item}\n\n    ```\n    Keep.");
+            visible(&prose, &prose);
+        }
+        // After the blank, two spaces open a root fence.
+        check("-\n\n  ~~~\n# Decision", "-\n…", Some("~~~"), None);
+        visible("-\n  ```\n  hidden\n  ```", "-");
+    }
+
+    #[test]
+    fn paragraph_continuations() {
+        for marker in ["2. Rationale", "10. details", "2) item", "-", "+\t"] {
+            let prose = format!("Intro\n{marker}\n    ```\n    Keep.");
+            visible(&prose, &prose);
+        }
+        let ordered = "Intro\n1. item\n    ~~~\n   hidden\n   ~~~";
+        visible(ordered, "Intro\n1. item");
+        let intro = "- outer\nlazy prose";
+        visible(&format!("{intro}\n    ```\n  hidden\n  ```"), intro);
+        let quote = "> - item\nlazy prose";
+        visible(&format!("{quote}\n>     ~~~\n>   hidden\n>   ~~~"), quote);
+        visible("- # Adopted\n> # Quoted", "- # Adopted\n> # Quoted");
+        let inside = "- # Adopted\n  # Decision\nKeep.";
+        check(inside, inside, None, Some(1));
+    }
+
+    #[test]
+    fn line_endings() {
+        for eol in ["\r", "\n", "\r\n"] {
+            let rows = ["Intro", "~~~", "# Hidden", "~~~", "# Decision", "Keep."];
+            let body = rows.join(eol);
+            check(&body, "Intro\n# Decision\nKeep.", None, Some(4));
+        }
+        for prose in ["\u{a0}```", "\u{2003}~~~"] {
+            let body = format!("{prose}\n# Decision\nKeep.");
+            check(&body, &body, None, Some(1));
+        }
+    }
+
+    #[test]
+    fn item_padding() {
+        for pad in ["     ", "\t\t", "\t  "] {
+            let prose = format!("-{pad}```\n  Keep.");
+            visible(&prose, &prose);
+        }
+        for pad in ["    ", "\t "] {
+            let example = format!("-{pad}```\n     hidden\n     ```");
+            visible(&example, "");
+        }
+    }
+
+    #[test]
+    fn setext_resets_paragraph() {
+        let body = "Title\n=====\n10. item\n    ```\n    secret\n    ```";
+        check(body, "Title\n=====\n10. item", None, None);
+        let dash = "Title\n-\n10. item\n    ```\n    secret\n    ```";
+        check(dash, "Title\n-\n10. item", None, None);
+    }
+
+    #[test]
+    fn container_atx_reset() {
+        let body = "- # Adopted\n  2. item\n       ```\n     code\n     ```\n  # Real Decision";
+        let expected = [(5, 1, String::from("Real Decision"))];
+        assert_eq!(atx_headings(body), expected);
+        assert_eq!(unclosed_fence(body), None);
+        check_pack(body, "- # Adopted\n  2. item\n  # Real Decision");
+        let quoted = "> # Quoted\n> 2. item\n>     ~~~\n>    code\n>    ~~~";
+        visible(quoted, "> # Quoted\n> 2. item");
+    }
+
+    #[test]
+    fn typed_recovery() {
+        for (open, close) in [("> 10. ~~~", ">     ~~~"), ("10. > ~~~", "    > ~~~")] {
+            let mut scan = FenceScanner::default();
+            assert_eq!(scan.prose(open).count(), 0);
+            assert_eq!(scan.recovery(), FenceRecovery::Unclosed(close.into()));
+            assert_eq!(unclosed_fence(open).as_deref(), Some(close));
+            assert!(scan.skip_line(close));
+            assert_eq!(scan.recovery(), FenceRecovery::Closed);
+        }
+    }
+
+    #[test]
+    fn depth_hold() {
+        for (marker, spacer) in [("- ", "  "), ("> ", "> ")] {
+            let prefix = marker.repeat(64);
+            let pad = spacer.repeat(64);
+            let example = format!("{prefix}~~~\n{pad}hidden\n{pad}~~~");
+            visible(&example, "");
+            let body = format!("Intro\n{marker}{example}\n# Decision\nKeep.");
+            let recovery = FenceScanner::scan(&body).recovery();
+            assert_eq!(recovery, FenceRecovery::DepthLimitExceeded);
+            check(&body, "Intro\n…", None, None);
+        }
+    }
+
+    #[test]
+    fn omission_budget() {
+        let full = "Line\n".repeat(12);
+        let expected = format!("{full}…");
+        for tail in ["~~~", "Extra\n~~~"] {
+            let body = format!("{full}{tail}\n# Decision");
+            check(&body, &expected, Some("~~~"), None);
+        }
+        check("…\n~~~\n# Decision", "…", Some("~~~"), None);
+    }
+
+    #[test]
+    fn unfinished_examples() {
+        for (example, close) in [
+            ("```md\n``` trailing", "```"),
+            ("````\n```", "````"),
+            ("~~~\n```", "~~~"),
+            ("```\n    ```", "```"),
+            ("```\n```\u{a0}", "```"),
+            ("```\n```\u{2003}", "```"),
+        ] {
+            let body = format!("Intro\n{example}\n# Decision\nKeep.");
+            check(&body, "Intro\n…", Some(close), None);
+        }
+        check("~~~\n# Decision\nKeep.", "…", Some("~~~"), None);
+        check(
+            "- item\n  ```\n      ```\n  # Decision\n  Keep.",
+            "- item\n…",
+            Some("  ```"),
+            None,
+        );
+        check(
+            "# Decision\n```a`b\n```\nKeep.",
+            "# Decision\n```a`b\n…",
+            Some("```"),
+            Some(0),
+        );
+    }
+}
+
 /// Counts what it's asked about; stores the title's length.
 #[derive(Debug, Default)]
 struct Lengths {
@@ -1140,4 +1448,120 @@ fn a_prerequisite_on_another_branch_still_blocks() {
             "task-01960000-0000-7000-8000-000000000003"
         ]
     );
+}
+
+/// A sync that names the graph tip records it with the rows it left, and a
+/// read-only open reads it back; a sync that names none and changes rows
+/// (an earlier build's) leaves the recorded tip unmatched, so it's never
+/// given for rows it didn't build, and the next sync that names a tip
+/// records it again.
+#[test]
+fn a_sync_records_its_graph_tip_while_the_rows_match() {
+    let g = write_graph("synced-tip", &three());
+    let dir = g.0.join("index");
+    fs::create_dir_all(&dir).expect("index folder");
+    let db_path = dir.join("index.v2.sqlite");
+    let graph = read(&g.0);
+    let tip_a = "a".repeat(40);
+    drop(
+        Db::open_synced_then(&db_path, &g.0, &graph, &none(), Some(&tip_a), |_| Ok(()))
+            .expect("cold"),
+    );
+    let synced = |path: &Path| {
+        Db::open_read_only(path)
+            .expect("open")
+            .expect("a file")
+            .synced_tip()
+            .expect("tip")
+    };
+    assert_eq!(synced(&db_path), Some(tip_a.clone()), "recorded at sync");
+    // Nothing to change: still the tip it was built at.
+    drop(Db::open_synced(&db_path, &g.0, &graph, &none()).expect("unchanged"));
+    assert_eq!(synced(&db_path), Some(tip_a.clone()), "rows unchanged");
+    // A sync that names no tip changes a row.
+    fs::write(
+        g.0.join(".mdkg/work/task-1-a.md"),
+        node("task-1", "Parser for frontmatter", &[], "Changed.\n"),
+    )
+    .expect("change");
+    let now = read(&g.0);
+    drop(Db::open_synced(&db_path, &g.0, &now, &none()).expect("untipped sync"));
+    assert_eq!(synced(&db_path), None, "rows it didn't build");
+    // The next sync that names a tip records it, with no row to change.
+    let tip_b = "b".repeat(40);
+    drop(
+        Db::open_synced_then(&db_path, &g.0, &now, &none(), Some(&tip_b), |_| Ok(()))
+            .expect("tipped sync"),
+    );
+    assert_eq!(synced(&db_path), Some(tip_b.clone()), "recorded again");
+    // A rebuild records its tip too.
+    let tip_c = "c".repeat(40);
+    let mut db = Db::open(&db_path).expect("open");
+    db.set_tip(Some(&tip_c));
+    db.rebuild(&g.0, &now, &none()).expect("rebuild");
+    drop(db);
+    assert_eq!(synced(&db_path), Some(tip_c), "rebuilt");
+    // An in-memory index records nothing unless a tip is named.
+    let mut memory = Db::in_memory().expect("memory");
+    memory.sync(&g.0, &now, &none()).expect("sync");
+    assert_eq!(memory.synced_tip().expect("tip"), None);
+}
+
+/// A sync at the tip the index already records, whose rows that record no
+/// longer matches, records it again with the rows it left, though it
+/// changes no row itself: after an untipped writer (an earlier build)
+/// changed the rows at the same tip, and after a rebuild that emptied the
+/// index (no row added or removed by its sync). Before, the matching tip
+/// alone skipped the write and the tip was lost for good.
+#[test]
+fn a_same_tip_sync_records_the_tip_again_for_rows_it_did_not_record() {
+    let g = write_graph("same-tip", &three());
+    let dir = g.0.join("index");
+    fs::create_dir_all(&dir).expect("index folder");
+    let db_path = dir.join("index.v2.sqlite");
+    let synced = |path: &Path| {
+        Db::open_read_only(path)
+            .expect("open")
+            .expect("a file")
+            .synced_tip()
+            .expect("tip")
+    };
+    let tip = "a".repeat(40);
+    let tipped = |graph: &Index| {
+        drop(
+            Db::open_synced_then(&db_path, &g.0, graph, &none(), Some(&tip), |_| Ok(()))
+                .expect("tipped sync"),
+        );
+    };
+    tipped(&read(&g.0));
+    assert_eq!(synced(&db_path), Some(tip.clone()), "recorded");
+    // An untipped writer changes a row at the same tip.
+    fs::write(
+        g.0.join(".mdkg/work/task-1-a.md"),
+        node("task-1", "Parser for frontmatter", &[], "Changed.\n"),
+    )
+    .expect("change");
+    let now = read(&g.0);
+    drop(Db::open_synced(&db_path, &g.0, &now, &none()).expect("untipped sync"));
+    assert_eq!(synced(&db_path), None, "rows it didn't build");
+    // The same tip, no row to change: recorded again for these rows.
+    tipped(&now);
+    assert_eq!(
+        synced(&db_path),
+        Some(tip.clone()),
+        "same tip, recorded again"
+    );
+    // Every node goes, and a rebuild at the same tip empties the index:
+    // its sync adds and removes nothing, and still records the tip.
+    for f in ["task-1-a.md", "task-2-b.md", "task-3-c.md"] {
+        fs::remove_file(g.0.join(".mdkg/work").join(f)).expect("remove");
+    }
+    let empty = read(&g.0);
+    assert!(empty.nodes.is_empty(), "no node left");
+    let mut db = Db::open(&db_path).expect("open");
+    db.set_tip(Some(&tip));
+    let sync = db.rebuild(&g.0, &empty, &none()).expect("rebuild");
+    drop(db);
+    assert_eq!((sync.added, sync.removed, sync.nodes), (0, 0, 0));
+    assert_eq!(synced(&db_path), Some(tip), "empty rebuild, recorded");
 }

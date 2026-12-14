@@ -180,8 +180,8 @@ fn stored(
     mut nodes: Vec<NodeLink>,
     clock: &dyn Fn() -> u64,
 ) -> Result<(SendData, Vec<Diagnostic>), GraphError> {
-    // Import makes a message, so only kinds it can make (review of
-    // 562a74e3), not every kind a filter names.
+    // Import makes a message, so only kinds it can make are accepted,
+    // regardless of what the filter names.
     check_sent_kind(a.kind, a.from, false)?;
     check_mailbox(a.from)?;
     if has_person_prefix(a.from) {

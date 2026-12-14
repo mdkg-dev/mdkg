@@ -194,6 +194,11 @@ fn data_that_breaks_its_type_does_not_conform() {
     for (kind, data) in [
         ("text", json!({})),
         ("status", json!({"text": 3})),
+        ("status", json!({"text": "x", "source": "stdout"})),
+        ("status", json!({"text": "x", "level": "TRACE"})),
+        ("status", json!({"text": "x", "bytes": -1})),
+        ("status", json!({"text": "x", "line": 0})),
+        ("status", json!({"text": "x", "extra": 1})),
         ("error", json!({"text": "x", "extra": 1})),
         ("tool.started", json!({"class": "edit", "name": "Edit"})),
         (

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use mdkg_coord::{Scope, Source};
 use mdkg_format::Digest;
+use mdkg_git::DiffIndex;
 
 use crate::digest_cache::DigestCache;
 
@@ -30,8 +31,16 @@ fn failure(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
+const HEAD_DIFF: &[&str] = &["diff", "--name-only", "-z", "HEAD"];
+const CONFLICT_DIFF: &[&str] = &["diff", "--name-only", "-z", "--diff-filter=U"];
+
 fn git(dir: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let out = command(dir).args(args).run(None)?;
+    let cmd = command(dir);
+    let out = if args == HEAD_DIFF || args == CONFLICT_DIFF {
+        DiffIndex::run(dir, cmd, args)?
+    } else {
+        cmd.args(args).run(None)?
+    };
     if !out.status.success() {
         return Err(failure(format!(
             "git {}: {}",
@@ -87,11 +96,12 @@ pub fn unchanged_since_head(worktree: &Path, path: &str) -> io::Result<bool> {
     if !tracked {
         return Ok(false);
     }
-    let status = command(worktree)
-        .args(["diff", "--quiet", "HEAD", "--", &spec])
-        .run(None)?
-        .status;
-    match status.code() {
+    let diff = DiffIndex::run(
+        worktree,
+        command(worktree),
+        &["diff", "--quiet", "HEAD", "--", &spec],
+    )?;
+    match diff.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
         _ => Err(failure(format!("can't tell whether {path} is committed"))),
@@ -414,7 +424,7 @@ pub fn changed_since(worktree: &Path, base: &str) -> io::Result<BTreeSet<String>
     let range = format!("{base}...HEAD");
     for args in [
         vec!["diff", "--name-only", "-z", range.as_str()],
-        vec!["diff", "--name-only", "-z", "HEAD"],
+        HEAD_DIFF.to_vec(),
         vec![
             "ls-files",
             "-z",
@@ -493,7 +503,7 @@ pub fn merge_conflicts(worktree: &Path) -> io::Result<Option<Vec<String>>> {
     if !has_ref(worktree, "MERGE_HEAD") {
         return Ok(None);
     }
-    let out = git(worktree, &["diff", "--name-only", "-z", "--diff-filter=U"])?;
+    let out = git(worktree, CONFLICT_DIFF)?;
     Ok(Some(
         out.split(|b| *b == 0)
             .filter(|r| !r.is_empty())

@@ -125,3 +125,212 @@ fn time_zone_child() {
     assert!((seconds - at).abs() <= 5, "{seconds} vs {at}");
     println!("time zone child checked");
 }
+
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Environment identity trimming matches `git -c user.useConfigOnly=true var
+/// GIT_COMMITTER_IDENT`, while empty or crud-only overrides still refuse
+/// without falling back to configuration.
+#[test]
+fn configured_env_normalization_matches_git() {
+    let dir = ScratchDir(
+        std::env::temp_dir().join(format!("mdkg-ident-configured-{}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let (program, path) = crate::git_program();
+    let git_cmd = |extra_env: &[(&str, &str)], args: &[&str]| {
+        let mut c = Command::new(program);
+        c.env_clear()
+            .env("PATH", path)
+            .env("HOME", "/nonexistent")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        for (k, v) in extra_env {
+            c.env(k, v);
+        }
+        c.arg("-C").arg(&repo).args(args).output().unwrap()
+    };
+
+    let init = git_cmd(&[("GIT_CONFIG_GLOBAL", "/dev/null")], &["init", "-q"]);
+    assert!(init.status.success(), "{init:?}");
+
+    let cfg = dir.0.join("global.gitconfig");
+    std::fs::write(
+        &cfg,
+        "[user]\n\tname = Config User\n\temail = config@example.invalid\n",
+    )
+    .unwrap();
+    let cfg_str = cfg.to_str().unwrap();
+
+    for (name, email) in [
+        (" Pat Example ", "pat@example.invalid"),
+        (" ,\"Pat Example\";: ", " <pat@example.invalid> "),
+        ("Pat Example Jr.", "pat@example.invalid"),
+        (" Pat Example Jr., ", "pat@example.invalid"),
+        (".Pat Example", ".pat@example.invalid"),
+        ("Pat Example Jr.", "pat@example.invalid."),
+        ("Pat <alias> Example", "pat<x>@example.invalid"),
+        ("Pat\nExample", "pat\n@example.invalid"),
+        ("\t\r\n Pat Example \r\n\t", "  pat@example.invalid  "),
+    ] {
+        let out = git_cmd(
+            &[
+                ("GIT_CONFIG_GLOBAL", cfg_str),
+                ("GIT_COMMITTER_NAME", name),
+                ("GIT_COMMITTER_EMAIL", email),
+            ],
+            &[
+                "-c",
+                "user.useConfigOnly=true",
+                "var",
+                "GIT_COMMITTER_IDENT",
+            ],
+        );
+        assert!(out.status.success(), "{name:?} / {email:?}: {out:?}");
+        let line = String::from_utf8(out.stdout).unwrap();
+        let mut parts = line.trim_end_matches('\n').rsplitn(3, ' ');
+        let _tz = parts.next().unwrap();
+        let _at = parts.next().unwrap();
+        let git_who = parts.next().unwrap();
+
+        let settings = CommitConfig {
+            files: vec![cfg.clone()],
+            committer_name: Some(name.into()),
+            committer_email: Some(email.into()),
+            ..Default::default()
+        };
+        let ours = configured(&repo, &settings).expect("normalized env identity");
+        assert_eq!(format!("{} <{}>", ours.name, ours.email), git_who);
+    }
+
+    // Empty or crud-only GIT_COMMITTER_NAME is refused by both git and
+    // `configured`, without falling back to `user.name`.
+    for bad_name in [
+        "",
+        "   ",
+        " ,:;<> ",
+        " < > ",
+        " \"'\\,:; ",
+        "\t\r\n",
+        "<><>",
+        ",,::;;",
+    ] {
+        let out = git_cmd(
+            &[
+                ("GIT_CONFIG_GLOBAL", cfg_str),
+                ("GIT_COMMITTER_NAME", bad_name),
+            ],
+            &[
+                "-c",
+                "user.useConfigOnly=true",
+                "var",
+                "GIT_COMMITTER_IDENT",
+            ],
+        );
+        assert!(
+            !out.status.success(),
+            "git unexpectedly accepted name {bad_name:?}: {out:?}"
+        );
+        let settings = CommitConfig {
+            files: vec![cfg.clone()],
+            committer_name: Some(bad_name.into()),
+            ..Default::default()
+        };
+        assert!(
+            configured(&repo, &settings).is_err(),
+            "configured unexpectedly accepted name {bad_name:?}"
+        );
+    }
+
+    // Empty or crud-only GIT_COMMITTER_EMAIL is refused by `configured`
+    // without falling back to `user.email`.
+    for bad_email in ["", "   ", " <> ", " \"'\\,:; "] {
+        let settings = CommitConfig {
+            files: vec![cfg.clone()],
+            committer_email: Some(bad_email.into()),
+            ..Default::default()
+        };
+        assert!(
+            configured(&repo, &settings).is_err(),
+            "configured unexpectedly accepted email {bad_email:?}"
+        );
+    }
+}
+
+/// `Ident::stored_as_is` matches Git's `ident.c` crud rules: periods at
+/// either edge are valid, while edge CRUD/control characters, interior
+/// `<`/`>`/`\n`, empty fields, and out-of-range offsets are rejected.
+#[test]
+fn stored_as_is_matches_git_crud_rules() {
+    let make = |name: &str, email: &str, offset_minutes: i32| super::super::Ident {
+        name: name.to_owned(),
+        email: email.to_owned(),
+        offset_minutes,
+        reflog_seconds: None,
+    };
+
+    for (name, email) in [
+        ("Pat Example", "pat@example.invalid"),
+        ("Pat Example Jr.", "pat@example.invalid"),
+        (".Pat Example", "pat@example.invalid"),
+        ("Pat Example Jr.", "pat@example.invalid."),
+        ("Pat Example", ".pat@example.invalid"),
+    ] {
+        assert!(
+            make(name, email, 0).stored_as_is(),
+            "expected valid stored_as_is for {name:?} <{email:?}>"
+        );
+    }
+
+    for bad_name in [
+        "",
+        " ",
+        " Pat Example",
+        "Pat Example ",
+        "\tPat Example",
+        "Pat Example\r",
+        "Pat Example\x01",
+        ",Pat Example",
+        "Pat Example,",
+        ":Pat Example",
+        "Pat Example;",
+        "\"Pat Example",
+        "Pat Example'",
+        "\\Pat Example",
+        "Pat<alias>Example",
+        "Pat>Example",
+        "Pat\nExample",
+        " ,:;<> ",
+    ] {
+        assert!(
+            !make(bad_name, "pat@example.invalid", 0).stored_as_is(),
+            "expected invalid stored_as_is for name {bad_name:?}"
+        );
+    }
+
+    for bad_email in [
+        "",
+        " pat@example.invalid",
+        "pat@example.invalid ",
+        "pat@example.invalid,",
+        "<pat@example.invalid>",
+        "pat<x>@example.invalid",
+        "pat\n@example.invalid",
+    ] {
+        assert!(
+            !make("Pat Example", bad_email, 0).stored_as_is(),
+            "expected invalid stored_as_is for email {bad_email:?}"
+        );
+    }
+
+    assert!(!make("Pat Example", "pat@example.invalid", 24 * 60).stored_as_is());
+    assert!(!make("Pat Example", "pat@example.invalid", -24 * 60).stored_as_is());
+}

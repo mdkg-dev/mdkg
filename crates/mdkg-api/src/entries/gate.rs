@@ -11,10 +11,25 @@ use mdkg_graph::GraphError;
 /// so the gate and `req list` agree: retired items left out, and each id
 /// once.
 pub fn requirement_ids(body: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    requirement_keys(body).into_iter().map(|r| r.id).collect()
+}
+
+/// Pin each id to the terms in the very body the gate is judging.
+/// Duplicate active ids stay in the gate with an empty digest, which
+/// cannot match authored terms or be bound to a new verdict.
+pub fn requirement_keys(body: &str) -> Vec<entries::RequirementKey> {
+    let mut out: Vec<entries::RequirementKey> = Vec::new();
     for r in mdkg_graph::requirements::parse(body).requirements {
-        if !r.retired && !out.contains(&r.id) {
-            out.push(r.id);
+        if r.retired {
+            continue;
+        }
+        if let Some(key) = out.iter_mut().find(|key| key.id == r.id) {
+            key.digest.clear();
+        } else {
+            out.push(entries::RequirementKey {
+                digest: r.digest(),
+                id: r.id,
+            });
         }
     }
     out

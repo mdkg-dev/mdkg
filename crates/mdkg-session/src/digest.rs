@@ -48,7 +48,7 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
-/// Text that's safe on a terminal (audit, 2026-10-22): escape sequences
+/// Text that's safe on a terminal: escape sequences
 /// (CSI `ESC [`, string sequences like OSC `ESC ]` up to BEL or ST, and
 /// the short `ESC x` ones) and every other control character go, except
 /// newline and tab. A string sequence with no end loses only its opener,
@@ -164,7 +164,7 @@ fn body(m: &Message) -> String {
     }
     // A NUL can't go into an argument or many tools' input. Escape
     // sequences go too: the prompt is shown to the operator by `--dry-run`
-    // and kept in turn files (audit, 2026-10-22).
+    // and kept in turn files.
     terminal_safe(&body_parts(m).replace('\0', "\\0"))
 }
 
@@ -204,7 +204,7 @@ pub fn digest(
 /// [`digest`], naming the commit that last changed the agent's committed
 /// definition, so the agent and whoever reads its reply can tell which
 /// definition the turn ran under, and marking each message earlier turns
-/// showed and failed before acking (`shows`, friction 62).
+/// showed and failed before acking (`shows`).
 #[allow(clippy::too_many_arguments)]
 pub fn digest_at(
     agent: &str,

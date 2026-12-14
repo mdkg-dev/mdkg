@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::index;
 use crate::supervise::{registry, stop};
-use mdkg_format::time::rfc3339_ms;
+use mdkg_format::{Code, time::rfc3339_ms};
+use mdkg_graph::GraphError;
 use mdkg_session::builds::Build;
 use mdkg_session::journal;
 use mdkg_session::seam::classify::HarnessTurn;
@@ -195,7 +196,7 @@ pub fn supervisor(found: &[registry::Found], agent: &str) -> Option<SupervisorVi
 
 /// The agent's re-attach view.
 pub fn agent(run_dir: &Path, agent: &str, found: &[registry::Found], paused: bool) -> AgentView {
-    agent_with(run_dir, agent, found, paused, &[])
+    agent_with(run_dir, agent, found, paused, &[], &|| false).expect("uncancelled agent view")
 }
 
 /// The agent's re-attach view, given its turns' live records (`live`,
@@ -209,11 +210,15 @@ pub fn agent_with(
     found: &[registry::Found],
     paused: bool,
     live: &[HarnessTurn],
-) -> AgentView {
+    cancelled: &dyn Fn() -> bool,
+) -> Result<AgentView, GraphError> {
     let turns = index::read(run_dir, agent).unwrap_or_default();
     let mut current = None;
     let mut last = None;
     for entry in turns.entries.iter().rev() {
+        if cancelled() {
+            return Err(GraphError::conflict(Code::ApiDraining, "request cancelled"));
+        }
         let events = journal::read(run_dir, agent, &entry.start.turn_id)
             .ok()
             .flatten();
@@ -258,13 +263,13 @@ pub fn agent_with(
         (None, Some(l)) => format!("{}:end", l.turn_id),
         (None, None) => format!("turn:{}", turns.next_number()),
     };
-    AgentView {
+    Ok(AgentView {
         state: agent_state(run_dir, agent, found, current.is_some(), paused),
         supervisor: supervisor(found, agent),
         current_turn: current,
         last_turn: last,
         follow_from,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -283,6 +288,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn agent_observation_checks_cancellation_at_each_turn() {
+        let scratch = crate::supervise::Scratch::new("observe-cancel");
+        let run = scratch.run_dir();
+        let older = "01a1d069-0000-7000-8000-000000000001";
+        let newer = "01a1d069-0000-7000-8000-000000000002";
+        index::append(&run, "a", &start(older, 1)).unwrap();
+        index::append(&run, "a", &start(newer, 2)).unwrap();
+
+        let checks = std::cell::Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() == 2
+        };
+        let error =
+            agent_with(&run, "a", &[], false, &[live(newer, "live")], &cancelled).unwrap_err();
+        assert_eq!(error.diagnostic.code, Code::ApiDraining);
+    }
+
     /// `agents status` names why a turn started, on the running turn and
     /// then on the last one: a supervisor's resume after a reload, beside
     /// the session it started in. A turn with no cause shows null.
@@ -298,19 +322,19 @@ mod tests {
         s.session_start = Some(crate::turn::session::RESUMED.into());
         index::append(&run, "a", &index::Line::Start(s)).unwrap();
 
-        let view = agent_with(&run, "a", &[], false, &[live(id, "live")]);
+        let view = agent_with(&run, "a", &[], false, &[live(id, "live")], &|| false).unwrap();
         let current = view.current_turn.expect("current");
         assert_eq!(current.cause.as_deref(), Some("resumed_after_restart"));
         assert_eq!(current.session_start.as_deref(), Some("resumed"));
 
-        let view = agent_with(&run, "a", &[], false, &[]);
+        let view = agent_with(&run, "a", &[], false, &[], &|| false).unwrap();
         let last = view.last_turn.expect("last");
         assert_eq!(last.cause.as_deref(), Some("resumed_after_restart"));
         assert_eq!(last.session_start.as_deref(), Some("resumed"));
 
         let other = "01a1d069-0000-7000-8000-000000000003";
         index::append(&run, "a", &start(other, 2)).unwrap();
-        let view = agent_with(&run, "a", &[], false, &[live(other, "live")]);
+        let view = agent_with(&run, "a", &[], false, &[live(other, "live")], &|| false).unwrap();
         assert_eq!(view.current_turn.expect("current").cause, None);
     }
 
@@ -324,17 +348,18 @@ mod tests {
         let id = "01a1d069-0000-7000-8000-000000000001";
         index::append(&run, "a", &start(id, 1)).unwrap();
 
-        let view = agent_with(&run, "a", &[], false, &[]);
+        let view = agent_with(&run, "a", &[], false, &[], &|| false).unwrap();
         assert!(view.current_turn.is_none(), "{view:?}");
         assert_eq!(view.last_turn.expect("last").turn_id, id);
         for other in ["orphaned", "uncertain"] {
-            let view = agent_with(&run, "a", &[], false, &[live(id, other)]);
+            let view = agent_with(&run, "a", &[], false, &[live(id, other)], &|| false).unwrap();
             assert!(view.current_turn.is_none(), "{other}: {view:?}");
         }
-        let view = agent_with(&run, "a", &[], false, &[live("another", "live")]);
+        let view =
+            agent_with(&run, "a", &[], false, &[live("another", "live")], &|| false).unwrap();
         assert!(view.current_turn.is_none(), "{view:?}");
 
-        let view = agent_with(&run, "a", &[], false, &[live(id, "live")]);
+        let view = agent_with(&run, "a", &[], false, &[live(id, "live")], &|| false).unwrap();
         let current = view.current_turn.clone().expect("current");
         assert_eq!(current.turn_id, id);
         assert_eq!(current.number, 1);
@@ -348,14 +373,16 @@ mod tests {
         // A started harness with no output yet has no last output.
         let mut w = journal::Writer::create(&run, "a", id, 1).unwrap();
         w.harness_starting(mdkg_session::Harness::Claude).unwrap();
-        let current = agent_with(&run, "a", &[], false, &[live(id, "live")])
+        let current = agent_with(&run, "a", &[], false, &[live(id, "live")], &|| false)
+            .unwrap()
             .current_turn
             .expect("current");
         assert_eq!(current.output_after, 2);
         assert_eq!(current.last_output_at, None, "lifecycle isn't output");
         w.write("text", serde_json::json!({"text": "hi"}), false)
             .unwrap();
-        let current = agent_with(&run, "a", &[], false, &[live(id, "live")])
+        let current = agent_with(&run, "a", &[], false, &[live(id, "live")], &|| false)
+            .unwrap()
             .current_turn
             .expect("current");
         assert_eq!(current.output_after, 3);

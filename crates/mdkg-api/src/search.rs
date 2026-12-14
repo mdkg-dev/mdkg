@@ -6,7 +6,8 @@
 //! Filters are `list`'s, plus owners, applied to the effective status as
 //! `list` applies them. A pointer node's hit is tagged
 //! `origin: "source_untrusted"`, with its read as `pack` gives it
-//! ([`crate::pack::PointerRead`]).
+//! ([`crate::pack::PointerRead`]). A read-only search's `index` says
+//! which derived index it read ([`crate::derived::IndexRead`]).
 
 use std::collections::HashSet;
 
@@ -35,6 +36,14 @@ pub struct SearchData {
     /// first: every hit a search counts has a receipt, on its row or here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omitted_pointer_reads: Vec<PointerRead>,
+    /// The derived index a read-only search read: the saved index as it
+    /// stands (`stale` when it is behind the graph, with the graph tip it
+    /// was last synced at), or one built in memory for the search. Absent
+    /// for a search that isn't read-only, which syncs the saved index or
+    /// builds a current one in memory, so its hits match the text their
+    /// receipts describe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<crate::derived::IndexRead>,
 }
 
 /// A node record with its match.
@@ -54,7 +63,9 @@ struct SearchRecord {
     /// absent on the graph's own nodes.
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<Origin>,
-    /// A pointer node's read, as `pack` gives it in `data.sources`.
+    /// A pointer node's read, as `pack` gives it in `data.sources`. A
+    /// read-only search of a stale saved index (`data.index.stale`) may
+    /// have matched older text than this read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pointer_read: Option<PointerRead>,
 }
@@ -118,6 +129,10 @@ fn report(
     let ws = records::workspace_filter(req.filters.ws.as_deref())?;
     records::check_workspace(&config, ws.as_deref())?;
     let f = req.filters.filters(&config, ws)?;
+    // The tip a sync records, sampled before the graph and its pointers'
+    // text are read and again after ([`crate::derived::held_tip`]), so a
+    // checkout that moves in between records no tip for these rows.
+    let before = crate::derived::sync_tip(call);
     let mut graph = mdkg_graph::index::build(root, &config)?;
     // Read before the coordinator's states are laid over the graph, as
     // every sync reads them; each pointer hit's receipt comes from this
@@ -129,6 +144,7 @@ fn report(
         call.switch().read_only(),
     );
     let texts = crate::derived::source_texts(&graph, &excerpts);
+    let tip = crate::derived::held_tip(before, || crate::derived::sync_tip(call));
     let (view, mut warnings) = records::effective_view(call, &mut graph.nodes);
     let allowed: HashSet<&str> = mdkg_graph::query::filter(graph.nodes.iter(), &f)
         .into_iter()
@@ -139,24 +155,33 @@ fn report(
         .collect();
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     // One transaction from sync to the last snippet, so the hits and their
-    // snippets are of this graph.
-    let found = crate::derived::read(root, &graph, &texts, call.switch().read_only(), |db| {
-        let hits: Vec<mdkg_index::search::Hit> = mdkg_index::search::search(db, &text)?
-            .into_iter()
-            .filter(|h| allowed.contains(h.qid.as_str()))
-            .collect();
-        let shown = hits
-            .iter()
-            .take(limit)
-            .map(|h| {
-                let snippet = mdkg_index::search::snippet(db, &text, &h.qid)?;
-                Ok((h.qid.clone(), h.score, snippet))
-            })
-            .collect::<Result<Vec<_>, mdkg_index::IndexError>>()?;
-        let past: Vec<String> = hits.iter().skip(limit).map(|h| h.qid.clone()).collect();
-        Ok((hits.len(), shown, past))
-    })?;
+    // snippets are of this graph; a read-only search reads the saved index
+    // as it stands instead, and says which index it read.
+    let found = crate::derived::read(
+        root,
+        &graph,
+        &texts,
+        call.switch().read_only(),
+        tip.as_deref(),
+        |db| {
+            let hits: Vec<mdkg_index::search::Hit> = mdkg_index::search::search(db, &text)?
+                .into_iter()
+                .filter(|h| allowed.contains(h.qid.as_str()))
+                .collect();
+            let shown = hits
+                .iter()
+                .take(limit)
+                .map(|h| {
+                    let snippet = mdkg_index::search::snippet(db, &text, &h.qid)?;
+                    Ok((h.qid.clone(), h.score, snippet))
+                })
+                .collect::<Result<Vec<_>, mdkg_index::IndexError>>()?;
+            let past: Vec<String> = hits.iter().skip(limit).map(|h| h.qid.clone()).collect();
+            Ok((hits.len(), shown, past))
+        },
+    )?;
     warnings.extend(found.warnings);
+    let index_read = found.index;
     let (count, shown, past) = found.value;
     let shown: Vec<(&IndexNode, f64, Option<String>)> = shown
         .into_iter()
@@ -193,6 +218,7 @@ fn report(
         truncated: found.len() < count,
         nodes: found,
         omitted_pointer_reads,
+        index: index_read,
     });
     report.diagnostics = warnings;
     Ok(report)

@@ -1,5 +1,5 @@
 //! Every child a process starts, read from the OS, whatever starts it and
-//! by whatever path: the idle acceptance tests' child count (GIDLE F1).
+//! by whatever path: the idle acceptance tests' child count.
 //!
 //! A [`Children`] reading holds two numbers. The first is the reaped
 //! children's total, which grows with every child the process has waited

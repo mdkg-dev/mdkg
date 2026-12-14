@@ -49,7 +49,7 @@ pub const SCOPE: &str = "role:supervisor";
 ///   never held by one, so it refuses nothing here.
 /// - The per-actor cap (`coordination.leases.max_per_actor`) doesn't: its
 ///   number is the graph's committed config, which [`claim`] can't read
-///   on the store alone (P3LEASE F1: the room lease comes before any graph
+///   on the store alone (the room lease comes before any graph
 ///   bind), and a holder named for one supervisor holds one lease, which no
 ///   cap (1 to 1,000) refuses.
 /// - Neither do the checks against your own other leases

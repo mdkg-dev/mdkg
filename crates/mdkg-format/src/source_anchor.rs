@@ -12,6 +12,8 @@
 
 use std::ops::Range;
 
+use crate::fence::{self, FenceRecovery, FenceScanner};
+
 /// The version of the slug rules. A change to [`slug`] is a new version.
 pub const SLUG_VERSION: u32 = 1;
 
@@ -70,114 +72,108 @@ pub fn slug(heading: &str) -> String {
     out
 }
 
-/// The lines (0-based, end exclusive) `anchor` names in `text`, or `None`
-/// when it names none: a line range past the end, or no heading with that
-/// slug.
+/// The zero-based, end-exclusive range of physical lines covered by an
+/// anchor. Only LF advances a physical line, even inside Markdown.
 pub fn find(text: &str, anchor: &Anchor) -> Option<Range<usize>> {
-    let lines: Vec<&str> = text.lines().collect();
-    match anchor {
-        Anchor::Lines(a, b) => (*b <= lines.len()).then(|| a - 1..*b),
-        Anchor::Heading(wanted) => {
-            let headings = headings(&lines);
-            let mut seen: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            for (i, &(at, level, ref text)) in headings.iter().enumerate() {
-                let base = slug(text);
-                let n = seen.entry(base.clone()).or_insert(0);
-                let this = if *n == 0 { base } else { format!("{base}-{n}") };
-                *n += 1;
-                if this == *wanted {
-                    let end = headings[i + 1..]
-                        .iter()
-                        .find(|(_, l, _)| *l <= level)
-                        .map_or(lines.len(), |(line, _, _)| *line);
-                    return Some(at..end);
-                }
-            }
-            None
-        }
-    }
+    select(text, anchor).map(|(range, _)| range)
 }
 
-/// An open fenced code block: its marker and run length.
-type Fence = Option<(char, usize)>;
-
-/// Steps the fenced-code-block state past `line`. Returns the line's text
-/// past its indent when it's outside any block and isn't a fence line, or
-/// `None` when it's code or a fence.
-fn step<'a>(fence: &mut Fence, line: &'a str) -> Option<&'a str> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return fence.is_none().then_some(line);
-    }
-    let rest = &line[indent..];
-    if let Some(m @ ('`' | '~')) = rest.chars().next() {
-        let run = rest.chars().take_while(|c| *c == m).count();
-        // A backtick fence's info string holds no backtick: ```a`b is
-        // text, not a fence (CommonMark 0.31, 4.5).
-        let opens = !(m == '`' && rest[run..].contains('`'));
-        if run >= 3 && (fence.is_some() || opens) {
-            match *fence {
-                None => *fence = Some((m, run)),
-                // A closing fence is the marker run alone: text after
-                // it (```still-code) leaves the block open.
-                Some((open, len)) if open == m && run >= len && rest[run..].trim().is_empty() => {
-                    *fence = None
-                }
-                Some(_) => {}
+/// Physical line numbers and the exact source bytes named by an anchor.
+/// A heading section may start or end within a physical line at a bare CR.
+pub fn select<'a>(text: &'a str, anchor: &Anchor) -> Option<(Range<usize>, &'a str)> {
+    let wanted = match anchor {
+        Anchor::Lines(a, b) => {
+            if *a == 0 || a > b {
+                return None;
             }
-            return None;
+            let mut lines = text.split_inclusive('\n');
+            let start: usize = lines.by_ref().take(a - 1).map(str::len).sum();
+            let mut end = start;
+            for _ in *a..=*b {
+                end += lines.next()?.len();
+            }
+            return Some((a - 1..*b, &text[start..end]));
+        }
+        Anchor::Heading(wanted) => wanted,
+    };
+    let headings = heading_spans(text);
+    let mut seen = std::collections::HashMap::new();
+    for (i, heading) in headings.iter().enumerate() {
+        let base = slug(&heading.text);
+        let n = seen.entry(base.clone()).or_insert(0usize);
+        let this = if *n == 0 { base } else { format!("{base}-{n}") };
+        *n += 1;
+        if this == *wanted {
+            let start = heading.span.start;
+            let end = headings[i + 1..]
+                .iter()
+                .find(|next| next.level <= heading.level)
+                .map_or(text.len(), |next| next.span.start);
+            let section = &text[start..end];
+            let first = text[..start].matches('\n').count();
+            return Some((first..first + section.lines().count(), section));
         }
     }
-    fence.is_none().then_some(rest)
+    None
 }
 
-/// The line that closes the fenced code block `text` leaves open, if it
-/// leaves one open: so what follows `text` isn't read as code.
+/// A genuine closing line for an unfinished fence, or `None` if closed or
+/// indeterminate. Use [`FenceScanner::recovery`] to distinguish those cases.
 pub fn unclosed_fence(text: &str) -> Option<String> {
-    let mut fence = None;
-    for line in text.lines() {
-        step(&mut fence, line);
+    match FenceScanner::scan(text).recovery() {
+        FenceRecovery::Unclosed(line) => Some(line),
+        FenceRecovery::Closed | FenceRecovery::DepthLimitExceeded => None,
     }
-    fence.map(|(m, run)| m.to_string().repeat(run))
 }
 
-/// Every ATX heading of `text` outside fenced code blocks (CommonMark
-/// 0.31, 4.2 and 4.5): its 0-based line, level and text. The one scanner
-/// for whatever reads or edits a body's sections.
+/// Section headings outside fences, with zero-based Markdown line, level
+/// and text. The original line must start with up to three spaces then the
+/// ATX hashes. `- # Adopted` and `> # Quoted` are excluded. A continuation
+/// such as `  # Inside` qualifies. CR, LF and CRLF each advance one line.
 pub fn atx_headings(text: &str) -> Vec<(usize, usize, String)> {
-    let lines: Vec<&str> = text.lines().collect();
-    headings(&lines)
+    heading_spans(text)
+        .into_iter()
+        .map(|h| (h.line, h.level, h.text))
+        .collect()
 }
 
-/// Every ATX heading outside fenced code blocks: its line, level and
-/// text.
-fn headings(lines: &[&str]) -> Vec<(usize, usize, String)> {
+/// An addressable ATX heading and the byte range of its entire Markdown
+/// line, including its terminator if present.
+#[derive(Debug)]
+pub struct Heading {
+    line: usize,
+    pub span: Range<usize>,
+    pub level: usize,
+    pub text: String,
+}
+
+/// Use exact byte positions for slicing a body, including bare-CR sections.
+pub fn heading_spans(text: &str) -> Vec<Heading> {
     let mut out = Vec::new();
-    let mut fence: Fence = None;
-    for (i, line) in lines.iter().enumerate() {
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        let Some(rest) = step(&mut fence, line) else {
+    let mut fences = FenceScanner::default();
+    let mut offset = 0;
+    for (i, raw) in fence::lines_inclusive(text).enumerate() {
+        let start = offset;
+        offset += raw.len();
+        let line = raw.trim_end_matches(['\r', '\n']);
+        if fences.skip_line(line) {
+            continue;
+        }
+        let Some((level, after)) = fence::atx(line) else {
             continue;
         };
-        if indent > 3 {
-            continue;
-        }
-        let level = rest.chars().take_while(|c| *c == '#').count();
-        if level == 0 || level > 6 {
-            continue;
-        }
-        let after = &rest[level..];
-        if !(after.is_empty() || after.starts_with([' ', '\t'])) {
-            continue;
-        }
         // A closing run of `#` is no part of the text.
         let text = after.trim();
         let text = match text.trim_end_matches('#') {
             t if t.len() < text.len() && (t.is_empty() || t.ends_with([' ', '\t'])) => t.trim_end(),
             _ => text,
         };
-        out.push((i, level, text.to_string()));
+        out.push(Heading {
+            line: i,
+            span: start..offset,
+            level,
+            text: text.to_string(),
+        });
     }
     out
 }
@@ -271,5 +267,91 @@ end
         assert_eq!(at("hidden"), None);
         assert_eq!(at("top"), Some(0..5));
         assert_eq!(at("after"), Some(5..6));
+    }
+
+    #[test]
+    fn closer_recovery() {
+        for (open, literal, close) in [
+            ("````md", "```", "````"),
+            ("~~~a`b", "````", "~~~"),
+            ("```", "~~~~", "```"),
+            ("~~~", "    ~~~", "~~~"),
+            ("```", "```\u{a0}", "```"),
+            ("```", "```` \u{2003}\t", "```"),
+            ("- item\n  ```", "      ```", "  ```"),
+            ("1)\t~~~~", "\t~~~", "    ~~~~"),
+        ] {
+            let pad = close.trim_end_matches(['`', '~']);
+            let body = format!("{open}\r\n{literal}\r\n{pad}# Hidden");
+            assert!(atx_headings(&body).is_empty(), "{body:?}");
+            assert_eq!(unclosed_fence(&body).as_deref(), Some(close), "{body:?}");
+            let fixed = format!("{body}\n{close}\n# Visible");
+            assert_eq!(unclosed_fence(&fixed), None, "{fixed:?}");
+            let at = body.lines().count() + 1;
+            assert_eq!(atx_headings(&fixed), [(at, 1, String::from("Visible"))]);
+        }
+    }
+
+    #[test]
+    fn list_sections() {
+        let doc = "# Start\n- sample\n\t```\n  # Hidden\n  - code\n\n  ```\n  # Inside\n# End";
+        assert_eq!(unclosed_fence(doc), None);
+        let section = |s: &str| find(doc, &Anchor::Heading(s.into()));
+        assert_eq!(section("hidden"), None);
+        assert_eq!(section("start"), Some(0..7));
+        assert_eq!(section("inside"), Some(7..8));
+        assert_eq!(section("end"), Some(8..9));
+    }
+
+    #[test]
+    fn physical_line_anchors() {
+        let text = "step 1\rstep 2\nERROR\n";
+        let anchor = Anchor::parse("L2-L2").expect("line range");
+        assert_eq!(find(text, &anchor), Some(1..2));
+        assert_eq!(select(text, &anchor), Some((1..2, "ERROR\n")));
+        assert_eq!(find(text, &Anchor::Lines(3, 3)), None);
+        let first = select(text, &Anchor::Lines(1, 1)).expect("first");
+        assert_eq!(first.1, "step 1\rstep 2\n");
+    }
+
+    #[test]
+    fn heading_bytes() {
+        let text = "before\r# First\rbody\r# Next\r\nmore";
+        let first = Anchor::Heading("first".into());
+        let next = Anchor::Heading("next".into());
+        assert_eq!(select(text, &first), Some((0..1, "# First\rbody\r")));
+        assert_eq!(select(text, &next), Some((0..2, "# Next\r\nmore")));
+        let headings = heading_spans(text);
+        assert_eq!(&text[headings[1].span.clone()], "# Next\r\n");
+    }
+
+    #[test]
+    fn section_positions() {
+        let text = "- # Adopted\r  ## Inside\r\n> # Quoted\n# Final\r    # Indented";
+        let expected = [(1, 2, "Inside".to_owned()), (3, 1, "Final".to_owned())];
+        assert_eq!(atx_headings(text), expected);
+        let at = |s: &str| find(text, &Anchor::Heading(s.into()));
+        assert_eq!(at("adopted"), None);
+        assert_eq!(at("quoted"), None);
+        assert_eq!(at("inside"), Some(0..2));
+        assert_eq!(at("final"), Some(2..3));
+        assert_eq!(find(text, &Anchor::Lines(5, 5)), None);
+    }
+
+    #[test]
+    fn recovery_endings() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let blank = eol.repeat(2);
+            for tail in ["", eol, blank.as_str()] {
+                let body = format!("- outer{eol}  1) ````例{eol}     text{tail}");
+                let close = unclosed_fence(&body).expect("nested fence");
+                assert_eq!(close, "     ````");
+                let sep = if tail.is_empty() { eol } else { "" };
+                let fixed = format!("{body}{sep}{close}{eol}# Decision");
+                let at = if tail == blank { 5 } else { 4 };
+                assert_eq!(unclosed_fence(&fixed), None, "{fixed:?}");
+                assert_eq!(atx_headings(&fixed), [(at, 1, String::from("Decision"))]);
+            }
+        }
     }
 }

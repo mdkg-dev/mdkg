@@ -4,6 +4,7 @@
 //! --undo` plans from it ([`undo_files`]).
 
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,11 @@ use super::{
     Action, CODE_READ, CODE_WRITE, Change, InstallReport, Op, Planned, at, file_error, inside,
     locate, read_at, rel, same_file, sha256, sync_dir, tree, unmergeable, write_atomically,
 };
-use crate::error::RunError;
+use crate::error::{ErrorKind, RunError};
+use mdkg_format::diag::Code;
+
+const MANIFEST_FILE: &str = "manifest.json";
+const UNDO_RECORDS: [&str; 3] = [MANIFEST_FILE, IGNORE_RECORD, EXCLUDE_RECORD];
 
 /// The paths (repository-relative) install recorded changing in this
 /// checkout, as `undo_dir`'s manifest holds them: kept across a failed or
@@ -155,7 +160,7 @@ pub fn records_stale(root: &Path, undo_dir: &Path) -> bool {
         let v: Value = serde_json::from_slice(&bytes).ok()?;
         v.get("checkout")?.as_str().map(str::to_owned)
     };
-    ["manifest.json", IGNORE_RECORD, EXCLUDE_RECORD]
+    UNDO_RECORDS
         .iter()
         .filter_map(|n| stamp_of(n))
         .any(|s| is_stale(root, &s))
@@ -556,7 +561,7 @@ pub(crate) fn canonical_root(root: &Path) -> Result<String, RunError> {
 }
 
 pub(crate) fn load_manifest(root: &Path, dir: &Path) -> Result<Option<Manifest>, RunError> {
-    let path = dir.join("manifest.json");
+    let path = dir.join(MANIFEST_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -612,7 +617,7 @@ pub(crate) fn save_manifest(
     manifest: &mut Manifest,
 ) -> Result<(), RunError> {
     manifest.records.sort_by(|a, b| a.path.cmp(&b.path));
-    let path = dir.join("manifest.json");
+    let path = dir.join(MANIFEST_FILE);
     if manifest.records.is_empty() && manifest.created_dirs.is_empty() {
         // Nothing to undo: no empty record that would make undo a silent
         // no-op.
@@ -784,16 +789,78 @@ pub(crate) fn record_after(
     save_manifest(root, dir, &mut manifest)
 }
 
+type RecordStamp = (u64, u64, i64, i64);
+
+/// Records are replaced by rename. Compare identity as well as change time
+/// so a rewrite with the same contents also invalidates the preview.
+fn undo_record_stamps(
+    root: &Path,
+    dir: &Path,
+) -> Result<[Option<RecordStamp>; UNDO_RECORDS.len()], RunError> {
+    let mut stamps = [None; UNDO_RECORDS.len()];
+    for (stamp, name) in stamps.iter_mut().zip(UNDO_RECORDS) {
+        let path = dir.join(name);
+        match fs::metadata(&path) {
+            Ok(m) => *stamp = Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(file_error(CODE_READ, root, &path, "inspect", e)),
+        }
+    }
+    Ok(stamps)
+}
+
+const UNDO_PREVIEW_ATTEMPTS: usize = 3;
+
+fn undo_concurrent_change() -> RunError {
+    RunError::new(
+        ErrorKind::Conflict,
+        Code::InstallUndoConcurrentChange.as_str(),
+        "install's undo record is pending or changed during the preview",
+    )
+    .with_hint("wait for install or skills sync to finish, then retry install --undo --dry-run")
+}
+
 /// `mdkg install --undo`'s files: puts back every file install changed in
 /// this project, as it was before install first changed it, and refuses
 /// (with nothing changed) where a file was edited since install last wrote
 /// it. It can be run again after a crash, of install or of undo: a file
 /// already as it was before is left alone. With `dry_run`, reports what
-/// would change and changes nothing (a scratch folder it checks names in
-/// comes and goes). `None` when install recorded nothing here. The caller
-/// holds the undo lock ([`super::apply::lock_undo`]); `hooks:git`, which is git config
-/// rather than a file, is the caller's.
+/// would change without taking the undo lock or writing files. `None` when
+/// install recorded nothing here. For apply, the caller holds the undo lock
+/// ([`super::apply::lock_undo`]); `hooks:git` is also the caller's.
 pub fn undo_files(
+    root: &Path,
+    dir: &Path,
+    dry_run: bool,
+) -> Result<Option<InstallReport>, RunError> {
+    if !dry_run {
+        return undo_files_once(root, dir, false);
+    }
+    for _ in 0..UNDO_PREVIEW_ATTEMPTS {
+        let before = undo_record_stamps(root, dir)?;
+        let result = undo_files_once(root, dir, true);
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == Code::InstallUndoConcurrentChange.as_str())
+        {
+            return result;
+        }
+        let after = undo_record_stamps(root, dir)?;
+        let [manifest_before, ..] = before;
+        let [manifest_after, ..] = after;
+        // A sync can publish and confirm a pending manifest between reads.
+        // A replacement means that this preview may have overlapped its writes.
+        if manifest_after != manifest_before {
+            return Err(undo_concurrent_change());
+        }
+        if after == before {
+            return result;
+        }
+    }
+    Err(undo_concurrent_change())
+}
+
+fn undo_files_once(
     root: &Path,
     dir: &Path,
     dry_run: bool,
@@ -814,6 +881,14 @@ pub fn undo_files(
     else {
         return Ok(None);
     };
+    #[cfg(any(test, feature = "__test-points"))]
+    if dry_run {
+        super::test_points::fire("undo-preview-manifest");
+    }
+    // The writer can be changing mirrors while both manifest stamps match.
+    if dry_run && manifest.records.iter().any(|r| r.pending.is_some()) {
+        return Err(undo_concurrent_change());
+    }
     let mut changed = Vec::new();
     let mut plan = Vec::new();
     for r in &manifest.records {
@@ -941,7 +1016,7 @@ pub fn undo_files(
         .filter(|p| matches!(p.op, Op::Write(..)))
         .collect();
     let paths: Vec<&Path> = writes.iter().map(|p| p.path.as_path()).collect();
-    for (i, j, clash) in clashing_writes(root, &canon_root, &paths)? {
+    for (i, j, clash) in clashing_writes(root, &canon_root, &paths, dry_run)? {
         let (a, b) = (writes[i], writes[j]);
         let (Op::Write(x, xm), Op::Write(y, ym)) = (&a.op, &b.op) else {
             continue;
@@ -1031,7 +1106,232 @@ pub fn undo_files(
 mod tests {
     use super::*;
     use crate::install::ignore::{exclude_lines, ignore_files};
-    use crate::install::test_points::root;
+    use crate::install::mirrors::sync_skills;
+    use crate::install::test_points::{on, root, skill};
+
+    fn add_ignores_during_preview(root: PathBuf, record: PathBuf, changes: usize) {
+        on("undo-preview-manifest", move || {
+            ignore_files(&root, &[&format!("during-{changes}")], Some(&record))
+                .expect("concurrent ignore write");
+            if changes > 1 {
+                add_ignores_during_preview(root, record, changes - 1);
+            }
+        });
+    }
+
+    #[test]
+    fn undo_preview_retries_after_an_ignore_record_change() {
+        let r = root("undo-preview-retry");
+        let dir = r.join("install-record");
+        skill(&r, &[("notes.md", "0")]);
+        sync_skills(&r, false, Some(&dir)).expect("initial sync");
+        add_ignores_during_preview(r.clone(), dir.clone(), 1);
+
+        let report = undo_files(&r, &dir, true)
+            .expect("consistent preview after retry")
+            .expect("undo record");
+        fs::remove_dir_all(r).expect("clean fixture");
+        assert!(
+            report
+                .changes
+                .iter()
+                .any(|change| change.path == ".gitignore" && change.action == Action::Removed)
+        );
+    }
+
+    #[test]
+    fn undo_preview_refuses_after_three_ignore_record_changes() {
+        let r = root("undo-preview-retry-limit");
+        let dir = r.join("install-record");
+        skill(&r, &[("notes.md", "0")]);
+        sync_skills(&r, false, Some(&dir)).expect("initial sync");
+        add_ignores_during_preview(r.clone(), dir.clone(), 3);
+
+        let preview = undo_files(&r, &dir, true);
+        let ignores = fs::read_to_string(r.join(".gitignore")).expect("ignore file");
+        fs::remove_dir_all(r).expect("clean fixture");
+        assert_eq!(ignores, "/during-3\n/during-2\n/during-1\n");
+        assert_eq!(
+            preview
+                .expect_err("all three attempts overlapped a write")
+                .code,
+            "install.undo_concurrent_change"
+        );
+    }
+
+    #[test]
+    fn undo_preview_refuses_a_concurrent_recorded_skills_sync() {
+        let r = root("undo-preview-sync");
+        let dir = r.join("install-record");
+        let mirror = ".agents/skills/s/notes.md";
+        skill(&r, &[("notes.md", "0")]);
+        sync_skills(&r, false, Some(&dir)).expect("initial sync");
+        assert!(recorded_paths(&r, &dir).iter().any(|p| p == mirror));
+        fs::remove_file(dir.with_extension("lock")).expect("remove fixture lock");
+        let project = r.clone();
+        let record = dir.clone();
+        on("undo-preview-manifest", move || {
+            assert!(!record.with_extension("lock").exists());
+            skill(&project, &[("notes.md", "1")]);
+            sync_skills(&project, false, Some(&record)).expect("concurrent sync");
+            fs::remove_file(record.with_extension("lock")).expect("remove writer's lock file");
+        });
+
+        let concurrent = undo_files(&r, &dir, true);
+        let preview = undo_files(&r, &dir, true);
+        let contents = fs::read_to_string(r.join(mirror)).expect("mirror after preview");
+        fs::write(r.join(mirror), "user edit").expect("edit mirror after sync");
+        let edited = undo_files(&r, &dir, true);
+        let lock_created = dir.with_extension("lock").exists();
+        fs::remove_dir_all(r).expect("clean fixture");
+        assert_eq!(
+            concurrent.expect_err("sync ran during preview").code,
+            "install.undo_concurrent_change"
+        );
+        let report = preview
+            .expect("consistent preview after sync")
+            .expect("undo record");
+        assert!(
+            report
+                .changes
+                .iter()
+                .any(|change| { change.path == mirror && change.action == Action::Removed })
+        );
+        assert_eq!(contents, "1");
+        assert_eq!(
+            edited.expect_err("stable user edit").code,
+            CODE_UNDO_CHANGED
+        );
+        assert!(!lock_created);
+    }
+
+    #[test]
+    fn undo_preview_refuses_a_pending_file_to_directory_sync() {
+        for already_pending in [true, false] {
+            let r = root("undo-preview-pending");
+            let dir = r.join("install-record");
+            let mirror = r.join(".agents/skills/s/notes.md");
+            fs::create_dir_all(mirror.parent().expect("mirror folder")).expect("mkdir");
+            fs::write(&mirror, "original").expect("original mirror");
+            skill(&r, &[("notes.md", "installed")]);
+            sync_skills(&r, false, Some(&dir)).expect("initial sync");
+            fs::remove_file(dir.with_extension("lock")).expect("remove fixture lock");
+
+            let child = mirror.join("child.md");
+            let plan = [
+                Planned {
+                    at: locate(&r, &mirror, false).expect("locate old file"),
+                    path: mirror,
+                    op: Op::Remove,
+                    action: Action::Removed,
+                },
+                super::super::plan_text(
+                    child.clone(),
+                    locate(&r, &child, true).expect("locate child"),
+                    None,
+                    "child".into(),
+                ),
+            ];
+            if already_pending {
+                record_before(&r, &dir, &plan).expect("publish pending manifest before preview");
+            }
+            let project = r.clone();
+            let record = dir.clone();
+            on("undo-preview-manifest", move || {
+                assert!(!record.with_extension("lock").exists());
+                if !already_pending {
+                    record_before(&project, &record, &plan)
+                        .expect("publish pending manifest during preview");
+                }
+                // Sync has written the new mirror shape but is still pending.
+                super::super::apply::apply_all(&project, &plan).expect("swap file for directory");
+            });
+
+            let preview = undo_files(&r, &dir, true);
+            let contents = fs::read_to_string(child).expect("child after preview");
+            let lock_created = dir.with_extension("lock").exists();
+            fs::remove_dir_all(r).expect("clean fixture");
+            let err = preview.expect_err("sync is still pending");
+            assert_eq!(err.kind, ErrorKind::Conflict);
+            assert_eq!(err.code, "install.undo_concurrent_change");
+            assert_eq!(contents, "child");
+            assert!(!lock_created);
+        }
+    }
+
+    #[test]
+    fn undo_preview_verifies_only_distinct_ascii_restore_names() {
+        for (names, verified) in [
+            (&["Straße.md", "STRASSE.md"][..], false),
+            (&["Straße.md"][..], false),
+            (&["notes.md", "NOTES.md"][..], false),
+            (&["notes.md", "draft.md"][..], true),
+        ] {
+            let r = root("undo-preview-absent-restores");
+            let dir = r.join("install-record");
+            let original = store_object(&r, &dir, b"original").expect("store original bytes");
+            let mut manifest = Manifest {
+                version: MANIFEST_VERSION,
+                root: canonical_root(&r).expect("canonical root"),
+                records: names
+                    .iter()
+                    .map(|name| Record {
+                        path: format!(".agents/skills/s/{name}"),
+                        before: Some(original.clone()),
+                        before_mode: None,
+                        after: None,
+                        after_mode: None,
+                        pending: None,
+                    })
+                    .collect(),
+                ..Manifest::default()
+            };
+            save_manifest(&r, &dir, &mut manifest).expect("save undo record");
+            let preview = undo_files(&r, &dir, true);
+            assert!(!r.join(".agents").exists());
+            assert!(!dir.with_extension("lock").exists());
+            fs::remove_dir_all(r).expect("clean fixture");
+            if verified {
+                let report = preview.expect("verified names").expect("undo record");
+                assert_eq!(report.changes.len(), names.len());
+                assert!(report.changes.iter().all(|c| c.action == Action::Created));
+            } else {
+                assert_eq!(
+                    preview.expect_err("unverified restore names").code,
+                    "install.undo_names_unverified",
+                    "{names:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn undo_preview_with_multiple_restores_does_not_probe_the_disk() {
+        let r = root("undo-preview-restores");
+        let dir = r.join("install-record");
+        skill(&r, &[("notes.md", "installed")]);
+        for mirror in [".agents", ".claude"] {
+            let skill_dir = r.join(mirror).join("skills/s");
+            fs::create_dir_all(&skill_dir).expect("mirror folder");
+            fs::write(skill_dir.join("notes.md"), "original").expect("existing mirror");
+        }
+        sync_skills(&r, false, Some(&dir)).expect("initial sync");
+        on("undo-name-probe", || {
+            panic!("preview cannot create a scratch file")
+        });
+
+        let preview = undo_files(&r, &dir, true);
+        fs::remove_dir_all(r).expect("clean fixture");
+        let report = preview.expect("preview").expect("undo record");
+        assert_eq!(
+            report
+                .changes
+                .iter()
+                .filter(|c| c.action == Action::Updated)
+                .count(),
+            2,
+        );
+    }
 
     #[cfg(unix)]
     #[test]

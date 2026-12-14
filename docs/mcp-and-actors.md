@@ -48,6 +48,21 @@ then upward for a graph config. In ref mode it uses the repository
 top and the configured graph ref. An explicit `--root` selects the graph
 while actor mapping still uses the server's actual working directory.
 
+## Session abandonment
+
+Starting the server with `mdkg --as human:alice mcp` or
+`MDKG_ACTOR=human:alice mdkg mcp` exposes only `session_transition`.
+The person must be outside agent turns and can only request
+`done/abandoned` on a local graph. Mail and all other tools are unavailable.
+The install option `--mcp-actor` still takes an agent name.
+
+For the current coordinator, run outside agent turns and set `MDKG_ACTOR`
+to the actor that booted the latest incarnation. An explicit `--as` override
+or an inferred actor cannot authorize abandonment. Use a local graph.
+Routed calls cannot verify the caller's ancestry and refuse abandonment.
+
+## Calls without a named actor
+
 In an ordinary checkout, with neither an explicit name nor an applicable
 mapping, the server has no actor. The CLI's folder-name fallback is
 specific to CLI commands. In a valid graph, `show`, `list`, `search` and

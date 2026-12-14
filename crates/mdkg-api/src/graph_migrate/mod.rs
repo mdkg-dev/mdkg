@@ -7,7 +7,7 @@
 //! fail-closed crash replay via `<common>/mdkg/graph/migrating-ref.json`,
 //! zero-mutation `--dry-run`, atomic multi-key config CAS, and automatic
 //! `mdkg.graph.remoteRef` pinning when `mdkg.graph.remote` is configured
-//! without an explicit `remoteRef` (Decision Q7A).
+//! without an explicit `remoteRef`.
 
 mod checks;
 mod replay;
@@ -93,7 +93,7 @@ pub struct MigrateRefData {
     /// Registered graph checkout admin directory name updated, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_admin: Option<String>,
-    /// Preserved `mdkg.graph.remoteRef` value pinned automatically (Decision Q7A).
+    /// Preserved `mdkg.graph.remoteRef` value pinned automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_remote_ref: Option<String>,
     /// Manual remote cutover commands when `mdkg.graph.remote` is configured.
@@ -173,7 +173,7 @@ pub(crate) fn migrate_ref_impl(
 
     let registered = worktree::registered_graph_checkout(&top).map_err(|e| e.into_graph_error())?;
 
-    // Unified global lock order shared with checkout writers (F5, G22):
+    // Unified global lock order shared with checkout writers:
     // 1. lock_graph_writer on the registered graph checkout (matches main.rs:1642)
     // 2. GraphLock::exclusive (matches entries/env.rs:136; acquired in BOTH modes)
     // 3. Read-only coordinator store inspection inside `check_quiescent`
@@ -270,7 +270,7 @@ fn fresh_migrate(
         }
 
         // Match identity records using resolver normalization and journal
-        // exact original raw values as `old` (F3).
+        // exact original raw values as `old`.
         let mut plan = Vec::new();
         let mut id_refs = cfg.graph_id_refs()?;
         id_refs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -376,7 +376,7 @@ fn fresh_migrate(
         )
     };
 
-    // Refuse reftable worktree HEAD migration before writing the journal (F11).
+    // Refuse reftable worktree HEAD migration before writing the journal.
     if let Some(ref admin) = worktree_admin {
         let git_dir = validated_admin_dir(common, admin)?;
         if mdkg_git::refs::is_reftable_git_dir(&git_dir) {
@@ -387,7 +387,7 @@ fn fresh_migrate(
         }
     }
 
-    // Validate target policy, target availability (incl. D/F conflicts, F9),
+    // Validate target policy, target availability (including D/F conflicts),
     // other worktrees, pending state, and active leases/turns.
     let protected = protected_branches(top, common, Some(&oid), main_ref.as_deref());
     validate_target_ref_policy(target, main_ref.as_deref(), &protected)?;
@@ -395,7 +395,7 @@ fn fresh_migrate(
     check_other_worktrees(top, common, &from, target, registered)?;
     let warnings = check_quiescent(common, &cfg, now_ms, req.dry_run)?;
 
-    // Decision Q7A + F10: auto-pin mdkg.graph.remoteRef when mdkg.graph.remote
+    // Auto-pin mdkg.graph.remoteRef when mdkg.graph.remote
     // is set and remoteRef is unset, and validate `to` against `check_remote_ref`.
     let (pin_remote_ref, remote_steps) =
         plan_remote(common, &cfg, &from, target, main_ref.as_deref(), &protected)?;
@@ -482,7 +482,7 @@ pub(super) fn execute_steps(
     #[cfg(test)] crash_after: Option<CrashAfter>,
 ) -> Result<MigrateRefData, GraphError> {
     // Step 1: CAS-create `to` at `journal.oid` if absent, verify exact OID,
-    // and enforce parent directory sync barrier even on replay (F4, F7).
+    // and enforce parent directory sync barrier even on replay.
     let to_oid = mdkg_git::refs::ref_direct_oid(common, &journal.to)
         .map_err(|e| graph_error("graph.git", format!("cannot read {}: {e}", journal.to)))?;
     match to_oid.as_deref() {
@@ -523,7 +523,7 @@ pub(super) fn execute_steps(
     }
 
     // Step 2: atomically verify and apply ALL `<common>/config` keys under ONE
-    // `config.lock` and ONE atomic rename + `sync_dir` (F7).
+    // `config.lock` and ONE atomic rename + `sync_dir`.
     if !journal.config.is_empty() {
         let config_file = common.join("config");
         let updates: Vec<ConfigUpdate<'_>> = journal
@@ -550,7 +550,7 @@ pub(super) fn execute_steps(
         ));
     }
 
-    // Step 3: CAS-update registered graph checkout HEAD if recorded (F4, F11).
+    // Step 3: CAS-update registered graph checkout HEAD if recorded.
     if let (Some(admin), Some(old_head)) = (&journal.worktree_admin, &journal.symbolic_head) {
         let git_dir = validated_admin_dir(common, admin)?;
         mdkg_git::refs::set_symbolic_ref_cas(&git_dir, "HEAD", old_head, &journal.to).map_err(
@@ -571,7 +571,7 @@ pub(super) fn execute_steps(
     }
 
     // Step 4: re-verify `to` is STILL at `journal.oid` immediately before
-    // no-deref CAS-deleting `from` strictly last, then sync `from` parent dir (F4, F7).
+    // no-deref CAS-deleting `from` strictly last, then sync `from` parent dir.
     let verified_to = mdkg_git::refs::ref_direct_oid(common, &journal.to)
         .map_err(|e| graph_error("graph.git", format!("cannot re-verify {}: {e}", journal.to)))?;
     if verified_to.as_deref() != Some(journal.oid.as_str()) {

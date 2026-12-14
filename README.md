@@ -84,8 +84,33 @@ lives](docs/concepts.md#where-work-lives-local-or-shared)). Commands take
 an id, a unique prefix of one, or words from the title. The last command
 shows the task `done`.
 
-Prefer keeping the graph off your code branch? Start straight in ref
-mode with `mdkg init --setup personal|professional|local` (with
+Prefer keeping the graph off your code branch? Set your name and email
+in Git config (`committer.*` or `user.*`). In ref mode, `mdkg init --setup`,
+`node save` and `skills add` use that identity for graph commits and ignore
+inherited committer overrides. `new` and `done` need it only when they make
+a graph commit. With `work.location: local` (the default for new graphs),
+creating and finishing a task leaves the graph ref unchanged.
+
+Graph commits by `context pin`, `context unpin`, `context prune`,
+`context render` and a handover's checkpoint take `GIT_COMMITTER_NAME`
+and `GIT_COMMITTER_EMAIL` first, each independently. Each unset field falls back to
+`committer.*`, then `user.*`. `GIT_AUTHOR_*` and `EMAIL` don't select the
+identity. If either field is still missing, mdkg refuses the commit
+(`graph.identity_unset`).
+
+In ref mode, `mdkg config set` uses the graph record writer. It requires
+`committer.*` or `user.*` in Git config and ignores inherited identity
+overrides.
+
+In checkout mode, `mdkg config set` runs `git commit`, which needs a name
+and email for both the author and the committer. Set `user.name` and
+`user.email` in Git config for both, or supply `GIT_AUTHOR_NAME`,
+`GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`.
+The committer variables alone leave Git to find an author. Git may use
+`EMAIL` or guess a missing address, but `user.useConfigOnly=true` disables
+both fallbacks.
+
+Start in ref mode with `mdkg init --setup personal|professional|local` (with
 `--graph-remote <name>` for `professional`), or move an existing
 checkout-mode graph with `mdkg install --setup personal|professional|local`
 (a plain `mdkg install` keeps checkout mode). New graphs default to

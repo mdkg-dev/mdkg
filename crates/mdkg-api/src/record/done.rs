@@ -162,6 +162,14 @@ fn done_with(
             )
             .with_hint(hint));
         }
+        // Refuse before recording residuals or opening the store. Leave a
+        // completed node's no-op retry alone. The creator checks again if
+        // an interrupted completion actually needs a checkpoint.
+        let make_checkpoint = req.checkpoint && node.node_type != "checkpoint";
+        if make_checkpoint && repo.mode.is_none() && node.status.as_deref() != Some("done") {
+            let config = mdkg_graph::config::load(&repo.root)?;
+            crate::record::create::require_node_writer(&repo, &config, "checkpoint")?;
+        }
         let actor = repo.actor(lease.actor.clone());
         // Refused before the store is touched.
         let leaf = repo.leaf(&node.path)?;
@@ -321,7 +329,7 @@ fn done_with(
         let mut new = Vec::new();
         // A checkpoint already records the work; finishing it must not
         // wrap it in another checkpoint, even with --checkpoint.
-        if req.checkpoint && node.node_type != "checkpoint" {
+        if make_checkpoint {
             let spec = NewSpec {
                 node_type: "checkpoint".into(),
                 title: format!("{}: {}", crate::records::display_ref(&node.qid), node.title),
@@ -1158,9 +1166,318 @@ mod tests {
         assert_eq!(report.failure, Some(mdkg_graph::ErrorKind::Conflict));
     }
 
+    fn refused_terms(report: &Report<DoneData>) {
+        assert!(report.data.is_none(), "{:?}", report.diagnostics);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == Code::EntryGateFailed)
+                .filter_map(|d| d.hint.as_deref())
+                .any(|hint| hint.contains("fresh disposition")),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+
     fn inode(path: &Path) -> u64 {
         use std::os::unix::fs::MetadataExt as _;
         std::fs::metadata(path).expect("node").ino()
+    }
+
+    fn operation(call: &Call, op: &'static str, body: Value) -> Value {
+        let report = call.run(op, &crate::Request { op, body });
+        let data = report.data.expect("operation data");
+        let failed = op == "entry.gate" && data["ok"].as_bool() == Some(false);
+        let expected = failed.then_some(mdkg_graph::ErrorKind::Validation);
+        assert_eq!(report.failure, expected, "{op} {:?}", report.diagnostics);
+        data
+    }
+
+    fn disposition(s: &Scratch, id: &str, state: &str) {
+        dispose_with_note(s, id, state, "checked");
+    }
+
+    fn dispose_with_note(s: &Scratch, id: &str, state: &str, text: &str) {
+        let call = s.call_as("human:person");
+        let result = operation(
+            &call,
+            "entry.req",
+            json!({"node": TASK, "entry": id, "state": state, "text": text}),
+        );
+        assert_eq!(result["results"][0]["ok"], true);
+        drop(call);
+        crate::leases::graph::unbind();
+    }
+
+    #[test]
+    fn verdict_edits() {
+        let original = "\n# Requirements\n- R1 (adds edd-x): Save it. (verify: read it)\n";
+        for state in ["met", "waived"] {
+            for edit in [
+                original.replace("Save", "Drop"),
+                original.replace("edd-x", "edd-y"),
+                original.replace("read", "check"),
+            ] {
+                let s = Scratch::graph_ref();
+                s.put_on_graph(&body(original));
+                disposition(&s, "R1", state);
+                s.put_on_graph(&body(&edit));
+                let call = s.claimed(false);
+                let list = |state: &str| {
+                    operation(
+                        &call,
+                        "entry.list",
+                        json!({"node": TASK, "kind": "req", "state": state}),
+                    )
+                };
+                assert_eq!(list(state)["entries"], json!([]));
+                let current = list("unverified");
+                assert_eq!(current["entries"][0]["id"], "R1");
+                assert!(current["entries"][0].get("verified").is_none());
+                let show = operation(&call, "entry.show", json!({"node": TASK, "entry": "R1"}));
+                assert_eq!(show["entry"]["state"], "unverified");
+                assert_eq!(show["history"][1]["to"], state);
+                let req = operation(&call, "req.list", json!({"node": TASK}));
+                assert_eq!(req["requirements"][0]["state"], "unverified");
+                let gate = operation(&call, "entry.gate", json!({"node": TASK}));
+                assert_eq!(gate["ok"], false, "{state} {edit}");
+                assert_eq!(gate["failures"][0]["reason"], "requirements_open");
+                assert_eq!(gate["failures"][0]["items"], json!(["R1"]));
+                let hint = gate["failures"][0]["hint"].as_str().expect("gate hint");
+                assert!(hint.contains("fresh disposition"));
+                let many = operation(&call, "entry.gate_many", json!({"nodes": [TASK]}));
+                assert_eq!(many["gates"][0]["failures"], gate["failures"]);
+                let done = done_between(&call, false, &|| {});
+                refused_terms(&done);
+                assert!(s.at_tip().contains("status: todo"));
+                drop(call);
+                crate::leases::graph::unbind();
+
+                dispose_with_note(&s, "R1", state, "checked new terms");
+                let call = s.call_as("worker");
+                let gate = operation(&call, "entry.gate", json!({"node": TASK}));
+                assert_eq!(gate["ok"], true, "{state} {edit}");
+                let done = done_between(&call, false, &|| {});
+                assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+                assert!(s.at_tip().contains(&format!("- R1 {state}")));
+                drop(call);
+                crate::leases::graph::unbind();
+            }
+        }
+    }
+
+    #[test]
+    fn notes_and_retirement() {
+        let s = Scratch::graph_ref();
+        let terms = "\n# Requirements\n- R1: Save it.\n- R2: Read it.\n- R3: Copy it.\n";
+        s.put_on_graph(&body(terms));
+        disposition(&s, "R1", "met");
+        disposition(&s, "R2", "waived");
+        disposition(&s, "R3", "waived");
+        let retired = terms.replace("R2:", "R2 (retired):");
+        s.put_on_graph(&body(&format!("New notes.\n{retired}\n# Notes\nAfter.\n")));
+        let call = s.claimed(false);
+        let list = operation(&call, "entry.list", json!({"node": TASK}));
+        assert_eq!(list["entries"][0]["state"], "met");
+        assert_eq!(list["entries"][1]["state"], "retired");
+        assert_eq!(list["entries"][2]["state"], "waived");
+        let all = operation(&call, "req.list", json!({"all": true}));
+        let rows = &all["nodes"][0]["requirements"];
+        assert_eq!(rows[0]["state"], "met");
+        assert_eq!(rows[1]["state"], Value::Null);
+        assert_eq!(rows[2]["state"], "waived");
+        let done = done_between(&call, false, &|| {});
+        assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+        assert!(s.at_tip().contains("- R2 waived (retired sha256:"));
+        let tip = s.git(&["rev-parse", GRAPH]);
+        drop(call);
+        crate::leases::graph::unbind();
+        let call = s.call_as("worker");
+        let again = done_between(&call, false, &|| {});
+        assert!(again.data.expect("settled").already_done);
+        assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+        drop(call);
+        crate::leases::graph::unbind();
+    }
+
+    #[test]
+    fn authority_error() {
+        use mdkg_coord_sqlite::entries::Env;
+
+        let s = Scratch::checkout();
+        let call = s.call_as("human:person");
+        let repo = Repo::of_call(&call).expect("checkout");
+        let open = || -> Result<Store, GraphError> { unreachable!("no write needed") };
+        let inputs = crate::entries::ops::inputs(&call, &open);
+        s.git(&["config", "mdkg.graph.ref", GRAPH]);
+        let env = crate::entries::env::RepoEnv::git_only(&repo, &inputs).expect("git");
+        let link = mdkg_coord_sqlite::ledger::NodeLink::of(TASK).expect("task");
+        let failure = env
+            .resolve_graph_first(TASK)
+            .expect_err("missing graph ref");
+        assert_eq!(failure.code(), Code::GraphAuthorityInvalid);
+        let error = env.requirement_digest(&link, "R1").expect_err("refused");
+        assert_eq!(error.code(), Some(failure.code().as_str()));
+        assert_eq!(error.to_string(), failure.diagnostic.message);
+    }
+
+    #[test]
+    fn legacy_done_views() {
+        let s = Scratch::graph_ref();
+        let terms = "\n# Requirements\n- R1: Save it.\n- R2: Read it.\n";
+        s.put_on_graph(&body(terms));
+        disposition(&s, "R1", "met");
+        disposition(&s, "R2", "waived");
+        let call = s.claimed(false);
+        let done = done_between(&call, false, &|| {});
+        assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+        drop(call);
+        crate::leases::graph::unbind();
+
+        // Simulate pre-upgrade entries without changing the settlement log.
+        let path = mdkg_coord_sqlite::git::store_path(&s.0).expect("path");
+        let db = rusqlite::Connection::open(path).expect("store");
+        let sql = "UPDATE entries SET data = json_remove(data, '$.requirement_digest')";
+        assert_eq!(db.execute(sql, []).expect("legacy rows"), 2);
+        drop(db);
+        let saved = s.at_tip();
+        let notes = saved.replace("# Overview", "# Overview\nNotes added after settlement.");
+        s.put_on_graph(&notes);
+        let call = s.call_as("worker");
+        // Also exercise a receipt that predates per-requirement digests.
+        // Leave the log intact and strip the fields from an in-memory copy.
+        let link = mdkg_coord_sqlite::ledger::NodeLink::of(TASK).expect("task");
+        let store = Store::open_for_repo(&s.0, mdkg_coord_sqlite::DEFAULT_TTL_MS).expect("store");
+        let mut records = store.ledger_settles(&link).expect("receipts");
+        let record = &mut records[0];
+        for row in record["requirements"].as_array_mut().expect("terms") {
+            row.as_object_mut()
+                .expect("row")
+                .remove("requirement_digest");
+        }
+        let repo = Repo::of_call(&call).expect("repo");
+        let (node, _) = crate::entries::env::resolve_node(&repo, TASK).expect("node");
+        let states = crate::entries::ledger::receipt_states(&repo, &node, record);
+        assert_eq!(states["R1"].state, "met");
+        assert_eq!(states["R2"].state, "waived");
+        drop(repo);
+        drop(store);
+        let list = operation(&call, "entry.list", json!({"node": TASK}));
+        let reqs = operation(&call, "req.list", json!({"node": TASK}));
+        let all = operation(&call, "req.list", json!({"all": true}));
+        let pack = operation(&call, "pack.build", json!({"node": TASK}));
+        for (i, state) in ["met", "waived"].into_iter().enumerate() {
+            let entry = format!("R{}", i + 1);
+            let request = json!({"node": TASK, "entry": entry});
+            let show = operation(&call, "entry.show", request);
+            assert_eq!(show["entry"]["state"], state);
+            assert_eq!(list["entries"][i]["state"], state);
+            assert_eq!(reqs["requirements"][i]["state"], state);
+            assert_eq!(all["nodes"][0]["requirements"][i]["state"], state);
+            let rows = &pack["requirements"][0]["requirements"];
+            assert_eq!(rows[i]["state"], state);
+        }
+        // Receipt evidence is display-only. It never rebinds a verdict.
+        let gate = operation(&call, "entry.gate", json!({"node": TASK}));
+        assert_eq!(gate["failures"][0]["items"], json!(["R1", "R2"]));
+        drop(call);
+        crate::leases::graph::unbind();
+
+        // A changed requirement loses its disposition independently.
+        let changed = body(terms).replace("Save", "Drop").replace("todo", "done");
+        s.put_on_graph(&changed);
+        let call = s.call_as("worker");
+        let list = operation(&call, "entry.list", json!({"node": TASK}));
+        let reqs = operation(&call, "req.list", json!({"node": TASK}));
+        assert_eq!(list["entries"][0]["state"], "unverified");
+        assert_eq!(reqs["requirements"][0]["state"], "unverified");
+        assert_eq!(reqs["requirements"][1]["state"], "waived");
+        let pack = operation(&call, "pack.build", json!({"node": TASK}));
+        let rows = &pack["requirements"][0]["requirements"];
+        assert_eq!(rows[0]["state"], "unverified");
+        assert_eq!(rows[1]["state"], "waived");
+        drop(call);
+        crate::leases::graph::unbind();
+    }
+
+    #[test]
+    fn active_over_retired() {
+        let s = Scratch::graph_ref();
+        let terms = "\n# Requirements\n- R1 (retired): Old.\n- R1: Current.\n";
+        s.put_on_graph(&body(terms));
+        let call = s.call_as("worker");
+        let list = operation(&call, "entry.list", json!({"node": TASK}));
+        let entries = list["entries"].as_array().expect("rows");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["state"], "unverified");
+        let retired = json!({"node": TASK, "state": "retired"});
+        assert_eq!(
+            operation(&call, "entry.list", retired)["entries"],
+            json!([])
+        );
+        drop(call);
+        crate::leases::graph::unbind();
+    }
+
+    fn assert_no_settlement(s: &Scratch) {
+        let store = Store::open_for_repo(&s.0, mdkg_coord_sqlite::DEFAULT_TTL_MS).expect("store");
+        let link = mdkg_coord_sqlite::ledger::NodeLink::of(TASK).expect("task");
+        assert!(store.ledger_settles(&link).expect("settlements").is_empty());
+    }
+
+    #[test]
+    fn ref_verdict_race() {
+        let s = Scratch::graph_ref();
+        let original = body("\n# Requirements\n- R1: Save it.\n");
+        s.put_on_graph(&original);
+        disposition(&s, "R1", "met");
+        let call = s.claimed(false);
+        let changed = original.replace("Save", "Drop");
+        let report = done_between(&call, false, &|| s.put_on_graph(&changed));
+        refused_stale(&report);
+        assert_eq!(s.at_tip(), changed.trim_end());
+        assert_no_settlement(&s);
+        drop(call);
+        crate::leases::graph::unbind();
+    }
+
+    #[test]
+    fn local_verdict_race() {
+        let s = Scratch::new();
+        let id = "01918900-0000-7000-8000-0000000000d0";
+        let config = json!({
+            "schema_version": 3, "format_version": "0.7", "graph_id": id,
+            "work": {"location": "local"}
+        });
+        std::fs::create_dir_all(s.0.join(".mdkg")).expect("graph");
+        std::fs::write(s.0.join(".mdkg/config.json"), config.to_string()).expect("config");
+        s.git(&["add", "-A"]);
+        s.git(&["commit", "-qm", "graph"]);
+        s.git(&[
+            "worktree",
+            "add",
+            "-q",
+            ".worktrees/graph",
+            "-b",
+            "mdkg-graph",
+        ]);
+        s.git(&["config", &format!("mdkg.graph.{id}.worktree"), "graph"]);
+        let work = s.0.join(".git/mdkg/work/root");
+        std::fs::create_dir_all(&work).expect("local work");
+        let path = work.join(format!("{TASK}.md"));
+        let original = body("\n# Requirements\n- R1: Save it.\n");
+        std::fs::write(&path, &original).expect("task");
+        disposition(&s, "R1", "waived");
+        let call = s.claimed(false);
+        let changed = original.replace("Save", "Drop");
+        let report = done_between(&call, false, &|| {
+            std::fs::write(&path, &changed).expect("concurrent edit");
+        });
+        refused_terms(&report);
+        let text = std::fs::read_to_string(path).expect("local task");
+        assert!(text.contains("Drop it.") && text.contains("status: done"));
+        assert_no_settlement(&s);
     }
 
     #[test]
@@ -1218,7 +1535,7 @@ mod tests {
         assert!(text.contains("# Ledger"), "{text}");
     }
 
-    /// Review 1 F1: a node that can't be read under the lease is refused
+    /// A node that can't be read under the lease is refused
     /// as changed, and left present and byte-identical: nothing put back
     /// over it or unlinked.
     #[test]
@@ -1256,7 +1573,7 @@ mod tests {
         assert!(text.contains("# Ledger"), "{text}");
     }
 
-    /// Review 1 F2: a node with no ledger is guarded too. A requirement
+    /// A node with no ledger is guarded too. A requirement
     /// the graph ref adds after done's read is refused, never marked done
     /// against the gate done judged without it; run again, the gate judges
     /// the requirement and refuses.
@@ -1276,7 +1593,7 @@ mod tests {
         assert!(text.contains("R1: The writer shall keep it."), "{text}");
     }
 
-    /// Review 1 F3: `--checkpoint` in ref mode writes the checkpoint in the
+    /// `--checkpoint` in ref mode writes the checkpoint in the
     /// edit's write session, so a refused edit publishes none, and the
     /// rerun publishes exactly one.
     #[test]

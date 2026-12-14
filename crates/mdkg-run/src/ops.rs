@@ -12,7 +12,7 @@
 //! only the CLI registers them. `install` is the CLI's alone (class
 //! `host`): no MCP tool and no route.
 
-use mdkg_api::registry::{get, read, spec, write};
+use mdkg_api::registry::{WORK_DATA_NOTICE, get, read, spec, write};
 use mdkg_ops::registry::{Arg, Contract, StoreOpening, Tool};
 use mdkg_ops::{Class, Kind, OpSpec};
 
@@ -163,6 +163,8 @@ const AGENTS_EVENTS: Tool = Tool {
         ],
         required: &[],
         read_only: true,
+        destructive: false,
+        notice: Some(WORK_DATA_NOTICE),
         mail: false,
         null_omits: false,
     },
@@ -176,6 +178,8 @@ const AGENTS_USE_KEY: Tool = Tool {
         args: &[Arg::Positional("agent")],
         required: &["agent"],
         read_only: false,
+        destructive: true,
+        notice: None,
         mail: false,
         null_omits: false,
     },

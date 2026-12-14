@@ -1,11 +1,11 @@
 //! The `new` operation: its request as every interface gives it, its
-//! reply, and its handler, which makes the node with [`create`].
+//! reply, and its handler, which places the node or publishes it.
 
 use std::path::Path;
 
 use mdkg_graph::GraphError;
 
-use crate::record::create::{NewSpec, create};
+use crate::record::create::{self, NewSpec};
 use crate::record::publish::Effects;
 
 /// What `new` reports: the node's record.
@@ -167,13 +167,15 @@ pub(crate) fn new(call: &crate::Call, req: &NewRequest) -> crate::Report<NewData
     let mut notices = Vec::new();
     let result = (|| -> Result<crate::Report<NewData>, GraphError> {
         let repo = lease.repo(call.root())?;
-        // A body that can't be placed is refused before the store opens
-        // or anything is written.
-        if let Some(body) = &req.body {
-            let config = mdkg_graph::config::load(&repo.root)?;
-            crate::record::create::check_body(&config, body)?;
-        }
         crate::leases::repo::require_writable(&repo.top, repo.mode.is_some())?;
+        let config = mdkg_graph::config::load(&repo.root)?;
+        if let Some(body) = &req.body {
+            create::check_body(&config, body)?;
+        }
+        let spec = req.spec();
+        if create::folder_for(&spec.node_type).is_some() {
+            create::require_node_writer(&repo, &config, &spec.node_type)?;
+        }
         let actor = repo.actor(lease.actor.clone());
         let mut store = repo.store_with_ttl(lease.clock.lease_ttl_ms)?;
         let now = lease.clock.now_ms;
@@ -188,7 +190,8 @@ pub(crate) fn new(call: &crate::Call, req: &NewRequest) -> crate::Report<NewData
             clock: &clock,
             session: lease.env.session.clone(),
         };
-        let created = create(&repo, &mut store, &actor, &req.spec(), now, &mut fx);
+        let created =
+            create::create_with_config(&repo, &mut store, &actor, &spec, config, now, &mut fx);
         notices.append(&mut fx.notices);
         let (id, _) = created?;
         let (node, warnings) = crate::record::done::node_value(call, &repo, &id, &mut notices)?;

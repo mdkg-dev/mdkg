@@ -78,6 +78,10 @@ pub trait LauncherMail: Mail {
         nodes.dedup();
         Ok(nodes)
     }
+    /// Installed launchers use a snapshot for previews, before any receipt exists.
+    fn starting_nodes(&mut self, agent: &str, _dry_run: bool) -> Result<Vec<HeldNode>, RunError> {
+        self.held_nodes(agent)
+    }
     fn receipt_tasks(
         &mut self,
         _pin: &mdkg_session::state::Pinned,
@@ -1576,6 +1580,21 @@ impl Mail for CliMail {
 }
 
 impl LauncherMail for CliMail {
+    fn starting_nodes(&mut self, agent: &str, dry_run: bool) -> Result<Vec<HeldNode>, RunError> {
+        if !dry_run {
+            return self.held_nodes(agent);
+        }
+        self.receipt_callbacks()?;
+        if self.trusted_common.is_none() || self.trusted_worktree.is_none() {
+            return Err(no_receipts());
+        }
+        mdkg_api::mail::launcher::preview_held_nodes(
+            &self.store_file(),
+            agent,
+            mdkg_format::time::now_ms(),
+        )
+    }
+
     fn receipt_baseline(&mut self) -> Result<mdkg_api::store::ActivityCursor, RunError> {
         (self.receipt_callbacks()?.baseline)(self)
     }
@@ -2266,7 +2285,7 @@ esac
         (dir, mail)
     }
 
-    /// Verification of 4f92eb3: a lease authority's outage fails `renew`
+    /// A lease authority's outage fails `renew`
     /// after the turn was renewed here; that counts, and a turn that
     /// didn't move, or lapsed, is handled as such.
     #[test]

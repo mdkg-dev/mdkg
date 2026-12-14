@@ -71,6 +71,22 @@ fn data(
     }
 }
 
+/// Check the graph root and store upgrade policy for `work localize --apply`
+/// before the CLI's write gate creates a lock or recovers a journal.
+/// [`localize`] reports a checkout that fails to open or uses a graph ref.
+pub fn refuse_unwritable_root_at(
+    folder: &std::path::Path,
+    git_config: Option<&[std::path::PathBuf]>,
+) -> Result<(), GraphError> {
+    let Ok(repo) = Repo::open(folder, git_config, None) else {
+        return Ok(());
+    };
+    if repo.mode.is_some() || crate::config::configured_ref(&repo.top).unwrap_or(true) {
+        return Ok(());
+    }
+    apply::preflight(&repo)
+}
+
 /// Localize one checkout's work definitions. The checkout's graph is the
 /// input; a graph bound to a Git ref already keeps its new work local.
 pub(crate) fn localize(call: &Call, req: &LocalizeRequest) -> Report<LocalizeData> {
@@ -107,6 +123,15 @@ pub(crate) fn localize(call: &Call, req: &LocalizeRequest) -> Report<LocalizeDat
         // Previews inspect checkout state without creating locks or recovering
         // crashed writer journals.
         let _writer = if mode.is_some() {
+            // A graph root this user can't write is refused before anything
+            // localize makes. The CLI runs this check
+            // ([`refuse_unwritable_root_at`]) before its write gate takes the
+            // writers' lock or recovers a crashed writer's journal, and the
+            // call below finds that lock held. MCP and other in-process
+            // callers take no gate first: they meet this check, then take the
+            // lock below. A checkout that isn't a registered graph checkout
+            // takes none.
+            apply::preflight(&repo)?;
             mdkg_session::install::worktree::lock_graph_writer_unless_held(&repo.top)
                 .map_err(mdkg_session::RunError::into_graph_error)?
         } else {

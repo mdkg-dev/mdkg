@@ -774,8 +774,8 @@ fn git_config_global_holds_the_identity_and_dev_null_is_ignored() {
         "Nix Person <nix@example.invalid>"
     );
 
-    // A relative path is read as git reads it (reviews of 5fa1bd43 and
-    // f58c2058): inside a worktree from its top, here Bob, not the
+    // A relative path is read as git reads it: inside a worktree from its
+    // top, here Bob, not the
     // subfolder's Carol or $HOME's Alice; outside one from the folder.
     let carol = "[user]\n\tname = Carol\n\temail = carol@example.invalid\n";
     let relative = |repo: &Repo, home: &Path, cwd: &Path| {

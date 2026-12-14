@@ -13,7 +13,10 @@
 //! read of it was a whole-read stable snapshot.
 //!
 //! - **Idle branch** (no `-wal`, `-shm` or `-journal`, the header in WAL
-//!   mode): `read` runs on the immutable connection. The look is admitted
+//!   mode): `read` runs on an immutable connection opened once the lock is
+//!   held ([`open_read`]), never on the one the lock was taken through: an
+//!   immutable connection sizes the file once, when it opens, and a writer
+//!   may grow the file before the lock. The look is admitted
 //!   only if the main file's lstat ([`state`]) and the side files
 //!   are unchanged after it and SQLite's handle says the name wasn't moved.
 //! - **Strict branch** (any side file, or a header not in WAL mode): the
@@ -81,22 +84,25 @@ impl<E> Failed<E> {
     }
 }
 
-/// Why K8's idle-WAL watch couldn't be enabled for a store path.
+/// Why the idle-WAL watch couldn't be enabled for a store path.
 #[derive(Debug)]
 pub enum SupportError {
-    /// This host, process mode, or filesystem cannot hold K8's no-write
+    /// This host, process mode, or filesystem cannot hold the no-write
     /// guarantee (`api.idle_wal_unsupported`).
     Unsupported(String),
     /// Probing the store path itself failed with a store/path error that must
-    /// surface as-is rather than as `api.idle_wal_unsupported` (K8 F3).
+    /// surface as-is rather than as `api.idle_wal_unsupported`.
     Store(StoreError),
 }
 
-/// Whether K8's idle-WAL watch can hold its guarantee for the store at
+pub(crate) const LOCK_UNCONFIRMED: &str =
+    "the store isn't on a known-local filesystem with SQLite's POSIX locking";
+
+/// Whether the idle-WAL watch can hold its guarantee for the store at
 /// `path` here: a Unix host whose process forbids every store write, with
 /// the store (or its nearest existing ancestor when absent) on a known-local
 /// filesystem. Preserves non-ENOENT path errors so absent stores and dangling
-/// links surface their own guidance (K8 F3).
+/// links surface their own guidance.
 pub fn check_supported(path: &Path) -> Result<(), SupportError> {
     if !cfg!(unix) {
         return Err(SupportError::Unsupported(
@@ -113,17 +119,15 @@ pub fn check_supported(path: &Path) -> Result<(), SupportError> {
     }
     match crate::snapshot::known_local_fs(path) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(SupportError::Unsupported(
-            "the store isn't on a known-local filesystem with SQLite's POSIX locking".to_owned(),
-        )),
+        Ok(false) => Err(SupportError::Unsupported(LOCK_UNCONFIRMED.to_owned())),
         Err(error) => Err(SupportError::Store(StoreError::Io(error))),
     }
 }
 
-/// The path K8 looks at: the store's, with links resolved, since SQLite
+/// The look uses the store's path with links resolved, since SQLite
 /// names the side files after the file it opens. Checks the routing fence and
 /// `store_file_present` first so routed stores, absent stores, and dangling
-/// links preserve their existing refusals and repair guidance (K8 F3).
+/// links preserve their existing refusals and repair guidance.
 pub fn resolve(path: &Path) -> Result<PathBuf, StoreError> {
     crate::managed::fence(path)?;
     if !store_file_present(path)? {
@@ -168,7 +172,7 @@ pub fn look<T, E: From<StoreError>>(
 
 /// The main file's lstat (device, inode, length, mtime and ctime to the
 /// nanosecond) and each side file's (device, inode): never a descriptor of
-/// its own (K8 N5), whose close would drop this process's POSIX locks.
+/// its own, whose close would drop this process's POSIX locks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct State {
     main: [i64; 7],
@@ -229,6 +233,8 @@ fn held<T, E: From<StoreError>>(
     }
     let header =
         HeaderConnection::open_immutable(path).map_err(|e| Failed::strict(StoreError::from(e)))?;
+    #[cfg(test)]
+    trace::at(trace::Point::Opened);
     match header.lock_shared() {
         Ok(()) => {}
         Err(rusqlite::Error::SqliteFailure(e, _))
@@ -281,14 +287,23 @@ fn locked<T, E: From<StoreError>>(
         let journal = before.sides[2].is_some();
         return strict(path, gated, header, journal, read);
     }
-    let read = match crate::store::strict_read::validate_read_only_connection(header.connection()) {
-        Ok(Some(_)) => read(header.connection()),
+    #[cfg(test)]
+    trace::at(trace::Point::Inspected);
+    let Some(conn) = open_read(path, header, gated).map_err(sqlite)? else {
+        return Ok(Looked::Discarded {
+            sides: sides_present(path),
+        });
+    };
+    let read = match crate::store::strict_read::validate_read_only_connection(conn.connection()) {
+        Ok(Some(_)) => read(conn.connection()),
         Ok(None) => Err(StoreError::ReadAbsent.into()),
         Err(error) => Err(error.into()),
     };
+    let conn_moved = conn.has_moved();
+    let _ = conn.close();
     #[cfg(test)]
     trace::at(trace::Point::Read);
-    if header.has_moved().map_err(sqlite)? {
+    if conn_moved.map_err(sqlite)? || header.has_moved().map_err(sqlite)? {
         return Ok(Looked::Discarded {
             sides: sides_present(path),
         });
@@ -388,22 +403,41 @@ pub(crate) enum ProbeOutcome<T> {
     /// Confirmed absent or uninitialized (< 20 bytes) — caller MUST return
     /// absent/empty immediately without reopening SQLite.
     Absent,
-    /// Confirmed non-WAL rollback mode (or non-Unix) — caller may safely open
-    /// read-only SQLite without creating `-wal`/`-shm`.
+    /// Not a Unix host, an empty path, or a store on a filesystem without
+    /// confirmed POSIX locking whose header isn't in WAL mode: the caller
+    /// opens read-only SQLite itself. A rollback-mode store on a local
+    /// filesystem is read under the probe's lock instead (`immutable`).
     NormalOpen,
 }
 
 /// Race-safe read of a store without creating `-wal` or `-shm` side files:
 ///
+/// - A WAL header without confirmed filesystem locking returns
+///   [`StoreError::ReadLockUnconfirmed`]. Waiting for a writer won't help.
 /// - On a cold, idle WAL store (`[2, 2]` header, all sidecars absent) on a
-///   known-local Unix filesystem: reads via `HeaderConnection::open_immutable`
-///   under both the blocking in-process source gate and SQLite's SHARED lock,
+///   known-local Unix filesystem: reads via an immutable connection opened
+///   once both the blocking in-process source gate and SQLite's SHARED lock
+///   are held ([`open_read`]),
 ///   verifies that `orig_path` resolves to the gated inode before and after
 ///   the read, and verifies `lstat` stability and `!has_moved()`.
-/// - On an active live WAL store (both `-wal` and `-shm` already present):
-///   invokes `live(&canonical, &header, gated)` **while holding** both the
+/// - On an active live WAL store (both `-wal` and `-shm` already present,
+///   and the locked header in WAL mode, `[2, 2]`): invokes
+///   `live(&canonical, &header, gated)` **while holding** both the
 ///   source gate and SQLite's SHARED lock, preventing a closing writer from
-///   unlinking sidecars in the handoff gap.
+///   unlinking sidecars in the handoff gap. `live` opens an ordinary
+///   connection, which takes a SHARED lock of its own (see
+///   `docs/design/probelock.md`). A `-wal` or `-shm` beside a header not
+///   in WAL mode is refused unopened ([`StoreError::StrayWalPair`]), on a
+///   filesystem without confirmed locking too.
+/// - On a rollback-mode store (header not in WAL mode, no `-wal` or `-shm`):
+///   reads it as a cold WAL store is read, on the locked immutable
+///   connection, so no writer can switch the file to WAL between the look
+///   at its format and the read. The format is checked again
+///   on the same handle after it. A `-journal` beside it is checked first,
+///   on that handle with no other lock ([`rollback_journal`]): a hot one is
+///   refused (`ReadRecoveryRequired`), one that isn't a regular file with
+///   one link is refused unopened, and a live writer's is read past (the
+///   read admitted only if that writer still holds RESERVED after it).
 /// - On a half-pair (`-wal` without `-shm` or vice versa): retries, as on
 ///   contention, while a writer finishes making or removing its side files,
 ///   and refuses with [`StoreError::ReadWouldCreate`] once one has stayed
@@ -417,8 +451,8 @@ pub(crate) enum ProbeOutcome<T> {
 ///   a half pair not yet seen for `HALF_PAIR_WAIT`).
 /// - Returns [`ProbeOutcome::Absent`] when the store is confirmed absent or
 ///   uninitialized (< 20 bytes) so callers never reopen SQLite on a racing
-///   WAL file, and [`ProbeOutcome::NormalOpen`] only when a normal read-only
-///   open is confirmed safe without creating `-wal`/`-shm`.
+///   WAL file, and [`ProbeOutcome::NormalOpen`] only where it can't lock
+///   (see that variant).
 /// - `immutable` / `live` closures may run more than once on contention
 ///   (e.g. cold-WAL wakeup or busy retry), so callers must be idempotent and
 ///   reset any captured per-attempt state at the start of the closure.
@@ -524,7 +558,24 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
             match crate::snapshot::read_header(&canonical, &mut hdr) {
                 Ok(()) => {
                     if hdr[18] == 2 && hdr[19] == 2 {
-                        return Err(StoreError::ReadIdleWal);
+                        return Err(StoreError::ReadLockUnconfirmed);
+                    }
+                    // Nor to an open of a rollback-mode store with a `-wal`
+                    // or `-shm` beside it, which a writer's preflight would
+                    // then open too. No lock holds the header
+                    // here, so this can't be sure the file is stray: it
+                    // refuses either way. It reads the header again after
+                    // the look at the side files, since a writer switching
+                    // to WAL writes the header first: in WAL mode by then,
+                    // it is refused as a WAL store is here, and still in
+                    // rollback mode, as a stray. A side file whose look
+                    // fails other than as absent is refused with that error.
+                    if crate::store::wal_side_present(&canonical)? {
+                        crate::snapshot::read_header(&canonical, &mut hdr)?;
+                        if hdr[18] == 2 && hdr[19] == 2 {
+                            return Err(StoreError::ReadLockUnconfirmed);
+                        }
+                        return Err(StoreError::StrayWalPair);
                     }
                     return Ok(ProbeStep::Done(ProbeOutcome::NormalOpen));
                 }
@@ -544,6 +595,8 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
                 return Ok(ProbeStep::Done(ProbeOutcome::Absent));
             }
             let header = HeaderConnection::open_immutable(&canonical)?;
+            #[cfg(test)]
+            trace::at(trace::Point::Opened);
             match header.lock_shared() {
                 Ok(()) => {}
                 Err(rusqlite::Error::SqliteFailure(e, _))
@@ -563,6 +616,8 @@ pub(crate) fn probe_idle_wal_or_live_owned<T>(
                     return Err(StoreError::from(e));
                 }
             }
+            #[cfg(test)]
+            trace::at(trace::Point::Locked);
             let (header, probed) = probe_locked_or_live(
                 orig_path,
                 &canonical,
@@ -689,23 +744,32 @@ fn probe_locked_or_live<T>(
         Err(e) => return (header, Err(StoreError::from(e))),
     };
     let [wal_side, shm_side, journal_side] = before.sides;
-    if journal_side.is_some() {
+    if journal_side.is_some() && format == [2, 2] {
         // A stray rollback journal beside a WAL-mode store (`[2, 2]`) must not
         // fall through to an unlocked SQLite open (which could create
-        // `-wal`/`-shm` on a cold WAL store). Return a typed recovery refusal;
-        // only genuine non-WAL rollback stores fall through.
-        if format == [2, 2] {
-            return (
-                header,
-                Err(StoreError::ReadRecoveryRequired(
-                    rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
-                        Some("stray rollback journal beside WAL store".into()),
-                    ),
-                )),
-            );
-        }
-        return (header, Ok(ProbeStep::Done(ProbeOutcome::NormalOpen)));
+        // `-wal`/`-shm` on a cold WAL store). Return a typed recovery refusal.
+        return (
+            header,
+            Err(StoreError::ReadRecoveryRequired(
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                    Some("stray rollback journal beside WAL store".into()),
+                ),
+            )),
+        );
+    }
+    // A pair beside a header not in WAL mode was left there (a copy or a
+    // partial restore): no writer makes one while this lock is held, since
+    // switching to WAL writes the header first under EXCLUSIVE. A rollback
+    // writer could reach PENDING after this lock and keep the ordinary open
+    // below waiting, so it is refused unopened. It is not crash recovery: a
+    // writer's open, or a recovery copy's, could read the pair's old frames
+    // over the store, so the writer's preflight refuses it too.
+    // A single side file is also stray in rollback mode. Waiting on it
+    // would end in `ReadWouldCreate`, which sends a writer to
+    // a recovery copy that takes a lone `-wal` along.
+    if format != [2, 2] && (wal_side.is_some() || shm_side.is_some()) {
+        return (header, Err(StoreError::StrayWalPair));
     }
     if wal_side.is_some() != shm_side.is_some() {
         let missing = if wal_side.is_none() { "-wal" } else { "-shm" };
@@ -730,14 +794,41 @@ fn probe_locked_or_live<T>(
             Err(e) => return (header, Err(e)),
         }
     }
-    // All sidecars absent.
-    if format != [2, 2] {
-        // Non-WAL (rollback journal mode) with no hot journal: read-only
-        // SQLite open creates no -wal or -shm sidecars.
-        return (header, Ok(ProbeStep::Done(ProbeOutcome::NormalOpen)));
+    // No WAL side file: a cold WAL store, or one in rollback mode. Both are
+    // read under this look's SHARED lock, held from the look at `format` to
+    // the end of the read: no writer can change the main file, or switch a
+    // rollback-mode store to WAL (both need the EXCLUSIVE lock), in between.
+    // A rollback-mode store used to be left to its caller's own open once
+    // this lock was gone, and a writer could switch it to WAL and close in
+    // that gap, so that open created both side files. The
+    // look takes no other lock while it holds this one: a `-journal` is
+    // told apart on this handle ([`rollback_journal`]), and the read runs
+    // on an immutable connection, whose pager takes no lock. A zero-length
+    // store never gets here: `store_file_present` calls it absent, and the
+    // journal is left alone.
+    let owned = match journal_side.map(|seen| rollback_journal(canonical, &header, seen, gated)) {
+        None | Some(Ok(Journal::Cold)) => false,
+        Some(Ok(Journal::Owned)) => true,
+        Some(Ok(Journal::Changed)) => return (header, Ok(ProbeStep::Contended)),
+        Some(Err(e)) => return (header, Err(e)),
+    };
+    #[cfg(test)]
+    trace::at(trace::Point::Inspected);
+    // Opened only now, under the lock: see [`open_read`].
+    let read = match open_read(canonical, &header, gated) {
+        Ok(Some(read)) => read,
+        Ok(None) => return (header, Err(crate::activity::replaced())),
+        Err(e) => return (header, Err(StoreError::from(e))),
+    };
+    let (conn, value) = immutable(read.into_connection(), gated);
+    let read = HeaderConnection::from_connection(conn);
+    let read_moved = read.has_moved();
+    let _ = read.close();
+    match read_moved {
+        Ok(true) => return (header, Err(crate::activity::replaced())),
+        Ok(false) => {}
+        Err(e) => return (header, Err(StoreError::from(e))),
     }
-    let (conn, value) = immutable(header.into_connection(), gated);
-    let header = HeaderConnection::from_connection(conn);
     match header.has_moved() {
         Ok(true) => return (header, Err(crate::activity::replaced())),
         Ok(false) => {}
@@ -762,7 +853,19 @@ fn probe_locked_or_live<T>(
         Ok(_) => {}
         Err(e) => return (header, Err(e)),
     }
-    if after != before {
+    // The format the read was chosen for, on the same locked handle.
+    let format_now = match header.read_format_versions() {
+        Ok(now) => now,
+        Err(e) => return (header, Err(StoreError::from(e))),
+    };
+    // Read past a writer's journal: that writer must still hold RESERVED,
+    // so the journal stayed its own throughout the read.
+    let released = match owned.then(|| header.reserved_held()) {
+        None | Some(Ok(true)) => false,
+        Some(Ok(false)) => true,
+        Some(Err(e)) => return (header, Err(StoreError::from(e))),
+    };
+    if after != before || format_now != format || released {
         // Same store inode, not moved/replaced: a concurrent writer woke the
         // cold WAL store (creating `-wal`/`-shm` or updating metadata) during
         // the immutable read. Discard the stale read (whether Ok or torn Err)
@@ -773,6 +876,200 @@ fn probe_locked_or_live<T>(
         Ok(v) => (header, Ok(ProbeStep::Done(ProbeOutcome::Handled(v)))),
         Err(e) => (header, Err(e)),
     }
+}
+
+/// The immutable connection a look reads through, opened once `header`
+/// holds the SHARED lock. An immutable connection's pager
+/// takes no lock and sizes the file once, when it opens: one opened before
+/// the lock could miss a writer that grew the file and closed in between,
+/// and read the new page count against the old size (`SQLITE_CORRUPT`).
+/// `None` when the path no longer names the locked file (`gated`): after
+/// the open, by either handle's move check; and when the open itself
+/// fails, by the locked handle's or the path's lstat, so a store unlinked,
+/// renamed or replaced by a link just before the open is a move, not
+/// `SQLITE_CANTOPEN`. Any other open error is the caller's. Closing it
+/// while `header` holds the lock drops no lock: SQLite keeps a closed
+/// descriptor open while its file is locked.
+fn open_read(
+    path: &Path,
+    header: &HeaderConnection,
+    gated: (u64, u64),
+) -> rusqlite::Result<Option<HeaderConnection>> {
+    let read = match HeaderConnection::open_immutable(path) {
+        Ok(read) => read,
+        Err(e) => {
+            use std::os::unix::fs::MetadataExt as _;
+            let gone = match std::fs::symlink_metadata(path) {
+                Ok(m) => (m.dev(), m.ino()) != gated,
+                Err(lstat) => lstat.kind() == std::io::ErrorKind::NotFound,
+            };
+            return if gone || header.has_moved().unwrap_or(false) {
+                Ok(None)
+            } else {
+                Err(e)
+            };
+        }
+    };
+    match read
+        .has_moved()
+        .and_then(|moved| Ok(moved || header.has_moved()?))
+    {
+        Ok(false) => Ok(Some(read)),
+        Ok(true) => {
+            let _ = read.close();
+            Ok(None)
+        }
+        Err(e) => {
+            let _ = read.close();
+            Err(e)
+        }
+    }
+}
+
+/// What [`rollback_journal`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Journal {
+    /// Not hot: empty, or its first byte zero, in the file the path named
+    /// before and after. Read the main file.
+    Cold,
+    /// A writer holds RESERVED: read the main file, and admit the read
+    /// only if one still does after it.
+    Owned,
+    /// The journal changed, or the descriptor wasn't the file looked at:
+    /// look again.
+    Changed,
+}
+
+/// A journal's lstat: device and inode, length, mtime to the nanosecond,
+/// whether it is a regular file, and its link count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JournalStat {
+    id: (u64, u64),
+    len: u64,
+    mtime: (i64, i64),
+    regular: bool,
+    links: u64,
+}
+
+impl JournalStat {
+    fn of(m: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            id: (m.dev(), m.ino()),
+            len: m.len(),
+            mtime: (m.mtime(), m.mtime_nsec()),
+            regular: m.file_type().is_file(),
+            links: m.nlink(),
+        }
+    }
+}
+
+/// A rollback journal (`seen`, its device and inode) beside a
+/// rollback-mode store with no WAL side file, told apart as SQLite's own
+/// read tells it (`hasHotJournal`), on the look's own locked handle: no
+/// second connection, so no second lock while the look holds one.
+/// - The journal must be a regular file with one link, not the store's
+///   inode, before it is opened: a FIFO would block the open, and closing
+///   a descriptor of another database's inode would drop this process's
+///   POSIX locks on it. Anything else is refused, unread.
+/// - A writer holds RESERVED: its transaction is open, and with the
+///   look's SHARED lock held it can't write the main file (that needs
+///   EXCLUSIVE), so the main file is its last committed state. Its writes
+///   to the journal, in place or appended, don't change that.
+/// - None does: the first byte is read through a nonblocking `O_NOFOLLOW`
+///   descriptor bound (by `fstat`) to the inode looked at. A zero byte or
+///   an empty file isn't hot, once the path still names that same file.
+///   A nonzero byte is a hot journal a crashed writer left, the main file
+///   maybe half written, once it is still nonzero, still no writer holds
+///   RESERVED and the path still names the same unchanged file. Refused
+///   (`ReadRecoveryRequired`), as a read-only open refuses it.
+/// - Anything that changed in between: look again.
+fn rollback_journal(
+    canonical: &Path,
+    header: &HeaderConnection,
+    seen: (u64, u64),
+    gated: (u64, u64),
+) -> Result<Journal, StoreError> {
+    use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
+    let journal = side_path(canonical, "-journal");
+    let look = || match std::fs::symlink_metadata(&journal) {
+        Ok(m) => Ok(Some(JournalStat::of(&m))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Io(e)),
+    };
+    let Some(first) = look()?.filter(|j| j.id == seen) else {
+        return Ok(Journal::Changed);
+    };
+    if !first.regular || first.links != 1 || first.id == gated {
+        return Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the -journal beside the coordinator store isn't a regular file with one link \
+             of its own, so this read didn't open it and left it unchanged",
+        )));
+    }
+    if header.reserved_held()? {
+        return Ok(Journal::Owned);
+    }
+    #[cfg(test)]
+    trace::at(trace::Point::JournalLooked);
+    // Nonblocking, so a FIFO swapped in since the lstat can't hold the
+    // look; no link followed.
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(&journal)
+    {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) =>
+        {
+            return Ok(Journal::Changed);
+        }
+        Err(e) => return Err(StoreError::Io(e)),
+    };
+    #[cfg(test)]
+    trace::at(trace::Point::JournalOpened);
+    // Read only through a descriptor of the file looked at.
+    let opened = JournalStat::of(&file.metadata().map_err(StoreError::Io)?);
+    if opened.id != first.id || !opened.regular || opened.links != 1 {
+        return Ok(Journal::Changed);
+    }
+    let first_byte = || -> Result<u8, StoreError> {
+        let mut byte = [0u8; 1];
+        match file.read_at(&mut byte, 0).map_err(StoreError::Io)? {
+            0 => Ok(0),
+            _ => Ok(byte[0]),
+        }
+    };
+    if first_byte()? == 0 {
+        return Ok(if look()? == Some(first) {
+            Journal::Cold
+        } else {
+            Journal::Changed
+        });
+    }
+    // Nonzero. A writer that came since holds RESERVED; one that came and
+    // rolled back zeroed or removed the journal, or changed its lstat.
+    if header.reserved_held()? {
+        return Ok(Journal::Owned);
+    }
+    if first_byte()? == 0 {
+        return Ok(Journal::Changed);
+    }
+    if header.reserved_held()? {
+        return Ok(Journal::Owned);
+    }
+    if look()? != Some(first) {
+        return Ok(Journal::Changed);
+    }
+    Err(StoreError::ReadRecoveryRequired(
+        rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_READONLY_ROLLBACK),
+            Some("a hot rollback journal is beside the store".to_owned()),
+        ),
+    ))
 }
 
 /// Drops after its store's connection (declared after `Store::conn`), on a

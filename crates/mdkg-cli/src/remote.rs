@@ -66,21 +66,12 @@ pub(crate) fn route(
     matches: &ArgMatches,
     root: &Path,
 ) -> Result<Option<Route>, GraphError> {
-    let folder = dispatch::moved(name(&cli.command), matches)
+    let folder = dispatch::moved(dispatch::route(&cli.command), matches)
         .is_some_and(|op| op.scope != mdkg_api::Scope::Graph);
     if folder {
         return Ok(None);
     }
     mdkg_api::reach::route(root)
-}
-
-/// The command's name as the dispatcher routes it: `room <verb>` is the
-/// older name of `channel <verb>`.
-fn name(command: &Command) -> &'static str {
-    match command {
-        Command::Room(r) => r.channel_name(),
-        command => command.name(),
-    }
 }
 
 /// `op` with `body`, called as `how` says, run on the far side: its
@@ -142,7 +133,7 @@ pub(crate) fn run(cli: Cli, matches: &ArgMatches, root: &Path, route: Route) -> 
     let named = mdkg_ops::caller::named(cli.actor.as_deref(), crate::caller().actor.as_deref())
         .map(|(a, _)| a);
     let (actor, _) = dispatch::actor(&named, false, root, cli.actor.clone());
-    let name = name(&cli.command);
+    let name = dispatch::route(&cli.command);
     let json = cli.command.json();
     let Some(op) = dispatch::moved(name, matches) else {
         let d = Diagnostic::error(

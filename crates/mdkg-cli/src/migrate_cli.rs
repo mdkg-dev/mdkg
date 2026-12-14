@@ -264,4 +264,5 @@ pub(crate) fn host_inputs(inputs: &mut mdkg_api::CallInputs) {
     faults.restore_mid_file = flag("MDKG_MIGRATE_RESTORE_CRASH_MID_FILE");
     faults.restore_after_writes = std::env::var("MDKG_MIGRATE_RESTORE_CRASH_AFTER_WRITES").ok();
     faults.restore_fail_index = flag("MDKG_MIGRATE_RESTORE_FAIL_INDEX");
+    faults.skip_mode = std::env::var("MDKG_MIGRATE_SKIP_MODE").ok();
 }

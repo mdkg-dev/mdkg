@@ -890,7 +890,7 @@ fn nested_source_gate_blocking_does_not_deadlock_on_a_b_a() {
     assert!(res.is_ok(), "{res:?}");
 }
 
-/// R6 F10: the gate's deadline is told apart from a filesystem's own
+/// The gate's deadline is told apart from a filesystem's own
 /// `TimedOut`, which a probe surfaces instead of reading it as contention.
 #[test]
 fn a_gate_deadline_is_told_apart_from_a_filesystem_timeout() {

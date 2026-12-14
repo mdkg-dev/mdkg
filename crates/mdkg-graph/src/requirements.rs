@@ -40,6 +40,34 @@ pub struct Requirement {
     pub ears: Option<EarsShape>,
 }
 
+impl Requirement {
+    /// The authored terms a verdict covers. Source position, parser
+    /// annotations and the order of the relations have no bearing on it.
+    pub fn digest(&self) -> String {
+        let mut relations: Vec<_> = self
+            .relations
+            .iter()
+            .map(|r| {
+                let kind = match r.kind {
+                    RelationKind::Adds => "adds",
+                    RelationKind::Changes => "changes",
+                    RelationKind::Removes => "removes",
+                };
+                (kind, &r.node, &r.requirement)
+            })
+            .collect();
+        relations.sort_unstable();
+        mdkg_format::Digest::of_record(&serde_json::json!({
+            "id": self.id,
+            "statement": self.statement,
+            "relations": relations,
+            "verify": self.verify,
+        }))
+        .expect("requirement records contain only strings, nulls and containers")
+        .to_string()
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParsedRequirements {
     pub requirements: Vec<Requirement>,
@@ -48,6 +76,9 @@ pub struct ParsedRequirements {
     pub section_found: bool,
     pub(crate) out_of_scope: TaskSection,
     pub(crate) done_when: TaskSection,
+    /// The Limits section, read only by its own pass ([`task_limits`]), so
+    /// a Limits heading never ends another section as validation reads it.
+    pub(crate) limits: TaskSection,
     /// Items count even when malformed, so an invalid item is not a missing
     /// section as well.
     pub items: usize,
@@ -60,7 +91,12 @@ impl ParsedRequirements {
         !self.issues.is_empty() || !self.bad_lines.is_empty()
     }
 
-    fn task_section(&mut self, title: &str) -> Option<&mut TaskSection> {
+    fn task_section(&mut self, title: &str, limits: bool) -> Option<&mut TaskSection> {
+        if limits {
+            return title
+                .eq_ignore_ascii_case("Limits")
+                .then_some(&mut self.limits);
+        }
         if title.eq_ignore_ascii_case("Out of scope") {
             Some(&mut self.out_of_scope)
         } else if title.eq_ignore_ascii_case("Done when") {
@@ -621,16 +657,24 @@ fn report_unclosed(open: Fence, parsed: &mut ParsedRequirements) {
 /// Parse headings, list markers and fences. All other recognized constructs
 /// only warn; their text is read using those same structural rules.
 pub fn parse(body: &str) -> ParsedRequirements {
-    parse_body(body, false)
+    parse_body(body, false, false)
 }
 
 /// The authoring check counts visible sections and items. The advisory
 /// parser keeps its historical extraction from ambiguous HTML and warns.
 pub(crate) fn parse_task(body: &str) -> ParsedRequirements {
-    parse_body(body, true)
+    parse_body(body, true, false)
 }
 
-fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
+/// The task's Limits section, read as the authoring check reads Out of
+/// scope and Done when, in a pass of its own.
+pub(crate) fn task_limits(body: &str) -> TaskSection {
+    parse_body(body, true, true).limits
+}
+
+/// With `limits`, the task section tracked is Limits alone; otherwise Out
+/// of scope and Done when.
+fn parse_body(body: &str, authored: bool, limits: bool) -> ParsedRequirements {
     let mut parsed = ParsedRequirements::default();
     let mut level: Option<usize> = None;
     let mut fence: Option<Fence> = None;
@@ -681,7 +725,7 @@ fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
                     }
                     if !trimmed.trim().is_empty()
                         && let Some((_, title)) = task_section
-                        && let Some(section) = parsed.task_section(title)
+                        && let Some(section) = parsed.task_section(title, limits)
                     {
                         *section = TaskSection::Filled;
                     }
@@ -808,7 +852,7 @@ fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
                     task_section = None;
                 }
                 if depth <= 2
-                    && let Some(section) = parsed.task_section(title)
+                    && let Some(section) = parsed.task_section(title, limits)
                 {
                     if *section == TaskSection::Missing {
                         *section = TaskSection::Empty(line_number);
@@ -819,7 +863,7 @@ fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
                 && !thematic_break(trimmed)
                 && visible_text(content).any(|text| !text.trim().is_empty())
                 && let Some((_, title)) = task_section
-                && let Some(section) = parsed.task_section(title)
+                && let Some(section) = parsed.task_section(title, limits)
             {
                 *section = TaskSection::Filled;
             }
@@ -1095,7 +1139,7 @@ fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
             parsed.items += 1;
             pending = Some(Pending {
                 line: line_number,
-                text: text.to_string(),
+                text: text.trim_end_matches([' ', '\t']).to_string(),
                 has_content: !text.bytes().all(|byte| matches!(byte, b' ' | b'\t')),
                 content_indent,
                 starts_with_invalid_block: text_column - content_indent >= 4,
@@ -1213,6 +1257,38 @@ pub fn ears_shape(statement: &str) -> Option<EarsShape> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_digest() {
+        let item = "- R1 (adds edd-x) (changes edd-y#R2): Save it. (verify: read it)";
+        let digest = |text: &str| {
+            let parsed = parse(&format!("# Requirements\n{text}\n"));
+            parsed.requirements[0].digest()
+        };
+        let original = digest(item);
+        assert!(mdkg_format::Digest::parse(&original).is_some());
+        let wrapped = item.replace("Save it", "Save  \t\n  it");
+        assert_eq!(original, digest(&wrapped));
+        let crlf = format!("# Requirements\r\n{}\r\n", wrapped.replace('\n', "\r\n"));
+        assert_eq!(original, parse(&crlf).requirements[0].digest());
+        assert_eq!(
+            original,
+            digest("\n- R1 (changes edd-y#R2) (adds edd-x): Save it. (verify: read it)")
+        );
+        for changed in [
+            item.replace("R1", "R3"),
+            item.replace("Save", "Drop"),
+            item.replace("read", "check"),
+            item.replace(" (verify: read it)", ""),
+            item.replace("changes", "removes"),
+            item.replace("edd-y", "edd-x"),
+            item.replace("#R2", "#R3"),
+            item.replace("edd-x", "edd-x#R2"),
+            item.replace(" (adds edd-x)", ""),
+        ] {
+            assert_ne!(original, digest(&changed), "{changed}");
+        }
+    }
 
     #[test]
     fn review_5a_top_level_indentation_does_not_promote_nested_items() {

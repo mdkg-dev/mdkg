@@ -241,8 +241,11 @@ pub fn refusal(h: Harness, lines: &[String], final_line: Option<&str>) -> Readin
     }
 }
 
-/// The window Claude's limit wording names: "You've hit your weekly limit"
-/// or "You've hit your 5-hour limit".
+/// The window Claude's limit wording names: `weekly` for "You've hit your
+/// weekly limit", `five_hour` for "You've hit your 5-hour limit", and none
+/// for any other wording (such as a `48-hour` limit). Only these constants
+/// leave here: the wording's own digits never reach a reading, so none
+/// reach the diagnostic, the receipt or the kept record.
 fn claude_text_window(text: &str) -> Option<String> {
     let rest = ["You've hit your ", "You\u{2019}ve hit your "]
         .iter()
@@ -250,9 +253,7 @@ fn claude_text_window(text: &str) -> Option<String> {
     if rest.starts_with("weekly limit") {
         return Some(WEEKLY.into());
     }
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    (digits > 0 && rest[digits..].starts_with("-hour limit"))
-        .then(|| window_name(&format!("{}_hour", &rest[..digits])))
+    rest.starts_with("5-hour limit").then(|| FIVE_HOUR.into())
 }
 
 /// The `limitName` in an OpenCode quota error's response body

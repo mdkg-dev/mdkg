@@ -5,7 +5,7 @@ use super::model::*;
 use super::paths::*;
 use super::repo::Repo;
 use crate::store::git_error;
-use crate::store::{store_error, store_error_in, unreachable_store};
+use crate::store::{store_error, unreachable_store};
 use crate::{Call, GraphRef, Report};
 use mdkg_coord::{ChangesetId, Command, Coordinator, Settlement, Status};
 use mdkg_coord_sqlite::Store;
@@ -181,35 +181,35 @@ pub(crate) fn status(call: &Call, req: &StatusRequest) -> Report<StatusOutput> {
         let path = git::store_path(&repo.top).map_err(git_error)?;
         unreachable_store(&path)?;
         // The snapshot preflight's own read-only open, when it opened this
-        // store just now: the call opens the store once.
-        let store = match call.take_snapshot(&path) {
-            Some(store) => store,
-            None => Store::open_read_only(&path)
-                .map_err(|e| store_error_in(e, Some(repo.command_root())))?,
+        // store just now: the call opens the store once. An idle store is
+        // read without creating its side files (B3).
+        let read = call.read_store_at(&path, Some(repo.command_root()), |store| {
+            let store_id = store.store_id().map_err(store_error)?;
+            let state = store.coordinator().map_err(store_error)?;
+            let mail = match &call.inputs.peer_mailbox {
+                Some(mailbox) => store
+                    .unacked(std::slice::from_ref(mailbox))
+                    .map_err(crate::mail::mail_error)?,
+                None => crate::mail::unacked(store, &actor, now)?,
+            };
+            Ok((store_id, state, mail))
+        })?;
+        let had_store = read.is_some();
+        let (store_id, mut state, mail) = match read {
+            Some((id, state, mail)) => (Some(id), state, mail),
+            None => (
+                None,
+                Coordinator::new(call.clock().lease_ttl_ms),
+                Vec::new(),
+            ),
         };
-        let had_store = store.is_some();
-        let store_id = match &store {
-            Some(store) => Some(store.store_id().map_err(store_error)?),
-            None => None,
-        };
-        let mut state = match &store {
-            Some(store) => store.coordinator().map_err(store_error)?,
-            None => Coordinator::new(call.clock().lease_ttl_ms),
-        };
-        let mail = match &store {
-            Some(store) if let Some(mailbox) = &call.inputs.peer_mailbox => store
-                .unacked(std::slice::from_ref(mailbox))
-                .map_err(crate::mail::mail_error)?,
-            Some(store) => crate::mail::unacked(store, &actor, now)?,
-            None => Vec::new(),
-        }
-        .into_iter()
-        .map(|(mailbox, unacked)| MailCount { mailbox, unacked })
-        .collect();
+        let mail = mail
+            .into_iter()
+            .map(|(mailbox, unacked)| MailCount { mailbox, unacked })
+            .collect();
         // No SQLite handle or transaction survives into Git, index reads or
         // output. Expiry is projected only; observation recording uses a
         // separate zero-wait connection after Git has finished.
-        drop(store);
         let projection = match &repo.mode {
             Some(mode) => Some(mode.commit()),
             None => repo.observation_ref()?,

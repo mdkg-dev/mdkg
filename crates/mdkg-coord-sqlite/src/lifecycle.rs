@@ -157,15 +157,21 @@ pub fn read(store: &Path, after: Option<&str>, limit: usize) -> Result<Page, Rea
             })
         })
         .transpose()?;
-    let Some(conn) = crate::store::Store::open_read_only_connection(store)? else {
-        return Ok(Page {
+    let page = crate::Store::with_read_only_snapshot(store, |s| {
+        Ok(read_page(&s.conn, parsed.as_ref(), limit))
+    })?;
+    page.unwrap_or_else(|| {
+        Ok(Page {
             reset: parsed.is_some(),
             ..Page::default()
-        });
-    };
+        })
+    })
+}
+
+fn read_page(conn: &Connection, parsed: Option<&Cursor>, limit: usize) -> Result<Page, ReadError> {
     let tx = conn.unchecked_transaction()?;
     let head = head_in(&tx)?;
-    let (from, reset) = match &parsed {
+    let (from, reset) = match parsed {
         None => (0, false),
         Some(cursor) => match check_cursor(&tx, cursor, &head) {
             Ok(()) => (cursor.seq, false),

@@ -196,7 +196,7 @@ fn the_walk_refuses_each_extension_it_does_not_write() {
     assert!(index_refusal(walk(&tail, SHA1, None)).contains("after the last extension"));
 }
 
-/// V2 F4: an entry whose raw mode gix would change refuses; mode zero,
+/// An entry whose raw mode gix would change refuses; mode zero,
 /// which gix keeps, doesn't.
 #[test]
 fn the_walk_refuses_a_raw_mode_gix_would_change() {
@@ -214,7 +214,7 @@ fn the_walk_refuses_a_raw_mode_gix_would_change() {
     }
 }
 
-/// F2: malformed REUC data refuses, never handed to git, wherever the
+/// Malformed REUC data refuses, never handed to git, wherever the
 /// walk meets it: a REUC header cut short, or behind (and before) a
 /// failure of the index's own.
 #[test]
@@ -237,7 +237,7 @@ fn malformed_reuc_refuses_ahead_of_any_index_failure() {
     let at = before.len() - 8;
     before[at..at + 4].copy_from_slice(&9u32.to_be_bytes());
     assert!(reuc_failure(&before).contains("a mode with no end"));
-    // V2 F2: behind an entry failure the walk can still size (the 0xFFF
+    // Behind an entry failure the walk can still size (the 0xFFF
     // sentinel, an empty name, a mode gix would change), and under a
     // checksum it no longer matches.
     let long = vec![b'n'; 0x1000];
@@ -307,7 +307,7 @@ fn reuc_refuses_bad_paths_modes_and_records() {
         assert!(why.contains("isn't 0, 100644"), "{modes:?}: {why}");
     }
     // Three zeros: git's own reader refuses the whole extension when such
-    // a record comes last (V2 F1).
+    // a record comes last.
     assert!(reuc_refusal(&one(b"f", ["0", "0", "0"], &[])).contains("no stage"));
     let mut cut = one(b"f", mode, &[1]);
     cut.pop();
@@ -361,7 +361,7 @@ fn a_dropped_stage_sets_only_its_own_slot() {
     );
     assert_eq!(records[1].slots, [Some((0o100755, oid(7))), None, None]);
     assert_eq!(records[2].slots, [None, None, Some((0o100644, oid(9)))]);
-    // F1: a stage of mode zero empties its slot and writes no object,
+    // A stage of mode zero empties its slot and writes no object,
     // so the record after it still reads.
     let zero = Dropped {
         path: b"b".to_vec(),
@@ -384,7 +384,7 @@ fn a_dropped_stage_sets_only_its_own_slot() {
         record(&mut records, &[odd]),
         Err(Stopped::Unsupported(_))
     ));
-    // V2 F1: stages all of mode zero leave no record, new or old.
+    // Stages all of mode zero leave no record, new or old.
     let zero_at = |path: &[u8], stage| Dropped {
         path: path.to_vec(),
         stage,
@@ -441,7 +441,7 @@ fn the_index_under_the_lock_must_be_the_one_first_read() {
         other => panic!("{other:?}"),
     }
     changed(kept(Some(&zero), &read(true, Some(checksum)), SHA1));
-    // F2: with no checksum, malformed REUC data still refuses.
+    // With no checksum, malformed REUC data still refuses.
     let mut zero_bad = sealed(&payload(2, &[named("a")], &[(b"REUC", b"f\0".to_vec())]));
     let at = zero_bad.len() - 20;
     zero_bad[at..].fill(0);
@@ -486,7 +486,7 @@ fn entry_v4(len: u16, strip: &[u8], suffix: &[u8]) -> Vec<u8> {
     out
 }
 
-/// V4 F2: every truncation point of a valid REUC extension, its size
+/// Every truncation point of a valid REUC extension, its size
 /// field kept or adjusted to what is left, in a version 2, 3 or 4 index,
 /// is the REUC refusal, never an index failure; but a cut leaving a valid
 /// extension (a zero-size one, or one ending at a record's end, when the

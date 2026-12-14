@@ -183,8 +183,7 @@ fn no_probe_runs_no_harness_and_leaves_probe_fields_out() {
     let billing = fixture.repo.join(".git/mdkg/run/billing");
     fs::create_dir_all(&billing).expect("billing");
     // Private, as mdkg makes it: a group-writable folder is refused
-    // before the note is read, whatever the caller's umask (review of
-    // 4f7611f3).
+    // before the note is read, whatever the caller's umask.
     fs::set_permissions(&billing, fs::Permissions::from_mode(0o700)).expect("chmod");
     fs::write(billing.join("w-claude.limited"), "").expect("limit note");
     let (code, status) = fixture.mdkg(&["agents", "status", "--no-probe"]);

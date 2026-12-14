@@ -35,7 +35,7 @@ pub(super) fn guard_report(
         base: base.map(str::to_owned),
         ..Default::default()
     };
-    let report = mdkg_api::guard::check_repository(&ctx.root, &request);
+    let report = crate::export::check_tree(&ctx.root, &request)?;
     if report.failure.is_some() {
         print_guard(&report);
         return Err(Failure::Gate("the architecture guard failed".into()));

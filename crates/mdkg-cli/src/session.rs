@@ -145,6 +145,11 @@ pub enum SessionCommand {
         /// The node the session is assigned.
         #[arg(long, value_name = "ID")]
         task: Option<String>,
+        /// A reviewer session's lane (the reviewer agent it runs): a task
+        /// holds one live reviewer session per lane. A reviewer agent's own
+        /// session runs in the lane of its name, the default.
+        #[arg(long, value_name = "LANE")]
+        lane: Option<String>,
         /// The session this one reports to.
         #[arg(long, value_name = "SESSION")]
         reports_to: Option<String>,
@@ -178,11 +183,23 @@ pub enum SessionCommand {
         /// The state to move to.
         #[arg(long, value_name = "STATE")]
         to: String,
+        /// Refuse the move unless the session is currently in this state.
+        #[arg(long, value_name = "STATE")]
+        expected_from: Option<String>,
+        /// Refuse the move unless the session's current turn matches.
+        #[arg(long, value_name = "N")]
+        expected_turn: Option<String>,
         /// The incarnation `session boot` returned (managed sessions only).
         #[arg(long, value_name = "N")]
         incarnation: Option<String>,
         #[arg(long)]
         reason: Option<String>,
+        /// For done/abandoned only, launcher_lost or superseded.
+        #[arg(long)]
+        cause: Option<String>,
+        /// Operator attestation for abandonment. Also supply --expected-from and --expected-turn.
+        #[arg(long, value_name = "TEXT")]
+        attestation: Option<String>,
         /// What a waiting session waits on.
         #[arg(long, value_name = "TEXT")]
         wait_on: Option<String>,
@@ -278,8 +295,14 @@ fn line(s: &mdkg_api::session::SessionData) -> String {
     if let Some(r) = &s.reason {
         text.push_str(&format!(" ({r})"));
     }
+    if let Some(cause) = &s.abandonment_cause {
+        text.push_str(&format!(" cause {cause}"));
+    }
     if let Some(t) = &s.task {
         text.push_str(&format!(" {t}"));
+    }
+    if let Some(l) = &s.lane {
+        text.push_str(&format!(" lane {l}"));
     }
     if let Some(p) = s.process.as_ref().and_then(|p| p.pid) {
         text.push_str(&format!(" pid {p}"));
@@ -294,6 +317,8 @@ fn print_list(d: &ListData) {
     for s in &d.sessions {
         println!("{}", line(s));
     }
+    let (running, unresolved) = d.counts();
+    println!("total: {running} running, {unresolved} unresolved");
 }
 
 fn print_show(d: &ShowData) {

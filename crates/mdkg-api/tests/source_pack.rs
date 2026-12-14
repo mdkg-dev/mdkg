@@ -183,6 +183,15 @@ fn ran<D: serde::de::DeserializeOwned>(
 }
 
 fn pack(root: &Path, req: &PackRequest) -> mdkg_api::Report<PackData> {
+    pack_at(root, req, &|| None)
+}
+
+/// [`pack`] with `sync_tip` naming the graph tip a query's sync records.
+fn pack_at(
+    root: &Path,
+    req: &PackRequest,
+    sync_tip: &dyn Fn() -> Option<String>,
+) -> mdkg_api::Report<PackData> {
     let effective = |_: &mut [IndexNode]| Vec::new();
     let ledger = || mdkg_api::requirements::Ledger::open(root, None);
     let thread =
@@ -198,6 +207,7 @@ fn pack(root: &Path, req: &PackRequest) -> mdkg_api::Report<PackData> {
             ledger: &ledger,
             thread: &thread,
             read_only: false,
+            sync_tip,
         },
         req,
     )
@@ -1040,3 +1050,41 @@ fn a_dot_target_read_with_no_sources_is_never_reported_clean() {
 
 #[path = "../../mdkg-git/tests/support/git.rs"]
 mod test_git;
+
+/// A `--query` pack's sync records the graph tip only when the tip names
+/// the same commit before the graph and its pointers' text are read and
+/// after: a checkout that moves in between records no tip, since the rows
+/// may be of either commit. Before, one sample named a tip for rows that
+/// may have been read at another.
+#[test]
+fn a_query_pack_records_no_tip_when_the_checkout_moves_during_the_read() {
+    let (_temp, top) = fixture();
+    let mut req = PackRequest::of_node(&id("edd", 3), 8000);
+    req.node = None;
+    req.query = Some("wrapper".into());
+    let index = mdkg_api::derived::index_path(&top).expect("a git repository");
+    let recorded = || {
+        mdkg_index::Db::open_read_only(&index)
+            .expect("open")
+            .expect("a file")
+            .synced_tip()
+            .expect("tip")
+    };
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    // At a when the pack starts, at b once the graph is read.
+    let asked = std::cell::Cell::new(0);
+    let moving = || {
+        asked.set(asked.get() + 1);
+        Some(if asked.get() == 1 {
+            a.clone()
+        } else {
+            b.clone()
+        })
+    };
+    data(&pack_at(&top, &req, &moving));
+    assert_eq!(asked.get(), 2, "sampled before the read and after");
+    assert_eq!(recorded(), None, "no tip for rows of either commit");
+    // A checkout that holds still: its tip is recorded.
+    data(&pack_at(&top, &req, &|| Some(b.clone())));
+    assert_eq!(recorded(), Some(b), "recorded");
+}

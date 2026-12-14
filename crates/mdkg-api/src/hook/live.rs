@@ -433,7 +433,7 @@ impl Changes for Live<'_> {
     /// The kernel's audit ([`crate::leases::audit`]), the one every host
     /// runs: the worktree's changes read in process under the host's
     /// budget, then each changed path's own lease, by the path itself, never
-    /// through a link to its target (review of b02b639): a link is its own
+    /// through a link to its target: a link is its own
     /// file.
     fn unleased(&self) -> Result<Vec<String>, AuditRefusal> {
         // A setting that can't be read is the audit's refusal, never the
@@ -694,8 +694,10 @@ impl<'a> Reaching<'a> {
         };
         let how = crate::reach::Calling {
             actor: Some(&self.live.actor),
+            actor_origin: None,
             read_only: true,
             interface: crate::reach::Interface::Cli,
+            traceparent: None,
         };
         let report = link.call_within(spec, body, &how, left);
         if report.failure.is_some() && !link.alive() {

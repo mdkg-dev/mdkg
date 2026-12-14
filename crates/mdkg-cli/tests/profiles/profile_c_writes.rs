@@ -1131,7 +1131,7 @@ fn fresh_clone_reads(qualified: bool) {
 
 #[test]
 fn a_loops_scope_refs_are_text() {
-    // Lane 1, format section 5: only a goal's scope_refs name nodes; a
+    // Only a goal's scope_refs name nodes; a
     // loop's are uninterpreted, so naming a store task there is no
     // edge.private_target.
     let (repo, task) = c_repo("loop-scope");

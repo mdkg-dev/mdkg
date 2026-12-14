@@ -92,8 +92,7 @@ impl live::Host for Edge {
     fn clock(&self) -> fn() -> u64 {
         crate::coord::now_ms
     }
-    /// The machine profile's setting, read at the CLI's edge (1a04 review
-    /// V2 F11).
+    /// The machine profile's setting, read at the CLI's edge.
     fn budget(&self) -> Result<Budget, String> {
         mdkg_api::host::checkout_budget(|name| std::env::var_os(name))
     }

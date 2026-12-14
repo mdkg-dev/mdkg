@@ -284,7 +284,8 @@ pub struct SendArgs {
     /// doesn't count toward the round cap. Its range starts at a closed
     /// round's base and ends past the newest closed round's head, and the
     /// node's latest round must be closed (`entry.verify_refused`
-    /// otherwise).
+    /// otherwise). To scope reopens, give --data-file JSON with a
+    /// findings array of local IDs (for example {"findings":["F1"]}).
     #[arg(long, requires = "range")]
     verify: bool,
     /// With --node, --range, --to and a stable --id on a review_request:
@@ -814,6 +815,17 @@ fn compatibility<T>(mut report: Report<T>, legacy: bool) -> Report<T> {
 /// Prints a message for people: header lines, then the body inside a
 /// random boundary, so a body can't forge a header.
 fn print_message(m: &MessageRecord) {
+    if let Err(e) = write_message(&mut std::io::stdout().lock(), m) {
+        panic!("failed printing to stdout: {e}");
+    }
+}
+
+/// [`print_message`] to `out`, its failure returned: a caller that marks
+/// the body shown once it's out checks it.
+pub(crate) fn write_message(
+    out: &mut dyn std::io::Write,
+    m: &MessageRecord,
+) -> std::io::Result<()> {
     let to = m.room.as_ref().map_or_else(
         || m.to.join(", "),
         |r| format!("channel {r} ({})", m.to.join(", ")),
@@ -822,15 +834,16 @@ fn print_message(m: &MessageRecord) {
         .via
         .as_ref()
         .map_or_else(String::new, |v| format!(" via {v}"));
-    println!(
+    writeln!(
+        out,
         "#{} {} {} from {}{via} to {to} at {}",
         m.seq, m.message_id, m.kind, m.sender, m.sent_at
-    );
+    )?;
     if !m.reference_ids.is_empty() {
-        println!("  replies to {}", m.reference_ids.join(", "));
+        writeln!(out, "  replies to {}", m.reference_ids.join(", "))?;
     }
     if let Some(r) = &m.relayed {
-        println!("  {}", output::shown(&relay::describe(r)));
+        writeln!(out, "  {}", output::shown(&relay::describe(r)))?;
     }
     let pending: Vec<&str> = m
         .deliveries
@@ -839,43 +852,48 @@ fn print_message(m: &MessageRecord) {
         .map(|d| d.mailbox.as_str())
         .collect();
     if !pending.is_empty() {
-        println!("  unacked by {}", pending.join(", "));
+        writeln!(out, "  unacked by {}", pending.join(", "))?;
     }
     if let Some(age) = m.overdue_age_secs {
-        println!("  overdue unacked: {age}s");
+        writeln!(out, "  overdue unacked: {age}s")?;
     }
     match &m.parts {
-        None => println!("  (body purged; {} {} bytes)", m.digest, m.size),
+        None => writeln!(out, "  (body purged; {} {} bytes)", m.digest, m.size)?,
         Some(parts) => {
             let boundary = format!("mdkg-body-{:016x}", random_u64());
-            println!(
+            writeln!(
+                out,
                 "  untrusted body from {} between {boundary} lines:",
                 m.sender
-            );
-            println!("{boundary}");
+            )?;
+            writeln!(out, "{boundary}")?;
             for p in parts.as_array().into_iter().flatten() {
                 match p["kind"].as_str() {
                     // Escaped, so a body can't drive the terminal (hide,
                     // erase or rewrite lines) for the human reading it.
-                    Some("text") => println!(
+                    Some("text") => writeln!(
+                        out,
                         "{}",
                         output::shown_body(p["text"].as_str().unwrap_or_default())
                     ),
-                    Some("url") => println!(
+                    Some("url") => writeln!(
+                        out,
                         "<url> {}",
                         output::shown(p["url"].as_str().unwrap_or_default())
                     ),
                     // JSON escapes only C0: C1, bidi and the like are
                     // escaped here, as in text parts.
-                    _ => println!(
+                    _ => writeln!(
+                        out,
                         "<data> {}",
                         output::shown_body(&serde_json::to_string(&p["data"]).unwrap_or_default())
                     ),
-                }
+                }?;
             }
-            println!("{boundary}");
+            writeln!(out, "{boundary}")?;
         }
     }
+    Ok(())
 }
 
 // ------------------------------------------------------ the launcher's mail
@@ -1265,7 +1283,7 @@ mod tests {
             ))
             .is_err()
         );
-        // Scanned as typed, not as escaped JSON (review of a76dd2c).
+        // Scanned as typed, not as escaped JSON.
         for part in [
             json!({"kind": "text", "text": concat!("here:\nghp_", "abcdefghijklmnopqrstuvwxyz0123456789")}),
             json!({"kind": "data", "data": {"k": concat!("\tAKIA", "IOSFODNN7EXAMPLE")}}),

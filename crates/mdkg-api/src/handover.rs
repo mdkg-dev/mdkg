@@ -27,8 +27,8 @@ pub struct HandoverRequest {
     #[serde(default, deserialize_with = "crate::op::count")]
     pub budget: Option<u64>,
     pub request_id: Option<String>,
-    /// Preview while preserving coordinator data and graph caches. By default,
-    /// a read of an idle WAL store may create an empty -wal file and a -shm index.
+    /// Preview while preserving coordinator data and graph caches. A read of
+    /// an idle WAL store creates no -wal or -shm.
     /// --read-only creates no files and refuses with store.read_idle_wal
     /// if both WAL side files are absent. A live connection holding both open
     /// permits the full preview.
@@ -45,8 +45,8 @@ pub struct HandoverRequest {
 pub struct OrientRequest {
     pub goal: Option<String>,
     /// Render caller-visible coordination data while preserving records and
-    /// graph caches. By default, SQLite may create an empty -wal file and a
-    /// -shm index on an idle WAL store. --read-only creates no files and reports
+    /// graph caches. An idle WAL store is read without creating its -wal or
+    /// -shm. --read-only creates no files and reports
     /// coordination sources unavailable (store.read_idle_wal) if both WAL
     /// side files are absent.
     /// A live connection holding both files open permits the full read.
@@ -59,8 +59,8 @@ pub struct OrientRequest {
 /// The recipient's saved pack needs no coordinator read. With --live, with
 /// --goal, or before the first handover, orient renders current caller-visible
 /// data. Reads preserve the database schema, user_version, records, and graph
-/// and pack caches. By default, SQLite may create an empty -wal file and a
-/// -shm index on an idle WAL store.
+/// and pack caches. An idle WAL store is read without creating its -wal or
+/// -shm.
 /// --read-only creates no files. If both WAL side files are absent,
 /// coordination sources show as unavailable (store.read_idle_wal).
 /// A live connection holding both files open permits the full read.
@@ -87,8 +87,8 @@ pub struct HandoverData {
     pub recipient: String,
     pub note: PathBuf,
     /// True for a validated preview. The database schema, user_version,
-    /// records, and graph and pack caches stay unchanged. By default, SQLite
-    /// may create an empty -wal file and a -shm index on an idle WAL store.
+    /// records, and graph and pack caches stay unchanged, and an idle WAL
+    /// store is read without creating its -wal or -shm.
     /// --read-only creates no files and refuses the preview
     /// with store.read_idle_wal if both WAL side files are absent. A live
     /// connection holding both files open permits the full preview.

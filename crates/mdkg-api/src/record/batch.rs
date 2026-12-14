@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::leases::holds::require_authority_hold;
 use crate::leases::inputs::Inputs;
 use crate::leases::repo::{Repo, require_writable};
-use crate::record::create::{NewSpec, today};
+use crate::record::create::{NewSpec, require_registered_writer, today};
 use crate::record::edits::{Change, Edit, NewFile, apply_changes, lexical};
 use crate::record::publish::{Effects, RequestIds};
 use crate::{Call, GraphRef, Report};
@@ -873,6 +873,11 @@ pub(crate) fn batch(call: &Call, req: &BatchRequest) -> Report<BatchData> {
                 return Err(GraphError::new(ErrorKind::Usage, first));
             }
         };
+        // Planning rejects unsupported types and local work. A valid plan
+        // must name a writable destination even when only previewed.
+        if repo.mode.is_none() && !planned.new.is_empty() {
+            require_registered_writer(&repo.top)?;
+        }
         if req.dry {
             return Ok(Report::ok(BatchData {
                 dry: true,

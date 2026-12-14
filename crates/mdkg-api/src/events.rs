@@ -100,7 +100,7 @@ pub struct EventWatch {
     pub name: Option<String>,
     /// A stream in a process that forbids every store write waits on an
     /// idle WAL store (no -wal, no -shm) instead of refusing it with
-    /// `store.read_idle_wal`, and writes nothing (K8, [`IdleWal::Wait`]).
+    /// `store.read_idle_wal`, and writes nothing ([`IdleWal::Wait`]).
     pub idle_wal: bool,
 }
 
@@ -351,7 +351,7 @@ struct Log {
     /// ([`Source::take_failure`]).
     failure: Option<String>,
     clock: fn() -> u64,
-    /// Set when the watch reads an idle WAL store through K8's looks.
+    /// Set when the watch reads an idle WAL store through idle looks.
     idle: Option<idle::Idle>,
 }
 
@@ -366,16 +366,16 @@ impl Log {
         }
         if self.reader.is_none() || self.given.as_deref() != after {
             self.reader = None;
-            let reader = Reader::open_with(
-                &self.path,
-                &self.graph,
-                if self.wait {
-                    after
-                } else {
-                    Some(after.unwrap_or("start"))
-                },
-                self.checkpoints.clone(),
-            )?;
+            let reader = if self.wait {
+                Reader::open_for_wait(&self.path, &self.graph, after)
+            } else {
+                Reader::open_with(
+                    &self.path,
+                    &self.graph,
+                    Some(after.unwrap_or("start")),
+                    self.checkpoints.clone(),
+                )
+            }?;
             self.reader = Some(reader);
             self.given = after.map(str::to_owned);
         }
@@ -386,7 +386,7 @@ impl Log {
         Ok(self.select(page))
     }
 
-    /// [`Log::read_page`] through K8's looks: the reader opened at the
+    /// [`Log::read_page`] through idle looks: the reader opened at the
     /// subscription's cursor and its page read in one admitted look each,
     /// the reader's state kept only when the look stands. A look to read
     /// again sets `reading_on`; one to wait gives an empty page.
@@ -580,13 +580,13 @@ fn waits(e: &mdkg_coord_sqlite::StoreError) -> bool {
 
 /// The replay states a reader starts from and saves, keyed by the replay
 /// format as `msg watch` keys its own, so any build of that format reads
-/// the states another saved; a read-only graph's reader saves none. A
+/// the states another saved. Timed waits and read-only graphs save none. A
 /// reader opening at a cursor then replays at most
 /// [`events::CHECKPOINT_EVERY`] records after the nearest save, not the
 /// whole log before it (on a 130,000 record log, under a second against
 /// about four minutes).
-fn checkpoints(call: &Call) -> Checkpoints {
-    if mdkg_coord_sqlite::store_writes_forbidden() || call.switch().read_only() {
+fn checkpoints(call: &Call, stream: bool) -> Checkpoints {
+    if !stream || mdkg_coord_sqlite::store_writes_forbidden() || call.switch().read_only() {
         Checkpoints::read()
     } else {
         Checkpoints::save()
@@ -872,7 +872,7 @@ fn open(
                 })?
                 .to_string();
             let path = store_path(call).map_err(|e| (e, None))?;
-            // K8: a stream asked to wait on an idle WAL, in a process whose
+            // A stream asked to wait on an idle WAL, in a process whose
             // store writes are forbidden, reads through looks; where those
             // can't hold their guarantee the mode is refused before
             // anything is read. With writes allowed it changes nothing.
@@ -899,6 +899,7 @@ fn open(
             // or a held lock resolves it on the first readable look after
             // arming instead, noting only the idle WAL.
             let mut deferred_on_idle = false;
+            let checkpoints = checkpoints(call, stream);
             let (reader, waiter) = match idle.as_mut() {
                 Some(idle) => {
                     let (reader, waiter) = idle::start(
@@ -907,14 +908,35 @@ fn open(
                         &path,
                         &graph,
                         after.as_deref(),
-                        &checkpoints(call),
+                        &checkpoints,
                         &mut binding_notes,
                     )?;
                     (Some(reader), Some(waiter))
                 }
                 None => {
-                    let open =
-                        || Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call));
+                    // Keep a strict stream's explicit idle-WAL refusal.
+                    if stream && mdkg_coord_sqlite::store_writes_forbidden() {
+                        preflight(call, &path).map_err(|e| (e, None))?;
+                    }
+                    // Arm before taking the initial cursor so a commit during
+                    // the first read can wake the wait immediately.
+                    let waiter = (!stream).then(|| {
+                        use mdkg_coord_sqlite::wake::Waiter;
+
+                        let waiter = if mdkg_coord_sqlite::store_writes_forbidden() {
+                            Waiter::arm_for_existing(&path, None)
+                        } else {
+                            Waiter::arm_for(&path, None)
+                        };
+                        waiter.with_safety_poll(call.wake_safety_poll())
+                    });
+                    let open = || {
+                        if stream {
+                            Reader::open_with(&path, &graph, after.as_deref(), checkpoints.clone())
+                        } else {
+                            Reader::open_for_wait(&path, &graph, after.as_deref())
+                        }
+                    };
                     // A named re-arm waits out a writer from its preflight to
                     // its first read: its position is already kept. One
                     // stopped by then answers `api.draining`, not ready.
@@ -923,19 +945,31 @@ fn open(
                     } else {
                         mdkg_coord_sqlite::with_read_deadline(deadline, open)
                     };
-                    match opened {
-                        Ok(reader) => (Some(reader), None),
+                    let reader = match opened {
+                        Ok(reader) => Some(reader),
                         Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal))
                             if defer_idle =>
                         {
                             deferred_on_idle = true;
-                            (None, None)
+                            None
                         }
-                        Err(ReadError::Store(e)) if deadline.is_some() && e.is_contended() => {
-                            (None, None)
+                        Err(ReadError::Store(e)) if deadline.is_some() && e.is_contended() => None,
+                        Err(e) => {
+                            let failure = read_error(e, call.folder());
+                            // A zero-time idle wait returns before a subscription
+                            // can collect the doorbell's polling note.
+                            if failure.0.code() == Code::StoreReadIdleWal
+                                && let Some(mut waiter) = waiter
+                            {
+                                for note in waiter.take_notes() {
+                                    let code = crate::wake::code(&note);
+                                    binding_notes.push(Diagnostic::warning(code, note.message()));
+                                }
+                            }
+                            return Err(failure);
                         }
-                        Err(e) => return Err(read_error(e, call.folder())),
-                    }
+                    };
+                    (reader, waiter)
                 }
             };
             let head =
@@ -974,7 +1008,7 @@ fn open(
         root: call.folder().to_path_buf(),
         graph,
         watch: watch.clone(),
-        checkpoints: checkpoints(call),
+        checkpoints: checkpoints(call, stream),
         saw_idle_wal: deferred_on_idle,
         reader,
         wait: !stream,
@@ -1225,6 +1259,7 @@ mod tests {
         assert!(waits(&sqlite(rusqlite::ffi::SQLITE_BUSY)));
         assert!(waits(&sqlite(rusqlite::ffi::SQLITE_LOCKED)));
         for surfaced in [
+            StoreError::ReadLockUnconfirmed,
             StoreError::ReadWouldCreate("-shm"),
             StoreError::ReadAbsent,
             sqlite(rusqlite::ffi::SQLITE_CORRUPT),
@@ -1306,7 +1341,7 @@ mod tests {
         assert!(!mailbox.selects("mdkg.message.delivered", &[]));
     }
 
-    /// K3 R2: an agent selects the events naming it and the mail to its
+    /// An agent selects the events naming it and the mail to its
     /// mailbox, never another domain's mailbox subject; with none, a
     /// watch's key is the one it had before the selector.
     #[test]

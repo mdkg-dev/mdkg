@@ -1616,7 +1616,7 @@ exit 0
         assert_eq!(again.progress.ran, 5);
     }
 
-    /// P3LEASE review 1 F3: an interactive wake renews the room's lease
+    /// An interactive wake renews the room's lease
     /// with its turn lease before it queues anything. One another runtime
     /// took sends nothing, starts no process and keeps the reminder.
     #[test]

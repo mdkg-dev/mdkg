@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::mail::PackThread;
 use crate::requirements::{Ledger, RequirementOut, format_requirements, states_or_warn};
 
+mod turn;
+
 pub const DEFAULT_BUDGET: usize = 8000;
 pub const DEFAULT_MAX_NODES: usize = 25;
 /// Search hits that seed a query's pack.
@@ -299,8 +301,8 @@ pub struct PackRequest {
     /// decisions.
     #[serde(default)]
     pub for_message: Option<String>,
-    /// standard (full bodies) or concise (the seed's full body, openings
-    /// of the rest).
+    /// standard (full bodies), concise (the seed's body and other openings),
+    /// or turn (a single node's contract, at most 2 KiB).
     #[serde(default = "default_profile")]
     pub profile: String,
     /// The most tokens the pack may hold, estimated at four bytes a token.
@@ -343,14 +345,18 @@ pub struct Sources<'a> {
     pub session_context: &'a dyn Fn(&IndexNode) -> Result<Option<String>, GraphError>,
     /// Sets each node's effective status; the warnings it gives.
     pub effective: &'a dyn Fn(&mut [IndexNode]) -> Vec<Diagnostic>,
-    /// The requirement ledger, opened only when a packed node has
-    /// requirements.
+    /// The requirement ledger and its graph authority.
     pub ledger: &'a dyn Fn() -> Ledger,
     /// A message's thread, in a budget of tokens.
     pub thread: &'a dyn Fn(&str, usize) -> Result<PackThread, GraphError>,
     /// The graph is read-only: a `--query` reads the derived index as it
     /// stands, writing none ([`crate::derived::read_kept`]).
     pub read_only: bool,
+    /// The graph tip a `--query`'s sync of the derived index records
+    /// ([`crate::derived::sync_tip`]), asked only when a query syncs it,
+    /// before the graph is read and again after
+    /// ([`crate::derived::held_tip`]).
+    pub sync_tip: &'a dyn Fn() -> Option<String>,
 }
 
 impl std::fmt::Debug for Sources<'_> {
@@ -368,14 +374,17 @@ pub(crate) fn pack(call: &crate::Call, req: &PackRequest) -> crate::Report<PackD
         let effective = |nodes: &mut [IndexNode]| crate::records::effective_view(call, nodes).1;
         let ledger = || Ledger::of_call(call, root);
         let thread = |id: &str, budget: usize| {
-            let mut store = call.graph()?.open_store()?.ok_or_else(|| {
-                GraphError::usage(
-                    Code::StoreReadOnly,
-                    "this repository has no coordinator store yet, so there is no mail",
-                )
-            })?;
-            store.set_pure_reads();
-            crate::mail::pack_thread(&mut store, id, budget, &|| call.now_ms())
+            call.with_read_only_store(|store| {
+                crate::mail::pack_thread(store, id, budget, &|| call.now_ms())
+            })?
+            .ok_or_else(|| {
+                let message = "this repository has no coordinator store yet, so there is no mail";
+                if call.switch().read_only() {
+                    GraphError::usage(Code::StoreReadOnly, message)
+                } else {
+                    GraphError::not_found(Code::CoordStoreFailed, message)
+                }
+            })
         };
         build(
             &Sources {
@@ -386,6 +395,7 @@ pub(crate) fn pack(call: &crate::Call, req: &PackRequest) -> crate::Report<PackD
                 ledger: &ledger,
                 thread: &thread,
                 read_only: call.switch().read_only(),
+                sync_tip: &|| crate::derived::sync_tip(call),
             },
             req,
         )
@@ -500,8 +510,12 @@ fn thread_context(context: &str, messages: &[mdkg_coord_sqlite::mail::Message]) 
             m.sender,
             m.reference_ids.join(", ")
         ));
+        // Recover each message before appending the next reply's heading.
         match &m.parts {
-            Some(parts) => text.push_str(&crate::mail::body_text(parts)),
+            Some(parts) => {
+                let body = crate::mail::body_text(parts);
+                text.push_str(&pack::closed_markdown(&body));
+            }
             None => text.push_str("(body purged)"),
         }
         text.push('\n');
@@ -512,7 +526,7 @@ fn thread_context(context: &str, messages: &[mdkg_coord_sqlite::mail::Message]) 
 /// The parsed requirements of the packed nodes, with their states read
 /// from the coordinator only when some node has requirements.
 fn requirements(
-    src: &Sources<'_>,
+    ledger: &Ledger,
     graph: &Index,
     nodes: &[Included],
     warnings: &mut Vec<Diagnostic>,
@@ -532,11 +546,10 @@ fn requirements(
     if parsed.is_empty() {
         return Vec::new();
     }
-    let ledger = (src.ledger)();
     parsed
         .into_iter()
         .map(|(n, node, reqs)| {
-            let states = states_or_warn(&ledger, node, warnings);
+            let states = states_or_warn(ledger, node, warnings);
             NodeRequirements {
                 qid: n.qid.clone(),
                 requirements: format_requirements(reqs, states.as_ref()),
@@ -551,7 +564,7 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
     let Some(profile) = Profile::parse(&req.profile) else {
         return Err(GraphError::usage(
             Code::UsageInvalidArguments,
-            "--profile must be standard or concise",
+            "--profile must be standard, concise or turn",
         ));
     };
     if req.budget < pack::MIN_BUDGET || req.max_nodes == 0 {
@@ -568,6 +581,14 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
         .as_deref()
         .map(mdkg_format::js::trim)
         .filter(|q| !q.is_empty());
+    if profile == Profile::Turn
+        && (req.node.is_none() || query.is_some() || req.for_message.is_some())
+    {
+        return Err(GraphError::usage(
+            Code::UsageInvalidArguments,
+            "--profile turn needs one node; omit --query and --for-message",
+        ));
+    }
     if req.node.is_none() && query.is_none() && req.for_message.is_none() {
         return Err(GraphError::usage(
             Code::UsageInvalidArguments,
@@ -583,7 +604,26 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
     let config = mdkg_graph::config::load(root)?;
     let ws = crate::records::workspace_filter(req.ws.as_deref())?;
     crate::records::check_workspace(&config, ws.as_deref())?;
+    // The tip a query's sync records, sampled before the graph and its
+    // pointers' text are read and again after
+    // ([`crate::derived::held_tip`]); a read-only query syncs nothing.
+    let syncs = query.is_some() && !src.read_only;
+    let before = if syncs { (src.sync_tip)() } else { None };
     let mut graph = mdkg_graph::index::build(root, &config)?;
+    let ledger = (src.ledger)();
+    if profile == Profile::Turn {
+        ledger.pack_bodies(&mut graph.nodes)?;
+        let handle = req.node.as_deref().expect("turn profile requires a node");
+        let resolved = resolve_handle(&graph, handle, ws.as_deref());
+        let warnings = shadowed(&graph, handle, ws.as_deref(), &resolved);
+        let Resolution::Ok(qid) = resolved else {
+            return Err(handle_error(&graph, "id", handle, &resolved, ws.as_deref()));
+        };
+        let node = graph.get(&qid).expect("resolved node is indexed");
+        let mut report = crate::Report::ok(turn::build(node, req.budget));
+        report.diagnostics.extend(warnings);
+        return Ok(report);
+    }
     // Each pointer node's source is read once: for the index's sync
     // (a query's, before the coordinator's states are laid over the graph,
     // as every sync reads them), its section and its receipt alike.
@@ -591,6 +631,7 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
     let source_texts = query
         .is_some()
         .then(|| crate::derived::source_texts(&graph, &excerpts));
+    let tip = crate::derived::held_tip(before, src.sync_tip);
     let mut warnings = (src.effective)(&mut graph.nodes);
     let mut seeds: Vec<(String, f64)> = Vec::new();
     if let Some(handle) = &req.node {
@@ -603,9 +644,10 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
     }
     if let Some(q) = query {
         let texts = source_texts.unwrap_or_default();
-        let found = crate::derived::read(root, &graph, &texts, src.read_only, |db| {
-            mdkg_index::search::search(db, q)
-        })?;
+        let found =
+            crate::derived::read(root, &graph, &texts, src.read_only, tip.as_deref(), |db| {
+                mdkg_index::search::search(db, q)
+            })?;
         warnings.extend(found.warnings);
         let top: Vec<_> = found.value.into_iter().take(QUERY_SEEDS).collect();
         let total: f64 = top.iter().map(|h| h.score.max(0.0)).sum();
@@ -626,6 +668,7 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
             ));
         }
     }
+    ledger.pack_bodies(&mut graph.nodes)?;
     let mut message_meta = None;
     let context = if let Some(id) = &req.for_message {
         let thread = (src.thread)(id, req.budget)?;
@@ -692,7 +735,7 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
         )
         .with_hint("raise --budget"));
     }
-    let requirements = requirements(src, &graph, &built.nodes, &mut warnings);
+    let requirements = requirements(&ledger, &graph, &built.nodes, &mut warnings);
     let sources = excerpts.packed(&graph, &built, &mut warnings);
     let omitted_pointer_reads = excerpts.left_out(&graph, &built);
     let mut report = crate::Report::ok(PackData {

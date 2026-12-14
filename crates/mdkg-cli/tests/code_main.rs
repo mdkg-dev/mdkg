@@ -328,7 +328,7 @@ fn store_bytes(f: &Fixture) -> [u64; 2] {
     })
 }
 
-/// MAINRECEIPTREAD R1: `main receipt` answers a recorded receipt (base,
+/// `main receipt` answers a recorded receipt (base,
 /// head, listed commits, seq, recorded at) or a typed not-recorded, by
 /// its exact key, on a read-only store open that changes none of the
 /// store's bytes, with or without `--read-only`.
@@ -379,8 +379,7 @@ fn receipt_reads_back_a_recorded_wave_and_writes_nothing() {
     assert_eq!(r["seq"], wrote["data"]["seq"], "{found}");
     let at = r["recorded_at"].as_str().expect("recorded_at");
     assert!(at.len() >= 20 && at.ends_with('Z'), "{found}");
-    // The text names each listed commit, not only their count (review 1
-    // F1).
+    // The text names each listed commit.
     let text = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
         .current_dir(&f.0)
         .args(["--as", "tester", "main", "receipt", "w1"])
@@ -591,21 +590,20 @@ fn main_wave_dry_run_previews_updates_and_refusals_without_writing() {
     assert_idle();
     let idle_bytes = store_bytes(&f);
     let idle = run("human:peer", &[], &base, &["--dry-run"]);
-    assert_eq!(code(&idle), "store.read_idle_wal", "{idle}");
+    assert_eq!(idle["ok"], true, "{idle}");
+    assert_eq!(idle["data"]["changed"], false, "{idle}");
+    assert_eq!(idle["data"]["seq"], actual["data"]["seq"], "{idle}");
     assert_idle();
+    assert_eq!(store_bytes(&f), idle_bytes);
 
-    // The operation itself also enforces a strict read on a writable graph.
+    // A linked preview on a writable graph reads the same cold snapshot.
     let linked = registry_wave(
         &f,
         serde_json::json!({
             "wave": "w1", "base": base, "head": head, "dry_run": true,
         }),
     );
-    assert_eq!(
-        linked.diagnostics[0].code,
-        mdkg_api::Code::StoreReadIdleWal,
-        "{linked:?}"
-    );
+    assert_eq!(linked.data.as_ref(), Some(&idle["data"]), "{linked:?}");
     assert_idle();
     assert_eq!(store_bytes(&f), idle_bytes);
 

@@ -28,7 +28,9 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::migration_fs::{
-    copy_tree, exchange, inventory, partial_of, publish_copy, remove_in, write_atomic, write_in,
+    caller_can_write, copy_tree, exchange, inventory, inventory_and_folders, modes_match,
+    partial_of, publish_copy, publish_copy_faulted, remove_in, remove_owned_tree, write_atomic,
+    write_in,
 };
 use mdkg_format::{Code, Digest};
 use mdkg_graph::GraphError;
@@ -144,6 +146,16 @@ fn step_failed(what: &str, e: impl std::fmt::Display) -> GraphError {
     failure(Code::IoWriteFailed, format!("{what}: {e}"))
 }
 
+/// A failed copy: `migrate.step_failed` when a folder's mode didn't come
+/// back, else as [`step_failed`].
+fn copy_failed(what: &str, e: io::Error) -> GraphError {
+    if crate::migration_fs::is_mode_mismatch(&e) {
+        failure(Code::MigrateStepFailed, format!("{what}: {e}"))
+    } else {
+        step_failed(what, e)
+    }
+}
+
 /// Replaces the file at `path` with `bytes` only if it holds the content
 /// whose digest is `expected`, with no window for an edit to be lost: the
 /// new content is written beside it, the two are exchanged in one rename,
@@ -238,7 +250,7 @@ impl Journal {
 
     pub fn load(folder_root: &Path) -> Result<Option<Self>, GraphError> {
         let path = Self::path(folder_root);
-        match super::verify::read_regular_no_follow(&path) {
+        match crate::migration_fs::read_regular_no_follow(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
                 failure(
                     Code::IoReadFailed,
@@ -268,6 +280,12 @@ impl Journal {
 
 /// Where this worktree's migrations live: `<git common dir>/mdkg/migrate/<key>`,
 /// with the key derived from the worktree's path (one writer per worktree).
+/// Git's common folder for the worktree `top`: the trusted folder the
+/// migration's own files (backups, kept graphs) are removed through.
+pub(super) fn common_dir(top: &Path) -> Result<PathBuf, GraphError> {
+    mdkg_coord_sqlite::git::common_dir(top).map_err(git_error)
+}
+
 pub fn folder_root(repo: &Repo) -> Result<PathBuf, GraphError> {
     let common = mdkg_coord_sqlite::git::common_dir(&repo.top).map_err(git_error)?;
     let key = Digest::of_bytes(format!("{}\0{}", repo.top.display(), repo.prefix).as_bytes());
@@ -375,7 +393,7 @@ fn remove_staging(top: &Path, journal: &Journal) -> Result<(), GraphError> {
                     ));
                 }
                 Ok(_) => {
-                    fs::remove_dir_all(&leftover)
+                    remove_owned_tree(top, &leftover)
                         .map_err(|e| step_failed("removing the staging folder", e))?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -441,10 +459,10 @@ pub fn inside(path: &str, folders: &[Folder]) -> bool {
     folders.iter().any(|f| path.starts_with(&f.rel_prefix))
 }
 
-/// Applies `changes` (paths relative to the repository's top, all under
-/// `rel_prefix`) to the folder `dir`, which stands for `rel_prefix`, never
-/// through a link: each file is written anew (`create_new`) in folders
-/// that are no links ([`write_in`], [`remove_in`]).
+/// Applies repository-relative `changes` under `rel_prefix` to `dir` without
+/// following links. [`write_in`] syncs a temporary file, keeps the old mode
+/// on replacement, renames it atomically and attempts a folder sync per
+/// write. [`remove_in`] handles deletions.
 fn apply_files(dir: &Path, rel_prefix: &str, changes: &[&FileChange]) -> io::Result<()> {
     for c in changes {
         let rel = c
@@ -846,10 +864,12 @@ pub fn advance(
             journal.snapshot = Some(snapshot_store(&ctx.store, &journal.plan)?);
             journal.save(folder_root)?;
         }
+        let common = common_dir(&top)?;
         for (i, f) in journal.folders().iter().enumerate() {
             let copy = journal.copy_of(i);
             if !copy.exists() {
-                copy_tree(&f.graph_dir, &copy).map_err(|e| step_failed("copying .mdkg", e))?;
+                copy_tree(&f.graph_dir, &common, &copy)
+                    .map_err(|e| copy_failed("copying .mdkg", e))?;
             }
         }
         save(journal, Stage::BackedUp, ctx.after_stage)?;
@@ -889,7 +909,7 @@ pub fn advance(
     if journal.stage == Stage::Built {
         // A rejected graph a stopped swap-back left at a staging path is
         // kept before anything there is rebuilt.
-        keep_rejected(folder_root, journal, ctx.faults)?;
+        keep_rejected(&top, folder_root, journal, ctx.faults)?;
         // 4. The swap, folder by folder; each one swapped already (before
         // the journal said so) is checked as it would have been. The first
         // folder, which holds the config, goes last: until it does, the
@@ -924,13 +944,14 @@ pub fn advance(
             let before = inventory(&f.graph_dir).map_err(|e| step_failed("reading .mdkg", e))?;
             unchanged_since_base(&top, &f.rel_prefix, &f.graph_dir, &changes)?;
             super::verify::verify_backup_before_swap(f, &journal.copy_of(i), &before)?;
-            publish_copy(&f.graph_dir, &f.staging, |staged| {
+            let skip_mode = ctx.faults.skip_mode.as_deref().map(Path::new);
+            publish_copy_faulted(&f.graph_dir, &top, &f.staging, skip_mode, |staged| {
                 apply_files(staged, &f.rel_prefix, &changes)?;
                 let mut out = File::create(staged.join(&mark))?;
                 out.write_all(journal.plan.as_bytes())?;
                 out.sync_all()
             })
-            .map_err(|e| step_failed("building the new .mdkg", e))?;
+            .map_err(|e| copy_failed("building the new .mdkg", e))?;
             // The staged folder must hold exactly the commit's files.
             let wrong = tree_mismatches(&top, &commit, &f.rel_prefix, &f.staging, &mark)?;
             if !wrong.is_empty() {
@@ -950,7 +971,7 @@ pub fn advance(
             ctx.faults
                 .crash_if(ctx.faults.after_swaps.as_deref() == Some(&swaps.to_string()));
         }
-        validate_in_place(&ctx.repo.root, folder_root, journal, ctx.faults)?;
+        validate_in_place(&ctx.repo.root, &top, folder_root, journal, ctx.faults)?;
         save(journal, Stage::Swapped, ctx.after_stage)?;
     }
     if journal.stage == Stage::Swapped {
@@ -1059,6 +1080,7 @@ pub fn advance(
 /// stops.
 fn validate_in_place(
     root: &Path,
+    top: &Path,
     folder_root: &Path,
     journal: &mut Journal,
     faults: &Faults,
@@ -1099,7 +1121,7 @@ fn validate_in_place(
     // The rejected graph, now at the staging path, would be deleted by a
     // retry or a rollback, with any edit saved into it while it was in
     // place (ignored files too): it's always kept, out of their way.
-    let kept = keep_rejected(folder_root, journal, faults)?;
+    let kept = keep_rejected(top, folder_root, journal, faults)?;
     let kept = if kept.is_empty() {
         String::new()
     } else {
@@ -1131,6 +1153,7 @@ fn validate_in_place(
 /// none) to `kept-<ms>[-<i>]` in the migration's folder, then clears the
 /// flag. Returns where they went.
 fn keep_rejected(
+    top: &Path,
     folder_root: &Path,
     journal: &mut Journal,
     faults: &Faults,
@@ -1139,6 +1162,7 @@ fn keep_rejected(
     if !journal.rejecting {
         return Ok(kept);
     }
+    let common = common_dir(top)?;
     let stamp = mdkg_format::time::now_ms();
     let mark = marker(&journal.plan);
     for (i, f) in journal.folders().iter().enumerate() {
@@ -1155,7 +1179,8 @@ fn keep_rejected(
         // there, and reports leave it out).
         journal.kept.push(dest.display().to_string());
         journal.save(folder_root)?;
-        move_dir(&f.staging, &dest).map_err(|e| step_failed("keeping the rejected .mdkg", e))?;
+        move_dir(top, &f.staging, &common, &dest)
+            .map_err(|e| step_failed("keeping the rejected .mdkg", e))?;
         kept.push(dest.display().to_string());
         // The test hook: debug builds stop dead after keeping one folder.
         faults.crash_if(faults.after_keep);
@@ -1165,19 +1190,68 @@ fn keep_rejected(
     Ok(kept)
 }
 
-/// Moves a folder: one rename when it can, else a whole copy, then the
-/// original removed.
-fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+/// Moves a folder `from` (under the trusted folder `from_in`) to `to`
+/// (under `to_in`): one rename when it can, else a whole copy (folder modes
+/// kept), then the original removed, read-only folders and all, through no
+/// link below either trusted folder.
+fn move_dir(from_in: &Path, from: &Path, to_in: &Path, to: &Path) -> io::Result<()> {
+    move_dir_with(from_in, from, to_in, to, |a, b| fs::rename(a, b))
+}
+
+/// [`move_dir`] with its rename supplied, so a test can take the copy path.
+fn move_dir_with(
+    from_in: &Path,
+    from: &Path,
+    to_in: &Path,
+    to: &Path,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
-    match fs::rename(from, to) {
+    match rename(from, to) {
         Ok(()) => Ok(()),
         Err(_) => {
-            copy_tree(from, to)?;
-            fs::remove_dir_all(from)
+            copy_tree(from, to_in, to)?;
+            remove_owned_tree(from_in, from)
         }
     }
+}
+
+/// The folders a rollback of `journal` moves: every live graph root, and
+/// every backup root there is.
+pub(super) fn rollback_roots(journal: &Journal) -> Vec<PathBuf> {
+    let folders = journal.folders();
+    let copies = (0..folders.len()).map(|i| journal.copy_of(i));
+    let live = folders.into_iter().map(|f| f.graph_dir);
+    live.chain(copies.filter(|c| fs::symlink_metadata(c).is_ok()))
+        .collect()
+}
+
+/// Refuses, changing nothing, unless this process can write every folder
+/// in `roots` (see [`caller_can_write`]): the migration renames each one in or
+/// out of place and removes its swap marker after the commit, which a
+/// read-only folder would refuse partway. A missing
+/// folder is refused too.
+pub(super) fn roots_writable<'a>(
+    roots: impl IntoIterator<Item = &'a Path>,
+) -> Result<(), GraphError> {
+    for root in roots {
+        let ok = caller_can_write(root)
+            .map_err(|e| step_failed(&format!("inspecting {}", root.display()), e))?;
+        if !ok {
+            return Err(failure(
+                Code::MigrateStepFailed,
+                format!(
+                    "{} isn't writable by this user, who needs write permission on the \
+                     folder to move it",
+                    root.display()
+                ),
+            )
+            .with_hint("give this user write permission (chmod), then run it again"));
+        }
+    }
+    Ok(())
 }
 
 /// The graph folder must be exactly the base before it's copied: nothing
@@ -1267,6 +1341,8 @@ fn restore_needed(
     .with_hint("commit or undo it first, or pass --force to roll back anyway"))
 }
 
+/// An `archive/` folder's listing, `None` when there's none. A link or a
+/// file in its place is refused, never followed ([`inventory`]).
 fn archive_listing(dir: &Path) -> Result<Option<String>, GraphError> {
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1320,7 +1396,20 @@ fn raced(f: &Folder) -> Result<(), GraphError> {
         // Tidied up already (a stage later than this one).
         return Ok(());
     }
-    let after = inventory(&f.staging).map_err(|e| step_failed("reading the old .mdkg", e))?;
+    // An entry the listing can't read (a FIFO, a socket, one that vanished)
+    // counts as a change: the swap is undone before the error.
+    let after = match inventory(&f.staging) {
+        Ok(after) => after,
+        Err(e) => {
+            exchange(&f.graph_dir, &f.staging)
+                .map_err(|e| step_failed("swapping .mdkg back after an unreadable entry", e))?;
+            return Err(failure(
+                Code::MigrateStepFailed,
+                format!("reading the old .mdkg: {e}"),
+            )
+            .with_hint("remove that entry from .mdkg, then run the same --apply again"));
+        }
+    };
     if after == *before {
         return Ok(());
     }
@@ -1517,6 +1606,7 @@ fn commit_message(plan: &Plan, rewrite_refs: bool) -> String {
 }
 
 fn swap_back_folders(
+    top: &Path,
     journal: &Journal,
     folders: &[Folder],
     needed: &[bool],
@@ -1532,12 +1622,19 @@ fn swap_back_folders(
                 format!("the backup copy {} was not verified", copy.display()),
             )
         })?;
+        // Reused only with the backup's contents and folder modes both. A
+        // stage this user can't read or list (its owner took the
+        // permission away) isn't reusable either: it's rebuilt, the old one
+        // removed whatever its folders' modes. With the same inventory the
+        // stage's folders are the backup's, so its listing names the
+        // folders whose modes are compared.
         let staged = fs::symlink_metadata(&f.staging).is_ok_and(|m| m.is_dir())
-            && inventory(&f.staging).map_err(|e| step_failed("reading the staging folder", e))?
-                == wanted;
+            && inventory_and_folders(&f.staging).is_ok_and(|(inv, dirs)| {
+                inv == wanted && modes_match(&copy, &f.staging, &dirs).unwrap_or(false)
+            });
         if !staged {
-            publish_copy(&copy, &f.staging, |_| Ok(()))
-                .map_err(|e| step_failed("restoring .mdkg", e))?;
+            publish_copy(&copy, top, &f.staging, |_| Ok(()))
+                .map_err(|e| copy_failed("restoring .mdkg", e))?;
             if inventory(&f.staging).map_err(|e| step_failed("reading the staging folder", e))?
                 != wanted
             {
@@ -1599,6 +1696,10 @@ pub fn roll_back(
     }
     super::verify::verify_journal_paths(&top, folder_root, &ctx.store, plan, journal)?;
     super::verify::verify_rollback_journal(&top, plan, journal)?;
+    // Every live root and every backup root there is must be ours to move:
+    // refused before anything is read or changed (checked before the lock
+    // too, and again here under it).
+    roots_writable(rollback_roots(journal).iter().map(PathBuf::as_path))?;
     // Never once another branch has the migration commit, on every run (a
     // resumed one too), before the store is read: refused, it changes
     // nothing.
@@ -1613,7 +1714,7 @@ pub fn roll_back(
     )?;
     // A rejected graph a stopped swap-back left at a staging path is kept
     // before the rollback clears those paths.
-    keep_rejected(folder_root, journal, ctx.faults)?;
+    keep_rejected(&top, folder_root, journal, ctx.faults)?;
     if journal.stage != Stage::RollingBack {
         // A finished migration's worktree must be as it left it.
         if journal.stage == Stage::Done {
@@ -1665,7 +1766,14 @@ pub fn roll_back(
         journal.save(folder_root)?;
         (ctx.after_stage)(Stage::RollingBack)?;
     }
-    swap_back_folders(journal, &folders, &needed, &wanted_invs, &wanted_archives)?;
+    swap_back_folders(
+        &top,
+        journal,
+        &folders,
+        &needed,
+        &wanted_invs,
+        &wanted_archives,
+    )?;
     // The patch undone (its files inside the graph folders came back with them).
     for c in plan.patch.iter().filter(|c| !inside(&c.path, &folders)) {
         let path = top.join(&c.path);
@@ -1773,6 +1881,29 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_listing_refuses_a_link_or_a_file_without_following_it() {
+        let dir = temp("archive-link");
+        fs::create_dir_all(dir.join("elsewhere")).expect("elsewhere");
+        fs::write(dir.join("elsewhere/a.md"), "a").expect("a");
+        assert_eq!(archive_listing(&dir.join("archive")).expect("none"), None);
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("archive")).expect("link");
+        let e = archive_listing(&dir.join("archive")).expect_err("a link");
+        assert!(e.diagnostic.message.contains("isn't a folder"), "{e:?}");
+        fs::remove_file(dir.join("archive")).expect("unlink");
+        fs::write(dir.join("archive"), "f").expect("file");
+        let e = archive_listing(&dir.join("archive")).expect_err("a file");
+        assert!(e.diagnostic.message.contains("isn't a folder"), "{e:?}");
+        fs::remove_file(dir.join("archive")).expect("rm");
+        fs::rename(dir.join("elsewhere"), dir.join("archive")).expect("folder");
+        assert!(
+            archive_listing(&dir.join("archive"))
+                .expect("listed")
+                .is_some()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_write_racing_the_swap_swaps_back() {
         let dir = temp("race");
         let (graph, staging) = (dir.join(".mdkg"), dir.join(".mdkg.migrate-x"));
@@ -1793,6 +1924,185 @@ mod tests {
         assert!(graph.join("work/task-3.md").exists());
         assert!(staging.join("new.md").exists());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_unreadable_entry_after_the_swap_swaps_back() {
+        use crate::migration_fs::hooks::{mkfifo, within_deadline};
+        use std::os::unix::fs::FileTypeExt as _;
+        let dir = temp("fifo-race");
+        let (graph, staging) = (dir.join(".mdkg"), dir.join(".mdkg.migrate-x"));
+        fs::create_dir_all(graph.join("work")).expect("graph");
+        fs::write(graph.join("work/task-1.md"), "old").expect("old");
+        fs::create_dir_all(&staging).expect("staging");
+        fs::write(staging.join("new.md"), "new").expect("new");
+        let before = inventory(&graph).expect("inventory");
+        // A FIFO with no writer, added after the copy and before the swap.
+        mkfifo(&graph.join("work/pipe"));
+        exchange(&graph, &staging).expect("swap");
+        let j = journal(graph.clone(), staging.clone(), Some(before));
+        let f = j.folders()[0].clone();
+        let e =
+            within_deadline(&[staging.join("work/pipe")], move || raced(&f)).expect_err("raced");
+        assert_eq!(e.code(), Code::MigrateStepFailed);
+        assert!(e.diagnostic.message.contains("work/pipe"), "{e:?}");
+        // Swapped back: the live folder is the original again, FIFO and all.
+        assert_eq!(
+            fs::read_to_string(graph.join("work/task-1.md")).expect("old"),
+            "old"
+        );
+        assert!(
+            fs::symlink_metadata(graph.join("work/pipe"))
+                .expect("pipe")
+                .file_type()
+                .is_fifo(),
+            "the FIFO is back in the live folder"
+        );
+        assert!(!graph.join("new.md").exists());
+        assert!(staging.join("new.md").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sets `path`'s permission bits.
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+
+    /// `path`'s permission bits.
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::symlink_metadata(path)
+            .expect("mode")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[test]
+    fn a_reusable_rollback_stage_with_other_modes_is_rebuilt() {
+        let dir = temp("restage");
+        let (graph, staging) = (dir.join(".mdkg"), dir.join(".mdkg.migrate-x/.mdkg"));
+        let mut j = journal(graph.clone(), staging.clone(), None);
+        j.folder = dir.join("m");
+        // The verified backup: a 0700 root and a 0750 folder.
+        let copy = j.copy_of(0);
+        fs::create_dir_all(copy.join("work")).expect("backup");
+        fs::write(copy.join("work/task-1.md"), "old").expect("old");
+        chmod(&copy.join("work"), 0o750);
+        chmod(&copy, 0o700);
+        let wanted = inventory(&copy).expect("inventory");
+        // The live (migrated) graph.
+        fs::create_dir_all(graph.join("work")).expect("graph");
+        fs::write(graph.join("work/task-1.md"), "new").expect("new");
+        // A stage with the backup's contents, left by a stopped rollback,
+        // then widened to 0755.
+        copy_tree(&copy, &dir, &staging).expect("stage");
+        chmod(&staging.join("work"), 0o755);
+        chmod(&staging, 0o755);
+        assert_eq!(
+            inventory(&staging).expect("stage"),
+            wanted,
+            "contents match"
+        );
+        let folders = j.folders();
+        swap_back_folders(&dir, &j, &folders, &[true], &[Some(wanted)], &[None])
+            .expect("swap back");
+        assert_eq!(
+            fs::read_to_string(graph.join("work/task-1.md")).expect("restored"),
+            "old"
+        );
+        assert_eq!(mode(&graph), 0o700, "rebuilt with the backup's modes");
+        assert_eq!(mode(&graph.join("work")), 0o750);
+        remove_owned_tree(&std::env::temp_dir(), &dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_rollback_stage_this_user_cant_read_is_rebuilt() {
+        let dir = temp("restage-unreadable");
+        let (graph, staging) = (dir.join(".mdkg"), dir.join(".mdkg.migrate-x/.mdkg"));
+        let mut j = journal(graph.clone(), staging.clone(), None);
+        j.folder = dir.join("m");
+        let copy = j.copy_of(0);
+        fs::create_dir_all(copy.join("work/deep")).expect("backup");
+        fs::write(copy.join("work/task-1.md"), "old").expect("old");
+        fs::write(copy.join("work/deep/x.md"), "x").expect("x");
+        chmod(&copy.join("work"), 0o750);
+        chmod(&copy, 0o700);
+        let wanted = inventory(&copy).expect("inventory");
+        fs::create_dir_all(graph.join("work")).expect("graph");
+        fs::write(graph.join("work/task-1.md"), "new").expect("new");
+        let folders = j.folders();
+        // A stage left by a stopped rollback whose owner then took read
+        // permission away: the root unlistable, a folder in it unreadable.
+        for (deep, root) in [(0o000, 0o300), (0o300, 0o000)] {
+            copy_tree(&copy, &dir, &staging).expect("stage");
+            chmod(&staging.join("work/deep"), deep);
+            chmod(&staging, root);
+            swap_back_folders(
+                &dir,
+                &j,
+                &folders,
+                &[true],
+                &[Some(wanted.clone())],
+                &[None],
+            )
+            .expect("rebuilt and swapped back");
+            assert_eq!(
+                fs::read_to_string(graph.join("work/task-1.md")).expect("restored"),
+                "old"
+            );
+            assert_eq!(inventory(&graph).expect("live"), wanted);
+            assert_eq!(mode(&graph), 0o700, "the backup's modes");
+            assert_eq!(mode(&graph.join("work")), 0o750);
+            // The migrated graph back in place for the next case; its
+            // stage is replaced by the next copy.
+            exchange(&graph, &staging).expect("migrated graph back");
+        }
+        remove_owned_tree(&std::env::temp_dir(), &dir).expect("cleanup");
+    }
+
+    #[test]
+    fn keeping_a_rejected_graph_across_filesystems_removes_its_read_only_folders() {
+        let dir = temp("keep-copy");
+        let (from, to) = (dir.join("staging/.mdkg"), dir.join("m/kept-1"));
+        fs::create_dir_all(from.join("work/ro")).expect("rejected");
+        fs::write(from.join("work/ro/task-1.md"), "kept").expect("task");
+        chmod(&from.join("work/ro"), 0o500);
+        chmod(&from.join("work"), 0o750);
+        // The rename fails as it does across filesystems: copied, then the
+        // original removed, read-only folder and all.
+        move_dir_with(&dir, &from, &dir, &to, |_, _| {
+            Err(io::Error::from(io::ErrorKind::CrossesDevices))
+        })
+        .expect("move");
+        assert!(fs::symlink_metadata(&from).is_err(), "the original is gone");
+        assert_eq!(
+            fs::read_to_string(to.join("work/ro/task-1.md")).expect("kept"),
+            "kept"
+        );
+        assert_eq!(mode(&to.join("work/ro")), 0o500);
+        assert_eq!(mode(&to.join("work")), 0o750);
+        remove_owned_tree(&std::env::temp_dir(), &dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_root_this_user_cant_write_is_refused_by_name() {
+        let dir = temp("roots");
+        let ok = dir.join("ok");
+        let ro = dir.join("ro");
+        fs::create_dir_all(&ok).expect("ok");
+        fs::create_dir_all(&ro).expect("ro");
+        chmod(&ro, 0o500);
+        roots_writable([ok.as_path()]).expect("writable");
+        let e = roots_writable([ok.as_path(), ro.as_path()]).expect_err("0500");
+        assert_eq!(e.code(), Code::MigrateStepFailed);
+        assert!(
+            e.diagnostic.message.contains(&ro.display().to_string()),
+            "{e:?}"
+        );
+        assert!(e.diagnostic.message.contains("write permission"), "{e:?}");
+        remove_owned_tree(&std::env::temp_dir(), &dir).expect("cleanup");
     }
 
     #[test]

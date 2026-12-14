@@ -15,7 +15,7 @@ use crate::mail::{
     DUE, MESSAGE_COLUMNS, MailError, Message, ROLE_MAILBOX, ROLE_MAILBOX_ROLE, hydrate,
     message_head as head,
 };
-use crate::store::{Store, StoreError};
+use crate::store::Store;
 
 /// Selects the mailboxes `actor` may read given its live `own` mailboxes.
 pub fn select_read_mailboxes(
@@ -136,7 +136,7 @@ pub fn read_list_as_holder(
     q: &ListQuery,
     actor: &str,
     role: &str,
-    clock: impl FnOnce() -> u64,
+    clock: impl Fn() -> u64,
 ) -> Result<Listing, MailError> {
     read_list_checked(path, q, Some((actor, role, clock)))
 }
@@ -144,15 +144,28 @@ pub fn read_list_as_holder(
 fn read_list_checked(
     path: &Path,
     q: &ListQuery,
-    holder: Option<(&str, &str, impl FnOnce() -> u64)>,
+    holder: Option<(&str, &str, impl Fn() -> u64)>,
 ) -> Result<Listing, MailError> {
-    let present = crate::store::store_file_present(path).map_err(StoreError::from)?;
-    let conn = if present {
-        Store::open_raw_read_only(path)?
-    } else {
-        None
+    // One snapshot for the scope, the rows and the head. A read-only
+    // connection can't write, whatever runs on it. An idle WAL store is
+    // read on a locked immutable connection, so the read creates no
+    // `-wal` or `-shm` (B3); the read may run again on contention.
+    let listed = |conn: &Connection| -> Result<Listing, MailError> {
+        let tx = conn.unchecked_transaction()?;
+        crate::store::check_mail_schema(&tx)?;
+        if let Some((actor, role, clock)) = &holder
+            && !crate::mail::holds_role_on(&tx, actor, role, q.now_ms.max(clock()))?
+        {
+            return Err(MailError::MailboxNotHeld { role: true });
+        }
+        let listing = list_on(&tx, q)?;
+        tx.finish()?;
+        Ok(listing)
     };
-    let Some(conn) = conn else {
+    // The listing's own outcome is the probe's value, so a retry drops a
+    // discarded attempt's error with the attempt.
+    let read = Store::with_raw_read_only(path, |conn| Ok(listed(conn)))?.transpose()?;
+    let Some(listing) = read else {
         // No store, no lease: nobody holds the role.
         if holder.is_some() {
             return Err(MailError::MailboxNotHeld { role: true });
@@ -168,17 +181,6 @@ fn read_list_checked(
             mailboxes: q.to.clone(),
         });
     };
-    // One snapshot for the scope, the rows and the head. A read-only
-    // connection can't write, whatever runs on it.
-    let tx = conn.unchecked_transaction()?;
-    crate::store::check_mail_schema(&tx)?;
-    if let Some((actor, role, clock)) = holder
-        && !crate::mail::holds_role_on(&tx, actor, role, q.now_ms.max(clock()))?
-    {
-        return Err(MailError::MailboxNotHeld { role: true });
-    }
-    let listing = list_on(&tx, q)?;
-    tx.finish()?;
     Ok(listing)
 }
 
@@ -372,23 +374,27 @@ fn read_counts(
     mailboxes: &[String],
     unanswered: bool,
 ) -> Result<Vec<MailboxStats>, MailError> {
-    let empty = |m: &String| MailboxStats {
-        mailbox: m.clone(),
-        backlog: Vec::new(),
-        unanswered: Vec::new(),
+    let empty = || {
+        mailboxes
+            .iter()
+            .map(|m| MailboxStats {
+                mailbox: m.clone(),
+                backlog: Vec::new(),
+                unanswered: Vec::new(),
+            })
+            .collect()
     };
-    let present = crate::store::store_file_present(path).map_err(StoreError::from)?;
-    let conn = if present {
-        Store::open_raw_read_only(path)?
-    } else {
-        None
-    };
-    let Some(conn) = conn else {
-        return Ok(mailboxes.iter().map(empty).collect());
-    };
+    Store::with_raw_read_only(path, |conn| Ok(counts_on(conn, empty(), unanswered)))?
+        .unwrap_or_else(|| Ok(empty()))
+}
+
+fn counts_on(
+    conn: &Connection,
+    mut out: Vec<MailboxStats>,
+    unanswered: bool,
+) -> Result<Vec<MailboxStats>, MailError> {
     let tx = conn.unchecked_transaction()?;
     crate::store::check_mail_schema(&tx)?;
-    let mut out: Vec<MailboxStats> = mailboxes.iter().map(empty).collect();
     {
         let mut stmt = tx.prepare(
             "SELECT m.kind, COUNT(*), MIN(m.sent_ms) FROM msg_deliveries d

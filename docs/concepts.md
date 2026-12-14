@@ -213,7 +213,7 @@ built-in templates' headings:
 | `task` | Overview, Requirements, Negative cases, Out of scope, Limits, Done when, Acceptance Criteria, Files Affected, Implementation Notes, Test Plan, Links / Artifacts |
 | `bug` | Overview, Requirements, Reproduction Steps, Expected vs Actual, Suspected Cause, Fix Plan, Test Plan, Links / Artifacts |
 | `feat` | Overview, Requirements, Acceptance Criteria, Notes |
-| `spike` | Research Question, Requirements, Context And Constraints, Search Plan, Findings, Options And Tradeoffs, Recommendation, Follow-Up Nodes To Create, Skill Candidates, Data Structures And Algorithms Notes, UX Notes, Security Notes, mdkg.dev Launch Implications, Evidence And Sources |
+| `spike` | Research Question, Requirements, Context And Constraints, Search Plan, Findings, Options And Tradeoffs, Recommendation, Follow-Up Nodes To Create, Skill Candidates, Data Structures And Algorithms Notes, UX Notes, Security Notes, Launch Implications, Evidence And Sources |
 | `test` | Overview, Target / Scope, Preconditions / Environment, Test Cases, Results / Evidence, Notes / Follow-ups |
 | `epic` | Goal, Scope, Milestones, Out of Scope, Risks, Links / Artifacts |
 | `goal` | Objective, End Condition, Non-Goals, Recursive Algorithm, Required Skills, Required Checks, Acceptance Criteria, Definition Of Done, Stop Conditions, Current State, Iteration Log, Skill Improvement Candidates, Completion Evidence |

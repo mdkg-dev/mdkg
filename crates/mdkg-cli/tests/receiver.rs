@@ -996,7 +996,7 @@ fn install_and_undo_exclude_interactive_dispatch_after_installation_check() {
             .output()
             .unwrap()
     };
-    // Hooks are opt-in (G24): this test needs hooks:codex installed.
+    // Hooks are opt-in: this test needs hooks:codex installed.
     assert!(install(&["install", "--hooks"]).status.success());
     f.ready();
     f.post("question");

@@ -11,6 +11,8 @@ use serde_json::Value;
 mod common;
 #[path = "graph_setups/default_branch.rs"]
 mod default_branch;
+#[path = "graph_setups/integrations.rs"]
+mod integrations;
 
 const GRAPH: &str = "refs/heads/mdkg-sync";
 
@@ -182,7 +184,7 @@ fn checkout_mode_still_refuses_the_launcher_on_main() {
     assert_eq!(codes(&out), ["run.branch_refused"], "{out}");
 }
 
-/// Local work in ref mode (g-docs' finding; R1, C25): `init`'s default
+/// Local work in ref mode: `init`'s default
 /// `work.location: "local"` keeps work nodes beside the coordinator, so
 /// `new` and `next` work, and the graph ref never receives the task.
 #[test]
@@ -380,7 +382,7 @@ fn a_remote_ref_differing_only_in_case_is_protected() {
     assert_eq!(check_of(&v, "graph.remote")["status"], "error", "{v}");
 }
 
-/// G16, R43: the code base's design folders against the graph tip's, as
+/// The code base's design folders against the graph tip's, as
 /// info.
 #[test]
 fn design_drift_is_reported_as_info() {
@@ -429,6 +431,23 @@ impl Scratch {
 
 fn notes(v: &Value) -> String {
     v["data"]["notes"].to_string()
+}
+
+#[test]
+fn install_before_graph_creation_points_to_init() {
+    let s = Scratch::new();
+    s.code("main");
+    let (code, setup) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{setup}");
+    let (code, install) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 4, "{install}");
+    let diagnostic = &install["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "graph.ref_missing", "{install}");
+    let message = diagnostic["message"].as_str().expect("message");
+    assert!(message.contains("run `mdkg init`"), "{install}");
+    assert!(!message.contains("`mdkg install`"), "{install}");
+    let (code, init) = s.mdkg(&["init", "--json"]);
+    assert_eq!(code, 0, "{init}");
 }
 
 /// R30, C1: `--setup local` creates the graph ref as an orphan, graph-only
@@ -510,6 +529,82 @@ fn a_twice_set_worktree_record_is_unset_whole() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH), "{v}");
     assert_eq!(s.config(&key), None, "{v}");
+}
+
+#[test]
+fn checkout_previews_preserve_the_index_after_a_touch() {
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    let config = s.repo().join(".mdkg/config.json");
+    let original = fs::read_to_string(&config).expect("config");
+    // Make the cached stat stale without changing the committed bytes.
+    fs::File::options()
+        .write(true)
+        .open(&config)
+        .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)))
+        .expect("touch config");
+    let index = s.repo().join(".git/index");
+    let before = fs::read(&index).expect("index");
+    let key = "coordination.messages.ack_grace_days";
+    for args in [
+        &["work", "localize", "--dry-run", "--json"][..],
+        &["config", "set", key, "5", "--dry-run", "--json"],
+        &["config", "unset", key, "--dry-run", "--json"],
+    ] {
+        let (code, out) = s.mdkg(args);
+        assert_eq!(code, 0, "{args:?}: {out}");
+        assert_eq!(fs::read(&index).expect("index"), before, "{args:?}");
+    }
+    let validate = |count: usize| {
+        let bytes = fs::read(&index).expect("index");
+        let (code, out) = s.mdkg(&["validate", "--changed-only", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["data"]["changed"], count, "{out}");
+        assert_eq!(fs::read(&index).expect("index"), bytes);
+    };
+    validate(0);
+    fs::write(&config, format!("{original}\n")).expect("edit");
+    validate(1);
+    let (code, out) = s.mdkg(&["config", "set", key, "5", "--dry-run", "--json"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("uncommitted changes"), "{out}");
+    assert_eq!(fs::read(&index).expect("index"), before);
+
+    // A staged edit counts until the working file matches HEAD again.
+    s.git(&["add", ".mdkg/config.json"]);
+    validate(1);
+    fs::write(&config, original).expect("restore working file");
+    validate(0);
+}
+
+fn assert_no_split_index(s: &Scratch, args: &[&str]) {
+    s.git(&["config", "core.splitIndex", "true"]);
+    let git = s.repo().join(".git");
+    let shared = || {
+        fs::read_dir(&git)
+            .expect("git directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name.as_encoded_bytes().starts_with(b"sharedindex."))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = shared();
+    let (code, out) = s.mdkg(args);
+    assert_eq!(code, 0, "{args:?}: {out}");
+    assert_eq!(shared(), before, "{args:?}");
+}
+
+#[test]
+fn install_preview_leaves_no_shared_index() {
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    assert_no_split_index(&s, &["install", "--dry-run", "--json"]);
+}
+
+#[test]
+fn init_setup_preview_leaves_no_shared_index() {
+    let s = Scratch::new();
+    s.code("main");
+    assert_no_split_index(&s, &["init", "--setup", "local", "--dry-run", "--json"]);
 }
 
 #[test]
@@ -1319,6 +1414,16 @@ fn professional_projections_touch_no_tracked_file() {
         "# Company\n"
     );
     assert!(notes(&v).contains("left alone"), "{v}");
+    let (_, doctor) = s.mdkg(&["doctor", "--json"]);
+    let agents = check_of(&doctor, "agents");
+    assert_eq!(agents["status"], "ok", "{doctor}");
+    assert!(
+        agents["summary"]
+            .as_str()
+            .unwrap()
+            .contains("leaves tracked")
+    );
+    assert!(!agents.to_string().contains("--enable agents-md"));
     assert!(s.repo().join(".codex/config.toml").is_file(), "{v}");
     let exclude = fs::read_to_string(s.repo().join(".git/info/exclude")).expect("exclude");
     assert!(
@@ -1377,7 +1482,7 @@ fn a_failed_professional_write_leaves_no_exclusion() {
     );
 }
 
-/// C13, R49 (G24): a hook projection the config lists isn't installed
+/// A hook projection the config lists isn't installed
 /// without `--hooks`, and install says how to opt in. With it, the hook
 /// files are written and ignored: `.gitignore` in checkout mode and the
 /// local setup, the common info/exclude in the professional one.
@@ -4873,9 +4978,12 @@ fn the_move_refuses_whatever_the_graph_branch_lacks() {
     assert_eq!(s.config("mdkg.graph.ref"), None);
 }
 
-/// Commits `text` as the graph ref's mdkg-workflow skill, by hand, in a
-/// detached scratch worktree (the graph ref is never checked out).
 fn commit_ref_skill(s: &Scratch, text: &str) {
+    commit_ref_file(s, ".mdkg/skills/mdkg-workflow/SKILL.md", text);
+}
+
+/// Edit a tracked graph file in a detached scratch worktree.
+fn commit_ref_file(s: &Scratch, path: &str, text: &str) {
     let edit = s.0.join("skill-edit");
     s.git(&[
         "worktree",
@@ -4885,8 +4993,8 @@ fn commit_ref_skill(s: &Scratch, text: &str) {
         edit.to_str().expect("utf-8"),
         GRAPH,
     ]);
-    fs::write(edit.join(".mdkg/skills/mdkg-workflow/SKILL.md"), text).expect("skill");
-    s.git_in(&edit, &["commit", "-q", "-am", "an older skill"]);
+    fs::write(edit.join(path), text).expect("file");
+    s.git_in(&edit, &["commit", "-q", "-am", "edit graph file"]);
     let head = s.git_in(&edit, &["rev-parse", "HEAD"]);
     s.git(&["update-ref", GRAPH, &head]);
     s.git(&[
@@ -5410,15 +5518,7 @@ fn ref_mode_status_keeps_hand_edits_when_an_ignore_file_cant_be_read() {
     );
 }
 
-/// Ref-mode `doctor --strict` reads Claude and Codex canonical hook fragments
-/// from the graph tip (passing with exit 0 when present and matching, failing
-/// with exit 2 when missing on the ref), and compares enabled skill mirrors
-/// against the graph tip (failing with exit 2 on mirror drift).
-#[test]
-fn ref_mode_doctor_strict_checks_claude_codex_hooks_and_skill_mirrors() {
-    let s = Scratch::new();
-    s.ref_mode("main");
-
+fn strict_doctor(s: &Scratch) -> impl Fn() -> (i32, Value) + '_ {
     let bin = s.0.join("bin");
     fs::create_dir_all(&bin).expect("bin dir");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mdkg"), bin.join("mdkg")).expect("symlink");
@@ -5427,7 +5527,7 @@ fn ref_mode_doctor_strict_checks_claude_codex_hooks_and_skill_mirrors() {
     )))
     .expect("PATH");
 
-    let strict_doctor = || -> (i32, Value) {
+    move || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
         s.isolated(&mut cmd)
             .env("PATH", &path)
@@ -5436,7 +5536,86 @@ fn ref_mode_doctor_strict_checks_claude_codex_hooks_and_skill_mirrors() {
         let out = cmd.output().expect("doctor");
         let v: Value = serde_json::from_slice(&out.stdout).expect("json");
         (out.status.code().unwrap_or(-1), v)
-    };
+    }
+}
+
+#[test]
+fn onboarding_professional_agents() {
+    let s = Scratch::new();
+    s.ref_mode("main");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let listed = config_commit(&s, &tip, &["agents-md"]);
+    s.git(&["update-ref", GRAPH, &listed, &tip]);
+    // A second local copy at the same tip keeps the sync check independent.
+    let copy = s.0.join("graph.git");
+    s.git(&[
+        "clone",
+        "-q",
+        "--bare",
+        "--local",
+        ".",
+        &copy.to_string_lossy(),
+    ]);
+    s.git(&["config", "remote.graph.url", &copy.to_string_lossy()]);
+    for args in [
+        &[
+            "install",
+            "--setup",
+            "professional",
+            "--graph-remote",
+            "graph",
+            "--json",
+        ][..],
+        &["graph", "remote", "approve", "--json"],
+        &["graph", "sync", "--no-push", "--json"],
+    ] {
+        let (code, v) = s.mdkg(args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+    }
+    let (code, v) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !notes(&v).contains("holds the local/personal ref-mode guide"),
+        "{v}"
+    );
+    let doctor = strict_doctor(&s);
+    let path = s.repo().join("AGENTS.md");
+    assert!(!path.exists());
+    let (code, v) = doctor();
+    assert_eq!(code, 0, "{v}");
+    let agents = check_of(&v, "agents");
+    assert_eq!(agents["status"], "ok", "{v}");
+    assert!(agents["summary"].as_str().unwrap().contains("opt-in"));
+    let repair = "mdkg install --enable agents-md";
+    assert!(agents["hint"].as_str().unwrap().contains(repair));
+    let (code, v) = s.mdkg(&["install", "--enable", "agents-md", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = doctor();
+    assert_eq!(code, 0, "{v}");
+    let block = fs::read_to_string(&path).expect("installed block");
+    let marker = mdkg_session::projection::BLOCK_START;
+    fs::write(&path, block.replace(marker, &format!("{marker}\nchanged"))).unwrap();
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&path).unwrap();
+        }
+        let (code, v) = doctor();
+        assert_eq!(code, 2, "{v}");
+        let agents = check_of(&v, "agents");
+        assert_eq!(agents["status"], "warning", "{v}");
+        assert!(agents["hint"].as_str().unwrap().contains(repair));
+    }
+}
+
+/// Ref-mode `doctor --strict` reads Claude and Codex canonical hook fragments
+/// from the graph tip (passing with exit 0 when present and matching, failing
+/// with exit 2 when missing on the ref), and compares enabled skill mirrors
+/// against the graph tip (failing with exit 2 on mirror drift).
+#[test]
+fn ref_mode_doctor_strict_checks_claude_codex_hooks_and_skill_mirrors() {
+    let s = Scratch::new();
+    s.ref_mode("main");
+    let strict_doctor = strict_doctor(&s);
 
     // Enable Claude + Codex hooks and both skill mirrors in ref mode.
     let (code, v) = s.mdkg(&[
@@ -5456,7 +5635,7 @@ fn ref_mode_doctor_strict_checks_claude_codex_hooks_and_skill_mirrors() {
     assert_eq!(check_of(&doc, "hooks")["status"], "ok", "{doc}");
     assert_eq!(check_of(&doc, "mirrors")["status"], "ok", "{doc}");
 
-    // Negative M2: removing a canonical hook from the graph ref fails doctor --strict.
+    // Removing a canonical hook from the graph ref fails `doctor --strict`.
     let drop_from_ref = |rel: &str| {
         let tip = s.git(&["rev-parse", GRAPH]);
         let idx = s.0.join("drop.index");
@@ -5562,6 +5741,7 @@ fn ref_mode_install_setup_conversion_updates_stock_readme_and_flags_custom_readm
         assert_eq!(code, 0, "{setup}: {v}");
         let guide = s.git(&["show", &format!("{GRAPH}:.mdkg/README.md")]);
         assert!(!guide.contains("mdkg skills sync\n"), "{setup}: {guide}");
+        assert!(!guide.contains("work localize"), "{setup}: {guide}");
         assert!(
             !guide.contains("--root .worktrees/graph"),
             "{setup}: {guide}"
@@ -5598,22 +5778,39 @@ fn ref_mode_install_setup_conversion_updates_stock_readme_and_flags_custom_readm
         }
     }
 
-    // Conversion when `.worktrees/graph` on `mdkg-sync` already exists keeps
-    // the branch tip intact and flags its checkout-mode README for review.
+    // Conversion preserves history and updates the managed view too.
     let s = Scratch::new();
     s.checkout_graph("main");
     let (code, v) = s.mdkg(&["install", "--json"]);
     assert_eq!(code, 0, "{v}");
     let kept_tip = s.git(&["rev-parse", GRAPH]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        notes(&v).contains("would attempt to update .mdkg/README.md"),
+        "{v}"
+    );
+    assert_eq!(s.git(&["rev-parse", GRAPH]), kept_tip);
     let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(s.git(&["rev-parse", GRAPH]), kept_tip);
-    assert!(
-        notes(&v).contains("still holds the checkout-mode guide"),
-        "kept checkout branch with stock README must be flagged: {v}"
+    assert_eq!(s.git(&["rev-parse", &format!("{GRAPH}^")]), kept_tip);
+    assert_eq!(
+        s.git(&["show", &format!("{GRAPH}:.mdkg/README.md")]),
+        mdkg_api::init::ref_readme().trim_end()
     );
+    assert_eq!(
+        fs::read_to_string(s.repo().join(".worktrees/graph/.mdkg/README.md")).unwrap(),
+        mdkg_api::init::ref_readme()
+    );
+    let refreshed = s.git(&["rev-parse", GRAPH]);
     let (code, v) = s.mdkg(&["install", "--checkout-mode", "--json"]);
     assert_eq!(code, 0, "{v}");
+    assert!(
+        notes(&v).contains("still contains the ref-mode guide"),
+        "{v}"
+    );
+    assert!(notes(&v).contains("mdkg skills sync"), "{v}");
+    assert_eq!(s.git(&["rev-parse", GRAPH]), refreshed);
 
     // Customized `.mdkg/README.md` is preserved and flagged for review.
     let s = Scratch::new();
@@ -5644,30 +5841,16 @@ fn ref_mode_install_setup_conversion_updates_stock_readme_and_flags_custom_readm
     let current = fs::read_to_string(s.repo().join(".mdkg/README.md")).expect("readme");
     // 0.7.7 predates 0.7.9's default-branch step and harness-integrations
     // label, so undo those first, as the shipped guide was.
-    let mut v077 = current.clone();
-    for (from, to) in [
-        (
-            "For all harness integrations together (every row above but `hooks:git`):\n",
-            "For all integrations together:\n",
-        ),
-        (
-            "launch from that checkout. Install creates the graph\n\
-             checkout from `main`: if the project's default branch is another, name it\n\
-             first with `git config mdkg.mainRef <branch>`. For example, using Claude:\n",
-            "launch from that checkout. For example, using Claude:\n",
-        ),
-        (
-            "# Only when the default branch isn't main: git config mdkg.mainRef <branch>\n",
-            "",
-        ),
-        (
-            "structured-edit lease checks in `.claude/settings.local.json`.",
-            "structured-edit lease checks in `.claude/settings.json`.",
-        ),
-    ] {
-        assert!(v077.contains(from), "fixture anchor missing: {from:?}");
-        v077 = v077.replacen(from, to, 1);
-    }
+    let v077 = v078_checkout_guide(&current).replacen(
+        "structured-edit lease checks in `.claude/settings.local.json`.",
+        "structured-edit lease checks in `.claude/settings.json`.",
+        1,
+    );
+    assert_ne!(
+        v077,
+        v078_checkout_guide(&current),
+        "fixture anchor missing"
+    );
     fs::write(s.repo().join(".mdkg/README.md"), &v077).expect("write 0.7.7 readme");
     s.git(&["add", ".mdkg/README.md"]);
     s.git(&["commit", "-qm", "0.7.7 stock readme"]);
@@ -5686,6 +5869,221 @@ fn ref_mode_install_setup_conversion_updates_stock_readme_and_flags_custom_readm
     );
     // Simulate an interrupted conversion (graph ref already created, ref-mode
     // keys unset) and verify move_keeps_graph accepts the replaced README.
+    s.git(&["config", "--unset", "mdkg.graph.ref"]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "interrupted conversion rerun must succeed: {v}");
+}
+
+#[test]
+fn onboarding_ref_guide_refusal() {
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    let (code, v) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let before = s.git(&["rev-parse", GRAPH]);
+    s.git(&["config", "branch.mdkg-sync.remote", "."]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!notes(&v).contains("updated to the ref-mode guide"), "{v}");
+    assert_eq!(s.config("mdkg.graph.ref"), None);
+    for args in [
+        &["install", "--setup", "local", "--json"][..],
+        &["install", "--json"],
+    ] {
+        let (code, v) = s.mdkg(args);
+        assert_eq!(code, 0, "{v}");
+        assert!(
+            notes(&v).contains("could not finish refreshing .mdkg/README.md"),
+            "{v}"
+        );
+        assert!(!notes(&v).contains("updated to the ref-mode guide"), "{v}");
+        assert_eq!(s.git(&["rev-parse", GRAPH]), before);
+        assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH));
+    }
+}
+
+#[test]
+fn onboarding_ref_guide() {
+    let s = Scratch::new();
+    s.ref_mode("main");
+    let path = mdkg_api::init::README_PATH;
+    let stock = v078_checkout_guide(&mdkg_api::init::checkout_readme(false));
+    commit_ref_file(&s, path, &stock);
+    let before = s.git(&["rev-parse", GRAPH]);
+    let (code, v) = s.mdkg(&["install", "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        notes(&v).contains("would attempt to update .mdkg/README.md"),
+        "{v}"
+    );
+    assert_eq!(s.git(&["rev-parse", GRAPH]), before);
+    let (code, v) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        s.git(&["show", &format!("{GRAPH}:{path}")]),
+        mdkg_api::init::ref_readme().trim_end()
+    );
+    // A single CR is enough to differ even though the recognizer folds CRLF.
+    commit_ref_file(&s, path, &stock.replacen('\n', "\r\n", 1));
+    let custom = s.git(&["rev-parse", GRAPH]);
+    let (code, v) = s.mdkg(&["install", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(s.git(&["rev-parse", GRAPH]), custom);
+    assert!(!notes(&v).contains("is customized"), "{v}");
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(notes(&v).contains("is customized"), "{v}");
+    assert_eq!(s.git(&["rev-parse", GRAPH]), custom);
+}
+
+/// Rebuild the 0.7.8 checkout guide, shared by full and graph-only init.
+fn v078_checkout_guide(current: &str) -> String {
+    let mut guide = current.to_owned();
+    let start = guide.find("guide, and two canonical").expect("skills");
+    let end = guide.find("## Where things live").expect("first section");
+    guide.replace_range(
+        start..end,
+        "guide, and the canonical `mdkg-workflow` skill in `skills/`. With\n\
+         `--graph-only`, the skill is omitted; add it later with\n\
+         `mdkg skills add mdkg-workflow`.\n\n",
+    );
+    for (from, to) in [
+        (
+            "The harness can discover both skills when its mirror is",
+            "The seeded skill becomes discoverable by a harness when its mirror is",
+        ),
+        (
+            "Git runs mdkg through `core.hooksPath` and keeps the previous hooks. \
+             Pre-commit and pre-push enforce lease and branch rules. Post-commit automatically \
+             releases eligible path leases for committed work with no remaining edits.",
+            "git's own pre-commit and pre-push run mdkg's rules (protected branches, staged files \
+             without a lease), through `core.hooksPath`; the hooks it named before keep running. \
+             It changes every commit in the checkout.",
+        ),
+        (
+            "\n\nTo move shared work to local storage (checkout mode only),\n",
+            " To convert an existing shared graph to local work,\n",
+        ),
+        (
+            "For all harness integrations together (every row above but `hooks:git`):\n",
+            "For all integrations together:\n",
+        ),
+        (
+            "launch from that checkout. Install creates the graph\n\
+             checkout from `main`: if the project's default branch is another, name it\n\
+             first with `git config mdkg.mainRef <branch>`. For example, using Claude:\n",
+            "launch from that checkout. For example, using Claude:\n",
+        ),
+        (
+            "# Only when the default branch isn't main: git config mdkg.mainRef <branch>\n",
+            "",
+        ),
+    ] {
+        assert!(guide.contains(from), "fixture anchor missing: {from:?}");
+        guide = guide.replacen(from, to, 1);
+    }
+    guide
+}
+
+/// The first instruction a guide gives: the first `mdkg …` command quoted
+/// in its opening, as arguments after `mdkg`.
+fn first_instruction(guide: &str) -> Vec<String> {
+    let opening = guide.split_once("\n## ").expect("a section").0;
+    let command = opening
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .find(|quoted| quoted.starts_with("mdkg "))
+        .unwrap_or_else(|| panic!("no mdkg command in {opening}"));
+    command
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// R1, N1: converting a stock checkout guide picks the ref guide whose
+/// first instruction works. A 0.7.8 graph-only checkout holds the guide
+/// 0.7.8's full init also wrote, but no workflow skill, so it gets the
+/// graph-only ref guide, which adds the skill before showing it; a 0.7.8
+/// full checkout, and either 0.7.9 checkout, convert as before.
+#[test]
+fn converting_a_078_graph_only_checkout_picks_a_guide_whose_first_instruction_works() {
+    const FULL: &str = "Agents: read `mdkg skills show mdkg-workflow`";
+    const GRAPH_ONLY: &str = "Agents: this graph started without the skills init ships.";
+    let full = Scratch::new();
+    full.checkout_graph("main");
+    let current = fs::read_to_string(full.repo().join(".mdkg/README.md")).expect("readme");
+    let v078 = v078_checkout_guide(&current);
+    drop(full);
+    // A 0.7.8 full checkout may keep its workflow skill under the legacy
+    // SKILLS.md name, which the skill reader still takes: adding SKILL.md
+    // beside it would leave skill.both_files.
+    for (name, graph_only_init, old_guide, legacy_skill, lead) in [
+        ("0.7.8 graph-only", true, Some(&v078), false, GRAPH_ONLY),
+        ("0.7.8 full", false, Some(&v078), false, FULL),
+        ("0.7.8 full with SKILLS.md", false, Some(&v078), true, FULL),
+        ("0.7.9 full", false, None, false, FULL),
+        ("0.7.9 graph-only", true, None, false, GRAPH_ONLY),
+    ] {
+        let s = Scratch::new();
+        if graph_only_init {
+            s.code("main");
+            let (code, v) = s.mdkg(&["init", "--graph-only", "--json"]);
+            assert_eq!(code, 0, "{name}: {v}");
+        } else {
+            s.checkout_graph("main");
+        }
+        assert_eq!(
+            s.repo()
+                .join(".mdkg/skills/mdkg-workflow/SKILL.md")
+                .exists(),
+            !graph_only_init,
+            "{name}"
+        );
+        if let Some(guide) = old_guide {
+            fs::write(s.repo().join(".mdkg/README.md"), guide).expect("old guide");
+        }
+        if legacy_skill {
+            let skill = s.repo().join(".mdkg/skills/mdkg-workflow");
+            fs::rename(skill.join("SKILL.md"), skill.join("SKILLS.md")).expect("rename");
+        }
+        if graph_only_init || old_guide.is_some() {
+            s.git(&["add", ".mdkg"]);
+            s.git(&["commit", "-qm", "graph"]);
+        }
+        let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+        assert_eq!(code, 0, "{name}: {v}");
+        assert!(
+            notes(&v).contains("updated to the ref-mode guide"),
+            "{name}: {v}"
+        );
+        let guide = s.git(&["show", &format!("{GRAPH}:.mdkg/README.md")]);
+        let opening = guide.split_once("\n\n").expect("title").1;
+        assert!(opening.starts_with(lead), "{name}: {guide}");
+        let mut first = first_instruction(&guide);
+        first.push("--json".to_owned());
+        let first: Vec<&str> = first.iter().map(String::as_str).collect();
+        let (code, v) = s.mdkg(&first);
+        assert_eq!(
+            code, 0,
+            "{name}: the first instruction {first:?} fails: {v}"
+        );
+        let (code, v) = s.mdkg(&["skills", "show", "mdkg-workflow", "--json"]);
+        assert_eq!(code, 0, "{name}: {v}");
+    }
+
+    // An interrupted 0.7.8 graph-only conversion (graph ref created,
+    // ref-mode keys unset) still matches the checkout's graph on rerun.
+    let s = Scratch::new();
+    s.code("main");
+    let (code, v) = s.mdkg(&["init", "--graph-only", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    fs::write(s.repo().join(".mdkg/README.md"), &v078).expect("old guide");
+    s.git(&["add", ".mdkg"]);
+    s.git(&["commit", "-qm", "graph"]);
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
     s.git(&["config", "--unset", "mdkg.graph.ref"]);
     let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
     assert_eq!(code, 0, "interrupted conversion rerun must succeed: {v}");

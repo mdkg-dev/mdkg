@@ -171,11 +171,14 @@ codes: the inner check's 0, 1, 3 or 75 (the test lock was busy); 1 when
 the export's xtask didn't build; 128 + N for a child ended by signal N;
 and, before anything runs, 10 (no receipt), 11 (an invalid receipt), 12
 (another schema), 13 (another head, or a checkout that isn't exactly
-HEAD), 14 (an entry an export may not hold), 15 (a digest mismatch), 16 (a
+HEAD), 14 (a refused tree entry, invalid guard configuration, export
+policy or script baseline, a baseline over 1 MiB, or a source repository
+read failure while computing script exclusions), 15 (a digest mismatch), 16 (a
 budget: `ci_env_max_entries`, `ci_env_max_bytes` in the profile), 17 (the
-export changed during the run), 18 (not CI-like: among others, no `cargo`
-on the PATH outside the export, or a configured test lock that isn't one
-regular file) or 19 (a write failed).
+export changed during the run), 18 (not CI-like: among others, the host
+cannot resolve `/tmp`, no `cargo` on the PATH outside the export, or a
+configured test lock that isn't one regular file) or 19 (a write failed
+or no seed name was free).
 The export's `.git` stays after a run; the host check removes the export.
 
 It isolates the environment, not the disk. The tests still run as you,
@@ -216,18 +219,28 @@ From that exported checkout, explicitly set `CARGO_TARGET_DIR` to its own
 0.32.0 writes `target/distrib` there even with a target-dir override and may
 replace its previous artifacts.
 The channel acceptance runner also reads `target/distrib`, `target/package`
-and `target/wheels` from this checkout; do not mix artifacts from another
-source or redirect just part of the preparation:
+and `target/wheels` from this checkout. Keep all preparation artifacts in
+the same checkout.
+
+Resolve and export the Cargo home before building so Cargo and the remap
+flags use the same absolute path, including for a relative or symlinked
+`CARGO_HOME` override. Map it to `/cargo` after the broader directory maps.
+The steps run in a subshell with `set -eu`: the first failure, including a
+Cargo home that doesn't resolve, stops them without closing your shell.
 
 ```sh
 cd <out>
+(
+set -eu
 export CARGO_TARGET_DIR="$PWD/target" CARGO_NET_OFFLINE=true
-CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+CARGO_HOME="$(CDPATH= cd -P -- "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)"
+export CARGO_HOME
 RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
 SYSROOT_DIR="$(rustc --print sysroot)"
 SEP="$(printf '\037')"
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${HOME}=/build${SEP}--remap-path-prefix=${PWD}=/workspace${SEP}--remap-path-prefix=${CARGO_HOME_DIR}=/cargo${SEP}--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup${SEP}--remap-path-prefix=${SYSROOT_DIR}=/rustup"
-export CFLAGS="-ffile-prefix-map=${HOME}=/build -ffile-prefix-map=${PWD}=/workspace -ffile-prefix-map=${CARGO_HOME_DIR}=/cargo -ffile-prefix-map=${RUSTUP_HOME_DIR}=/rustup -ffile-prefix-map=${SYSROOT_DIR}=/rustup"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${HOME}=/build${SEP}--remap-path-prefix=${PWD}=/workspace${SEP}--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup${SEP}--remap-path-prefix=${SYSROOT_DIR}=/rustup${SEP}--remap-path-prefix=${CARGO_HOME}=/cargo"
+export CC_SHELL_ESCAPED_FLAGS=1
+export CFLAGS="\"-ffile-prefix-map=${HOME}=/build\" \"-ffile-prefix-map=${PWD}=/workspace\" \"-ffile-prefix-map=${RUSTUP_HOME_DIR}=/rustup\" \"-ffile-prefix-map=${SYSROOT_DIR}=/rustup\" \"-ffile-prefix-map=${CARGO_HOME}=/cargo\""
 # Keep the machine's CARGO_BUILD_JOBS setting; run one Cargo command at a time.
 cargo build --release --locked --offline -p mdkg
 target/release/mdkg --version
@@ -237,6 +250,7 @@ dist build --artifacts=all --target aarch64-apple-darwin
 cargo package --workspace --locked --offline
 maturin build --release --locked --offline --jobs "${CARGO_BUILD_JOBS:-4}" --out target/wheels
 maturin sdist --out target/wheels
+)
 ```
 
 Choose the dist target matching the host. This checks only that target;

@@ -1,5 +1,4 @@
-//! Crash-replay validation and resumption for `migrating-ref.json` (`F6`, `F7`,
-//! `F9`, `F10`, `F11`, `N1`).
+//! Crash-replay validation and resumption for `migrating-ref.json`.
 
 use std::path::Path;
 
@@ -107,7 +106,7 @@ pub(super) fn replay_journal(
         }
     }
 
-    // Verify worktree HEAD if recorded (and refuse reftable backend cleanly, F11).
+    // Verify worktree HEAD if recorded and refuse the reftable backend cleanly.
     if let (Some(admin), Some(old_head)) = (&journal.worktree_admin, &journal.symbolic_head) {
         let git_dir = validated_admin_dir(common, admin)?;
         if mdkg_git::refs::is_reftable_git_dir(&git_dir) {
@@ -128,7 +127,7 @@ pub(super) fn replay_journal(
         }
     }
 
-    // Reapply live preconditions under both locks during replay (F6).
+    // Reapply live preconditions under both locks during replay.
     let main_ref = cfg
         .single("mdkg.mainref")?
         .map(|raw| normalize_main_ref(top, &raw))

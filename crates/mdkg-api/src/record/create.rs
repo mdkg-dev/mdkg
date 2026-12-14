@@ -16,6 +16,7 @@ use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::resolve::Resolution;
 use mdkg_graph::{Config, ErrorKind, GraphError, Index, IndexNode, config, index, templates};
 use mdkg_index::resolve::{handle_error, resolve_handle, resolve_noted};
+use mdkg_session::install::{same_file, worktree};
 
 use crate::leases::graph::git;
 use crate::leases::model::blocking_lease_term;
@@ -108,8 +109,7 @@ pub(crate) fn render(
     let mut fm = Frontmatter::default();
     for (key, value) in parsed.frontmatter.entries() {
         // A legacy_id names the one node that had that 0.6.0 id, so a
-        // template copied from a migrated node never passes it on (RC1
-        // audit I2).
+        // template copied from a migrated node never passes it on.
         if key == "legacy_id" {
             continue;
         }
@@ -613,6 +613,21 @@ pub fn create(
     now: u64,
     fx: &mut Effects<'_>,
 ) -> Result<(String, String), GraphError> {
+    let config = config::load(&repo.root)?;
+    create_with_config(repo, store, actor, spec, config, now, fx)
+}
+
+/// Use the same placement policy that `node.new` checked before opening
+/// the store. Reloading it here could turn local work into a checkout write.
+pub(super) fn create_with_config(
+    repo: &Repo,
+    store: &mut Store,
+    actor: &str,
+    spec: &NewSpec,
+    config: Config,
+    now: u64,
+    fx: &mut Effects<'_>,
+) -> Result<(String, String), GraphError> {
     let t = spec.node_type.as_str();
     // A name that isn't a type is usage.unknown_type (D2); a real type
     // `new` can't make is usage.unsupported_type, and may be named.
@@ -630,7 +645,9 @@ pub fn create(
                 .with_hint(format!("types `new` creates: {creates}"))
         }
     })?;
-    let config = config::load(&repo.root)?;
+    // The public creator and done's checkpoint also enter here without
+    // node.new's preflight. Check before recording a receipt or issuing an alias.
+    require_node_writer(repo, &config, t)?;
     if config.format == FormatVersion::V07 {
         // Ref mode: a request already published returns its node before
         // the graph is indexed or a new node rendered and checked, which a
@@ -675,7 +692,7 @@ pub fn create(
             format!("the new node would exceed index.limits.max_file_bytes ({limit})"),
         ));
     }
-    // Before an alias is used up: never through a linked folder (SEC3).
+    // Before an alias is used up: never through a linked folder.
     crate::record::edits::refuse_linked_folders(&repo.root, &format!(".mdkg/{folder}/new.md"))?;
     let floor = local_floor(&index, &prefix);
     let alias = match store
@@ -739,6 +756,7 @@ pub fn create(
             )
         })?;
     }
+    require_node_writer(repo, &config, t)?;
     // Created, never opened: a link that appeared meanwhile isn't followed.
     write_synced(&path, content.as_bytes())
         .map_err(|e| GraphError::failure(Code::IoWriteFailed, format!("can't write {rel}: {e}")))?;
@@ -870,14 +888,24 @@ fn create_v07(
     if let Some(r) = recorded
         && r.top != top
     {
+        let hint = if !in_store
+            && worktree::registered_graph_checkout(&repo.top)
+                .map_err(mdkg_session::RunError::into_graph_error)?
+                .is_some()
+        {
+            format!(
+                "check {} for {}. If it exists, move the node here with its ID intact. \
+                 If it was never created, use a new --request-id here.",
+                r.top, r.id
+            )
+        } else {
+            format!("retry it from {}", r.top)
+        };
         return Err(GraphError::failure(
             Code::NodeExists,
             format!("request {} made {} in another worktree", r.request_id, r.id),
         )
-        .with_hint(crate::shown::shown_path(&format!(
-            "retry it from {}",
-            r.top
-        ))));
+        .with_hint(crate::shown::shown_path(&hint)));
     }
     // A recorded request whose node isn't here yet (a crash before its
     // file got its name) makes it again under the same id: the content
@@ -969,8 +997,8 @@ fn create_v07(
     let base = match &store_dir {
         Some(d) => store_base(d),
         None => {
-            // Never through a linked folder out of the repository (RC1
-            // audit SEC3); the store's folder is in the git folder.
+            // Refuse a linked folder that leads out of the repository.
+            // The store's folder is in the git folder.
             crate::record::edits::refuse_linked_folders(
                 &repo.root,
                 &format!(".mdkg/{folder}/{stem}.md"),
@@ -992,7 +1020,7 @@ fn create_v07(
         let _ = std::fs::remove_file(&tmp.0);
     }
     // The whole file is on disk before it gets its name: profile C keeps
-    // no other copy of it (RC1 audit O1).
+    // no other copy of it.
     write_synced(&tmp.0, content.as_bytes())
         .map_err(|e| {
             GraphError::failure(
@@ -1127,6 +1155,32 @@ fn made_by_request(
 pub(crate) fn in_store_work(config: &Config, t: &str) -> bool {
     config.work_committed == mdkg_graph::config::WorkCommitted::None
         && mdkg_graph::store_work::STORE_WORK_TYPES.contains(&t)
+}
+
+/// Only graph-owned files in checkout mode need a registered destination.
+pub(super) fn require_node_writer(repo: &Repo, config: &Config, t: &str) -> Result<(), GraphError> {
+    if repo.mode.is_none() && !in_store_work(config, t) {
+        require_registered_writer(&repo.top)?;
+    }
+    Ok(())
+}
+
+/// A writable code checkout can share the writer's commit. Only the
+/// registered checkout may create graph files when there is a writer.
+pub(crate) fn require_registered_writer(top: &Path) -> Result<(), GraphError> {
+    if let Some(writer) = worktree::registered_graph_checkout(top)
+        .map_err(mdkg_session::RunError::into_graph_error)?
+        && !same_file(top, &writer)
+    {
+        return Err(GraphError::failure(
+            Code::ConfigInvalid,
+            format!(
+                "create nodes in the registered graph checkout at {}",
+                crate::shown::shown_path(&writer.to_string_lossy())
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The trailer a `new` under a caller's request id publishes its
@@ -1373,8 +1427,7 @@ fn check_new_in_memory(
         .find(|w| w.enabled && matches!(w.path.trim_end_matches('/'), "." | "" | "./."))
         .map_or("root", |w| w.alias.as_str());
     // What index::build refuses of a single node, so a profile C node,
-    // which can't be taken back once published, never breaks the graph
-    // (RC1 audit I2).
+    // which can't be taken back once published, never breaks the graph.
     if node.identity.is_some() {
         return Err(GraphError::failure(
             Code::NodeIdentityUnsupported,
@@ -1403,7 +1456,7 @@ fn check_new_in_memory(
     let external: std::collections::HashSet<&str> =
         config.subgraphs.iter().map(String::as_str).collect();
     // And, in profile C, no committed node of its naming a work node git
-    // never holds (RC1 audit E1).
+    // never holds.
     let private = mdkg_graph::graph_checks::private_targets(&preview)
         .into_iter()
         .filter(|d| d.node.as_deref() == Some(qid.as_str()));
@@ -1440,6 +1493,8 @@ pub(crate) fn place_new(
             continue;
         }
         check_new_file_lease(repo, store, actor, &rel, clock)?;
+        // Registration may have changed while the file was staged.
+        require_registered_writer(&repo.top)?;
         match std::fs::hard_link(tmp, &path) {
             Ok(()) => return Ok(rel),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -1485,6 +1540,7 @@ pub(crate) fn place_at(
     write_synced(&tmp.0, file.content.as_bytes())
         .map_err(|e| GraphError::failure(Code::IoWriteFailed, format!("can't write {rel}: {e}")))
         .map_err(unlinked)?;
+    require_registered_writer(&repo.top).map_err(unlinked)?;
     std::fs::hard_link(&tmp.0, &path)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -1691,7 +1747,7 @@ mod tests {
             Some(Code::NodeBodyInvalid)
         );
         // A thematic break the front matter parser doesn't read as front
-        // matter is body text (F4).
+        // matter is body text.
         assert_eq!(code("---\n\n# Overview\n"), None);
         assert_eq!(code("---\nA rule, then text.\n"), None);
         assert_eq!(code("# Overview\n\n---\n\nA rule above.\n"), None);

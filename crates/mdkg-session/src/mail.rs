@@ -180,7 +180,7 @@ pub fn lease_request_note(requests: &[LeaseRequest]) -> Option<String> {
 }
 
 /// A note the launcher sends as itself, never as the agent: what it did
-/// with the agent's turn (audit, 2026-10-22).
+/// with the agent's turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note<'a> {
     /// The sender it goes to, directly: a room post's sender too.
@@ -310,7 +310,7 @@ pub trait Mail {
     /// sender that replies to it or is in its context. Otherwise `after`.
     /// A turn compares it with its start to tell whether it already
     /// answered that message itself; questions, notes and other mail to
-    /// the sender don't count (review of 710641d2). A client that can't
+    /// the sender don't count. A client that can't
     /// tell returns an error, and the reply is imported as before.
     fn sent_to(&mut self, _from: &str, _answers: &Message, _after: u64) -> Result<u64, RunError> {
         Err(no_receipts())
@@ -457,7 +457,7 @@ pub trait Mail {
     fn claim(&mut self, scope: &str) -> Result<(), RunError>;
     /// Renews this holder's lease on a scope mid-turn, or takes it again
     /// if it lapsed and nobody else has it: a claim of a turn one already
-    /// holds is refused (round 6).
+    /// holds is refused.
     fn renew(&mut self, scope: &str) -> Result<(), RunError> {
         self.claim(scope)
     }
@@ -507,7 +507,7 @@ pub trait Mail {
     fn release_as(&mut self, scope: &str, holder: &str) -> Result<(), RunError>;
     /// Whether `actor` holds an active lease covering `scope`, a path
     /// relative to the repository's top (`holds`): before the launcher
-    /// commits a worker's change under `.mdkg/` (audit, 2026-10-22).
+    /// commits a worker's change under `.mdkg/`.
     /// With `node`, the node the file is: held only if nobody holds it
     /// under another path.
     fn holds(&mut self, actor: &str, scope: &str, node: Option<&str>) -> Result<bool, RunError>;

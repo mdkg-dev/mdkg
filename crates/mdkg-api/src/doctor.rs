@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) mod full;
+mod mcp;
 pub mod migration;
 mod ref_graph;
 pub mod remote;
@@ -38,6 +39,29 @@ pub struct CheckContext<'a> {
     pub projection_root: &'a Path,
     pub projections: &'a Projections,
     pub graph_tip: Option<&'a str>,
+    pub professional: bool,
+}
+
+impl CheckContext<'_> {
+    /// Match the install planner even when tracking cannot be determined.
+    pub fn preservation_note(&self, file: &str) -> Option<String> {
+        use crate::skills::mirrors::{professional_keeps, tracked};
+
+        let root = self.projection_root;
+        let path = root.join(file);
+        if !self.professional || professional_keeps(root, &path) {
+            return None;
+        }
+        Some(match tracked(root, &path) {
+            Ok(true) => format!("Professional install preserves tracked {file}"),
+            Err(_) => format!(
+                "Professional install preserves {file} because it cannot verify Git tracking"
+            ),
+            Ok(false) => format!(
+                "Professional install preserves {file} because it is linked, a nonempty folder, or cannot be safely managed"
+            ),
+        })
+    }
 }
 
 /// The point in the full report at which to run a host check.
@@ -505,7 +529,7 @@ pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
             );
         }
         // A `.git` that can't be read as a checkout's is a failed read,
-        // never "no repository" (review of fad81967).
+        // never "no repository".
         Err(e) => {
             return check("store", Status::Error, format!("can't find the store: {e}")).hint(
                 "doctor reads the .git entry here or above without running git: repair it, \

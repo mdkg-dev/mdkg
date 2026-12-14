@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(rewrite_refs(&out, &id), out);
         assert_eq!(rewrite_refs("nothing", &id), "nothing");
         assert_eq!(rewrite_refs("é-task-", &id), "é-task-");
-        // Unicode punctuation right before an id (review of 9ce31f5).
+        // Unicode punctuation right before an id.
         let quoted = format!("“task-{UUID}” «task-{UUID}»");
         assert_eq!(
             rewrite_refs(&quoted, &id),

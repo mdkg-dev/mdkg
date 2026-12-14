@@ -19,7 +19,7 @@
 
 use mdkg_format::program::BIN;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -190,20 +190,23 @@ impl GraphLock {
         Self::try_take(common, LockKind::Shared, open_lock(common)?)
     }
 
-    fn try_take(common: &Path, kind: LockKind, file: File) -> Result<Option<Self>> {
-        #[expect(clippy::disallowed_methods, reason = "tries to lock the graph ref")]
-        let acquired = match kind {
+    #[expect(clippy::disallowed_methods, reason = "tries to lock the graph ref")]
+    pub(crate) fn try_file(file: &File, kind: LockKind) -> std::result::Result<(), TryLockError> {
+        match kind {
             LockKind::Exclusive => file.try_lock(),
             LockKind::Shared => file.try_lock_shared(),
-        };
-        match acquired {
+        }
+    }
+
+    fn try_take(common: &Path, kind: LockKind, file: File) -> Result<Option<Self>> {
+        match Self::try_file(&file, kind) {
             Ok(()) => Ok(Some(Self {
-                common: canonical(common)?,
+                common: common.canonicalize()?,
                 kind,
                 _file: file,
             })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e.into()),
         }
     }
 
@@ -242,7 +245,7 @@ impl GraphLock {
             LockKind::Shared => file.lock_shared()?,
         }
         Ok(Self {
-            common: canonical(common)?,
+            common: common.canonicalize()?,
             kind,
             _file: file,
         })
@@ -267,10 +270,6 @@ impl GraphLock {
     pub fn common(&self) -> &Path {
         &self.common
     }
-}
-
-fn canonical(path: &Path) -> io::Result<PathBuf> {
-    path.canonicalize()
 }
 
 /// `<common>/mdkg/graph`, created private when missing, with each new
@@ -428,7 +427,7 @@ fn trusted_list() -> String {
 
 /// `Some(name)` unless the filesystem is a known local one, where OS
 /// locks work.
-fn network_filesystem(file: &File) -> io::Result<Option<String>> {
+pub(crate) fn network_filesystem(file: &File) -> io::Result<Option<String>> {
     let stat = rustix::fs::fstatfs(file).map_err(io::Error::from)?;
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
     {

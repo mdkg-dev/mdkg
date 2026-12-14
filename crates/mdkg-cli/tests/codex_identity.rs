@@ -356,7 +356,7 @@ fn stop_audit_reports_a_status_failure_once_even_on_an_active_stop() {
     let why = String::from_utf8_lossy(&blocked.stderr);
     assert_eq!(blocked.status.code(), Some(2), "{why}");
     assert!(
-        // The in-process read's own refusal (task 1a04): no git status runs.
+        // The in-process read reports the failure without running git status.
         why.contains("a file or folder in the checkout could not be read")
             && why.contains("git status --short")
             && why.contains("claim <path>"),

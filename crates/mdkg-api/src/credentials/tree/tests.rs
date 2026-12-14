@@ -368,7 +368,7 @@ fn neither_input_starts_a_process() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// F3: with a total of `u64::MAX` already all charged, one byte more
+/// With a total of `u64::MAX` already all charged, one byte more
 /// refuses rather than saturating into a pass; up to the total passes.
 #[test]
 fn the_byte_counter_refuses_past_u64_max() {

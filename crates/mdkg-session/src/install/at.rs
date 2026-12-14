@@ -17,8 +17,8 @@
 //! real folder and name the path leads to) is recorded, and the file's
 //! content is read there. Writes and removals then go to that landing by a
 //! walk that follows no link at all, and only once the path still leads
-//! there (review of d0a0f84): a link swapped or retargeted after the plan
-//! can neither redirect a write nor mix one file's content into another.
+//! there: a link swapped or retargeted after the plan can neither redirect
+//! a write nor mix one file's content into another.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

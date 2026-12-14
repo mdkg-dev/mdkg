@@ -235,7 +235,7 @@ fn print_edges(d: &EdgesData) {
             _ => "(not in this graph)".into(),
         };
         // A ref target is the node's own text (a URI can carry
-        // controls): escaped with the rest (SEC2).
+        // controls): escaped with the rest.
         println!(
             "{}",
             output::shown_path(&format!("  {} -> {} | {what}", e.kind, e.id))

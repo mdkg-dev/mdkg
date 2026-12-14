@@ -369,7 +369,7 @@ fn not_a_record(e: &std::io::Error) -> bool {
 /// when a record's lock isn't held. A record or marker that can't be
 /// removed is left for the next turn. A gone record's marker is unlocked
 /// and unique to its turn, so no live turn's marker is removed. A folder
-/// or record that can't be read is an error (review of 2935243d): it may
+/// or record that can't be read is an error: it may
 /// name a harness that still runs, so no turn may start on it.
 pub fn sweep(common: &Path, actor: &str) -> std::io::Result<Vec<Kept>> {
     Ok(sweep_counted(common, actor)?.0)

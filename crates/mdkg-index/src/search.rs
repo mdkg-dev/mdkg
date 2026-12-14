@@ -30,7 +30,7 @@ pub struct Hit {
 
 /// A score as output shows it: six significant digits. BM25 gives a word
 /// found in most nodes an idf of 1e-6, so a fixed number of decimals would
-/// show every such hit as 0 (RC1 F6); this keeps their order visible.
+/// show every such hit as 0; this keeps their order visible.
 pub fn shown_score(score: f64) -> f64 {
     if score == 0.0 || !score.is_finite() {
         return score;

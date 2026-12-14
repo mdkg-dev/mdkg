@@ -2027,7 +2027,7 @@ mod tests {
         assert!(!alive(), "the group's other process is gone");
     }
 
-    /// Review 1 F2: an armed run with its observer attached, dropped by an
+    /// An armed run with its observer attached, dropped by an
     /// unwind while git still runs, signals git's group before it reaps:
     /// reaping first would block on the live git for its whole 30 s. The
     /// observer has run to its end (its one message is waiting and its
@@ -2116,7 +2116,7 @@ mod tests {
         assert_eq!(ignored_in("Name:\tgrep\n", 17), None);
     }
 
-    /// Review 1 F1: started with SIGCHLD ignored (as a launcher can leave
+    /// Started with SIGCHLD ignored (as a launcher can leave
     /// it), git-serve still gets git's exit code from its own one reap.
     /// The cases run in a child test process that bash starts with the
     /// signal ignored (dash can't pass SIG_IGN on for SIGCHLD), so this
@@ -2126,7 +2126,7 @@ mod tests {
     /// The stand-in gits are written and warmed here, under this process's
     /// own disposition: the child spawns nothing before git-serve does, or
     /// Linux would reap that spawn itself and its wait would get ECHILD
-    /// before git-serve ran (wave ff1-w3, `test_script`'s warm-up run).
+    /// during `test_script`'s warm-up run, before git-serve ran.
     #[cfg(target_os = "linux")]
     #[test]
     fn git_serve_reaps_git_itself_under_an_inherited_ignored_sigchld() {

@@ -74,7 +74,7 @@ pub(crate) fn emit(
     };
     let built = built();
     // A build without a FIDO2 backend (the Linux pip wheels, the musl
-    // builds) says so, and where FIDO2 person keys are (decided 2026-11-03).
+    // builds) says so, and where FIDO2 person keys are.
     // Whether it has one is mdkg-presence's resolved feature, not
     // this crate's (feature unification can turn it on without ours), so
     // both lines are emitted and `version.rs` picks by `mdkg_serve::FIDO2`.

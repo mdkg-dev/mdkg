@@ -41,14 +41,55 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::migration_fs;
+
 pub mod peer;
 mod transport;
 
 /// The line protocol's version: both sides of a link must speak the same one.
 pub const PROTOCOL: u32 = 1;
 
-/// The longest reply line read: an answer longer than this ends the link.
-const MAX_LINE: u64 = 256 * 1024 * 1024;
+/// The line protocol's one frame limit, in both directions: a request or
+/// reply line holds at most this many bytes before its `\n`, which isn't
+/// counted. A longer reply ends the link; a longer request is refused
+/// before it's sent ([`Link::call`]) and, from a peer that sends one
+/// anyway, answered `api.too_large` by `serve --stdio`.
+pub const MAX_LINE: usize = 256 << 20;
+
+/// What [`read_line`] read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// A line of at most `max` bytes, with its `\n` when it had one.
+    Line,
+    /// A line over `max` bytes: what was read of it is dropped and the rest,
+    /// up to its `\n` or the end, skipped unbuffered.
+    TooLong,
+    /// The input ended before another line.
+    End,
+}
+
+/// Reads one line of `input` into `line` (which should be empty), keeping
+/// at most `max + 1` bytes of it: a line is at most `max` bytes, then its
+/// `\n`, which isn't counted; a last line without one is a line too. A
+/// longer line is skipped to its end without being held. An error while
+/// skipping still answers [`Frame::TooLong`]: the next read meets it.
+pub fn read_line(
+    input: &mut impl std::io::BufRead,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Frame> {
+    let cap = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    if input.by_ref().take(cap).read_until(b'\n', line)? == 0 {
+        return Ok(Frame::End);
+    }
+    let payload = line.len() - usize::from(line.last() == Some(&b'\n'));
+    if payload <= max {
+        return Ok(Frame::Line);
+    }
+    *line = Vec::new();
+    let _ = input.skip_until(b'\n');
+    Ok(Frame::TooLong)
+}
 
 /// What any call may take besides the wait it asks for: the operation's
 /// own run time on the far side, a git commit included.
@@ -331,8 +372,10 @@ fn joined(call: &crate::Call, req: &JoinRequest) -> Result<JoinData, Box<Report<
         json!({}),
         &Calling {
             actor: call.actor(),
+            actor_origin: None,
             read_only: true,
             interface: Interface::Cli,
+            traceparent: None,
         },
     );
     if checked.failure.is_some() {
@@ -371,7 +414,7 @@ fn joined(call: &crate::Call, req: &JoinRequest) -> Result<JoinData, Box<Report<
             "the hub did not attest the enrolled peer, features and store schema",
         )));
     }
-    write_join(&path, &route).map_err(refuse)?;
+    write_join(&path, &route, &|step| call.fault(step)).map_err(refuse)?;
     Ok(JoinData {
         graph_id: route.graph_id,
         machine: req.machine.clone(),
@@ -389,10 +432,29 @@ fn joined(call: &crate::Call, req: &JoinRequest) -> Result<JoinData, Box<Report<
 
 /// Writes `route`'s keys into the machine-local config at `path`, keeping
 /// the rest, under the file's own lock (`<path>.lock`, made exclusively):
-/// two joins never lose each other's entry, and a held lock refuses.
-fn write_join(path: &Path, route: &Route) -> Result<(), GraphError> {
+/// two joins never lose each other's entry, and a held lock refuses. A
+/// link at the config's folder (`<common>/mdkg`) is refused before
+/// anything is made. The config is published through a new random 0600
+/// temporary file beside it ([`migration_fs::write_atomic_private_staged`]),
+/// renamed over it with only the old file's owner read and write bits.
+/// `fault` runs at `join_staged`, just before the rename.
+fn write_join(
+    path: &Path,
+    route: &Route,
+    fault: &dyn Fn(&str) -> Result<(), GraphError>,
+) -> Result<(), GraphError> {
     let lock = path.with_extension("json.lock");
     if let Some(folder) = path.parent() {
+        if std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(GraphError::failure(
+                Code::IoWriteFailed,
+                format!(
+                    "{} is a link; join won't write through it",
+                    folder.display()
+                ),
+            )
+            .with_hint("make it a folder of its own, or remove it"));
+        }
         std::fs::create_dir_all(folder).map_err(|e| {
             GraphError::failure(
                 Code::IoWriteFailed,
@@ -436,26 +498,26 @@ fn write_join(path: &Path, route: &Route) -> Result<(), GraphError> {
         reach[route.graph_id.as_str()] = serde_json::to_value(&route.reach).unwrap_or_default();
         let mut bytes = serde_json::to_vec_pretty(&Value::Object(local)).unwrap_or_default();
         bytes.push(b'\n');
-        write_atomic(path, &bytes)
+        // The fault's own error is returned as it is, not as a write's.
+        let mut faulted = None;
+        let written = migration_fs::write_atomic_private_staged(path, &bytes, &mut || {
+            fault("join_staged").map_err(|e| {
+                let shown = std::io::Error::other(e.diagnostic.message.clone());
+                faulted = Some(e);
+                shown
+            })
+        });
+        written.map_err(|e| {
+            faulted.unwrap_or_else(|| {
+                GraphError::failure(
+                    Code::IoWriteFailed,
+                    format!("can't write {}: {e}", path.display()),
+                )
+            })
+        })
     })();
     std::fs::remove_file(&lock).ok();
     written
-}
-
-/// Writes `bytes` to `path` through a file beside it, renamed over it.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), GraphError> {
-    let failed = |e: std::io::Error| {
-        GraphError::failure(
-            Code::IoWriteFailed,
-            format!("can't write {}: {e}", path.display()),
-        )
-    };
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&temp, bytes).map_err(failed)?;
-    std::fs::rename(&temp, path).map_err(|e| {
-        std::fs::remove_file(&temp).ok();
-        failed(e)
-    })
 }
 
 /// The interface a request came in on, near side: an MCP server's calls
@@ -468,13 +530,24 @@ pub enum Interface {
     Mcp,
 }
 
+/// How the near interface selected a session transition's actor. Both
+/// fields are required when present. Old clients send neither.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ActorOrigin {
+    pub named: bool,
+    pub overridden: bool,
+}
+
 /// How a call is made: who acts, whether it's read-only, and from which
 /// interface.
 #[derive(Debug, Clone, Copy)]
 pub struct Calling<'a> {
     pub actor: Option<&'a str>,
+    pub actor_origin: Option<ActorOrigin>,
     pub read_only: bool,
     pub interface: Interface,
+    /// The near call's W3C trace, which the far call's records carry.
+    pub traceparent: Option<&'a str>,
 }
 
 /// One request: the graph it's for, the operation's name and request, who
@@ -491,6 +564,9 @@ pub struct Line {
     pub body: Value,
     #[serde(default)]
     pub actor: Option<String>,
+    /// Kept outside the operation body so tool arguments cannot set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_origin: Option<ActorOrigin>,
     #[serde(default)]
     pub machine: Option<String>,
     /// The near call was read-only (`--read-only`): the far one opens its
@@ -501,6 +577,11 @@ pub struct Line {
     pub interface: Interface,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_owner: Option<String>,
+    /// The near call's W3C `traceparent`: the far call's records carry it
+    /// when it's valid, and no other request's. An older far side ignores
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<String>,
 }
 
 /// One answer: the request's id, the far build's protocol version, the
@@ -681,6 +762,8 @@ pub struct Link {
     watch_owner: Option<String>,
     stderr_open: bool,
     stderr: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    /// The frame limit for requests sent: [`MAX_LINE`], less in tests.
+    max_line: usize,
 }
 
 /// What a link's threads tell its call, on one channel: the writer's note
@@ -841,17 +924,7 @@ impl Link {
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
-                    let mut line = Vec::new();
-                    let read = match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut line) {
-                        Ok(0) => Event::Ended("its transport exited without an answer".into()),
-                        Ok(_) if line.last() != Some(&b'\n') => {
-                            Event::Ended("its transport's answer was cut off".into())
-                        }
-                        Ok(_) => Event::Answer(line),
-                        Err(e) => {
-                            Event::Ended(format!("its transport's answer couldn't be read: {e}"))
-                        }
-                    };
+                    let read = reply_event(&mut reader, MAX_LINE);
                     let ended = matches!(read, Event::Ended(_));
                     if events.send(read).is_err() || ended {
                         return;
@@ -868,6 +941,7 @@ impl Link {
             watch_owner: None,
             stderr_open,
             stderr: tail,
+            max_line: MAX_LINE,
         })
     }
 
@@ -933,10 +1007,12 @@ impl Link {
             op: op.name.to_owned(),
             body,
             actor: actor.map(str::to_owned),
+            actor_origin: how.actor_origin.filter(|_| op.name == "session.transition"),
             machine: self.route.machine.clone(),
             read_only: how.read_only,
             interface: how.interface,
             watch_owner,
+            traceparent: how.traceparent.map(str::to_owned),
         };
         match self.exchange(&line, wait) {
             Ok(reply) => self.answered(op, &id, &reply),
@@ -952,6 +1028,19 @@ impl Link {
     /// that may have taken it whole counts as having it.
     fn exchange(&mut self, line: &Line, wait: Duration) -> Result<Vec<u8>, Lost> {
         let mut bytes = serde_json::to_vec(line).map_err(|e| Lost::unsent(e.to_string()))?;
+        // Over the frame limit: never sent, so the outcome is definite and
+        // the link stays up for the next call.
+        if bytes.len() > self.max_line {
+            return Err(Lost {
+                code: Some(Code::ApiTooLarge),
+                sent: false,
+                why: format!(
+                    "the request is {} bytes, over the transport's {}-byte line limit; nothing was sent",
+                    bytes.len(),
+                    self.max_line
+                ),
+            });
+        }
         bytes.push(b'\n');
         let started = std::time::Instant::now();
         let receive_by = |events: &mpsc::Receiver<Event>, by: Duration| {
@@ -1124,6 +1213,7 @@ impl Link {
                 mdkg_format::Diagnostic::error(Code::RemoteAuthRequired, &lost.why),
             ),
             Some(Code::ApiDraining) => GraphError::conflict(Code::ApiDraining, &lost.why),
+            Some(Code::ApiTooLarge) => GraphError::usage(Code::ApiTooLarge, &lost.why),
             _ => {
                 let tail = self
                     .stderr
@@ -1185,6 +1275,22 @@ impl Drop for Link {
                 drop(child);
             });
         }
+    }
+}
+
+/// The reader's event for the far side's next reply line: one of at most
+/// `max` bytes and its `\n` is an answer; one with no `\n` within
+/// `max + 1` bytes, or none before the end, was cut off.
+fn reply_event(reader: &mut impl std::io::BufRead, max: usize) -> Event {
+    let cap = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let mut line = Vec::new();
+    match reader.take(cap).read_until(b'\n', &mut line) {
+        Ok(0) => Event::Ended("its transport exited without an answer".into()),
+        Ok(_) if line.last() != Some(&b'\n') => {
+            Event::Ended("its transport's answer was cut off".into())
+        }
+        Ok(_) => Event::Answer(line),
+        Err(e) => Event::Ended(format!("its transport's answer couldn't be read: {e}")),
     }
 }
 

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::env::{Inputs, RepoEnv};
 use crate::entries::entry_failure;
-use crate::entries::gate::{gate_failed, refused, requirement_ids};
+use crate::entries::gate::{gate_failed, refused, requirement_keys};
 use crate::entries::ledger::{check_secrets, node_link};
 use crate::git_env::{HISTORY_LIMIT, git_error};
 use crate::leases::repo::Repo;
@@ -36,10 +36,37 @@ fn gate_from(
     at: Option<&str>,
     starts: Starts,
 ) -> Result<(String, entries::gate::Gate), GraphError> {
+    gate_in(repo, inputs, node, at, starts, Reads::Open)
+}
+
+/// Where the gate's ledger reads go: the store [`Inputs`] opens, under
+/// the graph's read lock, or one the caller holds read-only, through a
+/// preview env that takes no lock, so the read writes nothing.
+#[derive(Clone, Copy)]
+enum Reads<'s> {
+    Open,
+    Held(&'s mdkg_coord_sqlite::Store),
+}
+
+/// [`gate_from`], its ledger read through `reads`.
+fn gate_in(
+    repo: &Repo,
+    inputs: &Inputs<'_>,
+    node: &IndexNode,
+    at: Option<&str>,
+    starts: Starts,
+    reads: Reads<'_>,
+) -> Result<(String, entries::gate::Gate), GraphError> {
     let link = node_link(node)?;
-    let store = (inputs.open_store)()?;
-    let mut env = RepoEnv::new(repo, inputs)?;
-    env.store = Some(&store);
+    let opened;
+    let (store, mut env) = match reads {
+        Reads::Open => {
+            opened = (inputs.open_store)()?;
+            (&opened, RepoEnv::new(repo, inputs)?)
+        }
+        Reads::Held(store) => (store, RepoEnv::preview(repo, inputs)?),
+    };
+    env.store = Some(store);
     // `--at` names a SHA, checked like every other (never a fallback to
     // HEAD on a typo or an unfetched commit); without it, this checkout's
     // HEAD.
@@ -49,7 +76,7 @@ fn gate_from(
     }
     .map_err(entry_failure)?;
     let mut gate = store
-        .entry_gate_from(&link.uuid, &requirement_ids(&node.body), &at, &env, starts)
+        .entry_gate_from(&link.uuid, &requirement_keys(&node.body), &at, &env, starts)
         .map_err(entry_failure)?;
     // A round may predate a node retype. Its final-round id is scoped to
     // the current node in the reply; the UUID is what joins the two.
@@ -61,9 +88,8 @@ fn gate_from(
     Ok((at, gate))
 }
 
-/// The task's landing check for `node` at `at` (default this checkout's
-/// HEAD), the one condition 2 runs: the `entry.landing` read op's kernel
-/// function.
+/// Scalar landing check for `node` at `at` (default this checkout's HEAD).
+/// The batch reader's results are checked against this single ledger query.
 pub fn landing_residue(
     repo: &Repo,
     inputs: &Inputs<'_>,
@@ -88,7 +114,7 @@ pub fn landing_residue(
 /// The commit `done` judges the gate at: the merge that brought the
 /// task's head into HEAD's history, so later commits of other tasks on
 /// the same files don't count against it while that merge's own
-/// resolution still does (the orchestrator's ruling of 2026-11-12). The
+/// resolution still does. The
 /// head is `--at`'s commit, which HEAD must already hold and which must
 /// hold the final round's head the gate at HEAD finds, checked like every
 /// other SHA and never a fallback to HEAD on a typo. Without `--at`, a
@@ -134,8 +160,7 @@ pub struct Judged {
     pub straight: Option<(String, bool)>,
     /// `--at` named a head no merge brought in, one on HEAD's own
     /// first-parent line: main holds it (checked here), and judging there
-    /// takes a residual's authority, which `done` checks (the
-    /// orchestrator's ruling of 2026-11-12 on review 2).
+    /// takes a residual's authority, which `done` checks.
     pub itself: bool,
 }
 
@@ -254,7 +279,7 @@ fn judge(
             // HEAD finds: an earlier one, such as the review's base, would
             // see no round and skip the reviewed-content walk.
             if !unledgered
-                && let Some((_, f)) = stored_gate(repo, inputs, node, None)?.range
+                && let Some((_, f)) = stored_gate(repo, inputs, node, None, Reads::Open)?.range
                 && !env.contains(&f, &head).map_err(entry_failure)?
             {
                 return Err(GraphError::conflict(
@@ -276,7 +301,7 @@ fn judge(
             // The stored-starts gate alone, so a gate-time start never moves
             // the judgment on or off HEAD: it changes the verdict at a
             // target, never the target.
-            let gate = stored_gate(repo, inputs, node, None)?;
+            let gate = stored_gate(repo, inputs, node, None, Reads::Open)?;
             match gate.range {
                 Some((_, f)) if !gate.ok() && f != top => f,
                 _ => return Ok((None, None, false)),
@@ -313,7 +338,14 @@ fn judge(
         };
     }
     Ok((
-        Some(pick_merge(repo, inputs, node, &merges, residual)?),
+        Some(pick_merge(
+            repo,
+            inputs,
+            node,
+            &merges,
+            residual,
+            Reads::Open,
+        )?),
         None,
         false,
     ))
@@ -326,8 +358,9 @@ fn stored_gate(
     inputs: &Inputs<'_>,
     node: &IndexNode,
     at: Option<&str>,
+    reads: Reads<'_>,
 ) -> Result<entries::gate::Gate, GraphError> {
-    Ok(gate_from(repo, inputs, node, at, Starts::Stored)?.1)
+    Ok(gate_in(repo, inputs, node, at, Starts::Stored, reads)?.1)
 }
 
 /// Which of `merges` (each brought the task's head in, oldest first; at
@@ -341,14 +374,14 @@ fn pick_merge(
     node: &IndexNode,
     merges: &[String],
     residual: Option<&str>,
+    reads: Reads<'_>,
 ) -> Result<String, GraphError> {
     if merges.len() > 1 {
         let mut accepting = None;
         for m in merges {
-            // Chosen by the stored-starts verdict (review 1's F1): a
-            // gate-time start that passes an earlier merge never moves
+            // A gate-time start that passes an earlier merge never moves
             // the judgment off the merge the stored verdict picks.
-            let gate = stored_gate(repo, inputs, node, Some(m))?;
+            let gate = stored_gate(repo, inputs, node, Some(m), reads)?;
             if gate.ok() {
                 return Ok(m.clone());
             }
@@ -363,10 +396,9 @@ fn pick_merge(
     Ok(merges[0].clone())
 }
 
-/// Where `entry gate --at <head>` judges, as `done --at` does
-/// ([`judged_head`], without a residual): the merge that brought `head`
-/// into HEAD's history ([`pick_merge`]), so the two give the same
-/// verdict at the same commit. `None` judges `head` itself: it is HEAD,
+/// Scalar selection of a historical gate's merge. This shares `pick_merge`
+/// with `done --at` ([`judged_head`], without a residual). The batch reader
+/// selects the merge independently. `None` judges `head` itself: it is HEAD,
 /// isn't in HEAD's history (a reviewer's checkout of the lane), doesn't
 /// hold the final review round's head the gate at HEAD finds (`done
 /// --at` refuses such a commit; main, named from a lane that merged it
@@ -383,21 +415,56 @@ pub fn gate_judged(
     let Ok(top) = mdkg_git::commit_of(&repo.top, "HEAD") else {
         return Ok(None);
     };
-    let env = RepoEnv::git_only(repo, inputs)?;
-    let head = env.commit(head).map_err(entry_failure)?;
-    if head == top || !env.contains(&head, &top).map_err(entry_failure)? {
+    judged_at(repo, inputs, node, head, &top, Reads::Open)
+}
+
+/// [`gate_judged`] with `top` (a full commit id) in place of HEAD, the
+/// ledger read through `reads`.
+fn judged_at(
+    repo: &Repo,
+    inputs: &Inputs<'_>,
+    node: &IndexNode,
+    head: &str,
+    top: &str,
+    reads: Reads<'_>,
+) -> Result<Option<String>, GraphError> {
+    if NodeLink::of(&node.id).is_err() {
         return Ok(None);
     }
-    if let Some((_, f)) = stored_gate(repo, inputs, node, None)?.range
+    let env = RepoEnv::git_only(repo, inputs)?;
+    let head = env.commit(head).map_err(entry_failure)?;
+    if head == top || !env.contains(&head, top).map_err(entry_failure)? {
+        return Ok(None);
+    }
+    if let Some((_, f)) = stored_gate(repo, inputs, node, Some(top), reads)?.range
         && !env.contains(&f, &head).map_err(entry_failure)?
     {
         return Ok(None);
     }
-    let merges = merges_bringing(&env, &head, &top).map_err(entry_failure)?;
+    let merges = merges_bringing(&env, &head, top).map_err(entry_failure)?;
     if merges.is_empty() {
         return Ok(None);
     }
-    pick_merge(repo, inputs, node, &merges, None).map(Some)
+    pick_merge(repo, inputs, node, &merges, None, reads).map(Some)
+}
+
+/// `validate --ready` checks the gate at the merge that brought `head`
+/// into the pinned main commit `tip`, or at `head` itself. It uses the
+/// scalar merge selection with a held read-only store and a preview
+/// environment, so the verdict writes nothing.
+pub fn landed_gate_passes(
+    repo: &Repo,
+    inputs: &Inputs<'_>,
+    node: &IndexNode,
+    head: &str,
+    tip: &str,
+    store: &mdkg_coord_sqlite::Store,
+) -> Result<bool, GraphError> {
+    let reads = Reads::Held(store);
+    let at = judged_at(repo, inputs, node, head, tip, reads)?;
+    let at = at.as_deref().unwrap_or(head);
+    let (_, gate) = gate_in(repo, inputs, node, Some(at), Starts::AtGate, reads)?;
+    Ok(gate.ok())
 }
 
 /// The merges that brought `head` into `top`, oldest first: the commit
@@ -408,7 +475,11 @@ pub fn gate_judged(
 /// both. Another branch's merge of a main that already held `head` (a
 /// lane catching up) brought it in for that branch only, so it isn't
 /// one. Each step reads one first-parent line, bounded like the walk.
-fn merges_bringing(env: &RepoEnv<'_>, head: &str, top: &str) -> Result<Vec<String>, EntryError> {
+pub(super) fn merges_bringing(
+    env: &RepoEnv<'_>,
+    head: &str,
+    top: &str,
+) -> Result<Vec<String>, EntryError> {
     let head = head.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut x = top.to_string();
@@ -524,8 +595,8 @@ pub fn record_residuals(
     let mut items: Vec<&str> = Vec::new();
     // A content failure the gate lets a residual accept names paths no
     // first-parent commit of its walk touched: a walk residual for them,
-    // by the walk's base and final SHA (the orchestrator's ruling of
-    // 2026-11-11 on merges of main), never a residual on its finding.
+    // by the walk's base and final SHA, never a residual on its
+    // finding.
     let mut walks: Vec<(String, Vec<String>)> = Vec::new();
     for f in &gate.failures {
         if f.reason == "not_covered" {
@@ -613,6 +684,7 @@ pub fn record_residuals(
     let held = (inputs.open_store)()?;
     let mut env = RepoEnv::new(repo, inputs)?;
     env.store = Some(&held);
+    env.prepare_terms(&link)?;
     let applied = store
         .entry_apply_all(&changes, &env)
         .map_err(entry_failure)?;

@@ -346,6 +346,77 @@ fn a_person_approves_then_syncs() {
 }
 
 #[test]
+fn doctor_reports_no_recorded_sync_for_an_approved_remote_with_the_same_tip() {
+    let s = Scratch::setup();
+    let refspec = format!("{GRAPH}:{GRAPH}");
+    s.git_in(
+        &s.0.join("mine.git"),
+        &["fetch", "-q", s.repo().to_str().expect("repo"), &refspec],
+    );
+    s.git(&["fetch", "-q", "mine"]);
+    let local = s.git(&["rev-parse", GRAPH]);
+    assert_eq!(s.remote_tip().as_deref(), Some(local.as_str()));
+    assert_eq!(s.git(&["rev-parse", "refs/remotes/mine/mdkg-graph"]), local);
+
+    let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let remote = doctor_row(&s, "graph.remote");
+    assert_eq!(remote["status"], "warning", "{remote}");
+    assert_eq!(
+        remote["summary"],
+        format!("mine ({GRAPH}), approved; this clone has no recorded sync yet")
+    );
+
+    let (code, v) = s.mdkg(&["graph", "sync", "--no-push", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let remote = doctor_row(&s, "graph.remote");
+    assert_eq!(remote["status"], "ok", "{remote}");
+    assert_eq!(remote["summary"], format!("mine ({GRAPH}), approved"));
+}
+
+#[test]
+fn doctor_reports_a_successful_pull_only_sync_with_an_empty_remote() {
+    let s = Scratch::setup();
+    assert_eq!(s.remote_tip(), None);
+    let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = s.mdkg(&["graph", "sync", "--no-push", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(s.remote_tip(), None);
+
+    let remote = doctor_row(&s, "graph.remote");
+    assert_eq!(remote["status"], "warning", "{remote}");
+    assert_eq!(
+        remote["summary"],
+        format!("mine ({GRAPH}), approved; the last sync found no graph on the remote")
+    );
+}
+
+#[test]
+fn doctor_keys_no_recorded_sync_on_a_finished_sync_not_an_accepted_tip() {
+    // A sync accepts the remote tip durably before it finishes; one cut off
+    // in between leaves a tip and no finished sync.
+    let s = Scratch::setup();
+    let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = s.mdkg(&["graph", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(doctor_row(&s, "graph.remote")["status"], "ok");
+    let state = s.0.join("repo/.git/mdkg/graph/sync.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&state).expect("sync.json")).expect("json");
+    assert!(v["accepted"].is_string(), "{v}");
+    v.as_object_mut().expect("object").remove("last_ok");
+    fs::write(&state, v.to_string()).expect("sync.json");
+
+    let remote = doctor_row(&s, "graph.remote");
+    assert_eq!(remote["status"], "warning", "{remote}");
+    assert_eq!(
+        remote["summary"],
+        format!("mine ({GRAPH}), approved; this clone has no recorded sync yet")
+    );
+}
+
+#[test]
 fn a_conflict_listing_that_fails_is_shown_not_hidden() {
     // In a shallow clone a conflict whose merge is missing can't be judged;
     // graph conflicts fails and doctor says so.

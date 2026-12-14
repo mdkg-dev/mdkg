@@ -286,12 +286,11 @@ pub fn report_at(
     now: u64,
     config: &Value,
 ) -> Result<Vec<WaitingLeaseRequest>, GraphError> {
-    let Some(mut store) =
-        Store::open_read_only(path).map_err(|e| crate::store::store_error_in(e, Some(root)))?
-    else {
-        return Ok(Vec::new());
-    };
-    report(&mut store, now, &|| stale_after_ms(config))
+    Store::with_read_only(path, |store| {
+        Ok(report(store, now, &|| stale_after_ms(config)))
+    })
+    .map_err(|e| crate::store::store_error_in(e, Some(root)))?
+    .unwrap_or_else(|| Ok(Vec::new()))
 }
 
 /// The lazy check where a writer already runs, the one implementation

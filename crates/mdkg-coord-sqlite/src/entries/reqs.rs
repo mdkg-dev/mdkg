@@ -6,12 +6,70 @@ use super::rounds::{Starts, keep_delegation, repeated_ruling, with_delegation};
 use super::rows::{Step, bad_transition, insert, load, load_all, plain, record, stamp, transition};
 use super::rules::{check_req_id, check_text, full_oid, node_of, target};
 use super::{
-    Change, Changed, Entry, EntryError, EntryRef, Env, Kind, New, NodeFolder, ReqState, TITLE_MAX,
+    Change, Changed, Entry, EntryError, EntryRef, Env, Kind, New, NodeFolder, ReqState,
+    RequirementKey, TITLE_MAX,
 };
 use crate::ledger::NodeLink;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+
+/// Keep ambiguous terms distinct from a missing requirement before any
+/// round comparison or change to the recorded verdict.
+fn verdict_digest(
+    node: &NodeLink,
+    req: &str,
+    op: &'static str,
+    env: &dyn Env,
+) -> Result<Option<String>, EntryError> {
+    let digest = env.requirement_digest(node, req)?;
+    if digest.as_deref() == Some("") {
+        return Err(EntryError::StaleRequirement {
+            entry: format!("{}#{req}", node.id),
+            state: "duplicate".into(),
+            op,
+        });
+    }
+    Ok(digest)
+}
+
+pub(super) fn duplicate_hint(requirements: &[RequirementKey]) -> Option<String> {
+    let ids: Vec<_> = requirements
+        .iter()
+        .filter(|r| r.digest.is_empty())
+        .map(|r| r.id.as_str())
+        .collect();
+    (!ids.is_empty()).then(|| {
+        format!(
+            "For duplicate requirement ids ({}), remove or retire extra copies",
+            ids.join(", ")
+        )
+    })
+}
+
+/// The actor judged the version sent out for review. Even a first
+/// verdict must not bind to an edit made since that request.
+pub(super) fn check_review_terms(
+    round: &Entry,
+    req: &str,
+    op: &'static str,
+    env: &dyn Env,
+) -> Result<(), EntryError> {
+    // A legacy round cannot establish the terms of an active requirement.
+    let expected = round
+        .data
+        .get("requirement_digests")
+        .and_then(|v| v.get(req))
+        .and_then(Value::as_str);
+    if verdict_digest(&round.node, req, op, env)?.as_deref() != expected {
+        return Err(EntryError::StaleRequirement {
+            entry: format!("{}#{req}", round.node.id),
+            state: round.state.clone(),
+            op,
+        });
+    }
+    Ok(())
+}
 
 /// Opens requirement `req`'s entry on `node` as `unverified` if it has
 /// none, then moves it to `state` (allowed transitions: `unverified` → `met` | `unmet` |
@@ -50,6 +108,7 @@ pub(super) fn req_change_as(
     out: &mut Vec<Changed>,
 ) -> Result<(), EntryError> {
     check_req_id(req)?;
+    let digest = verdict_digest(node, req, c.op.action.name(), env)?;
     // The graph the requirement's node is in, as leases key it, so a
     // reader of one graph never takes another's state for a node UUID they
     // share.
@@ -64,6 +123,9 @@ pub(super) fn req_change_as(
             let mut data = Map::new();
             data.insert("node".into(), node.id.clone().into());
             data.insert("opened".into(), stamp(c));
+            if let Some(digest) = &digest {
+                data.insert("requirement_digest".into(), digest.clone().into());
+            }
             if let Some(f) = &folder {
                 data.insert("graph_folder".into(), f.clone().into());
             }
@@ -75,8 +137,7 @@ pub(super) fn req_change_as(
                 severity: None,
                 slot: None,
                 blocking: false,
-                // The requirement's text is the node body's `R<n>` line
-                // (A28); the entry holds only its id.
+                // The text stays in the node body (A28).
                 title: req.to_string(),
                 text: None,
                 data,
@@ -95,11 +156,61 @@ pub(super) fn req_change_as(
         e.data.insert("graph_folder".into(), f.into());
     }
     let op = format!("req {}", state.as_str());
-    let repeated = (receipt.is_some() || restate) && e.state == state.as_str();
-    if repeated && receipt.is_some() && e.data.get("review_receipt") == receipt {
-        return Ok(());
+    let stale = e.requirement_digest() != digest.as_deref();
+    let refused = |op| EntryError::StaleRequirement {
+        entry: e.path(),
+        state: e.state.clone(),
+        op,
+    };
+    let repeated = !stale && (receipt.is_some() || restate) && e.state == state.as_str();
+    if let Some(receipt) = receipt {
+        // A message is evidence for exactly one version of the requirement.
+        let previous = tx
+            .query_row(
+                "SELECT json_extract(l.record, '$.body.snapshot.requirement_digest')
+                 FROM entry_events ev LEFT JOIN log l ON l.seq = ev.log_seq
+                 WHERE ev.node_uuid = ?1 AND ev.entry_id = ?2 AND ev.op = 'review.receipt'
+                   AND ev.message_id = ?3
+                   AND json_extract(l.record, '$.body.snapshot.requirement_digest') IS NOT ?4
+                 LIMIT 1",
+                params![node.uuid, req, c.message, digest],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        match previous {
+            Some(None) => return Err(refused("review.receipt")),
+            Some(Some(_)) => return Err(EntryError::BadOp("message".into())),
+            None => {}
+        }
+        if repeated && e.data.get("review_receipt") == Some(receipt) {
+            return Ok(());
+        }
+    } else if !created {
+        // Check this actor's latest event even if someone else has already
+        // disposed of the new terms, or the current entry itself is stale.
+        let last = tx
+            .query_row(
+                "SELECT ev.op = 'req' AND ev.to_state IS ?4 AND ev.sha IS ?5 AND ev.note IS ?6,
+                        json_extract(l.record, '$.body.snapshot.requirement_digest') IS ?7
+                 FROM entry_events ev LEFT JOIN log l ON l.seq = ev.log_seq
+                 WHERE ev.node_uuid = ?1 AND ev.entry_id = ?2 AND ev.actor = ?3
+                 ORDER BY ev.seq DESC LIMIT 1",
+                params![node.uuid, req, c.actor, state.as_str(), at, note, digest],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        match last {
+            Some((true, false)) => {
+                return Err(refused(if restate { "review.verdict" } else { "req" }));
+            }
+            Some((true, true)) if repeated => return Ok(()),
+            _ => {}
+        }
     }
-    let ok = repeated
+    // A changed requirement admits any first disposition, even after
+    // a waiver. Keep the actual previous state in the audit trail.
+    let ok = stale
+        || repeated
         || match state {
             ReqState::Met => matches!(e.state.as_str(), "unverified" | "unmet"),
             ReqState::Unmet => matches!(e.state.as_str(), "unverified" | "met"),
@@ -107,6 +218,15 @@ pub(super) fn req_change_as(
         };
     if !ok {
         return Err(bad_transition(&e, &op));
+    }
+    if stale {
+        e.data.remove("verified");
+        e.data.remove("attested");
+        e.data.remove("delegated");
+        e.data.remove("requirement_digest");
+        if let Some(digest) = digest {
+            e.data.insert("requirement_digest".into(), digest.into());
+        }
     }
     if let Some(receipt) = receipt {
         e.data.insert("review_receipt".into(), receipt.clone());
@@ -231,7 +351,19 @@ pub(super) fn residual(
                 e.state.as_str(),
                 "open" | "reopened" | "fixed" | "rejected" | "disputed"
             ) => {}
-        Kind::Issue if e.state == "open" => {}
+        Kind::Issue if e.state == "open" => {
+            let mut digests = Map::new();
+            for id in e.requirement() {
+                if let Some(digest) = env.requirement_digest(&node, &id)?
+                    && !digest.is_empty()
+                {
+                    digests.insert(id, digest.into());
+                }
+            }
+            if !digests.is_empty() {
+                e.data.insert("requirement_digests".into(), digests.into());
+            }
+        }
         // A verified finding stays verified: the residual is an issue
         // naming it, bound to the verification it waives (V) and the
         // walk's final SHA at `at` (F), and it passes the gate only while

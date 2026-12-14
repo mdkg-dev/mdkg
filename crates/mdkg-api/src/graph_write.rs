@@ -128,7 +128,8 @@ pub(crate) fn commit_checkpoint(
 }
 
 /// The identity [`commit_checkpoint`] commits as, so a handover can refuse
-/// before writing anything. Only configuration files supply it.
+/// before writing anything. The caller's `GIT_COMMITTER_NAME` and
+/// `GIT_COMMITTER_EMAIL`, then its configuration files, supply it.
 pub(crate) fn checkpoint_identity(
     graph: &Path,
     config: &mdkg_git::plumbing::ident::CommitConfig,
@@ -455,8 +456,8 @@ fn ignores_case(graph: &Path) -> bool {
 /// case, up to it; `None` when each existing segment is listed exactly as
 /// given, or the path goes on where nothing is (or under a file). git folds
 /// such a name onto the existing entry; a commit that took it as given
-/// would add a second, differently-cased path for one file (DECISION of
-/// 2026-11-16, review 2). A folder on the path that can't be listed (one
+/// would add a second, differently-cased path for one file.
+/// A folder on the path that can't be listed (one
 /// with execute but no read permission still opens a known name) is an
 /// error, never a pass: its spelling can't be verified.
 fn other_case(graph: &Path, segments: &[&str]) -> Result<Option<String>, String> {

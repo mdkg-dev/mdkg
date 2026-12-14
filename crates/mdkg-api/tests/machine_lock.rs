@@ -509,7 +509,7 @@ fn every_slot_is_inspected_before_any_take() {
             "missing" => {}
             _ => fs::write(bad, "not a lock").unwrap(),
         }
-        // F2: the preflight refuses what a take refuses.
+        // The preflight refuses what a take refuses.
         assert!(settings.identities().is_err(), "{case}");
         let before: Vec<_> = paths[..2].iter().map(|p| fs::read(p).unwrap()).collect();
         let taken = take_machine_test_lock(&settings, "inspect", "fixture", None);

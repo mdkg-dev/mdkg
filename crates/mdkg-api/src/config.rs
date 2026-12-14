@@ -99,10 +99,9 @@ pub struct ShowData {
 /// The coordinator store's id, read without creating or upgrading it.
 pub fn store_id(root: &Path) -> Option<String> {
     let path = mdkg_coord_sqlite::git::store_path(root).ok()?;
-    mdkg_coord_sqlite::Store::open_read_only(&path)
-        .ok()??
-        .store_id()
+    mdkg_coord_sqlite::Store::with_read_only(&path, |store| store.store_id())
         .ok()
+        .flatten()
 }
 
 /// Where a ref-mode graph's committed config lives, from the resolver every
